@@ -187,6 +187,9 @@ jobs:
           # dataset is not mounted, holding x and y under like quotas. ZFS keeps at least
           # 128M of a pool back, so the pools imports are tried on are 1G (sparse).
           sudo modprobe zfs
+          # Package setup can load ZFS before udev reads the rule for /dev/zfs.
+          sudo udevadm control --reload
+          sudo udevadm trigger --action=change --settle /sys/class/misc/zfs
           truncate -s 1G "$base/waxbina.img" "$base/waxbinc.img"
           truncate -s 128M "$base/waxbinb.img"
           sudo zpool create -m "$base/zfs/waxbina" waxbina "$base/waxbina.img"
@@ -198,6 +201,8 @@ jobs:
           sudo zpool create -O canmount=off -m "$base/zfs/waxbinc" waxbinc "$base/waxbinc.img"
           sudo zfs create -o quota=64M waxbinc/x
           sudo zfs create -o quota=64M waxbinc/y
+          # Verify the test user can read the available space on both pools.
+          zfs get -Hp -o value available waxbina waxbinc
           echo "WAXBIN_TEST_ZFS=$base/zfs" >> "$GITHUB_ENV"
 
       - name: Filesystem fixture (macOS)
