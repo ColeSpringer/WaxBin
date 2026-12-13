@@ -14,18 +14,16 @@ import (
 )
 
 // TestAuditProbeDecodesEveryContainer: the corrupt-audio probe was a WaxLabel parse,
-// with a decode only for a container WaxLabel could not read. WaxLabel 1.6 reads
-// WavPack and Monkey's Audio, and a parse reads headers and tag blocks, so a
-// bit-rotted WavPack block and a Monkey's Audio file cut short both sail through it.
-// Decoding is the only read that fails on the damage, so the probe decodes whatever
-// the decoder opens, parsed or not.
+// with a decode only for a container WaxLabel could not read. WaxLabel reads WavPack
+// and Monkey's Audio, and a parse reads headers, tag blocks and how many blocks or
+// frames the file holds whole, never the coded audio inside them, so rot inside a
+// WavPack block or a Monkey's Audio frame sails through it. Decoding is the only read
+// that fails on that damage, so the probe decodes whatever the decoder opens, parsed or
+// not. A file cut short is the parse's to name (TestAuditProbeFailsOnParseTimeTruncation).
 //
 // The two damage forms are chosen from what WaxFlow's tolerant demuxers actually
-// report. Rot inside a WavPack block fails that block's CRC; a truncated Monkey's
-// Audio frame runs out of coded data. A WavPack file simply cut short is not here on
-// purpose: the parse takes the header's total on trust, and the demuxer notes the
-// shortfall, drops the partial block, and decodes the rest clean, so nothing detects
-// it and the probe must not be sold as if it did.
+// report. Rot inside a WavPack block fails that block's CRC; rot inside a Monkey's Audio
+// frame derails its range coder.
 func TestAuditProbeDecodesEveryContainer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -39,6 +37,10 @@ func TestAuditProbeDecodesEveryContainer(t *testing.T) {
 		rotted[i] ^= 0xFF
 	}
 	ape := testaudio.EncodeAs(t, "ape", "", rate, sig)
+	rottedAPE := append([]byte(nil), ape...)
+	for i := len(rottedAPE) / 2; i < len(rottedAPE)/2+64; i++ {
+		rottedAPE[i] ^= 0xFF
+	}
 
 	files := []struct {
 		name    string
@@ -48,7 +50,7 @@ func TestAuditProbeDecodesEveryContainer(t *testing.T) {
 		{"good.wv", wv, false},
 		{"rotted.wv", rotted, true},
 		{"good.ape", ape, false},
-		{"cut.ape", ape[:len(ape)*60/100], true},
+		{"rotted.ape", rottedAPE, true},
 	}
 
 	// The parse on its own passes every one of these. That is the blind spot the
@@ -81,27 +83,29 @@ func TestAuditProbeDecodesEveryContainer(t *testing.T) {
 	}
 }
 
-// TestAuditProbeFailsOnParseTimeTruncation: a FLAC cut short is named by the parse,
-// which walks the frame tail against STREAMINFO's declared total, whether or not the
-// decoder objects to the partial last frame. The probe reads the parse's verdict as
-// well as the decoder's.
+// TestAuditProbeFailsOnParseTimeTruncation: a file cut short, as an interrupted download
+// leaves it, is named by the parse, which counts the frames or blocks the file holds
+// whole against the total its header declares, whether or not the decoder objects to
+// the partial last one. The probe reads the parse's verdict as well as the decoder's.
 func TestAuditProbeFailsOnParseTimeTruncation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	const rate = 8000
-	flac := testaudio.EncodeAs(t, "flac", "", rate, testaudio.ReferenceSignal(rate, 4*time.Second))
-	good := filepath.Join(dir, "good.flac")
-	cut := filepath.Join(dir, "cut.flac")
-	writeRaw(t, good, flac)
-	writeRaw(t, cut, flac[:len(flac)*60/100])
-
+	sig := testaudio.ReferenceSignal(rate, 4*time.Second)
 	probe := auditProbe(meta.NewReader(), decode.New(slog.New(slog.DiscardHandler)))
-	if _, err := probe(ctx, good); err != nil {
-		t.Errorf("intact flac failed the corrupt-audio probe: %v", err)
-	}
-	if _, err := probe(ctx, cut); err == nil {
-		t.Error("a flac cut short passed the corrupt-audio probe")
+	for _, c := range []struct{ format, ext string }{{"flac", "flac"}, {"wavpack", "wv"}, {"ape", "ape"}} {
+		enc := testaudio.EncodeAs(t, c.format, "", rate, sig)
+		good := filepath.Join(dir, "good."+c.ext)
+		cut := filepath.Join(dir, "cut."+c.ext)
+		writeRaw(t, good, enc)
+		writeRaw(t, cut, enc[:len(enc)*60/100])
+		if _, err := probe(ctx, good); err != nil {
+			t.Errorf("intact %s failed the corrupt-audio probe: %v", c.ext, err)
+		}
+		if _, err := probe(ctx, cut); err == nil {
+			t.Errorf("a %s cut short passed the corrupt-audio probe", c.ext)
+		}
 	}
 }
 
@@ -120,43 +124,45 @@ func TestAuditProbeIgnoresUndecodableInput(t *testing.T) {
 	}
 }
 
-// TestAuditProbeReportsToleratedDamage closes the hole the test above names: a
-// WavPack simply cut short passed everything. The parse takes the header's total on
-// trust, and the demuxer drops the partial block and decodes the rest clean, so the
-// probe had nothing to report. WaxFlow now says what it worked around, and the probe
-// returns that rather than raising it, because the file still plays: the auditor
+// TestAuditProbeReportsToleratedDamage: an MP3 with a sector of zeros in its frames
+// passes the parse, which reads no frame's coded audio, and the decoder skips the bytes
+// it cannot parse and decodes the rest. WaxFlow says what it worked around, and the
+// probe returns that rather than raising it, because the file still plays: the auditor
 // reports it at warn where an error would have read as "corrupt or undecodable".
 func TestAuditProbeReportsToleratedDamage(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	const rate = 8000
-	wv := testaudio.EncodeAs(t, "wavpack", "", rate, testaudio.ReferenceSignal(rate, 4*time.Second))
-	good := filepath.Join(dir, "good.wv")
-	cut := filepath.Join(dir, "cut.wv")
-	writeRaw(t, good, wv)
-	writeRaw(t, cut, wv[:len(wv)*60/100])
+	mp3 := testaudio.EncodeAs(t, "mp3", "", rate, testaudio.ReferenceSignal(rate, 4*time.Second))
+	zeroed := append([]byte(nil), mp3...)
+	off := len(zeroed) * 40 / 100
+	clear(zeroed[off : off+4096])
+	good := filepath.Join(dir, "good.mp3")
+	bad := filepath.Join(dir, "zeroed.mp3")
+	writeRaw(t, good, mp3)
+	writeRaw(t, bad, zeroed)
 
-	// The parse still passes it, which is what makes the decoder's report the only
-	// evidence there is.
-	fm, err := meta.NewReader().Read(ctx, cut)
+	// The parse passes it, which is what makes the decoder's report the only evidence
+	// there is.
+	fm, err := meta.NewReader().Read(ctx, bad)
 	if err != nil {
-		t.Fatalf("parse of the cut file: %v", err)
+		t.Fatalf("parse of the zeroed file: %v", err)
 	}
 	if hasDiag(fm.Diagnostics, model.DiagCorruptAudio) {
-		t.Fatal("the parse flagged the cut file; this test needs damage only the decode sees")
+		t.Fatal("the parse flagged the zeroed file; this test needs damage only the decode sees")
 	}
 
 	probe := auditProbe(meta.NewReader(), decode.New(slog.New(slog.DiscardHandler)))
-	damage, err := probe(ctx, cut)
+	damage, err := probe(ctx, bad)
 	if err != nil {
-		t.Fatalf("a cut wavpack must not fail the probe; it decodes: %v", err)
+		t.Fatalf("a zeroed mp3 must not fail the probe; it decodes: %v", err)
 	}
 	if damage == "" {
-		t.Error("damage is empty for a wavpack cut at 60%; the decoder worked around the shortfall")
+		t.Error("damage is empty for an mp3 with a sector of zeros; the decoder skipped it")
 	}
 	if damage, err = probe(ctx, good); err != nil || damage != "" {
-		t.Errorf("intact wavpack = damage %q, err %v; want neither", damage, err)
+		t.Errorf("intact mp3 = damage %q, err %v; want neither", damage, err)
 	}
 }
 

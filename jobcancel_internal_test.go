@@ -654,7 +654,7 @@ func TestACanceledWithdrawalLeavesTheAssignment(t *testing.T) {
 	if _, err := lib.AssignBookParts(ctx, []BookPartChange{{FilePID: stray.FilePID}}); waxerr.ReasonOf(err) != jobs.ReasonCancelRequested {
 		t.Fatalf("withdrawal = %v, want canceled on request", err)
 	}
-	if ap, err := lib.store.AssignedPart(ctx, stray.Path, ""); err != nil || ap == nil || ap.Position == nil || *ap.Position != 7 {
+	if ap, err := lib.store.AssignedPart(ctx, stray.Path, "", ""); err != nil || ap == nil || ap.Position == nil || *ap.Position != 7 {
 		t.Fatalf("assignment after the cut-off withdrawal = %+v (err %v), want it standing at 7", ap, err)
 	}
 }

@@ -346,6 +346,9 @@ func TestScanWarnedSheetKeepsAnExistingRip(t *testing.T) {
 			if after[j].PID != before[j].PID || !after[j].Virtual {
 				t.Errorf("pass %d: track %d is %s (virtual %v), want %s kept", i, j, after[j].PID, after[j].Virtual, before[j].PID)
 			}
+			if after[j].TrackTotal != 3 {
+				t.Errorf("pass %d: track %d has total %d, want the disc's 3 kept", i, j, after[j].TrackTotal)
+			}
 		}
 		// Reported while it stands, and the fixed sheet clears it.
 		detail := cueDropDetail(t, st)

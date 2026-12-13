@@ -201,6 +201,11 @@ func reachOf(ctx context.Context, path, root []byte, gate *fsx.RootGate) reach {
 const essenceGoneQ = fileSelect + ` WHERE essence_hash = ? AND library_id = ?
 	ORDER BY content_hash = ? DESC, id`
 
+// contentGoneQ lists the files in a library holding the given bytes under another essence
+// hash: read last under an extent a tag library bump has renamed since.
+const contentGoneQ = fileSelect + ` WHERE content_hash = ? AND library_id = ? AND essence_hash <> ?
+	ORDER BY id`
+
 // fileByEssenceGoneTx returns the row a moved file relinks to: a file in the library with
 // the same essence whose path is gone from disk, one holding the same bytes first, then the
 // lowest id. A row still on disk under its own spelling is a copy, never a relink target;
@@ -213,8 +218,19 @@ const essenceGoneQ = fileSelect + ` WHERE essence_hash = ? AND library_id = ?
 // delete that item, so the arriving file gets a row of its own and reconciliation settles
 // the gone one. A file whose key no item holds yet (retagged and moved in one pass) takes
 // the only gone row of its audio, the row a retag in place and then a move would relink.
+// With no row of the essence, a gone row holding the same bytes under an older extent's
+// digest is the file moved before its first read since the bump that renamed it.
 func fileByEssenceGoneTx(ctx context.Context, tx *sql.Tx, essence, content string, libraryID int64, accept map[int64]bool) (*model.File, error) {
-	rows, err := tx.QueryContext(ctx, essenceGoneQ, essence, libraryID, content)
+	f, err := goneRowTx(ctx, tx, libraryID, accept, essenceGoneQ, essence, libraryID, content)
+	if f != nil || err != nil || content == "" {
+		return f, err
+	}
+	return goneRowTx(ctx, tx, libraryID, accept, contentGoneQ, content, libraryID, essence)
+}
+
+// goneRowTx is fileByEssenceGoneTx's choice among the rows q lists.
+func goneRowTx(ctx context.Context, tx *sql.Tx, libraryID int64, accept map[int64]bool, q string, args ...any) (*model.File, error) {
+	rows, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +331,8 @@ func adoptTrackByMBIDTx(ctx context.Context, tx *sql.Tx, log logger, key string)
 
 // keepItemForFileTx keeps a retagged file on the item it backs when its new key names no
 // item, or names that item only through the recording id column: the file stood in the
-// catalog with the same audio. As the item's primary it re-keys the item in place, so no
+// catalog with the same audio, under the same digest or one of another extent
+// (essenceRekeyed). As the item's primary it re-keys the item in place, so no
 // stale key is left to catch a file tagged with the old id, and returns the item's other
 // encodings for the scan to read again, since one read before the re-key resolved against
 // the old key. A copy of the primary's audio stays and re-keys nothing. Another encoding
@@ -326,7 +343,8 @@ func adoptTrackByMBIDTx(ctx context.Context, tx *sql.Tx, log logger, key string)
 // returns the item kept, 0 when the rule does not apply.
 func keepItemForFileTx(ctx context.Context, tx *sql.Tx, fileID int64, kind model.Kind, key, essence, priorEssence string,
 	fileCreated bool, resolved *resolvedItem, probe *primaryProbe) (int64, []model.PromotedFile, error) {
-	if fileCreated || key == "" || essence == "" || priorEssence != essence || (resolved.id != 0 && !resolved.viaColumn) {
+	sameAudio := priorEssence == essence || essenceRekeyed(priorEssence, essence, true)
+	if fileCreated || key == "" || essence == "" || !sameAudio || (resolved.id != 0 && !resolved.viaColumn) {
 		return 0, nil, nil
 	}
 	var itemID int64
@@ -345,7 +363,8 @@ func keepItemForFileTx(ctx context.Context, tx *sql.Tx, fileID int64, kind model
 		if err != nil || primary == nil {
 			return 0, nil, err
 		}
-		if primary.essence == essence {
+		// A copy read under a new extent before its primary still shares its old digest.
+		if primary.essence == essence || primary.essence == priorEssence {
 			return itemID, nil, nil
 		}
 		if changed, err := probe.changedTx(ctx, tx, primary.fileID); err != nil || !changed {

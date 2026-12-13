@@ -3,6 +3,7 @@ package waxbin_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/png"
 	"os"
@@ -474,6 +475,39 @@ func TestAClearThatLeavesABackCoverStatesIt(t *testing.T) {
 	if rep.Total.SidecarsUpdated != 0 || rep.Total.ItemsUpdated != 0 || frontOf(t, ctx, lib, ref) != front {
 		t.Errorf("the forced scan = %+v and the cover moved from %q to %q, want nothing left for it to change",
 			rep.Total, front, frontOf(t, ctx, lib, ref))
+	}
+}
+
+// TestAClearOfALegacyCoverIsReportedLost: an MP3 tagged in APEv2 alone, as foobar2000 or
+// Mp3tag leave one told to use APEv2, holds its cover there, which the catalog reads. A
+// write keeps that tag, so clearing the cover cannot reach the file, and the write-back
+// says so rather than reporting the file in sync.
+func TestAClearOfALegacyCoverIsReportedLost(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	song := filepath.Join(root, "Album", "song.mp3")
+	cover := coverPNG(t)
+	writeFile(t, song, append(testaudio.DefaultAudio(), testaudio.APEv2Tag(
+		testaudio.APEv2Item("Title", false, []byte("Song")),
+		testaudio.APEv2Item("Cover Art (Front)", true, append([]byte("cover.png\x00"), cover...)))...))
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	pid := itemPIDByTitle(t, ctx, lib, "Song")
+	if got := frontOf(t, ctx, lib, model.EntityRef{Type: model.ArtTrack, PID: pid}); got != art.Hash(cover) {
+		t.Fatalf("front = %q, want the APEv2 cover", got)
+	}
+
+	err := lib.SetItemArt(ctx, pid, model.ArtRoleFront, nil, waxbin.ArtEditOptions{Lock: model.LockOn, WriteBack: true})
+	var wb *waxbin.WriteBackError
+	if !errors.As(err, &wb) || len(wb.Failures) != 1 || !wb.Failures[0].Lost || wb.Failures[0].Path != song {
+		t.Fatalf("clear with write-back = %v, want the file reported lost", err)
+	}
+	ds, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{ItemPID: pid, Code: model.DiagTagWriteLost})
+	if err != nil || len(ds) != 1 {
+		t.Errorf("lost rows = %+v (err %v), want the kept cover recorded", ds, err)
 	}
 }
 

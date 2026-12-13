@@ -477,17 +477,11 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 
 // resolveScannedFile finds-or-creates the file row for a scanned audio file,
 // preserving the pid on a path match (rescan/retag) or an essence match whose old
-// path is gone (a move). The book and virtual-track paths share it. Unlike resolveFile
-// it returns no prior-essence hash, because neither caller does the in-place identity
-// preservation PutScannedTrack runs when an essence-algorithm change leaves the bytes
-// untouched. A book keys on its book key (ASIN/ISBN/title), so it is
-// essence-independent. A virtual track's key embeds the file essence, so an
-// essence-algorithm change re-keys the whole set and forks the tracks, the way a
-// whole-file track without an MBID would if PutScannedTrack did not preserve it in
-// place. That is a known limitation, unreachable before 1.0 (the essence version is
-// frozen); a real re-encode changes the bytes and reconciles normally. It also returns the
+// path is gone (a move). The book and virtual-track paths share it. It also returns the
 // duration the row held before this read (0 for a new row), where a book part's old place
-// on its timeline ends.
+// on its timeline ends, and the essence it held, which the book path's keep and
+// assignment rules read and a rip's tracks re-key from when the same audio arrives under a
+// new digest (essenceRekeyed).
 func (s *Store) resolveScannedFile(ctx context.Context, tx *sql.Tx, libraryID int64, file model.File, accept map[int64]bool, now int64, res *model.ScanItemResult) (int64, model.PID, int64, string, error) {
 	if existing, err := fileByPathTx(ctx, tx, file.Path); err != nil {
 		return 0, "", 0, "", err

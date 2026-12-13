@@ -30,16 +30,17 @@ import (
 // (1) and Chromaprint (100) backends yield distinct numbers and never collide.
 //
 // Nothing here tracks WaxFlow. A decoder that starts producing different samples
-// for a codec it already handled invalidates every measurement of that codec, and
-// this value will not notice, so read WaxFlow's decoder-version changes on every
-// waxflow bump and bump loudness.AnalysisVersion when one of them moved.
+// for a codec it already handled, or a demuxer that delivers other samples for a file,
+// invalidates every measurement it touched, and this value will not notice, so read
+// WaxFlow's decoder- and demuxer-version changes on every waxflow bump and bump
+// loudness.AnalysisVersion when one of them moved.
 //
 // Folding format.DecoderVersion in per codec would automate that, and it is
 // deliberately not done: it would key catalog codec strings to WaxFlow codec IDs,
 // the vocabulary sync decode.Coverage refuses for the same reason. The failure
 // mode is a whole format silently never re-analyzing, so decode's
-// TestWaxFlowDecoderVersionsPinned fails when one of them moves and the question is
-// asked on every bump.
+// TestWaxFlowDecoderVersionsPinned and TestWaxFlowDemuxerVersionsPinned fail when one
+// of them moves and the question is asked on every bump.
 func effectiveVersion(fpAlgo int) int {
 	return fpAlgo*1_000_000 + loudness.AnalysisVersion*1_000 + peaks.Version
 }

@@ -38,7 +38,7 @@ func newTagCmd(g *globals) *cobra.Command {
 			"--write-back also writes the tags into the item's file(s), every part of a book included, " +
 			"each file rewritten once for all the keys it takes. With it, a spelling the tag library writes onto another field " +
 			"(YEAR, TRACK, ALBUM_ARTIST, ...) is refused, and so is a key whose file's own format would " +
-			"do that (TPE2 in an MP3), which that file refuses alone while the other keys are written.",
+			"do that (TCMP in an MP3), which that file refuses alone while the other keys are written.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			pid := model.PID(args[0])

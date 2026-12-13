@@ -385,6 +385,17 @@ func VirtualTrackKey(fileEssence string, trackNumber int, startFrames int64) str
 	return "vtrack:" + fileEssence + "\x1f" + strconv.Itoa(trackNumber) + "\x1f" + strconv.FormatInt(startFrames, 10)
 }
 
+// RekeyVirtualTrack returns key, a VirtualTrackKey of a rip whose file essence was prior,
+// anchored on essence instead with its track number and start kept, and whether key was
+// one of prior's.
+func RekeyVirtualTrack(key, prior, essence string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, "vtrack:"+prior+"\x1f")
+	if !ok {
+		return key, false
+	}
+	return "vtrack:" + essence + "\x1f" + rest, true
+}
+
 // ISBNKey is the canonical form of an ISBN: the digits and the ISBN-10 check
 // character 'X' (folded to lowercase) alone, so "978-0-13-468599-1" and
 // "9780134685991" key the same, and so does a value carrying an "ISBN " prefix. It

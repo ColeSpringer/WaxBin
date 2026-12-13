@@ -16,15 +16,18 @@ const folderBookCols = `pi.pid, COALESCE(pi.identity_key, ''), pi.title,
 
 // AssignedPart returns the book part a host assigned the audio of the file at path to: the
 // assignment of essence, else of the audio the file's row held (a file re-encoded in place),
-// with its book as the folder rule sees one. It is nil when neither audio is assigned.
-func (s *Store) AssignedPart(ctx context.Context, path []byte, essence string) (*model.AssignedPart, error) {
+// else of the audio a row holding the same bytes, content, held (a file moved before its
+// first read under an extent a tag library bump renamed), with its book as the folder rule
+// sees one. It is nil when none is assigned.
+func (s *Store) AssignedPart(ctx context.Context, path []byte, essence, content string) (*model.AssignedPart, error) {
 	const op = "store.AssignedPart"
 	var ap model.AssignedPart
 	var position sql.NullInt64
 	err := s.rdb().QueryRowContext(ctx, `SELECT `+folderBookCols+`, ap.position
 		FROM assigned_part ap JOIN playable_item pi ON pi.id = ap.item_id AND pi.kind = 'book'
 		WHERE ap.essence_hash IN (?, (SELECT essence_hash FROM file WHERE path = ?))
-		ORDER BY ap.essence_hash = ? DESC LIMIT 1`, essence, path, essence).Scan(
+		   OR ap.essence_hash IN (SELECT essence_hash FROM file WHERE content_hash = ? AND ? <> '')
+		ORDER BY ap.essence_hash = ? DESC LIMIT 1`, essence, path, content, content, essence).Scan(
 		&ap.Book.ItemPID, &ap.Book.Key, &ap.Book.Title, &ap.Book.Files, &ap.Book.Primary, &position)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

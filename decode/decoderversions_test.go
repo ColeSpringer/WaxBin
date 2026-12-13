@@ -4,6 +4,18 @@ import (
 	"testing"
 
 	"github.com/colespringer/waxflow/codec"
+	"github.com/colespringer/waxflow/container/adts"
+	"github.com/colespringer/waxflow/container/aiff"
+	"github.com/colespringer/waxflow/container/apen"
+	"github.com/colespringer/waxflow/container/asf"
+	"github.com/colespringer/waxflow/container/flacn"
+	"github.com/colespringer/waxflow/container/mka"
+	"github.com/colespringer/waxflow/container/mp4"
+	"github.com/colespringer/waxflow/container/mpa"
+	"github.com/colespringer/waxflow/container/mpc"
+	"github.com/colespringer/waxflow/container/ogg"
+	"github.com/colespringer/waxflow/container/riff"
+	"github.com/colespringer/waxflow/container/wv"
 	"github.com/colespringer/waxflow/format"
 )
 
@@ -12,13 +24,11 @@ import (
 // analyze.effectiveVersion's comment asks (does loudness.AnalysisVersion move?) is asked
 // rather than skipped; update the table once it is answered.
 //
-// The c9d9659 bump moved four. flac-dec-2 reads past a damaged frame, with silence for
-// the audio lost, where flac-dec-1 dropped the rest of the stream (or failed, with more
-// than 16 MiB of it left) and the Ogg reader closed the hole up. opus-dec-3 and
-// vorbis-dec-3 honour an Ogg stream that starts at a granule other than 0, which few
-// do. Those measurements went stale, so loudness.AnalysisVersion moved to 4. wma-dec-3
-// changes where a seek lands, which a measurement never does, and every other file
-// decodes to the same samples under all four.
+// The 6ddab60 bump moved two. wmalossless-dec-2 and wmavoice-dec-2 end a file cut short
+// at its last whole frame or superframe where they failed, and wmavoice-dec-2 resumes
+// after a damaged packet; the whole files tried decode to the same samples. Files that failed
+// were never stamped and are retried anyway, so neither move stales a measurement;
+// loudness.AnalysisVersion moved to 5 for the demuxers (see there).
 var decoderVersions = map[string]string{
 	"pcm":         "pcm-1",
 	"flac":        "flac-dec-2",
@@ -29,9 +39,9 @@ var decoderVersions = map[string]string{
 	"wavpack":     "wavpack-dec-1",
 	"ape":         "ape-dec-1",
 	"wma":         "wma-dec-3",
-	"wmalossless": "wmalossless-dec-1",
+	"wmalossless": "wmalossless-dec-2",
 	"wmapro":      "wmapro-dec-2",
-	"wmavoice":    "wmavoice-dec-1",
+	"wmavoice":    "wmavoice-dec-2",
 	"musepack":    "musepack-dec-1",
 	"vorbis":      "vorbis-dec-3",
 	"opus":        "opus-dec-3",
@@ -57,5 +67,48 @@ func TestWaxFlowDecoderVersionsPinned(t *testing.T) {
 		if format.DecoderVersion(codec.ID(id)) == "" {
 			t.Errorf("%q is pinned here but WaxFlow no longer decodes it", id)
 		}
+	}
+}
+
+// demuxerVersions pins each WaxFlow input's demuxer version, which a demuxer bumps when
+// it delivers other samples for an unchanged file (another trim, another track). The
+// decoder pins cannot see that: the 6ddab60 bump's stale measurements, a chained Ogg
+// file read to its first link and an MP3 of joined streams to its first, were the Ogg
+// and MPEG demuxers'. Demuxers carry a version from that bump on.
+var demuxerVersions = map[string]string{
+	"flac":     "flacn-demux-3",
+	"wav":      "riff-demux-2",
+	"aiff":     "aiff-demux-2",
+	"ogg":      "ogg-demux-6",
+	"mp4":      "mp4-demux-6",
+	"mka":      "mka-demux-4",
+	"adts":     "adts-demux-3",
+	"ape":      "apen-demux-3",
+	"wavpack":  "wv-demux-4",
+	"wma":      "asf-demux-6",
+	"musepack": "mpc-demux-4",
+	"mp3":      "mpa-demux-5",
+}
+
+func TestWaxFlowDemuxerVersionsPinned(t *testing.T) {
+	t.Parallel()
+	current := map[string]string{
+		"flac": flacn.DemuxerVersion, "wav": riff.DemuxerVersion, "aiff": aiff.DemuxerVersion,
+		"ogg": ogg.DemuxerVersion, "mp4": mp4.DemuxerVersion, "mka": mka.DemuxerVersion,
+		"adts": adts.DemuxerVersion, "ape": apen.DemuxerVersion, "wavpack": wv.DemuxerVersion,
+		"wma": asf.DemuxerVersion, "musepack": mpc.DemuxerVersion, "mp3": mpa.DemuxerVersion,
+	}
+	for _, in := range format.Inputs() {
+		want, pinned := demuxerVersions[in]
+		got, known := current[in]
+		switch {
+		case !pinned || !known:
+			t.Errorf("WaxFlow reads %q, which is not pinned here; decide whether loudness.AnalysisVersion moves, then pin it", in)
+		case got != want:
+			t.Errorf("WaxFlow's %q demuxer moved from %q to %q; decide whether loudness.AnalysisVersion moves, then update the pin", in, want, got)
+		}
+	}
+	if len(format.Inputs()) != len(demuxerVersions) {
+		t.Errorf("WaxFlow reads %v, and %d inputs are pinned here", format.Inputs(), len(demuxerVersions))
 	}
 }

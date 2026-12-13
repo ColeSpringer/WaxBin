@@ -257,25 +257,31 @@ const trashStandingQ = `SELECT t.orig_path, '', ` + standingItemCols + `
 
 // FileStanding returns what the catalog holds behind the file at path: the item its own
 // row backs, else the item a row with the same audio backs (a moved file not yet relinked,
-// or a copy), a row in this library first, else the item the trash journal says the file
-// backed when the trash took it, so a file put back by hand is the item it was. A primary
-// or part edge outranks an alternate. It is nil when nothing holds the file or its audio.
-func (s *Store) FileStanding(ctx context.Context, libraryID int64, path []byte, essence string) (*model.FileStanding, error) {
+// or a copy), a row in this library first, else one holding the same bytes (a file moved
+// before its first read under an extent a tag library bump renamed), else the item the
+// trash journal says the file backed when the trash took it, so a file put back by hand is
+// the item it was. A primary or part edge outranks an alternate. It is nil when nothing
+// holds the file or its audio.
+func (s *Store) FileStanding(ctx context.Context, libraryID int64, path []byte, essence, content string) (*model.FileStanding, error) {
 	const op = "store.FileStanding"
 	lookups := []struct {
 		q    string
 		args []any
+		skip bool
 	}{
 		{`SELECT ` + standingCols + standingFrom + `
-			WHERE f.path = ? ORDER BY itf.role = 'alternate', itf.item_id LIMIT 1`, []any{path}},
+			WHERE f.path = ? ORDER BY itf.role = 'alternate', itf.item_id LIMIT 1`, []any{path}, false},
 		{`SELECT ` + standingCols + standingFrom + `
 			WHERE f.essence_hash = ? ORDER BY f.library_id = ? DESC, itf.role = 'alternate', f.id, itf.item_id LIMIT 1`,
-			[]any{essence, libraryID}},
-		{fmt.Sprintf(trashStandingQ, "orig_path"), []any{path, libraryID}},
-		{fmt.Sprintf(trashStandingQ, "essence_hash"), []any{essence, libraryID}},
+			[]any{essence, libraryID}, essence == ""},
+		{`SELECT ` + standingCols + standingFrom + `
+			WHERE f.content_hash = ? ORDER BY f.library_id = ? DESC, itf.role = 'alternate', f.id, itf.item_id LIMIT 1`,
+			[]any{content, libraryID}, content == ""},
+		{fmt.Sprintf(trashStandingQ, "orig_path"), []any{path, libraryID}, false},
+		{fmt.Sprintf(trashStandingQ, "essence_hash"), []any{essence, libraryID}, essence == ""},
 	}
-	for i, l := range lookups {
-		if essence == "" && i%2 == 1 {
+	for _, l := range lookups {
+		if l.skip {
 			continue
 		}
 		st, err := scanStanding(s.rdb().QueryRowContext(ctx, l.q, l.args...))

@@ -310,7 +310,7 @@ type TagsResult struct {
 //
 // With opts.WriteBack the stored values are also written into the backing files once the
 // catalog edit commits, each file rewritten once with every key. A file whose format would
-// write a key onto another field (TPE2 on an MP3), or change another field writing it, is
+// write a key onto another field (TCMP on an MP3), or change another field writing it, is
 // written a key at a time instead, so that key is refused there alone while the others go
 // in. A file that cannot take a key is reported the way EditFields reports one: a
 // *WriteBackError beside the result, with the edit standing, its failure naming the key

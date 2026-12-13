@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/colespringer/waxbin/internal/testaudio"
+	"github.com/colespringer/waxbin/internal/testimage"
 	"github.com/colespringer/waxbin/model"
 	waxlabel "github.com/colespringer/waxlabel"
 	"github.com/colespringer/waxlabel/tag"
@@ -281,6 +283,87 @@ func TestApplyPictureRoundTrip(t *testing.T) {
 		t.Fatalf("a second clear = %+v (err %v), want a no-op", again, err)
 	}
 	sameAsARead("after a clear that changed nothing", again.Cover)
+}
+
+// TestApplyPictureKeepsTheCoverInPlace: a new front cover takes the place of the old one,
+// so a file holding a front and a back cover still opens with the front, which a player
+// that shows the first picture it finds puts on screen.
+func TestApplyPictureKeepsTheCoverInPlace(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, c := range []struct {
+		name string
+		data []byte
+	}{
+		{"song.mp3", testaudio.BuildMP3("Song", "Artist", "Album", 1)},
+		{"song.flac", testaudio.EncodeAs(t, "flac", "", 8000, testaudio.ReferenceSignal(8000, time.Second))},
+	} {
+		path := filepath.Join(t.TempDir(), c.name)
+		if err := os.WriteFile(path, c.data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		doc, err := waxlabel.ParseFile(ctx, path)
+		if err != nil {
+			t.Fatalf("%s: parse: %v", c.name, err)
+		}
+		plan, err := doc.Edit().
+			AddPicture(waxlabel.Picture{Type: waxlabel.PicFrontCover, Data: testimage.TexturedPNG(t, 8, 8, 1)}).
+			AddPicture(waxlabel.Picture{Type: waxlabel.PicBackCover, Data: testimage.TexturedPNG(t, 8, 8, 2)}).
+			Prepare(waxlabel.WithVerifyEssence())
+		if err != nil {
+			t.Fatalf("%s: prepare: %v", c.name, err)
+		}
+		if _, _, err := plan.Execute(ctx, waxlabel.SaveBack()); err != nil {
+			t.Fatalf("%s: stage the covers: %v", c.name, err)
+		}
+
+		cover := testimage.TexturedPNG(t, 8, 8, 3)
+		if _, err := NewWriter().ApplyPicture(ctx, path, PictureEdit{Data: cover}); err != nil {
+			t.Fatalf("%s: apply picture: %v", c.name, err)
+		}
+		pics := mustPictures(t, ctx, path)
+		if len(pics) != 2 || pics[0].Type != waxlabel.PicFrontCover || !bytes.Equal(pics[0].Data, cover) ||
+			pics[1].Type != waxlabel.PicBackCover {
+			var got []string
+			for _, p := range pics {
+				got = append(got, p.Type.String())
+			}
+			t.Errorf("%s: pictures after the cover change = %v, want the new front cover first and the back cover after it", c.name, got)
+		}
+	}
+}
+
+// TestApplyPictureOverALegacyCover: a write keeps a legacy container, so on an MP3 whose
+// only cover is in its APEv2 tag a clear has nothing of the file's own to remove: it says
+// a read still finds that cover and reports the clear lost. A set gives the file a cover
+// of its own, which a read takes from then on.
+func TestApplyPictureOverALegacyCover(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	legacy := testimage.TexturedPNG(t, 8, 8, 7)
+	path := filepath.Join(t.TempDir(), "ape.mp3")
+	if err := os.WriteFile(path, append(testaudio.DefaultAudio(), testaudio.APEv2Tag(
+		testaudio.APEv2Item("Cover Art (Front)", true, append([]byte("cover.png\x00"), legacy...)))...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWriter()
+	cleared, err := w.ApplyPicture(ctx, path, PictureEdit{Clear: true})
+	if err != nil || cleared.Changed || cleared.Cover == nil || !bytes.Equal(cleared.Cover.Data, legacy) {
+		t.Fatalf("clear = %+v (err %v), want no rewrite and the legacy cover still read", cleared, err)
+	}
+	if !slices.ContainsFunc(cleared.Warnings, func(wn model.TagWriteWarning) bool {
+		return wn.Unrepresented && wn.Code == LegacyCoverWarningCode
+	}) {
+		t.Errorf("clear warnings = %+v, want the kept legacy cover reported lost", cleared.Warnings)
+	}
+	cover := testimage.TexturedPNG(t, 8, 8, 9)
+	set, err := w.ApplyPicture(ctx, path, PictureEdit{Data: cover})
+	if err != nil || !set.Changed || set.Cover == nil || !bytes.Equal(set.Cover.Data, cover) {
+		t.Fatalf("set = %+v (err %v), want the new cover written and named", set, err)
+	}
+	if fm, err := NewReader().Read(ctx, path); err != nil || fm.CoverArt == nil || !bytes.Equal(fm.CoverArt.Data, cover) {
+		t.Errorf("read after the set: cover %+v (err %v), want the file's own new cover", fm.CoverArt, err)
+	}
 }
 
 func mustPictures(t *testing.T, ctx context.Context, path string) []waxlabel.Picture {

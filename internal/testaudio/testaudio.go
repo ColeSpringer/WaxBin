@@ -3,7 +3,12 @@
 // facade tests can share one MP3 builder.
 package testaudio
 
-import "strconv"
+import (
+	"bytes"
+	"encoding/binary"
+	"slices"
+	"strconv"
+)
 
 // mp3FrameLen is the byte length of a 128 kbps, 44100 Hz MPEG-1 Layer III frame
 // (144 * 128000 / 44100 = 417).
@@ -183,6 +188,42 @@ func id3v1Field(s string, n int) []byte {
 	b := make([]byte, n)
 	copy(b, s)
 	return b
+}
+
+// APEv2Tag builds an APEv2 tag with a header and a footer around items (APEv2Item), the
+// tag foobar2000 and Mp3tag write to an MP3 when told to use APEv2.
+func APEv2Tag(items ...[]byte) []byte {
+	body := bytes.Join(items, nil)
+	header := func(flags uint32) []byte {
+		b := binary.LittleEndian.AppendUint32([]byte("APETAGEX"), 2000)
+		b = binary.LittleEndian.AppendUint32(b, uint32(len(body)+32))
+		b = binary.LittleEndian.AppendUint32(b, uint32(len(items)))
+		b = binary.LittleEndian.AppendUint32(b, flags)
+		return append(b, make([]byte, 8)...)
+	}
+	return slices.Concat(header(0xA0000000), body, header(0x80000000))
+}
+
+// APEv2Item builds one APEv2 item; bin marks a binary value, as a cover's
+// ("Cover Art (Front)", a file name, a NUL, then the image).
+func APEv2Item(key string, bin bool, value []byte) []byte {
+	var flags uint32
+	if bin {
+		flags = 2
+	}
+	b := binary.LittleEndian.AppendUint32(nil, uint32(len(value)))
+	b = binary.LittleEndian.AppendUint32(b, flags)
+	return slices.Concat(b, []byte(key), []byte{0}, value)
+}
+
+// ID3v23PictureTag builds an ID3v2.3 tag holding one front-cover PNG, which a tagger can
+// leave ahead of a FLAC.
+func ID3v23PictureTag(png []byte) []byte {
+	body := slices.Concat([]byte{0}, []byte("image/png"), []byte{0, 3, 0}, png)
+	n := len(body)
+	frame := slices.Concat([]byte("APIC"), []byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n), 0, 0}, body)
+	n = len(frame)
+	return slices.Concat([]byte{'I', 'D', '3', 3, 0, 0, byte(n >> 21 & 0x7f), byte(n >> 14 & 0x7f), byte(n >> 7 & 0x7f), byte(n & 0x7f)}, frame)
 }
 
 // AppendID3v1 appends a 128-byte ID3v1 trailer to an MP3 payload. Pass a bare

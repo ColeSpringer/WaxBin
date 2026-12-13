@@ -149,8 +149,7 @@ func TestServeProxiedSetTags(t *testing.T) {
 	root := t.TempDir()
 	sock := testsock.Path(t)
 	src := filepath.Join(root, "song.mp3")
-	// No album artist, so the MP3's TPE2 frame is free and a custom TPE2 is refused as the
-	// format's own field rather than dropped.
+	// TCMP is the ID3 compilation frame, so a custom TCMP is refused as the MP3's own field.
 	writeFile(t, src, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: "Song", Artist: "Band", Album: "Album"}))
 	lib := openServed(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root, sock)
 	pid := itemPIDByTitle(t, ctx, lib, "Song")
@@ -177,10 +176,10 @@ func TestServeProxiedSetTags(t *testing.T) {
 		}
 	}
 
-	res, err = c.SetTags(ctx, pid, []model.TagEdit{{Key: "TPE2", Values: []string{"x"}}, {Key: "MOOD"}},
+	res, err = c.SetTags(ctx, pid, []model.TagEdit{{Key: "TCMP", Values: []string{"1"}}, {Key: "MOOD"}},
 		model.Attribution{}, model.LockOn, true, true)
-	if err != nil || len(res.WriteBackFailures) != 1 || res.WriteBackFailures[0].Key != "TPE2" || res.Written != 1 {
-		t.Fatalf("proxied set with a refused key = %+v (err %v), want TPE2 named and MOOD's clear written", res, err)
+	if err != nil || len(res.WriteBackFailures) != 1 || res.WriteBackFailures[0].Key != "TCMP" || res.Written != 1 {
+		t.Fatalf("proxied set with a refused key = %+v (err %v), want TCMP named and MOOD's clear written", res, err)
 	}
 	if _, err := c.SetTags(ctx, pid, nil, model.Attribution{}, model.LockOn, false, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("an empty proxied batch = %v, want CodeInvalid", err)

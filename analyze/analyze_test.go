@@ -108,6 +108,15 @@ func pureGoAnalyzer(t *testing.T, store Store) *Analyzer {
 	return a
 }
 
+// zeroSector returns a copy of enc with the 4 KiB at pct percent of its length zeroed, as
+// a bad sector reads back.
+func zeroSector(enc []byte, pct int) []byte {
+	out := append([]byte(nil), enc...)
+	off := len(out) * pct / 100
+	clear(out[off:min(off+4096, len(out))])
+	return out
+}
+
 // writeFixture writes data under dir and returns the model.File the store serves.
 func writeFixture(t *testing.T, dir, name string, id int64, data []byte) *model.File {
 	t.Helper()
@@ -273,8 +282,8 @@ func assertDecodeVerdict(t *testing.T, store *fakeStore, f *model.File) {
 	}
 }
 
-// TestRunCorruptErrored: a recognized container whose bytes are truncated mid-
-// stream (an MP4 whose sample data runs past EOF) is a stream-phase failure. It
+// TestRunCorruptErrored: a recognized container whose stream the decoder cannot read
+// past (a WavPack block a sector of zeros fails its CRC) is a stream-phase failure. It
 // must land in Errored so audit sees it, NOT in Skipped where it would be retried
 // forever, and it must not be stamped.
 func TestRunCorruptErrored(t *testing.T) {
@@ -282,9 +291,8 @@ func TestRunCorruptErrored(t *testing.T) {
 	dir := t.TempDir()
 	const rate = 44100
 	sig := testaudio.ReferenceSignal(rate, 4*time.Second)
-	enc := testaudio.EncodeAs(t, "aac", "", rate, sig)
-	trunc := append([]byte(nil), enc[:len(enc)*60/100]...)
-	f := writeFixture(t, dir, "corrupt.m4a", 0, trunc)
+	enc := testaudio.EncodeAs(t, "wavpack", "", rate, sig)
+	f := writeFixture(t, dir, "corrupt.wv", 0, zeroSector(enc, 40))
 	store := newFakeStore(f)
 	res, err := pureGoAnalyzer(t, store).Run(context.Background(), nil)
 	if err != nil {
@@ -451,8 +459,9 @@ func TestMeasureRecordsTheSpan(t *testing.T) {
 }
 
 // TestLateCorruptionKeepsFingerprint: a file clean for well over the fingerprint's
-// 120-second bound but truncated past it. The bounded fingerprint decode never
-// reaches the rot and succeeds; the whole-file measure does reach it and fails.
+// 120-second bound but damaged past it, by a sector of zeros the decoder cannot read
+// past. The bounded fingerprint decode never reaches the rot and succeeds; the
+// whole-file measure does reach it and fails.
 // Because loudness/peaks are best-effort and the fingerprint is independent of the
 // whole-file read, the file must be STORED with its fingerprint (so it groups and
 // converges) and counted in MeasureFailed, not discarded into Errored, which would
@@ -464,11 +473,10 @@ func TestLateCorruptionKeepsFingerprint(t *testing.T) {
 	}
 	dir := t.TempDir()
 	const rate = 8000
-	// 150s of clean audio, then drop the tail so the cut lands past the 120s the
-	// fingerprint reads but within the whole-file measure.
-	enc := testaudio.EncodeAs(t, "aac", "", rate, cheapSignal(rate*150))
-	trunc := append([]byte(nil), enc[:len(enc)*85/100]...)
-	f := writeFixture(t, dir, "late.m4a", 0, trunc)
+	// 150s of clean audio, damaged 90% of the way in: past the 120s the fingerprint
+	// reads but within the whole-file measure.
+	enc := testaudio.EncodeAs(t, "wavpack", "", rate, cheapSignal(rate*150))
+	f := writeFixture(t, dir, "late.wv", 0, zeroSector(enc, 90))
 
 	// The bounded fingerprint decode reads only the clean first 120s and succeeds.
 	a := pureGoAnalyzer(t, newFakeStore(f))

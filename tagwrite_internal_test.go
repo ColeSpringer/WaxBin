@@ -1598,7 +1598,7 @@ func TestABatchNoKeyWentInOnKeepsTheFilesDrift(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	defer lib.Close()
-	writeRaw(t, filepath.Join(root, "song.mp3"), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: "Song", Artist: "Band", Album: "Album"}))
+	writeRaw(t, filepath.Join(root, "song.m4a"), testaudio.Fixture(t, "sample.m4a"))
 	if _, err := lib.Scan(ctx, ScanRequest{}); err != nil {
 		t.Fatalf("scan: %v", err)
 	}
@@ -1609,11 +1609,12 @@ func TestABatchNoKeyWentInOnKeepsTheFilesDrift(t *testing.T) {
 	song := items[0]
 	lib.recordWriteBackDrift(ctx, model.OriginEdit, song.FilePID, "an earlier write could not reach the file")
 
+	const id = "11111111-1111-1111-1111-111111111111"
 	_, err = lib.SetItemTags(ctx, song.PID, []model.TagEdit{
-		{Key: "TPE2", Values: []string{"x"}}, {Key: "TCOM", Values: []string{"y"}},
+		{Key: "MUSICBRAINZ TRACK ID", Values: []string{id}}, {Key: "MUSICBRAINZ ALBUM ID", Values: []string{id}},
 	}, TagEditOptions{WriteBack: true})
 	var wb *WriteBackError
-	if !errors.As(err, &wb) || len(wb.Failures) != 2 || wb.Failures[0].Key != "TPE2" || wb.Failures[1].Key != "TCOM" {
+	if !errors.As(err, &wb) || len(wb.Failures) != 2 || wb.Failures[0].Key != "MUSICBRAINZ TRACK ID" || wb.Failures[1].Key != "MUSICBRAINZ ALBUM ID" {
 		t.Fatalf("write-back = %v, want both keys refused by name", err)
 	}
 	ds, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{FilePID: song.FilePID, Code: model.DiagTagWriteUnsynced})
@@ -1624,7 +1625,7 @@ func TestABatchNoKeyWentInOnKeepsTheFilesDrift(t *testing.T) {
 	for _, d := range ds {
 		keys = append(keys, d.TagKey)
 	}
-	if !slices.Equal(keys, []string{"", "TCOM", "TPE2"}) {
+	if !slices.Equal(keys, []string{"", "MUSICBRAINZ ALBUM ID", "MUSICBRAINZ TRACK ID"}) {
 		t.Errorf("drift keys = %q, want the earlier row kept beside one per refused key", keys)
 	}
 	if owed, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{FilePID: song.FilePID, Code: model.DiagTagWriteOwed}); err != nil || len(owed) != 0 {

@@ -481,12 +481,12 @@ func (h *heldPart) state(tags *model.Tags) {
 // applies: there is none, the read withdraws it, the read forces or pins the file to a
 // track, or the library takes no books. A read forced to a track returns the book whose
 // assignment it withdraws.
-func (s *Scanner) assignedRead(ctx context.Context, lib *model.Library, path, essence string, sc *scanCtx, forced, lock model.Kind) (*heldPart, model.PID, error) {
+func (s *Scanner) assignedRead(ctx context.Context, lib *model.Library, path, essence, content string, sc *scanCtx, forced, lock model.Kind) (*heldPart, model.PID, error) {
 	if sc.withdraw {
 		return nil, "", nil
 	}
 	if forced == model.KindTrack {
-		ap, err := s.cat.AssignedPart(ctx, []byte(path), essence)
+		ap, err := s.cat.AssignedPart(ctx, []byte(path), essence, content)
 		if err != nil || ap == nil {
 			return nil, "", err
 		}
@@ -509,7 +509,7 @@ func (s *Scanner) assignedRead(ctx context.Context, lib *model.Library, path, es
 		}
 		return h, "", nil
 	}
-	ap, err := s.cat.AssignedPart(ctx, []byte(path), essence)
+	ap, err := s.cat.AssignedPart(ctx, []byte(path), essence, content)
 	if err != nil || ap == nil {
 		return nil, "", err
 	}

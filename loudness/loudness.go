@@ -42,11 +42,18 @@ const ReferenceLUFS = -18.0
 // at a granule other than 0 changed in its length and its first samples, and nothing
 // stored marks those files, so no narrower re-selection would find them.
 //
+// Version 5 is for what the WaxFlow bump to 6ddab60 reads whole. A chained Ogg file, a
+// stream rip of one link per song, was measured to the end of its first link, and an MP3
+// of streams joined end to end, as concatenated chapters are, to the end of the first
+// stream's Xing count, and both were stamped as measured. MP3 in Matroska and free-format
+// MP3 had no decoder, so fpcalc hosts stamped them with a fingerprint and no measurement.
+// A WMA file cut short now reads the superframes its last packet holds whole.
+//
 // It is not a cheap way to re-measure. The analyze pass has no measure-only path
 // and PutAnalysis rewrites the fingerprint and its index terms on every store, so
 // any bump here re-runs the whole pipeline. It is bumped because it names what
 // went stale.
-const AnalysisVersion = 4
+const AnalysisVersion = 5
 
 // Result is a track's measured loudness.
 type Result struct {

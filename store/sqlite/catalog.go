@@ -435,7 +435,9 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 
 		// Unchanged bytes with a different essence hash mean the essence algorithm
 		// changed. A real re-encode would change content_hash too. Re-key the item
-		// in place so its pid, play_state, and provenance survive the upgrade.
+		// in place so its pid, play_state, and provenance survive the upgrade. A retag
+		// read under a new extent is keepItemForFileTx's, which keeps a copy or another
+		// encoding where it belongs.
 		if !res.ContentChanged && priorEssence != "" && priorEssence != in.File.EssenceHash {
 			if err := preserveItemIdentityForFile(ctx, tx, fileID, in.Item.Kind, in.Item.IdentityKey); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -755,6 +757,34 @@ func (s *Store) resolveFile(ctx context.Context, tx *sql.Tx, in model.PutScanned
 		return 0, "", "", err
 	}
 	return id, pid, "", nil
+}
+
+// essenceRekeyed reports whether a file read again carries the same audio under another
+// digest: its bytes unchanged, or its digest taken over another extent, as a tag library
+// bump renames one (WaxLabel 1.9 moved MP3 from mp3-frames-v1 to -v2), whatever else a
+// retag changed in the file. A content hash names no extent and never counts as one. A
+// rip's tracks and keepItemForFileTx read it; a whole-file put re-keys in place only on
+// unchanged bytes.
+func essenceRekeyed(prior, next string, contentChanged bool) bool {
+	if prior == "" || prior == next {
+		return false
+	}
+	if !contentChanged {
+		return true
+	}
+	pe, pok := essenceExtent(prior)
+	ne, nok := essenceExtent(next)
+	return pok && nok && pe != ne
+}
+
+// essenceExtent is the algorithm and extent a digest names ("sha256/mp3-frames-v2"), and
+// false for a content hash ("sha256:..."), which names none.
+func essenceExtent(essence string) (string, bool) {
+	i := strings.LastIndexByte(essence, ':')
+	if i < 0 || !strings.Contains(essence[:i], "/") {
+		return "", false
+	}
+	return essence[:i], true
 }
 
 // preserveItemIdentityForFile re-keys the item of kind backing fileID to newKey. It is

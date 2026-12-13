@@ -98,14 +98,19 @@ func (a *Adapter) read(ctx context.Context, path, op string, hashEssence bool) (
 	// set, so each accessor call is a cost the scan path would pay per file.
 	fields := doc.Fields()
 
-	fm := &FileMeta{Tags: tagsFromDoc(doc, fields), Lyrics: lyricsFromDoc(doc, fields), CoverArt: coverFromDoc(doc)}
+	cover, legacyCover := coverFromDoc(doc)
+	fm := &FileMeta{Tags: tagsFromDoc(doc, fields), Lyrics: lyricsFromDoc(doc, fields), CoverArt: cover}
 	fm.ItemPIDHint = firstTag(doc, tag.Key(model.TagWaxbinItemPID))
 	// Before the filename fallback, so a legacy title beats a filename-derived one.
-	if filled := applyLegacyFallback(&fm.Tags, doc); len(filled) > 0 {
+	filled := joinKeys(applyLegacyFallback(&fm.Tags, doc))
+	if legacyCover {
+		filled = strings.TrimPrefix(filled+", cover", ", ")
+	}
+	if filled != "" {
 		fm.Diagnostics = append(fm.Diagnostics, model.FileDiagnostic{
 			Code:     model.DiagLegacyOnlyTags,
 			Severity: model.SeverityInfo,
-			Detail:   model.CapDetail("filled from a legacy tag container: " + joinKeys(filled)),
+			Detail:   model.CapDetail("filled from a legacy tag container: " + filled),
 		})
 	}
 	fm.TitleFromName = fm.Tags.Title == ""
@@ -121,15 +126,18 @@ func (a *Adapter) read(ctx context.Context, path, op string, hashEssence bool) (
 	}
 	// HashAudioEssence covers encoded packets plus decoder-critical config, making
 	// it stable across retags. Files with no audio frames fall back to the content
-	// hash through an empty EssenceHash. The string carries the library's algorithm
-	// and extent version, so a WaxLabel bump can rename it for a whole format (1.6
-	// moved FLAC to flac-frames-v2, 1.7 Ogg Opus to ogg-opus-packets-v2 so the
-	// header gain is masked out, 1.8 ASF to asf-packets-v2) and an unchanged file
-	// then re-keys on its next full parse; currentDiagVersion is bumped alongside so
-	// audit points at scan --force.
+	// hash through an empty EssenceHash, and so does a chained Ogg file (a stream rip,
+	// one link per song), which has no digest since 1.9: its later links count toward
+	// its length but not its essence. The string carries the library's algorithm and
+	// extent version, so a WaxLabel bump can rename it for a whole format (1.6 moved
+	// FLAC to flac-frames-v2, 1.7 Ogg Opus to ogg-opus-packets-v2 so the header gain
+	// is masked out, 1.8 ASF to asf-packets-v2, 1.9 MP3, ADTS, WavPack, Monkey's Audio
+	// and Musepack to their v2 extents and MP4 to mp4-samples-v4), and the catalog
+	// re-keys the file's items in place on its next full parse, retagged or not;
+	// currentDiagVersion is bumped alongside so audit points at scan --force.
 	if dig, herr := doc.HashAudioEssence(ctx, waxlabel.WithHashSource(src)); herr == nil {
 		fm.EssenceHash = dig.String()
-	} else if !errors.Is(herr, wlerr.ErrInvalidData) {
+	} else if !errors.Is(herr, wlerr.ErrInvalidData) && !errors.Is(herr, wlerr.ErrChainedStream) {
 		return nil, waxerr.Wrapf(waxerr.CodeIO, op, herr, "hashing essence of %s", path)
 	}
 
@@ -160,7 +168,7 @@ func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 		Genres:          trimAll(fields.Genres),
 		Compilation:     fields.Compilation,
 		ISRC:            strings.TrimSpace(fields.ISRC),
-		BPM:             bpmFromTag(fields.BPM),
+		BPM:             bpmFromTag(firstNonEmpty(fields.BPM, firstTag(doc, tbpmKey))),
 		Barcode:         strings.TrimSpace(fields.Barcode),
 		Label:           strings.TrimSpace(fields.Label),
 		CatalogNumber:   strings.TrimSpace(fields.CatalogNumber),
@@ -202,6 +210,11 @@ func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 	t.Custom = customTagsFromDoc(doc)
 	return t
 }
+
+// tbpmKey is the ID3 tempo frame's name, which ffmpeg writes a converted MP3's tempo under
+// in Vorbis and Matroska tags. The reader takes it where the file states no BPM, and a
+// clear of the bpm field empties it too (TrackFieldClearKeys).
+const tbpmKey = "TBPM"
 
 // bpmFromTag projects the BPM tag onto the integer column. WaxLabel hands the value
 // over as the text the file holds, and ID3 and Vorbis store it verbatim, so a DJ tool's
@@ -309,12 +322,10 @@ func severityRank(s model.AuditSeverity) int {
 // tag-only or truncated"), so an unconditional error would permanently flag a
 // legitimately tag-only MP3 as broken.
 //
-// Coverage is format-partial, and callers have to say so. Truncated audio is
-// detected for MP3, WAV (RF64 and BW64 included), AIFF, MP4, and, since WaxLabel
-// 1.6, FLAC, from a walk over the frame tail; no-audio-frames for MP3, AAC,
-// WavPack, Monkey's Audio, and Musepack. Neither signal exists for Ogg (Vorbis,
-// Opus, or FLAC), Matroska, or WMA. They are true positives when they fire and
-// prove nothing when they do not.
+// Since WaxLabel 1.12 every format it reads names a file cut short inside a frame,
+// block, page or packet, or short of the length its header declares. Neither signal
+// sees damage inside the coded audio, which only a decode finds, so they are true
+// positives when they fire and prove nothing when they do not.
 func audioDiagnostics(doc *waxlabel.Document) []model.FileDiagnostic {
 	// One corrupt_audio row per file at most. The primary key is
 	// (file_id, origin, code, tag_key) and neither warning names a key, so two rows
@@ -592,8 +603,26 @@ func lyricsFromDoc(doc *waxlabel.Document, fields tag.Tags) *model.Lyrics {
 // file's own picture frames. It returns nil when the file embeds no usable picture.
 // A linked picture ("-->" MIME, whose bytes are a URL) is skipped in both passes, or
 // the last-resort pass would store the URL as the cover.
-func coverFromDoc(doc *waxlabel.Document) *model.ArtImage {
-	return coverFromPictures(doc.Pictures())
+//
+// With no picture in the file's own tags, a legacy container's picture (an APEv2 tag on
+// an MP3, a stray ID3v2 tag ahead of a FLAC) is the cover, as applyLegacyFallback fills
+// text, and fromLegacy says so.
+func coverFromDoc(doc *waxlabel.Document) (cover *model.ArtImage, fromLegacy bool) {
+	if cover = coverFromPictures(doc.Pictures()); cover != nil {
+		return cover, false
+	}
+	cover = coverFromPictures(legacyPictures(doc))
+	return cover, cover != nil
+}
+
+// legacyPictures lists the pictures a file's legacy containers hold, in file order. A
+// write keeps those containers, so a read after it still meets these.
+func legacyPictures(doc *waxlabel.Document) []waxlabel.Picture {
+	var out []waxlabel.Picture
+	for _, lc := range doc.LegacyContent() {
+		out = append(out, lc.Pictures...)
+	}
+	return out
 }
 
 // coverFromPictures is coverFromDoc over a file's pictures, which a picture write also

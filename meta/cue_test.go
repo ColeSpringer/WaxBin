@@ -522,6 +522,30 @@ func TestParseCueSheetEnhancedCDDataFILE(t *testing.T) {
 	}
 }
 
+// TestParseCueSheetTrackTotal: a sheet's total is the disc's TRACKTOTAL, every TRACK up
+// to the last audio one, so a mixed-mode disc's leading data track counts and an Enhanced
+// CD's trailing one, in a FILE of its own or not, does not.
+func TestParseCueSheetTrackTotal(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, sheet string
+		want        int
+	}{
+		{"audio alone", rip(`TRACK 01 AUDIO`, `INDEX 01 00:00:00`, `TRACK 02 AUDIO`, `INDEX 01 00:05:00`), 2},
+		{"a data track first", rip(`TRACK 01 MODE1/2352`, `INDEX 01 00:00:00`,
+			`TRACK 02 AUDIO`, `INDEX 01 00:12:00`, `TRACK 03 AUDIO`, `INDEX 01 00:20:00`), 3},
+		{"a data track last", rip(`TRACK 01 AUDIO`, `INDEX 01 00:00:00`, `TRACK 02 AUDIO`, `INDEX 01 00:05:00`,
+			`TRACK 03 MODE2/2352`, `INDEX 01 00:09:00`), 2},
+		{"a data FILE last", "FILE \"album.wav\" WAVE\n" +
+			"  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:05:00\n" +
+			"FILE \"data.bin\" BINARY\n  TRACK 03 MODE2/2352\n    INDEX 01 00:00:00\n", 2},
+	} {
+		if s := parseSheet(t, c.sheet); s == nil || s.TrackTotal != c.want {
+			t.Errorf("%s: TrackTotal = %+v, want %d", c.name, s, c.want)
+		}
+	}
+}
+
 // TestParseCueSheetTabSeparatedFILECountsAsOne: upstream tokenizes on tabs as well as
 // spaces, so a tab-separated sheet reads like a space-separated one.
 func TestParseCueSheetTabSeparatedFILECountsAsOne(t *testing.T) {

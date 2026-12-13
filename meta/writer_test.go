@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,7 +17,28 @@ import (
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
 	"github.com/colespringer/waxlabel/tag"
+	wlerr "github.com/colespringer/waxlabel/waxerr"
 )
+
+// TestWriteCodeRefusesWhatTheFormatCannotHold: a write the format has no room for is
+// refused for the file and edit, whatever is tried again, so it is CodeUnsupported like a
+// picture too large: an APEv2 tag that several covers push past 16 MiB has read
+// content-too-large since WaxLabel 1.10, where it read picture-too-large.
+func TestWriteCodeRefusesWhatTheFormatCannotHold(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		err  error
+		want waxerr.Code
+	}{
+		{wlerr.ErrPictureTooLarge, waxerr.CodeUnsupported},
+		{wlerr.ErrContentTooLarge, waxerr.CodeUnsupported},
+		{wlerr.ErrInvalidData, waxerr.CodeInvalid},
+	} {
+		if got := writeCode(fmt.Errorf("prepare: %w", c.err), waxerr.CodeInvalid); got != c.want {
+			t.Errorf("writeCode(%v) = %s, want %s", c.err, got, c.want)
+		}
+	}
+}
 
 // TestTagKeyForField pins the canonical field-to-tag-key map that both the organize
 // tag-write and the catalog field-edit write-back share, so the two never drift.
@@ -132,23 +154,25 @@ func TestApplyDropsOnlyTheNamedValues(t *testing.T) {
 }
 
 // TestApplyCustomTagGuardsTheKey: a custom tag is written only where it lands as itself. A
-// file whose format would write the key onto a modelled field (an ID3 frame id such as
-// TPE2, an MP4 name folded onto a MusicBrainz id) refuses it and is left untouched, a key the
-// format drops without a word is reported as a lost write, and the same key on a FLAC, whose
-// comments are free-form, is an ordinary custom tag.
+// file whose format would write the key onto a modelled field (TCMP, the ID3 compilation
+// frame, on an MP3; an MP4 name folded onto a MusicBrainz id) refuses it and is left
+// untouched, a key the format cannot store (one letter, which no APEv2 item name is) is
+// reported as a lost write, and the same key on a FLAC, whose comments are free-form, is an
+// ordinary custom tag.
 func TestApplyCustomTagGuardsTheKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	mp3 := writeTemp(t, "song.mp3", testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: "T", Artist: "A", Album: "Al"}))
 	m4a := writeTemp(t, "song.m4a", testaudio.Fixture(t, "sample.m4a"))
 	flac := writeTemp(t, "song.flac", testaudio.EncodeAs(t, "flac", "", 8000, testaudio.ReferenceSignal(8000, time.Second)))
+	wv := writeTemp(t, "song.wv", testaudio.EncodeAs(t, "wavpack", "", 8000, testaudio.ReferenceSignal(8000, time.Second)))
 	w := NewWriter()
 	one := func(path, key string, values []string) (*CustomTagsResult, error) {
 		return w.ApplyCustomTags(ctx, path, []TagEdit{{Key: key, Values: values}})
 	}
 
 	for _, c := range []struct{ path, key string }{
-		{mp3, "TPE2"}, {mp3, "TCOM"}, {m4a, "MUSICBRAINZ TRACK ID"},
+		{mp3, "TCMP"}, {m4a, "MUSICBRAINZ TRACK ID"},
 	} {
 		before, err := os.ReadFile(c.path)
 		if err != nil {
@@ -163,17 +187,17 @@ func TestApplyCustomTagGuardsTheKey(t *testing.T) {
 		}
 	}
 
-	res, err := one(mp3, "TPE1", []string{"x"})
+	res, err := one(wv, "X", []string{"x"})
 	if err != nil || res.Changed || len(res.Refused) != 0 || !slices.ContainsFunc(res.Warnings, func(wn model.TagWriteWarning) bool {
-		return wn.Unrepresented && wn.Key == "TPE1"
+		return wn.Unrepresented && wn.Key == "X"
 	}) {
-		t.Errorf("TPE1 on mp3 = %+v (err %v), want an unchanged file and the value reported lost", res, err)
+		t.Errorf("X on wv = %+v (err %v), want an unchanged file and the value reported lost", res, err)
 	}
 
 	for _, path := range []string{mp3, flac} {
 		key := "MOOD"
 		if path == flac {
-			key = "TPE2"
+			key = "TCMP"
 		}
 		res, err := one(path, key, []string{"calm"})
 		if err != nil || !res.Changed || len(res.Refused) != 0 || slices.ContainsFunc(res.Warnings, func(wn model.TagWriteWarning) bool { return wn.Unrepresented }) {
@@ -260,20 +284,20 @@ func TestApplyCustomTagsWritesThemTogether(t *testing.T) {
 	}
 
 	res, err = w.ApplyCustomTags(ctx, mp3, []TagEdit{
-		{Key: "TPE2", Values: []string{"x"}}, {Key: "MOOD", Values: []string{"bright"}}, {Key: "GROOVE", Values: []string{"y"}},
+		{Key: "TCMP", Values: []string{"1"}}, {Key: "MOOD", Values: []string{"bright"}}, {Key: "GROOVE", Values: []string{"y"}},
 	})
-	if err != nil || !res.Changed || len(res.Refused) != 1 || !errors.Is(res.Refused["TPE2"], ErrNotCustomTag) {
-		t.Fatalf("with a format's own key = %+v (err %v), want the others written and TPE2 refused as not custom", res, err)
+	if err != nil || !res.Changed || len(res.Refused) != 1 || !errors.Is(res.Refused["TCMP"], ErrNotCustomTag) {
+		t.Fatalf("with a format's own key = %+v (err %v), want the others written and TCMP refused as not custom", res, err)
 	}
 	fm, err := NewReader().Read(ctx, mp3)
-	if err != nil || fm.Tags.AlbumArtist != "" || !slices.Equal(fm.Tags.Custom["MOOD"], []string{"bright"}) ||
+	if err != nil || fm.Tags.Compilation || !slices.Equal(fm.Tags.Custom["MOOD"], []string{"bright"}) ||
 		!slices.Equal(fm.Tags.Custom["GROOVE"], []string{"y"}) {
-		t.Errorf("after the fallback: album artist %q, custom %v (err %v), want MOOD and GROOVE alone written",
-			fm.Tags.AlbumArtist, fm.Tags.Custom, err)
+		t.Errorf("after the fallback: compilation %v, custom %v (err %v), want MOOD and GROOVE alone written",
+			fm.Tags.Compilation, fm.Tags.Custom, err)
 	}
 
-	if res, err := w.ApplyCustomTags(ctx, mp3, []TagEdit{{Key: "TCOM", Values: []string{"z"}}}); err != nil ||
-		res.Changed || !errors.Is(res.Refused["TCOM"], ErrNotCustomTag) {
+	if res, err := w.ApplyCustomTags(ctx, mp3, []TagEdit{{Key: "TCMP", Values: []string{"0"}}}); err != nil ||
+		res.Changed || !errors.Is(res.Refused["TCMP"], ErrNotCustomTag) {
 		t.Errorf("one refused key = %+v (err %v), want it refused with no rewrite", res, err)
 	}
 }

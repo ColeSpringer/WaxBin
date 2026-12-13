@@ -74,10 +74,11 @@ var reservedTagKeys = map[string]bool{
 	"DATE_RECORDED": true, "DATE_RELEASED": true, "DATE_RELEASE": true,
 	"DATE_ORIGINAL": true, "ORIGINAL_DATE": true, "ENCODED_BY": true,
 	"CATALOG_NUMBER": true, "PUBLISHER": true, "REMIXED_BY": true, "CONTENT_GROUP": true,
-	// Tempo, now the track.bpm column. BPM is the canonical key and TBPM the ID3 frame
-	// spelling folded onto it. Reserving them costs a catalog that stored either the
-	// same two things newly reserving MEDIA cost: the item_tag rows go on the next
-	// scan, taking any lock and provenance with them, and a stored rule naming
+	// Tempo, now the track.bpm column. BPM is the canonical key, and TBPM the ID3 frame
+	// name ffmpeg carries a converted MP3's tempo under in Vorbis and Matroska tags, which
+	// the reader takes where BPM says none. Reserving them costs a catalog that stored
+	// either the same two things newly reserving MEDIA cost: the item_tag rows go on the
+	// next scan, taking any lock and provenance with them, and a stored rule naming
 	// tag.BPM starts erroring instead of quietly matching nothing. The value itself
 	// re-enters through the column on that same scan.
 	"BPM": true, "TBPM": true,
@@ -90,11 +91,12 @@ var reservedTagKeys = map[string]bool{
 // date, MUSICBRAINZ_ALBUMSTATUS is RELEASESTATUS) and writes it there. They stay unreserved
 // for the reason given above, so a scan still surfaces one, but no write-back can carry it.
 // meta pins the list to the tag library's alias table. A spelling only one format reads as
-// a field (TPE2 in an ID3 tag) is refused at that file instead.
+// a field (TCMP in an ID3 tag) is refused at that file instead.
 var retargetedTagKeys = map[string]bool{
 	"YEAR": true, "ORIGINALYEAR": true, "TRACK": true, "DISC": true,
 	"TOTALTRACKS": true, "TOTALDISCS": true, "ALBUM ARTIST": true, "ALBUM_ARTIST": true,
-	"ORGANIZATION": true, "UNSYNCEDLYRICS": true, "DJ MIXER": true, "DJ_MIXER": true, "DJ-MIXER": true,
+	"ORGANIZATION": true, "UNSYNCEDLYRICS": true, "USLT": true,
+	"DJ MIXER": true, "DJ_MIXER": true, "DJ-MIXER": true,
 	"MUSICBRAINZ_ALBUMSTATUS": true, "MUSICBRAINZ_ALBUMTYPE": true,
 }
 

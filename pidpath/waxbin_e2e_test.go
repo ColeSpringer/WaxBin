@@ -852,11 +852,10 @@ func TestAMissingFileUnderAMountedLibraryIsAMiss(t *testing.T) {
 	}
 }
 
-// TestLookupHandlerCannotNameANonUTF8File: the lookup answer is JSON, which holds no
-// name that is not UTF-8, so the handler answers 404 instead of a reference that names
-// nothing. The daemon itself opens the file from a request, which percent-encodes the
-// byte.
-func TestLookupHandlerCannotNameANonUTF8File(t *testing.T) {
+// TestLookupHandlerNamesANonUTF8File: the lookup answer is JSON, which holds no name
+// that is not UTF-8, so the handler writes the reference in source.Ref's pct: form and
+// the daemon opens the file it names by pid.
+func TestLookupHandlerNamesANonUTF8File(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		t.Skip("this platform's file names are Unicode, so none is invalid UTF-8")
@@ -875,14 +874,22 @@ func TestLookupHandlerCannotNameANonUTF8File(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	(&lookupHandler{cache: cache}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+string(pid), nil))
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("lookup = %d %q, want 404", rec.Code, rec.Body)
+	var answer struct {
+		Ref source.Ref `json:"ref"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("lookup = %d %q (err %v), want a 200 JSON answer", rec.Code, rec.Body, err)
+	}
+	if want := loc.LibraryPID.String() + "/" + name; string(answer.Ref) != want {
+		t.Errorf("ref = %q, want %q", answer.Ref, want)
+	}
+	if !strings.Contains(rec.Body.String(), `"pct:`) {
+		t.Errorf("answer %q does not spell the name in the pct: form", rec.Body)
 	}
 
 	ts := serveLookup(t, cache, lib, lookupKey, false)
-	resp, body := get(t, ts, ts.URL+"/probe?src="+loc.LibraryPID.String()+"/caf%E9.wav")
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("probe by root-relative reference = %d %s, want 200", resp.StatusCode, body)
+	if resp, body := get(t, ts, ts.URL+"/probe?src=pid:"+string(pid)); resp.StatusCode != http.StatusOK {
+		t.Errorf("probe by pid = %d %s, want 200", resp.StatusCode, body)
 	}
 }
 

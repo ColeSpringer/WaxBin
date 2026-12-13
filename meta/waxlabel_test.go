@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/internal/testaudio"
+	"github.com/colespringer/waxbin/internal/testimage"
 	"github.com/colespringer/waxbin/model"
 	waxlabel "github.com/colespringer/waxlabel"
 	"github.com/colespringer/waxlabel/tag"
@@ -110,6 +112,24 @@ func TestReadToleratesUnsupportedFormat(t *testing.T) {
 	}
 }
 
+// TestReadChainedOggFallsBackToContentHash: a stream rip is an Ogg file of several links,
+// which the tag library measures whole but gives no essence digest. It still reads, at the
+// length of every link, with an empty essence so the scanner falls back to the content hash.
+func TestReadChainedOggFallsBackToContentHash(t *testing.T) {
+	t.Parallel()
+	p := writeTemp(t, "rip.ogg", testaudio.Fixture(t, "chained-2link.ogg"))
+	fm, err := NewReader().Read(context.Background(), p)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if fm.EssenceHash != "" {
+		t.Errorf("essence = %q, want empty so the scanner falls back to the content hash", fm.EssenceHash)
+	}
+	if fm.Tags.Codec != "vorbis" || fm.Tags.DurationMS < 1400 || fm.Tags.DurationMS > 1600 {
+		t.Errorf("codec %q, duration %d ms, want vorbis and both links' 1.5 s", fm.Tags.Codec, fm.Tags.DurationMS)
+	}
+}
+
 // TestReadWAVEssence verifies a pure-Go-decodable WAV gets a real essence hash
 // and the lowercase pcm codec the analyze registry selects on.
 func TestReadWAVEssence(t *testing.T) {
@@ -174,6 +194,51 @@ func TestReadLegacyOnlyTagsFallback(t *testing.T) {
 	// list cannot disagree.
 	if len(fm.Tags.Artists) != 1 || fm.Tags.Artists[0] != "V1 Only Artist" {
 		t.Errorf("Artists = %v, want it filled alongside Artist", fm.Tags.Artists)
+	}
+}
+
+// TestReadLegacyOnlyCover: a cover that only a legacy container holds, an APEv2 tag on
+// an MP3 (foobar2000's APEv2 tagging) or a stray ID3v2 tag ahead of a FLAC, is the file's
+// cover when its own tags hold none, as a legacy title is its title, and the diagnostic
+// says the cover came from there. A cover of its own outranks it.
+func TestReadLegacyOnlyCover(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	legacy := testimage.TexturedPNG(t, 8, 8, 7)
+	flac := testaudio.EncodeAs(t, "flac", "", 8000, testaudio.ReferenceSignal(8000, time.Second))
+	apeMP3 := writeTemp(t, "ape.mp3", append(testaudio.DefaultAudio(), testaudio.APEv2Tag(
+		testaudio.APEv2Item("Title", false, []byte("Ape Title")),
+		testaudio.APEv2Item("Cover Art (Front)", true, append([]byte("cover.png\x00"), legacy...)))...))
+	strayFLAC := writeTemp(t, "stray.flac", append(testaudio.ID3v23PictureTag(legacy), flac...))
+	for _, p := range []string{apeMP3, strayFLAC} {
+		fm, err := NewReader().Read(ctx, p)
+		if err != nil {
+			t.Fatalf("Read %s: %v", filepath.Base(p), err)
+		}
+		if fm.CoverArt == nil || !bytes.Equal(fm.CoverArt.Data, legacy) || fm.CoverArt.Source != model.SourceTag {
+			t.Errorf("%s: cover = %+v, want the legacy container's picture", filepath.Base(p), fm.CoverArt)
+		}
+		if !slices.ContainsFunc(fm.Diagnostics, func(d model.FileDiagnostic) bool {
+			return d.Code == model.DiagLegacyOnlyTags && strings.Contains(d.Detail, "cover")
+		}) {
+			t.Errorf("%s: diagnostics = %+v, want the legacy fill to name the cover", filepath.Base(p), fm.Diagnostics)
+		}
+	}
+
+	own := testimage.TexturedPNG(t, 8, 8, 8)
+	doc, err := waxlabel.ParseFile(ctx, strayFLAC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := doc.Edit().AddPicture(waxlabel.Picture{Type: waxlabel.PicFrontCover, Data: own}).Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := plan.Execute(ctx, waxlabel.SaveBack()); err != nil {
+		t.Fatal(err)
+	}
+	if fm, err := NewReader().Read(ctx, strayFLAC); err != nil || fm.CoverArt == nil || !bytes.Equal(fm.CoverArt.Data, own) {
+		t.Errorf("a FLAC with a cover of its own: cover %+v (err %v), want its own picture", fm.CoverArt, err)
 	}
 }
 
@@ -453,6 +518,38 @@ func TestBookFieldsTrimUntrimmedNarrator(t *testing.T) {
 	}
 	if fm.Tags.BookSignal != model.NoBookSignal {
 		t.Error("a whitespace-only NARRATOR signaled a book; the value must be trimmed before the non-empty test")
+	}
+}
+
+// TestReadTBPMIsTheTempo: ffmpeg carries an MP3's tempo frame into a FLAC, Ogg or
+// Matroska file under its frame name, TBPM, which the reader takes as the tempo where the
+// file states no BPM; a BPM outranks it.
+func TestReadTBPMIsTheTempo(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := writeTemp(t, "converted.flac", testaudio.EncodeAs(t, "flac", "", 8000, testaudio.ReferenceSignal(8000, time.Second)))
+	stage := func(key, value string) {
+		t.Helper()
+		doc, err := waxlabel.ParseFile(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := doc.Edit().Set(tag.Key(key), value).Prepare()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := plan.Execute(ctx, waxlabel.SaveBack()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stage("TBPM", "128")
+	fm, err := NewReader().Read(ctx, p)
+	if err != nil || fm.Tags.BPM != 128 || fm.Tags.Custom["TBPM"] != nil {
+		t.Fatalf("TBPM alone: bpm %d, custom %v (err %v), want 128 and no custom tag", fm.Tags.BPM, fm.Tags.Custom, err)
+	}
+	stage("BPM", "120")
+	if fm, err = NewReader().Read(ctx, p); err != nil || fm.Tags.BPM != 120 {
+		t.Errorf("BPM beside TBPM: bpm %d (err %v), want BPM's 120", fm.Tags.BPM, err)
 	}
 }
 

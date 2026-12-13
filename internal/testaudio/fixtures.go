@@ -42,6 +42,10 @@ var fixtures embed.FS
 //	                         by ffmpeg (title, artist, album, genre, track 2 of 10), the
 //	                         one MP4 container here, for the freeform-atom tag paths the
 //	                         MP3-bytes-named-.m4b fixtures never reach.
+//	chained-2link.ogg        two ffmpeg 8.0.1 encodes joined end to end, an 8 kHz sine of
+//	                         1 s at 440 Hz and one of 0.5 s at 660 Hz (-f lavfi -i sine,
+//	                         -c:a libvorbis -q:a 0), each link with the serial libvorbis
+//	                         drew: the shape of a stream rip, one link per song.
 //
 // The Musepack tools are the reference encoders WaxFlow builds with make mpc-tools.
 func Fixture(tb testing.TB, name string) []byte {

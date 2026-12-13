@@ -726,13 +726,15 @@ type Catalog interface {
 	// per-file query.
 	LoadScopedFileIndex(ctx context.Context, libraryID int64, scopePrefix []byte) (map[string]ScopedFile, error)
 	// FileStanding returns what the catalog holds behind the file at path: its own row,
-	// else a row holding the same audio, this library's first. It is nil when no item
-	// holds either.
-	FileStanding(ctx context.Context, libraryID int64, path []byte, essence string) (*FileStanding, error)
+	// else a row holding the same audio, this library's first, else one holding the same
+	// bytes, content (a file moved before its first read under an extent a tag library
+	// bump renamed). It is nil when no item holds any.
+	FileStanding(ctx context.Context, libraryID int64, path []byte, essence, content string) (*FileStanding, error)
 	// AssignedPart returns the book part a host assigned the audio of the file at path to:
 	// the assignment of essence, else of the audio the file's row held before it changed
-	// in place. It is nil when neither is assigned.
-	AssignedPart(ctx context.Context, path []byte, essence string) (*AssignedPart, error)
+	// in place, else of the audio a row holding the same bytes, content, held. It is nil
+	// when none is assigned. An empty content leaves the last out.
+	AssignedPart(ctx context.Context, path []byte, essence, content string) (*AssignedPart, error)
 	// BookStanding returns the book pid names as the folder rule sees one, nil when no book
 	// has the pid.
 	BookStanding(ctx context.Context, pid PID) (*FolderBook, error)

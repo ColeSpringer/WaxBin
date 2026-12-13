@@ -276,6 +276,16 @@ func BookFieldClearKeys(field string) []string {
 	return nil
 }
 
+// TrackFieldClearKeys returns the keys a clear of a track field must empty besides the one
+// it writes: the reader takes the tempo from TBPM where BPM says none, so clearing BPM alone
+// would read the old tempo back. A set leaves it, since BPM is read first.
+func TrackFieldClearKeys(field string) []string {
+	if field == "bpm" {
+		return []string{tbpmKey}
+	}
+	return nil
+}
+
 // BookSeriesTagKey is the single tag that carries a book's series and sequence. The
 // scanner splits it back into a series name and sequence (parseSeries); PackSeriesGrouping
 // is the inverse that builds the value an edit writes.
@@ -375,10 +385,9 @@ var unrepresentedCodes = map[waxlabel.WarningCode]bool{
 	waxlabel.WarnSingleValuedMulti: true,
 	// Structure around the value the destination could not keep, or a picture it
 	// cannot store at all.
-	waxlabel.WarnTagStructureDropped:       true,
-	waxlabel.WarnCommentDescriptionDropped: true,
-	waxlabel.WarnPictureMetadataDropped:    true,
-	waxlabel.WarnPictureUnsupported:        true,
+	waxlabel.WarnTagStructureDropped:    true,
+	waxlabel.WarnPictureMetadataDropped: true,
+	waxlabel.WarnPictureUnsupported:     true,
 	// Content the rewrite destroyed that the edit never named. Keyless apart from a
 	// legacy strip naming the keys it took, so the diagnostic carries the loss in prose.
 	waxlabel.WarnDuplicateTagBlockDropped: true,
@@ -394,13 +403,18 @@ var unrepresentedCodes = map[waxlabel.WarningCode]bool{
 // the event visible log entries carrying this code.
 const PostWriteWarningCode = "post-write"
 
+// LegacyCoverWarningCode marks a cover clear that left a front cover in a legacy tag
+// container (an APEv2 tag on an MP3, a stray ID3v2 tag ahead of a FLAC), which a write
+// keeps and a read still takes. It is Unrepresented: the clear did not reach the file.
+const LegacyCoverWarningCode = "legacy-cover-kept"
+
 // writeCode classifies a WaxLabel failure. Cancellation is CodeCanceled wherever
 // it surfaces. A write refusal, meaning the file or format cannot take the edit at
 // all (a fragmented MP4, a chained or unaligned Ogg stream, an unwritable or
-// unparseable container, an unsupported tag, an oversized picture), is
-// CodeUnsupported, matching ApplyPicture's capability gate. A filesystem error
-// reaching the file is CodeIO. Anything else takes fallback: a bad edit at parse
-// or prepare, an I/O failure at execute.
+// unparseable container, an unsupported tag, an oversized picture, content past what
+// the format holds), is CodeUnsupported, matching ApplyPicture's capability gate. A
+// filesystem error reaching the file is CodeIO. Anything else takes fallback: a bad
+// edit at parse or prepare, an I/O failure at execute.
 func writeCode(err error, fallback waxerr.Code) waxerr.Code {
 	var pe *fs.PathError
 	switch {
@@ -408,6 +422,7 @@ func writeCode(err error, fallback waxerr.Code) waxerr.Code {
 		return waxerr.CodeCanceled
 	case errors.Is(err, wlerr.ErrFragmented) || errors.Is(err, wlerr.ErrUnsupportedFormat) ||
 		errors.Is(err, wlerr.ErrUnsupportedTag) || errors.Is(err, wlerr.ErrPictureTooLarge) ||
+		errors.Is(err, wlerr.ErrContentTooLarge) ||
 		errors.Is(err, wlerr.ErrChainedStream) || errors.Is(err, wlerr.ErrUnalignedStream):
 		return waxerr.CodeUnsupported
 	case errors.As(err, &pe):
@@ -611,7 +626,7 @@ type CustomTagsResult struct {
 
 // ApplyCustomTags writes custom tags (distinct keys, no values clearing one) to the file at
 // path in one rewrite, each only where it lands as itself. When the file's format writes a
-// key onto another field, as an ID3 frame id like TPE2 or an MP4 name folded onto a
+// key onto another field, as TCMP (the ID3 compilation frame) or an MP4 name folded onto a
 // MusicBrainz id would be, or the rewrite would change another field besides, or the tag
 // writer refuses a value, each key is judged by a plan prepared and not written, beside
 // the keys taken so far, and the keys taken go in together, the others named in Refused
@@ -901,22 +916,30 @@ func (w *Writer) ApplyPicture(ctx context.Context, path string, edit PictureEdit
 
 	ed := doc.Edit()
 	opts := []waxlabel.WriteOption{waxlabel.WithVerifyEssence()}
-	// Drop any existing front cover first. On a set this stops repeated edits from
-	// accumulating duplicate covers, since AddPicture appends. On a clear it removes only
-	// the front cover and leaves a back cover or booklet scan intact. Never call
-	// ClearPictures(): that would delete pictures the catalog's front-cover "art" field
-	// does not model.
-	ed.RemovePictures(func(p waxlabel.Picture) bool { return p.Type == waxlabel.PicFrontCover })
+	// Only front covers are touched, never ClearPictures, which would drop a back cover or
+	// booklet scan the "art" field does not model. A set takes the first front cover's
+	// place and drops the rest, so a player that shows the first picture still shows the
+	// front and repeated edits cannot pile covers up.
+	front := func(p waxlabel.Picture) bool { return p.Type == waxlabel.PicFrontCover }
+	cover := waxlabel.Picture{Type: waxlabel.PicFrontCover, Data: edit.Data}
 	// The pictures the file holds once the write is in, in the order a read meets them.
 	var left []waxlabel.Picture
+	placed := false
 	for _, p := range doc.Pictures() {
-		if p.Type != waxlabel.PicFrontCover {
+		switch {
+		case !front(p):
 			left = append(left, p)
+		case !edit.Clear && !placed:
+			left, placed = append(left, cover), true
 		}
 	}
-	if !edit.Clear {
-		left = append(left, waxlabel.Picture{Type: waxlabel.PicFrontCover, Data: edit.Data})
-		ed.AddPicture(waxlabel.Picture{Type: waxlabel.PicFrontCover, Data: edit.Data})
+	if edit.Clear {
+		ed.RemovePictures(front)
+	} else {
+		if !placed {
+			left = append(left, cover)
+		}
+		ed.ReplacePictures(front, cover)
 		if !waxlabel.IsRecognizedImage(edit.Data) {
 			// The sniffer has known HEIF, AVIF and JPEG XL since 1.7, so this now covers
 			// a cover the store probed and accepted in a format it still does not read.
@@ -930,14 +953,23 @@ func (w *Writer) ApplyPicture(ctx context.Context, path string, edit PictureEdit
 		return nil, waxerr.Classifyf(writeCode(err, waxerr.CodeInvalid), op, err, "preparing picture write for %s", path)
 	}
 	warnings := writeWarnings(plan.Report().Warnings)
+	legacy := legacyPictures(doc)
+	after := coverFromPictures(left)
+	if after == nil {
+		after = coverFromPictures(legacy)
+	}
+	if edit.Clear && slices.ContainsFunc(legacy, front) {
+		warnings = append(warnings, model.TagWriteWarning{Code: LegacyCoverWarningCode, Unrepresented: true,
+			Message: "a legacy tag container in the file holds a front cover, which the write keeps"})
+	}
 	if plan.IsNoOp() {
-		return &WriteResult{Changed: false, Warnings: warnings, Cover: coverFromPictures(left)}, nil
+		return &WriteResult{Changed: false, Warnings: warnings, Cover: after}, nil
 	}
 	res, err := commitPlan(ctx, plan, op, path, "cover", warnings)
 	if err != nil {
 		return nil, err
 	}
-	res.Cover = coverFromPictures(left)
+	res.Cover = after
 	return res, nil
 }
 

@@ -274,6 +274,47 @@ func TestEditBPMWriteBackRoundTrip(t *testing.T) {
 	}
 }
 
+// TestEditBPMClearReachesTheTBPMSpelling: a file converted by ffmpeg holds its tempo
+// under TBPM, which the reader takes where BPM says none, so a cleared bpm clears that
+// key too, or the next forced rescan reads the old tempo back.
+func TestEditBPMClearReachesTheTBPMSpelling(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	src := filepath.Join(root, "song.flac")
+	writeFile(t, src, testaudio.EncodeAs(t, "flac", "", 8000, testaudio.ReferenceSignal(8000, time.Second)))
+	if _, err := meta.NewWriter().Apply(ctx, src, []meta.TagEdit{{Key: "TITLE", Values: []string{"Song"}}}); err != nil {
+		t.Fatalf("stage title: %v", err)
+	}
+	doc, err := waxlabel.ParseFile(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := doc.Edit().Set("TBPM", "128").Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := plan.Execute(ctx, waxlabel.SaveBack()); err != nil {
+		t.Fatalf("stage TBPM: %v", err)
+	}
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+	scanLib(t, ctx, lib)
+	pid := itemPIDByTitle(t, ctx, lib, "Song")
+	if v, err := lib.Get(ctx, pid); err != nil || v.BPM != 128 {
+		t.Fatalf("scanned bpm = %v (err %v), want TBPM's 128", v, err)
+	}
+
+	if err := lib.EditFields(ctx, pid, map[string]string{"bpm": ""}, waxbin.EditOptions{WriteBack: true}); err != nil {
+		t.Fatalf("clear bpm with write-back: %v", err)
+	}
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{Force: true}); err != nil {
+		t.Fatalf("forced rescan: %v", err)
+	}
+	if v, err := lib.Get(ctx, pid); err != nil || v.BPM != 0 {
+		t.Errorf("bpm after a forced rescan = %d (err %v), want the clear to stand", v.BPM, err)
+	}
+}
+
 // TestEditComposerWriteBackClearsStaleSortTag verifies a display-name edit's
 // write-back clears the derived sort tags the file carried: without the clears,
 // a stale COMPOSERSORT or ARTISTSORT would feed the next scan's derivation and
@@ -2611,31 +2652,33 @@ func TestSetItemTagWriteBackWritesEveryBookPart(t *testing.T) {
 }
 
 // TestSetItemTagWriteBackRefusesAFormatsOwnSpelling: some custom keys are another field to
-// one format only, an ID3 frame id such as TPE2 on an MP3 or a spaced MusicBrainz name on an
-// MP4, so the write-back refuses that file and leaves the field alone. No write-back can ever
-// carry the tag there, so the file no longer owes it, and the refusal stays queued as drift
-// with its reason. A key the format drops without a word is reported as a lost write, never
-// as one that landed.
+// one format only, TCMP (the ID3 compilation frame) on an MP3 or a spaced MusicBrainz name on
+// an MP4, so the write-back refuses that file and leaves the field alone. No write-back can
+// ever carry the tag there, so the file no longer owes it, and the refusal stays queued as
+// drift with its reason. A key the format cannot store (one letter, which no APEv2 item name
+// is) is reported as a lost write, never as one that landed.
 func TestSetItemTagWriteBackRefusesAFormatsOwnSpelling(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	root := t.TempDir()
 	mp3 := filepath.Join(root, "song.mp3")
 	m4a := filepath.Join(root, "sample.m4a")
+	wv := filepath.Join(root, "pack.wv")
 	writeFile(t, mp3, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: "Song", Artist: "Band", Album: "Album"}))
 	writeFile(t, m4a, testaudio.Fixture(t, "sample.m4a"))
+	writeFile(t, wv, testaudio.EncodeAs(t, "wavpack", "", 8000, testaudio.ReferenceSignal(8000, time.Second)))
 	if _, err := meta.NewWriter().Apply(ctx, m4a, []meta.TagEdit{{Key: "TITLE", Values: []string{"Sample"}}}); err != nil {
 		t.Fatalf("stage m4a: %v", err)
 	}
 	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
 	scanLib(t, ctx, lib)
-	song, sample := itemPIDByTitle(t, ctx, lib, "Song"), itemPIDByTitle(t, ctx, lib, "Sample")
+	song, sample, pack := itemPIDByTitle(t, ctx, lib, "Song"), itemPIDByTitle(t, ctx, lib, "Sample"), itemPIDByTitle(t, ctx, lib, "pack")
 
 	for _, c := range []struct {
-		pid       model.PID
-		key, path string
-	}{{song, "TPE2", mp3}, {sample, "MUSICBRAINZ TRACK ID", m4a}} {
-		_, _, err := setItemTag(ctx, lib, c.pid, c.key, []string{"11111111-1111-1111-1111-111111111111"},
+		pid              model.PID
+		key, value, path string
+	}{{song, "TCMP", "1", mp3}, {sample, "MUSICBRAINZ TRACK ID", "11111111-1111-1111-1111-111111111111", m4a}} {
+		_, _, err := setItemTag(ctx, lib, c.pid, c.key, []string{c.value},
 			waxbin.TagEditOptions{Lock: model.LockOn, WriteBack: true})
 		var wb *waxbin.WriteBackError
 		if !errors.As(err, &wb) || len(wb.Failures) != 1 || wb.Failures[0].Path != c.path {
@@ -2650,22 +2693,22 @@ func TestSetItemTagWriteBackRefusesAFormatsOwnSpelling(t *testing.T) {
 		}
 	}
 	fm, err := meta.NewReader().Read(ctx, mp3)
-	if err != nil || fm.Tags.AlbumArtist != "" {
-		t.Errorf("mp3 album artist = %q (err %v), want none written", fm.Tags.AlbumArtist, err)
+	if err != nil || fm.Tags.Compilation {
+		t.Errorf("mp3 compilation = %v (err %v), want none written", fm.Tags.Compilation, err)
 	}
 	fm, err = meta.NewReader().Read(ctx, m4a)
 	if err != nil || fm.Tags.MBID != "" {
 		t.Errorf("m4a recording id = %q (err %v), want none written", fm.Tags.MBID, err)
 	}
 
-	_, _, err = setItemTag(ctx, lib, song, "TPE1", []string{"x"}, waxbin.TagEditOptions{Lock: model.LockOn, WriteBack: true})
+	_, _, err = setItemTag(ctx, lib, pack, "X", []string{"x"}, waxbin.TagEditOptions{Lock: model.LockOn, WriteBack: true})
 	var wb *waxbin.WriteBackError
 	if !errors.As(err, &wb) || len(wb.Failures) != 1 {
-		t.Fatalf("TPE1 write-back = %v, want the dropped value reported", err)
+		t.Fatalf("X write-back = %v, want the dropped value reported", err)
 	}
-	ds, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{ItemPID: song, Code: model.DiagTagWriteLost})
-	if err != nil || len(ds) != 1 || ds[0].TagKey != "TPE1" {
-		t.Errorf("lost rows = %+v (err %v), want TPE1 recorded as lost", ds, err)
+	ds, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{ItemPID: pack, Code: model.DiagTagWriteLost})
+	if err != nil || len(ds) != 1 || ds[0].TagKey != "X" {
+		t.Errorf("lost rows = %+v (err %v), want X recorded as lost", ds, err)
 	}
 }
 
@@ -2772,26 +2815,26 @@ func TestARefusedKeySettlesAloneInABatch(t *testing.T) {
 	song := itemPIDByTitle(t, ctx, lib, "Song")
 
 	res, err := lib.SetItemTags(ctx, song, []model.TagEdit{
-		{Key: "MOOD", Values: []string{"calm"}}, {Key: "TPE2", Values: []string{"Other"}}, {Key: "STYLE", Values: []string{"lofi"}},
+		{Key: "MOOD", Values: []string{"calm"}}, {Key: "TCMP", Values: []string{"1"}}, {Key: "STYLE", Values: []string{"lofi"}},
 	}, waxbin.TagEditOptions{Lock: model.LockOn, WriteBack: true})
 	var wb *waxbin.WriteBackError
-	if !errors.As(err, &wb) || len(wb.Failures) != 1 || wb.Failures[0].Key != "TPE2" || wb.Failures[0].Path != mp3 {
-		t.Fatalf("write-back = %v, want TPE2 alone refused at the file", err)
+	if !errors.As(err, &wb) || len(wb.Failures) != 1 || wb.Failures[0].Key != "TCMP" || wb.Failures[0].Path != mp3 {
+		t.Fatalf("write-back = %v, want TCMP alone refused at the file", err)
 	}
 	if res.Written != 1 || len(res.Tags) != 3 {
 		t.Errorf("result = %+v, want the three keys stored and the two the file takes in one rewrite", res)
 	}
 	fm, err := meta.NewReader().Read(ctx, mp3)
-	if err != nil || fm.Tags.AlbumArtist != "" || !slices.Equal(fm.Tags.Custom["MOOD"], []string{"calm"}) ||
+	if err != nil || fm.Tags.Compilation || !slices.Equal(fm.Tags.Custom["MOOD"], []string{"calm"}) ||
 		!slices.Equal(fm.Tags.Custom["STYLE"], []string{"lofi"}) {
-		t.Errorf("on disk: album artist %q, custom %v (err %v), want MOOD and STYLE alone", fm.Tags.AlbumArtist, fm.Tags.Custom, err)
+		t.Errorf("on disk: compilation %v, custom %v (err %v), want MOOD and STYLE alone", fm.Tags.Compilation, fm.Tags.Custom, err)
 	}
 	if got := owedOn(t, ctx, lib, song); got != nil {
-		t.Errorf("owed = %v, want none: two keys landed and the file can never carry TPE2", got)
+		t.Errorf("owed = %v, want none: two keys landed and the file can never carry TCMP", got)
 	}
 	ds, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{ItemPID: song, Code: model.DiagTagWriteUnsynced})
-	if err != nil || len(ds) != 1 || ds[0].TagKey != "TPE2" {
-		t.Errorf("drift = %+v (err %v), want one row naming TPE2", ds, err)
+	if err != nil || len(ds) != 1 || ds[0].TagKey != "TCMP" {
+		t.Errorf("drift = %+v (err %v), want one row naming TCMP", ds, err)
 	}
 }
 
@@ -2829,34 +2872,34 @@ func TestSetItemTagsClearsAndSetsTogether(t *testing.T) {
 func TestWriteBackErrorCountsFiles(t *testing.T) {
 	t.Parallel()
 	err := &waxbin.WriteBackError{Failures: []waxbin.WriteBackFailure{
-		{Path: "/m/a.mp3", Key: "TPE2", Reason: "x"}, {Path: "/m/a.mp3", Key: "TCOM", Reason: "y"}, {Path: "/m/b.mp3", Reason: "z"},
+		{Path: "/m/a.mp3", Key: "TCMP", Reason: "x"}, {Path: "/m/a.mp3", Key: "X", Reason: "y"}, {Path: "/m/b.mp3", Reason: "z"},
 	}}
 	if got, want := err.Error(), "catalog updated, but on-disk tag write-back failed for 2 file(s): /m/a.mp3, /m/b.mp3"; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }
 
-// TestALostKeyIsNamedInItsFailure: a key the file's format drops without a word (a custom
-// TPE2 on an MP3 that already holds an album artist) is reported as a failure naming it,
-// while the batch's other key goes in.
+// TestALostKeyIsNamedInItsFailure: a key the file's format cannot store (one letter, which
+// no APEv2 item name is, on a WavPack file) is reported as a failure naming it, while the
+// batch's other key goes in.
 func TestALostKeyIsNamedInItsFailure(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	root := t.TempDir()
-	mp3 := filepath.Join(root, "song.mp3")
-	writeFile(t, mp3, testaudio.BuildMP3("Song", "Band", "Album", 1))
+	wv := filepath.Join(root, "pack.wv")
+	writeFile(t, wv, testaudio.EncodeAs(t, "wavpack", "", 8000, testaudio.ReferenceSignal(8000, time.Second)))
 	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
 	scanLib(t, ctx, lib)
-	song := itemPIDByTitle(t, ctx, lib, "Song")
+	pack := itemPIDByTitle(t, ctx, lib, "pack")
 
-	_, err := lib.SetItemTags(ctx, song, []model.TagEdit{
-		{Key: "MOOD", Values: []string{"calm"}}, {Key: "TPE2", Values: []string{"Other"}},
+	_, err := lib.SetItemTags(ctx, pack, []model.TagEdit{
+		{Key: "MOOD", Values: []string{"calm"}}, {Key: "X", Values: []string{"Other"}},
 	}, waxbin.TagEditOptions{WriteBack: true})
 	var wb *waxbin.WriteBackError
-	if !errors.As(err, &wb) || len(wb.Failures) != 1 || wb.Failures[0].Key != "TPE2" || !wb.Failures[0].Lost || wb.Failures[0].Path != mp3 {
-		t.Fatalf("write-back = %#v, want one failure naming TPE2 as a lost value", err)
+	if !errors.As(err, &wb) || len(wb.Failures) != 1 || wb.Failures[0].Key != "X" || !wb.Failures[0].Lost || wb.Failures[0].Path != wv {
+		t.Fatalf("write-back = %#v, want one failure naming X as a lost value", err)
 	}
-	fm, err := meta.NewReader().Read(ctx, mp3)
+	fm, err := meta.NewReader().Read(ctx, wv)
 	if err != nil || !slices.Equal(fm.Tags.Custom["MOOD"], []string{"calm"}) {
 		t.Errorf("MOOD on disk = %v (err %v), want it written", fm.Tags.Custom["MOOD"], err)
 	}

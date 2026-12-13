@@ -19,7 +19,7 @@ func TestSurfaceWriteBackSaysWhatHappened(t *testing.T) {
 	err := surfaceWriteBack(cmd, &waxbin.WriteBackError{Failures: []waxbin.WriteBackFailure{
 		{Path: "/m/a.mp3", Key: "MOOD", Lost: true, Reason: "dropped"},
 		{Path: "/m/a.mp3", Lost: true, Reason: "dropped"},
-		{Path: "/m/a.mp3", Key: "TPE2", Reason: "not a custom tag"},
+		{Path: "/m/a.mp3", Key: "TCMP", Reason: "not a custom tag"},
 		{Path: "/m/b.mp3", Reason: "read-only"},
 	}})
 	if err != nil {
@@ -28,7 +28,7 @@ func TestSurfaceWriteBackSaysWhatHappened(t *testing.T) {
 	for _, want := range []string{
 		"warning: /m/a.mp3 was written but cannot hold MOOD as given",
 		"warning: /m/a.mp3 was written but cannot hold every value as given",
-		"warning: on-disk write-back of TPE2 skipped for /m/a.mp3: not a custom tag",
+		"warning: on-disk write-back of TCMP skipped for /m/a.mp3: not a custom tag",
 		"warning: on-disk write-back skipped for /m/b.mp3: read-only",
 	} {
 		if !strings.Contains(stderr.String(), want+"\n") {

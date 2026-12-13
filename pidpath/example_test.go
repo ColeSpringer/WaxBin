@@ -30,7 +30,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/model"
@@ -104,10 +103,11 @@ func mapErr(pid model.PID, err error) error {
 
 // lookupHandler answers a stock WaxFlow daemon's pid lookups: GET /<ULID> returns
 // {"ref": "<root>/<path>"}, the item's file as a reference under one of the daemon's
-// roots. The daemon names each root after the library's pid, so the reference comes
-// from the Location alone and nothing here has to follow a relocated library. Like
-// pidResolver it names the whole file, and a virtual track's window rides on the
-// request.
+// roots, in source.Ref's text form, so a file name that is not UTF-8 goes out
+// percent-encoded behind "pct:" and the daemon decodes it. The daemon names each root
+// after the library's pid, so the reference comes from the Location alone and nothing
+// here has to follow a relocated library. Like pidResolver it names the whole file,
+// and a virtual track's window rides on the request.
 //
 // The statuses are the daemon's contract: 404 is no such item, 400 an id it should
 // not have asked about, and 401 or any 5xx this host being down for now, which the
@@ -148,16 +148,16 @@ func (h *lookupHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
-	case waxerr.Is(err, waxerr.CodeNotFound), err == nil && (loc.RelPath == "" || !utf8.ValidString(loc.RelPath)):
+	case waxerr.Is(err, waxerr.CodeNotFound), err == nil && loc.RelPath == "":
 		// There is nothing to name for an item with no file (an episode not downloaded
-		// yet), and no way to name a file whose name is not UTF-8, which JSON cannot hold.
+		// yet).
 		http.Error(w, "no such item", http.StatusNotFound)
 	case err != nil:
 		http.Error(w, "catalog unavailable", http.StatusServiceUnavailable)
 	default:
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"ref": loc.LibraryPID.String() + "/" + filepath.ToSlash(loc.RelPath),
+		_ = json.NewEncoder(w).Encode(map[string]source.Ref{
+			"ref": source.Ref(loc.LibraryPID.String() + "/" + filepath.ToSlash(loc.RelPath)),
 		})
 	}
 }

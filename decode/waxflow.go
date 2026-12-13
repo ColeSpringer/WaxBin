@@ -63,9 +63,9 @@ type Measurement struct {
 	InputDamage     []string
 	DamageTruncated bool
 	// LostFrames counts the measured frames that are silence standing in for audio
-	// the damage took. FLAC, native or in Ogg, is the format that reads that way: its
-	// frames carry their own positions, so the read keeps the stream's length. A hole
-	// in a format whose packets do not shortens the read and counts nothing here.
+	// the damage took. FLAC, native or in Ogg, and WavPack read that way: their frames
+	// and blocks carry their own positions, so the read keeps the stream's length. A
+	// hole in a format whose packets do not shortens the read and counts nothing here.
 	LostFrames int64
 	// TruncatedFrames counts the frames the header declares past the end of what the
 	// file holds, none of them measured. It is 0 where the header states no length to

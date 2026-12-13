@@ -78,11 +78,11 @@ func TestAnAssignedPutRecordsItsPlace(t *testing.T) {
 	if _, pos, ok := assignedRow(t, st, "e2"); !ok || pos.Valid {
 		t.Errorf("row for e2 = %+v %v, want the book with no number", pos, ok)
 	}
-	got, err := st.AssignedPart(ctx, []byte(filepath.Join(dir, "a.mp3")), "e1")
+	got, err := st.AssignedPart(ctx, []byte(filepath.Join(dir, "a.mp3")), "e1", "")
 	if err != nil || got == nil || got.Book.ItemPID != one.ItemPID || got.Book.Title != "Dune" || got.Position == nil || *got.Position != 1 {
 		t.Fatalf("AssignedPart = %+v (err %v), want Dune at 1", got, err)
 	}
-	if got, err := st.AssignedPart(ctx, []byte("/nowhere.mp3"), "e9"); err != nil || got != nil {
+	if got, err := st.AssignedPart(ctx, []byte("/nowhere.mp3"), "e9", ""); err != nil || got != nil {
 		t.Errorf("AssignedPart of an unassigned audio = %+v (err %v), want nil", got, err)
 	}
 }
@@ -141,7 +141,7 @@ func TestAReencodedAssignedPartCarriesItsRow(t *testing.T) {
 	dir := t.TempDir()
 	path := touchFile(t, filepath.Join(dir, "a.mp3"))
 	first := putAssigned(t, st, lib.ID, bookSpec{path: path, essence: "e1", content: "c1", title: "Dune", author: "Frank Herbert"}, at(2))
-	got, err := st.AssignedPart(ctx, []byte(path), "e9")
+	got, err := st.AssignedPart(ctx, []byte(path), "e9", "")
 	if err != nil || got == nil || got.Book.ItemPID != first.ItemPID {
 		t.Fatalf("AssignedPart of new audio at the path = %+v (err %v), want the row the path's audio held", got, err)
 	}

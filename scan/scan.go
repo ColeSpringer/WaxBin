@@ -809,7 +809,7 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 	// (EffectiveKind), and the folder rule (folder.go) then gives a file whose tags name no
 	// book the one it belongs to. A file a folder settle reads again is written only when it
 	// joins a book.
-	standing, err := s.cat.FileStanding(ctx, lib.ID, []byte(path), essenceHash)
+	standing, err := s.cat.FileStanding(ctx, lib.ID, []byte(path), essenceHash, contentHash)
 	if err != nil {
 		return err
 	}
@@ -818,7 +818,7 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 		lock = standing.Kind
 	}
 	kind := EffectiveKind(&tags, lib, forceKind, lock)
-	asg, dropAssigned, err := s.assignedRead(ctx, lib, path, essenceHash, sc, forceKind, lock)
+	asg, dropAssigned, err := s.assignedRead(ctx, lib, path, essenceHash, contentHash, sc, forceKind, lock)
 	if err != nil {
 		return err
 	}
@@ -1426,7 +1426,7 @@ func carvedTracks(essenceHash string, tags model.Tags, sheet *meta.CueSheet, win
 			Item: model.PlayableItem{Title: title, IdentityKey: identity.VirtualTrackKey(essenceHash, ct.Number, w.StartFrames)},
 			Track: model.Track{
 				Artist: firstNonEmpty(ct.Performer, albumArtist), Album: album, AlbumArtist: albumArtist,
-				TrackNo: ct.Number, Year: year, Genre: genre,
+				TrackNo: ct.Number, TrackTotal: sheet.TrackTotal, Year: year, Genre: genre,
 			},
 			StartFrames: w.StartFrames,
 			EndFrames:   w.EndFrames,

@@ -281,7 +281,7 @@ func (l *Library) bookPartsWork(ctx context.Context, op string, changes []BookPa
 		}
 		opts := scan.FileOptions{Assign: &scan.Assignment{BookPID: r.BookPID, Position: r.position}}
 		if r.BookPID == "" {
-			ap, err := l.store.AssignedPart(ctx, r.file.Path, r.file.Essence)
+			ap, err := l.store.AssignedPart(ctx, r.file.Path, r.file.Essence, "")
 			if err != nil {
 				return rep, err
 			}

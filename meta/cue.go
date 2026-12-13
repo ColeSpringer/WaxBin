@@ -29,6 +29,10 @@ type CueSheet struct {
 	// File is the FILE name as the sheet spells it, empty for the implied file.
 	File   string
 	Tracks []CueTrack
+	// TrackTotal is the disc's TRACKTOTAL, by waxflow/cue's rule: every TRACK up to the
+	// last audio one, so a mixed-mode disc's leading data track counts and an Enhanced
+	// CD's trailing one does not.
+	TrackTotal int
 	// Warnings are the lines the parse could not read and skipped, in line order.
 	Warnings []CueWarning
 	// WarningsTruncated reports that Warnings stops at upstream's cap, so more lines
@@ -148,7 +152,8 @@ func ParseCue(text string) ([]model.Chapter, error) {
 // since a quoted operand arrives with its padding intact.
 func ParseCueSheet(text string) (*CueSheet, error) {
 	sheet := cue.ParseTolerant([]byte(text))
-	out := &CueSheet{Title: strings.TrimSpace(sheet.Title), Performer: strings.TrimSpace(sheet.Performer)}
+	out := &CueSheet{Title: strings.TrimSpace(sheet.Title), Performer: strings.TrimSpace(sheet.Performer),
+		TrackTotal: sheet.TrackTotal()}
 	for _, w := range sheet.Warnings {
 		out.Warnings = append(out.Warnings, CueWarning{Line: w.Line, Msg: w.Msg})
 	}

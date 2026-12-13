@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
 )
@@ -54,21 +55,44 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 		// backing these tracks, or none), the copy check, the overlay and the item write.
 		accept := map[int64]bool{}
 		keys := make(map[string]*resolvedItem, len(in.Tracks))
-		for _, vt := range in.Tracks {
-			r, err := resolveItemTx(ctx, tx, s.log, model.KindTrack, vt.Item.IdentityKey, bookAdoptKey{})
-			if err != nil {
-				return waxerr.Wrap(waxerr.CodeIO, op, err)
+		resolveKeys := func() error {
+			clear(keys)
+			for _, vt := range in.Tracks {
+				r, err := resolveItemTx(ctx, tx, s.log, model.KindTrack, vt.Item.IdentityKey, bookAdoptKey{})
+				if err != nil {
+					return err
+				}
+				keys[vt.Item.IdentityKey] = r
+				if r.id != 0 {
+					accept[r.id] = true
+				}
 			}
-			keys[vt.Item.IdentityKey] = r
-			if r.id != 0 {
-				accept[r.id] = true
-			}
+			return nil
 		}
-		fileID, filePID, _, _, err := s.resolveScannedFile(ctx, tx, in.LibraryID, in.File, accept, now, res)
+		if err := resolveKeys(); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		fileID, filePID, _, priorEssence, err := s.resolveScannedFile(ctx, tx, in.LibraryID, in.File, accept, now, res)
 		if err != nil {
 			return err
 		}
 		res.FilePID = filePID
+		// The tracks' keys name the file's digest, so the same audio under a new one (an
+		// extent a tag library bump renamed) moves them onto it in place, as
+		// PutScannedTrack re-keys a whole-file item, and a kept rip's tracks, re-put under
+		// their stored keys, move with them.
+		if essenceRekeyed(priorEssence, in.File.EssenceHash, res.ContentChanged) {
+			in.Tracks = slices.Clone(in.Tracks)
+			for i := range in.Tracks {
+				in.Tracks[i].Item.IdentityKey, _ = identity.RekeyVirtualTrack(in.Tracks[i].Item.IdentityKey, priorEssence, in.File.EssenceHash)
+			}
+			if err := rekeyVirtualTracksTx(ctx, tx, fileID, priorEssence, in.File.EssenceHash); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if err := resolveKeys(); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
 
 		if err := recordFileFrontTx(ctx, tx, fileID, &seen); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -441,6 +465,51 @@ func virtualTracksForFile(ctx context.Context, tx *sql.Tx, fileID int64) (map[st
 	return out, rows.Err()
 }
 
+// rekeyVirtualTracksTx moves the tracks fileID backs over windows from keys of its prior
+// digest to the same keys of next (identity.RekeyVirtualTrack), each where no other item
+// holds the new key already.
+func rekeyVirtualTracksTx(ctx context.Context, tx *sql.Tx, fileID int64, prior, next string) error {
+	moves := map[int64]string{}
+	err := func() error {
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT pi.id, pi.identity_key FROM item_file itf
+			JOIN playable_item pi ON pi.id = itf.item_id
+			WHERE itf.file_id = ? AND itf.start_frames IS NOT NULL AND pi.kind = ? AND pi.identity_key IS NOT NULL`,
+			fileID, string(model.KindTrack))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			var key string
+			if err := rows.Scan(&id, &key); err != nil {
+				return err
+			}
+			if to, ok := identity.RekeyVirtualTrack(key, prior, next); ok {
+				moves[id] = to
+			}
+		}
+		return rows.Err()
+	}()
+	if err != nil {
+		return err
+	}
+	for id, to := range moves {
+		var other int64
+		switch err := tx.QueryRowContext(ctx, "SELECT id FROM playable_item WHERE kind = ? AND identity_key = ? AND id <> ?",
+			string(model.KindTrack), to, id).Scan(&other); {
+		case err == nil:
+			continue
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE playable_item SET identity_key = ? WHERE id = ?", to, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // VirtualTracksForPath returns the virtual tracks the file at path backs, in start
 // order and with their stored identity keys, the fields a sheet states and the spellings
 // beside them, or none when it backs no rip. A copy of a rip backs its tracks as an
@@ -451,7 +520,7 @@ func (s *Store) VirtualTracksForPath(ctx context.Context, path []byte) ([]model.
 	rows, err := s.rdb().QueryContext(ctx, `SELECT COALESCE(pi.identity_key,''), pi.title, pi.title_sort,
 			COALESCE(t.artist,''), COALESCE(t.artist_sort,''), COALESCE(t.album,''), COALESCE(t.album_sort,''),
 			COALESCE(t.album_artist,''), COALESCE(t.album_artist_sort,''), COALESCE(t.genre,''), COALESCE(t.track_no,0),
-			COALESCE(t.year,0), itf.start_frames, COALESCE(itf.end_frames,0)
+			COALESCE(t.track_total,0), COALESCE(t.year,0), itf.start_frames, COALESCE(itf.end_frames,0)
 		FROM file f
 		JOIN item_file itf ON itf.file_id = f.id AND itf.role IN ('primary', 'alternate') AND itf.start_frames IS NOT NULL
 		JOIN playable_item pi ON pi.id = itf.item_id
@@ -468,7 +537,7 @@ func (s *Store) VirtualTracksForPath(ctx context.Context, path []byte) ([]model.
 		var vt model.VirtualTrack
 		if err := rows.Scan(&vt.Item.IdentityKey, &vt.Item.Title, &vt.Item.TitleSort, &vt.Track.Artist, &vt.Track.ArtistSort,
 			&vt.Track.Album, &vt.Track.AlbumSort, &vt.Track.AlbumArtist, &vt.Track.AlbumArtistSort, &vt.Track.Genre,
-			&vt.Track.TrackNo, &vt.Track.Year, &vt.StartFrames, &vt.EndFrames); err != nil {
+			&vt.Track.TrackNo, &vt.Track.TrackTotal, &vt.Track.Year, &vt.StartFrames, &vt.EndFrames); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if !seen[vt.Item.IdentityKey] {

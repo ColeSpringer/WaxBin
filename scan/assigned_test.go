@@ -156,7 +156,7 @@ func TestAForcedTrackReadWithdrawsTheAssignment(t *testing.T) {
 	if _, _, err := sc.ScanFileAs(ctx, lib, stray, model.KindTrack); err != nil {
 		t.Fatal(err)
 	}
-	if ap, err := st.AssignedPart(ctx, []byte(stray), ""); err != nil || ap != nil {
+	if ap, err := st.AssignedPart(ctx, []byte(stray), "", ""); err != nil || ap != nil {
 		t.Fatalf("assignment after a forced track read = %+v (err %v), want none", ap, err)
 	}
 	scanAll(t, sc, lib, true)

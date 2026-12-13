@@ -161,12 +161,12 @@ func TestFileStandingFindsATrashedItem(t *testing.T) {
 		t.Fatalf("trash: %v", err)
 	}
 	for _, c := range []struct{ path, essence string }{{path, ""}, {"/lib/Elsewhere/01.mp3", "te1"}} {
-		got, err := st.FileStanding(ctx, lib.ID, []byte(c.path), c.essence)
+		got, err := st.FileStanding(ctx, lib.ID, []byte(c.path), c.essence, "")
 		if err != nil || got == nil || got.ItemPID != res.ItemPID || got.Kind != model.KindBook || !got.KindLocked {
 			t.Errorf("standing of %s = %+v (err %v), want the archived book with its kind lock", c.path, got, err)
 		}
 	}
-	if got, err := st.FileStanding(ctx, lib.ID, []byte("/lib/Other/02.mp3"), "other"); err != nil || got != nil {
+	if got, err := st.FileStanding(ctx, lib.ID, []byte("/lib/Other/02.mp3"), "other", ""); err != nil || got != nil {
 		t.Errorf("standing of an unknown file = %+v (err %v), want none", got, err)
 	}
 }

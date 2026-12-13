@@ -512,6 +512,21 @@ func TestCarvedTracksTakeTheRipsAlbumSpellings(t *testing.T) {
 	}
 }
 
+// TestCarvedTracksCarryTheDiscsTrackTotal: every track a sheet carves is numbered out of
+// the disc's total, the hidden track ahead of track 1 included, as a split of the rip
+// would tag it.
+func TestCarvedTracksCarryTheDiscsTrackTotal(t *testing.T) {
+	t.Parallel()
+	sheet := &meta.CueSheet{TrackTotal: 12}
+	windows := []meta.CueWindow{{Track: meta.CueTrack{Number: 0, Title: "Hidden Track"}},
+		{Track: meta.CueTrack{Number: 2, Title: "Two"}}, {Track: meta.CueTrack{Number: 3, Title: "Three"}}}
+	for _, vt := range carvedTracks("e", model.Tags{}, sheet, windows) {
+		if vt.Track.TrackTotal != 12 {
+			t.Errorf("track %d of the rip has total %d, want 12", vt.Track.TrackNo, vt.Track.TrackTotal)
+		}
+	}
+}
+
 // TestVerdictOfPartitionsEveryOutcome: every put outcome takes one verdict, and the scan
 // counts each verdict under exactly one of its counters, so an import's report and a
 // scan's totals read one rule.

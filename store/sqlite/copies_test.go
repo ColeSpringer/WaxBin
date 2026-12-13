@@ -1481,7 +1481,7 @@ func TestARestoredBookCopyStandsForNoTrack(t *testing.T) {
 	if v, err := st.ItemByPID(ctx, book.ItemPID); err != nil || !v.Virtual {
 		t.Fatalf("the book's pid after the carve = %+v (err %v), want the opening track", v, err)
 	}
-	standing, err := st.FileStanding(ctx, lib.ID, []byte(spare), "sha256:TOME")
+	standing, err := st.FileStanding(ctx, lib.ID, []byte(spare), "sha256:TOME", "")
 	if err != nil {
 		t.Fatal(err)
 	}

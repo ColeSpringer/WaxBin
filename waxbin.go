@@ -3019,8 +3019,9 @@ func (l *Library) recordWriteBackDrift(ctx context.Context, origin model.Diagnos
 // comes from meta.TagKeyForField, the source of truth shared with organize. Values are
 // trimmed and identifier-normalized the same way the store persisted them, so neither
 // whitespace nor an identifier's separators can put the tag out of step with the
-// column. An empty value clears the tag. An unmapped field is a programming error and
-// returns CodeInternal.
+// column. An empty value clears the tag, and any other key the reader folds into the
+// field (meta.TrackFieldClearKeys). An unmapped field is a programming error and returns
+// CodeInternal.
 func tagEditsForFields(edits map[string]string) ([]meta.TagEdit, error) {
 	out := make([]meta.TagEdit, 0, len(edits))
 	for field, value := range edits {
@@ -3040,6 +3041,11 @@ func tagEditsForFields(edits map[string]string) ([]meta.TagEdit, error) {
 			e.Values = []string{v}
 		}
 		out = append(out, e)
+		if len(e.Values) == 0 {
+			for _, k := range meta.TrackFieldClearKeys(field) {
+				out = append(out, meta.TagEdit{Key: k})
+			}
+		}
 	}
 	return out, nil
 }
