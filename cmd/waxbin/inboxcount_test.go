@@ -28,3 +28,22 @@ func TestInboxCountFollowsALinkedFolder(t *testing.T) {
 		t.Errorf("countAudio(link) = %d, want 2", n)
 	}
 }
+
+// TestInboxCountPassesOverAppleDoubleFiles: the pending count leaves out the resource
+// forks a Mac leaves beside the songs it copies, which an import passes over too.
+func TestInboxCountPassesOverAppleDoubleFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, name := range []string{"a.mp3", "._a.mp3", filepath.Join(".AppleDouble", "a.mp3")} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := countAudio(dir); n != 1 {
+		t.Errorf("countAudio = %d, want the song alone", n)
+	}
+}

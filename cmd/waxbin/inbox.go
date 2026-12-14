@@ -310,15 +310,22 @@ func batchesJSON(batches []*model.ImportBatch) any {
 	return out
 }
 
-// countAudio counts recognized audio files under a folder, for the inbox listing. A
-// folder given as a link is counted as the folder it reaches.
+// countAudio counts recognized audio files under a folder, for the inbox listing, past
+// the litter an import passes over. A folder given as a link is counted as the folder it
+// reaches.
 func countAudio(folder string) int {
 	n := 0
 	_ = fsx.WalkRoot(folder, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return nil
 		}
-		if d.Type().IsRegular() && scan.IsAudio(path) {
+		if d.IsDir() {
+			if path != folder && fsx.IsJunk(path) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() && scan.IsAudio(path) && !fsx.IsJunk(path) {
 			n++
 		}
 		return nil

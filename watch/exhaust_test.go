@@ -57,7 +57,7 @@ func TestAddTreeEndsLiveWatchingWhenDescriptorsRunOut(t *testing.T) {
 		// fsnotify wraps the errno with the file it could not open.
 		src := &spentSource{fakeSource: newFakeSource(), failFrom: 5, err: fmt.Errorf("%q: %w", at("d/x.mp3"), errno)}
 		lw := &liveWatch{src: src, log: quietLog}
-		added, exhausted := lw.addTree(root, true)
+		added, _, exhausted := lw.addTree(root, true)
 		if added != 0 || !exhausted {
 			t.Fatalf("%v: added=%d exhausted=%v, want nothing held and a spent limit", errno, added, exhausted)
 		}
@@ -67,7 +67,7 @@ func TestAddTreeEndsLiveWatchingWhenDescriptorsRunOut(t *testing.T) {
 		if !src.closed() || lw.total() != 0 || lw.watched(root) {
 			t.Errorf("%v: closed=%v total=%d, want the source closed and no folder held", errno, src.closed(), lw.total())
 		}
-		if added, exhausted := lw.addTree(at("e"), false); added != 0 || !exhausted || len(src.adds) != 5 {
+		if added, _, exhausted := lw.addTree(at("e"), false); added != 0 || !exhausted || len(src.adds) != 5 {
 			t.Errorf("%v: a later walk added=%d exhausted=%v adds=%d, want it to ask for nothing", errno, added, exhausted, len(src.adds))
 		}
 	}
@@ -80,10 +80,12 @@ func TestServeLiveEndsWhenDescriptorsRunOut(t *testing.T) {
 	t.Parallel()
 	root, _ := spentTree(t)
 	var logs lockedBuffer
-	w := New(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	w := newWatcher(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{})
+	w.log = slog.New(slog.NewTextHandler(&logs, nil))
 	src := &spentSource{fakeSource: newFakeSource(), failFrom: 3, err: syscall.EMFILE}
+	u := unitOf(w, Root{LibraryPID: "L1", Path: root})
 	spent := make(chan bool, 1)
-	go func() { spent <- w.serveLive(context.Background(), src, make(chan rescanReq, 8), nil) }()
+	go func() { end, _ := u.serve(context.Background(), src, ""); spent <- end == endSpent }()
 	select {
 	case got := <-spent:
 		if !got || !w.Degraded() || !src.closed() {
@@ -109,7 +111,7 @@ func TestAddTreeEndsLiveWatchingWhenItsWalkRunsOut(t *testing.T) {
 	lw := &liveWatch{src: src, log: quietLog, walk: func(dir string, fn fs.WalkDirFunc) error {
 		return fn(dir, nil, &fs.PathError{Op: "open", Path: dir, Err: syscall.EMFILE})
 	}}
-	if added, exhausted := lw.addTree(root, true); added != 0 || !exhausted || !src.closed() {
+	if added, _, exhausted := lw.addTree(root, true); added != 0 || !exhausted || !src.closed() {
 		t.Errorf("added=%d exhausted=%v closed=%v, want the source closed", added, exhausted, src.closed())
 	}
 }
@@ -121,10 +123,12 @@ func TestServeLiveEndsOnASpentSourceError(t *testing.T) {
 	t.Parallel()
 	root, _ := spentTree(t)
 	var logs lockedBuffer
-	w := New(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	w := newWatcher(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{})
+	w.log = slog.New(slog.NewTextHandler(&logs, nil))
 	src := newFakeSource()
+	u := unitOf(w, Root{LibraryPID: "L1", Path: root})
 	spent := make(chan bool, 1)
-	go func() { spent <- w.serveLive(context.Background(), src, make(chan rescanReq, 8), nil) }()
+	go func() { end, _ := u.serve(context.Background(), src, ""); spent <- end == endSpent }()
 	waitFor(t, "the root was never armed", func() bool { return src.told(root, false) == 1 })
 	select {
 	case src.errs <- &fs.PathError{Op: "open", Path: root, Err: syscall.ENFILE}:
@@ -150,11 +154,11 @@ func TestServeLiveEndsOnASpentSourceError(t *testing.T) {
 func TestServeLiveKeepsTheRescansOfASpentSession(t *testing.T) {
 	t.Parallel()
 	root, at := spentTree(t)
-	w := New(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{WriteSettle: time.Hour}, quietLog)
+	w := newWatcher(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{WriteSettle: time.Hour})
 	src := &spentSource{fakeSource: newFakeSource(), failFrom: 7, err: syscall.EMFILE}
-	reqs := make(chan rescanReq, 8)
+	u := unitOf(w, Root{LibraryPID: "L1", Path: root})
 	spent := make(chan bool, 1)
-	go func() { spent <- w.serveLive(context.Background(), src, reqs, nil) }()
+	go func() { end, _ := u.serve(context.Background(), src, ""); spent <- end == endSpent }()
 	waitFor(t, "the tree was never armed", func() bool { return src.told(at("e"), false) == 1 })
 	arrived := at("new")
 	if err := os.Mkdir(arrived, 0o755); err != nil {
@@ -166,7 +170,7 @@ func TestServeLiveKeepsTheRescansOfASpentSession(t *testing.T) {
 		t.Fatal("the live layer never read the event")
 	}
 	select {
-	case r := <-reqs:
+	case r := <-w.reqs:
 		if r.subPath != arrived || r.libPID != "L1" {
 			t.Errorf("rescan asked for %+v, want the folder that arrived", r)
 		}
@@ -191,7 +195,7 @@ type sourcesInTurn struct {
 	opened int
 }
 
-func (o *sourcesInTurn) open() (source, error) {
+func (o *sourcesInTurn) open(sourceConfig) (source, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.opened++
@@ -214,7 +218,7 @@ func (o *sourcesInTurn) opens() int {
 func TestRunLiveTriesAgainAfterDescriptorsRunOut(t *testing.T) {
 	t.Parallel()
 	root, _ := spentTree(t)
-	w := New(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{}, quietLog)
+	w := newWatcher(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{})
 	w.liveRetry, w.liveSteady = []time.Duration{time.Millisecond}, time.Hour
 	first := &spentSource{fakeSource: newFakeSource(), failFrom: 3, err: syscall.EMFILE}
 	second := newFakeSource()
@@ -222,7 +226,8 @@ func TestRunLiveTriesAgainAfterDescriptorsRunOut(t *testing.T) {
 	w.openSource = turn.open
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { w.runLive(ctx, make(chan rescanReq, 8), nil); close(done) }()
+	u := unitOf(w, Root{LibraryPID: "L1", Path: root})
+	go func() { u.run(ctx); close(done) }()
 	defer func() { cancel(); <-done }()
 	waitFor(t, "the live layer never came back", func() bool {
 		return first.closed() && second.told(root, false) == 1 && !w.Degraded()
@@ -235,12 +240,14 @@ func TestRunLiveGivesUpWhenEveryTryRunsOut(t *testing.T) {
 	t.Parallel()
 	root, _ := spentTree(t)
 	var logs lockedBuffer
-	w := New(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	w := newWatcher(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{})
+	w.log = slog.New(slog.NewTextHandler(&logs, nil))
 	w.liveRetry, w.liveSteady = []time.Duration{time.Millisecond, time.Millisecond}, time.Hour
 	turn := &sourcesInTurn{}
 	w.openSource = turn.open
 	done := make(chan struct{})
-	go func() { w.runLive(context.Background(), make(chan rescanReq, 8), nil); close(done) }()
+	u := unitOf(w, Root{LibraryPID: "L1", Path: root})
+	go func() { u.run(context.Background()); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
@@ -259,14 +266,15 @@ func TestRunLiveGivesUpWhenEveryTryRunsOut(t *testing.T) {
 func TestRunLiveStartsItsTriesOverAfterASteadySession(t *testing.T) {
 	t.Parallel()
 	root, _ := spentTree(t)
-	w := New(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{}, quietLog)
+	w := newWatcher(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{})
 	// Every session is steady, so no run of failed tries ever reaches the one allowed.
 	w.liveRetry, w.liveSteady = []time.Duration{time.Millisecond}, 0
 	turn := &sourcesInTurn{}
 	w.openSource = turn.open
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { w.runLive(ctx, make(chan rescanReq, 8), nil); close(done) }()
+	u := unitOf(w, Root{LibraryPID: "L1", Path: root})
+	go func() { u.run(ctx); close(done) }()
 	defer func() { cancel(); <-done }()
 	waitFor(t, "the tries ended though every session was steady", func() bool { return turn.opens() >= 6 })
 }
@@ -278,7 +286,7 @@ func TestAddTreeStopsAtTheInotifyLimit(t *testing.T) {
 	root, at := spentTree(t)
 	src := &spentSource{fakeSource: newFakeSource(), failFrom: 4, err: syscall.ENOSPC}
 	lw := &liveWatch{src: src, log: quietLog}
-	added, exhausted := lw.addTree(root, true)
+	added, _, exhausted := lw.addTree(root, true)
 	if !exhausted || added != 3 || lw.total() != 3 || src.closed() {
 		t.Fatalf("added=%d exhausted=%v total=%d, want three armed and a spent limit", added, exhausted, lw.total())
 	}
@@ -294,7 +302,7 @@ func TestAddTreeWalksPastAFolderItCannotWatch(t *testing.T) {
 	root, _ := spentTree(t)
 	src := &onceSource{fakeSource: newFakeSource(), failAt: 3, err: syscall.EACCES}
 	lw := &liveWatch{src: src, log: quietLog}
-	added, exhausted := lw.addTree(root, true)
+	added, _, exhausted := lw.addTree(root, true)
 	if exhausted || added != 5 || len(src.adds) != 6 {
 		t.Fatalf("added=%d exhausted=%v adds=%d, want five of six armed and no spent limit", added, exhausted, len(src.adds))
 	}

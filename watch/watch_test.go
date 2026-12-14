@@ -2,7 +2,6 @@ package watch
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -35,6 +34,29 @@ type mockEngine struct {
 	rescanErr error
 	roots     []Root
 	rootsErr  error
+	trail     *trail // notes each rescan, when set
+}
+
+// trail records in order the adds of the fake sources and the rescans of the engine that
+// share it, so a test can tell an arm from the rescan after it.
+type trail struct {
+	mu    sync.Mutex
+	steps []string
+}
+
+func (tr *trail) note(step string) {
+	if tr == nil {
+		return
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.steps = append(tr.steps, step)
+}
+
+func (tr *trail) list() []string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return slices.Clone(tr.steps)
 }
 
 type rescanCall struct {
@@ -46,6 +68,7 @@ type rescanCall struct {
 func (m *mockEngine) Rescan(ctx context.Context, libPID model.PID, subPath string, force bool) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.trail.note("rescan " + string(libPID) + " " + subPath)
 	m.rescans = append(m.rescans, rescanCall{libPID, subPath, force})
 	return m.changed, m.rescanErr
 }
@@ -53,6 +76,7 @@ func (m *mockEngine) Rescan(ctx context.Context, libPID model.PID, subPath strin
 func (m *mockEngine) Analyze(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.trail.note("analyze")
 	m.analyzes++
 	return nil
 }
@@ -60,6 +84,7 @@ func (m *mockEngine) Analyze(ctx context.Context) error {
 func (m *mockEngine) SyncSources(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.trail.note("sync")
 	m.syncs++
 	return nil
 }
@@ -79,11 +104,33 @@ func (m *mockEngine) setRoots(roots ...Root) {
 	m.roots = roots
 }
 
-// newWatcher builds a watcher whose engine reports the roots it starts with, the way
-// the facade's does.
+// newWatcher builds a watcher over an engine reporting roots, the set Run reads as it
+// starts.
 func newWatcher(eng *mockEngine, roots []Root, opts Options) *Watcher {
 	eng.setRoots(roots...)
-	return New(eng, roots, opts, nil)
+	return New(eng, opts, quietLog)
+}
+
+// unitOf adds a live unit for root to w, outside Run, for a test to drive its serve or
+// run by hand; its folder rescans arrive on w.reqs.
+func unitOf(w *Watcher, root Root) *liveRoot {
+	if w.live == nil {
+		w.live = newLiveLayer(w)
+	}
+	w.live.mu.Lock()
+	defer w.live.mu.Unlock()
+	if w.live.ctx == nil {
+		w.live.ctx = context.Background()
+	}
+	u := w.live.newUnit(root, func() {})
+	w.live.units[root] = u
+	return u
+}
+
+// armedOnce reports whether root's first arm under w has ended.
+func armedOnce(w *Watcher, root Root) bool {
+	u := unitFor(w, root)
+	return u != nil && u.begun.Load()
 }
 
 func (m *mockEngine) rescanCount() int {
@@ -92,10 +139,207 @@ func (m *mockEngine) rescanCount() int {
 	return len(m.rescans)
 }
 
-func TestWatcherRefusesNoRoots(t *testing.T) {
-	w := New(&mockEngine{}, nil, Options{Interval: time.Second}, nil)
-	if err := w.Run(context.Background()); !waxerr.Is(err, waxerr.CodeInvalid) {
-		t.Fatalf("Run with no roots: want CodeInvalid, got %v", err)
+// activityLog collects the heartbeats a watcher sends.
+type activityLog struct {
+	mu   sync.Mutex
+	acts []Activity
+}
+
+func (a *activityLog) add(act Activity) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.acts = append(a.acts, act)
+}
+
+func (a *activityLog) list() []Activity {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.acts)
+}
+
+// runResult is a Run in progress: done closes when it returns, with err its answer.
+type runResult struct {
+	done chan struct{}
+	err  error
+}
+
+// running starts Run; the test's end cancels it and waits for it.
+func running(t *testing.T, w *Watcher) *runResult {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &runResult{done: make(chan struct{})}
+	go func() { r.err = w.Run(ctx); close(r.done) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-r.done:
+		case <-time.After(10 * time.Second):
+			t.Error("Run did not return after its context ended")
+		}
+	})
+	return r
+}
+
+func (m *mockEngine) rescanList() []rescanCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.rescans)
+}
+
+// TestWatcherIdlesWithNoRoots: a watcher over an engine with no roots yet runs and waits,
+// rescanning nothing, and catches up a root that appears once it reads the roots again.
+func TestWatcherIdlesWithNoRoots(t *testing.T) {
+	t.Parallel()
+	eng := &mockEngine{}
+	var acts activityLog
+	w := newWatcher(eng, nil, Options{Interval: time.Hour, RootInterval: time.Hour, FullRescanInterval: -1, Notify: acts.add})
+	run := running(t, w)
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-run.done:
+		t.Fatalf("Run with no roots returned %v, want it waiting", run.err)
+	default:
+	}
+	if n := eng.rescanCount(); n != 0 {
+		t.Fatalf("rescanned %d times with no roots", n)
+	}
+	eng.setRoots(Root{LibraryPID: "L1", Path: "/lib"})
+	w.Refresh()
+	waitFor(t, "the root that appeared was never caught up", func() bool { return eng.rescanCount() == 1 })
+	waitFor(t, "no heartbeat for the root that appeared", func() bool { return len(acts.list()) == 1 })
+	if got := acts.list(); got[0].Trigger != "follow" {
+		t.Errorf("heartbeats %+v, want one follow", got)
+	}
+}
+
+// TestWatcherReturnsAFailedFirstRootsRead: the roots read as Run starts is its first
+// work, and a failure there is Run's answer, with nothing to watch yet.
+func TestWatcherReturnsAFailedFirstRootsRead(t *testing.T) {
+	t.Parallel()
+	eng := &mockEngine{rootsErr: waxerr.New(waxerr.CodeIO, "test", "unreadable")}
+	w := New(eng, Options{}, quietLog)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := w.Run(ctx); !waxerr.Is(err, waxerr.CodeIO) {
+		t.Fatalf("Run = %v, want the roots read's CodeIO", err)
+	}
+	if n := eng.rescanCount(); n != 0 {
+		t.Errorf("rescanned %d times after the roots could not be read", n)
+	}
+}
+
+// TestWatcherFollowsARootWithinTheRootInterval: the roots are read on a cadence of their
+// own, so a root registered while the scheduled rescans are an hour away is caught up
+// within the root interval, once, and nothing else is rescanned.
+func TestWatcherFollowsARootWithinTheRootInterval(t *testing.T) {
+	t.Parallel()
+	eng := &mockEngine{}
+	var acts activityLog
+	w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: "/lib"}}, Options{
+		Interval: time.Hour, RootInterval: 20 * time.Millisecond, FullRescanInterval: -1, Notify: acts.add,
+	})
+	running(t, w)
+	waitFor(t, "the initial rescan never ran", func() bool { return eng.rescanCount() == 1 })
+	eng.setRoots(Root{LibraryPID: "L1", Path: "/lib"}, Root{LibraryPID: "L2", Path: "/lib2"})
+	waitFor(t, "the new root was never caught up", func() bool { return eng.rescanCount() == 2 })
+	time.Sleep(100 * time.Millisecond) // several root intervals
+	want := []rescanCall{{libPID: "L1"}, {libPID: "L2"}}
+	if got := eng.rescanList(); !slices.Equal(got, want) {
+		t.Fatalf("rescans %+v, want %+v", got, want)
+	}
+	if got := acts.list(); !slices.Equal(got, []Activity{{Trigger: "initial"}, {Trigger: "follow"}}) {
+		t.Errorf("heartbeats %+v, want initial then follow", got)
+	}
+}
+
+// TestRefreshFollowsARootAtOnce: with both cadences an hour away, Refresh has the roots
+// read now, so a root registered since is caught up. Asks before Run, and many in a row,
+// cost nothing more.
+func TestRefreshFollowsARootAtOnce(t *testing.T) {
+	t.Parallel()
+	eng := &mockEngine{}
+	w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: "/lib"}}, Options{
+		Interval: time.Hour, RootInterval: time.Hour, FullRescanInterval: -1,
+	})
+	for range 5 {
+		w.Refresh()
+	}
+	running(t, w)
+	waitFor(t, "the initial rescan never ran", func() bool { return eng.rescanCount() == 1 })
+	eng.setRoots(Root{LibraryPID: "L1", Path: "/lib"}, Root{LibraryPID: "L2", Path: "/lib2"})
+	for range 100 {
+		w.Refresh()
+	}
+	waitFor(t, "the root registered before Refresh was never caught up", func() bool { return eng.rescanCount() == 2 })
+	time.Sleep(50 * time.Millisecond)
+	if got := eng.rescanList(); !slices.Equal(got, []rescanCall{{libPID: "L1"}, {libPID: "L2"}}) {
+		t.Errorf("rescans %+v, want each root once", got)
+	}
+}
+
+// TestALiveRescanSyncsNoSources: a folder's live rescan runs the analyze pass for what it
+// changed and leaves source sync to the scheduled cycles, where it used to poll every
+// feed and plan every inbox for each settled folder.
+func TestALiveRescanSyncsNoSources(t *testing.T) {
+	t.Parallel()
+	eng := &mockEngine{changed: true}
+	w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: "/lib"}}, Options{Analyze: true, SyncSources: true})
+	w.rescanOne(context.Background(), rescanReq{libPID: "L1", subPath: "/lib/a"})
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	if eng.analyzes != 1 || eng.syncs != 0 {
+		t.Errorf("a live rescan ran %d analyze and %d source syncs, want 1 and 0", eng.analyzes, eng.syncs)
+	}
+}
+
+// TestTheStartSyncsSourcesOnce: sources are synced once the roots' catch-up rescans are
+// done, not after each root's.
+func TestTheStartSyncsSourcesOnce(t *testing.T) {
+	t.Parallel()
+	eng := &mockEngine{}
+	w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: "/lib"}, {LibraryPID: "L2", Path: "/lib2"}}, Options{
+		Interval: time.Hour, RootInterval: time.Hour, FullRescanInterval: -1, SyncSources: true,
+	})
+	running(t, w)
+	syncs := func() int {
+		eng.mu.Lock()
+		defer eng.mu.Unlock()
+		return eng.syncs
+	}
+	waitFor(t, "the start never synced sources", func() bool { return eng.rescanCount() == 2 && syncs() == 1 })
+	time.Sleep(50 * time.Millisecond)
+	if n := syncs(); n != 1 {
+		t.Errorf("synced %d times, want once", n)
+	}
+}
+
+// TestAPanicInADebouncerCallbackEndsRun: a panic on a timer's goroutine, which no host's
+// recover can reach, ends Run with CodeInternal and its stack in the log, where it took
+// the process down.
+func TestAPanicInADebouncerCallbackEndsRun(t *testing.T) {
+	t.Parallel()
+	var logs lockedBuffer
+	eng := &mockEngine{}
+	w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: "/lib"}}, Options{
+		Interval: time.Hour, RootInterval: time.Hour, FullRescanInterval: -1,
+	})
+	w.log = slog.New(slog.NewTextHandler(&logs, nil))
+	run := running(t, w)
+	waitFor(t, "the initial rescan never ran", func() bool { return eng.rescanCount() == 1 })
+	deb := newDebouncer(time.Millisecond, func(string) { panic("boom") })
+	deb.guard = w.guard
+	defer deb.stop()
+	deb.schedule("/lib/a")
+	select {
+	case <-run.done:
+		if !waxerr.Is(run.err, waxerr.CodeInternal) {
+			t.Fatalf("Run = %v, want CodeInternal", run.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run went on after a panic in one of its goroutines")
+	}
+	if logs.count("boom") == 0 || logs.count("goroutine") == 0 {
+		t.Errorf("the panic was not logged with its stack:\n%s", logs.buf.String())
 	}
 }
 
@@ -273,8 +517,7 @@ func liveRescans(t *testing.T, root, target string) {
 	go func() { done <- w.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	// Give the live layer a moment to arm.
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, "the root's first arm never ended", func() bool { return armedOnce(w, Root{LibraryPID: "L1", Path: root}) })
 	if w.Degraded() {
 		t.Skip("filesystem watches unavailable in this environment")
 	}
@@ -313,8 +556,8 @@ func TestLiveWatchAddTreeCap(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lw := &liveWatch{src: testSource(t), log: quietLog, max: 3}
-	added, exhausted := lw.addTree(root, true)
+	lw := &liveWatch{src: testSource(t), log: quietLog, share: (&watchBudget{max: 3}).share()}
+	added, _, exhausted := lw.addTree(root, true)
 	if !exhausted {
 		t.Fatal("expected exhausted=true when the directory count exceeds the cap")
 	}
@@ -334,8 +577,8 @@ func TestLiveWatchAddTreeUnbounded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lw := &liveWatch{src: testSource(t), log: quietLog, max: 0}
-	added, exhausted := lw.addTree(root, true)
+	lw := &liveWatch{src: testSource(t), log: quietLog}
+	added, _, exhausted := lw.addTree(root, true)
 	if added == 0 {
 		t.Skip("environment cannot arm any fsnotify watches")
 	}
@@ -367,22 +610,6 @@ func TestWithDefaultsFullRescanDisable(t *testing.T) {
 	o2.withDefaults()
 	if o2.FullRescanInterval != time.Hour {
 		t.Errorf("FullRescanInterval = %v, want the supplied 1h", o2.FullRescanInterval)
-	}
-}
-
-func TestLibraryForPath(t *testing.T) {
-	w := newWatcher(&mockEngine{}, []Root{
-		{LibraryPID: "MUSIC", Path: "/lib/music"},
-		{LibraryPID: "BOOKS", Path: "/lib/books"},
-	}, Options{})
-	if got := w.libraryForPath("/lib/music/artist/a.mp3"); got != "MUSIC" {
-		t.Errorf("libraryForPath music = %q, want MUSIC", got)
-	}
-	if got := w.libraryForPath("/lib/books/b.m4b"); got != "BOOKS" {
-		t.Errorf("libraryForPath books = %q, want BOOKS", got)
-	}
-	if got := w.libraryForPath("/elsewhere/x.mp3"); got != "" {
-		t.Errorf("libraryForPath outside = %q, want empty", got)
 	}
 }
 
@@ -428,9 +655,33 @@ func TestWatcherFollowsARootAddedLater(t *testing.T) {
 	})
 }
 
-// TestWatcherFollowsARelocatedRoot: a root moved under the running watcher resolves
-// events at its new path and stops claiming its old one.
+// TestWatcherFollowsARelocatedRoot: a root moved under the running watcher is armed at
+// its new path, and its old path's source is closed.
 func TestWatcherFollowsARelocatedRoot(t *testing.T) {
+	t.Parallel()
+	old, moved := t.TempDir(), t.TempDir()
+	srcs := &rootSources{}
+	eng := &mockEngine{}
+	w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: old}}, Options{
+		Interval: time.Hour, RootInterval: 20 * time.Millisecond, FullRescanInterval: -1, Live: true,
+	})
+	w.openSource = srcs.open
+	running(t, w)
+	waitFor(t, "the root was never armed", func() bool {
+		f := srcs.fakeOf(old)
+		return f != nil && f.told(old, false) == 1
+	})
+	eng.setRoots(Root{LibraryPID: "L1", Path: moved})
+	waitFor(t, "the relocated root was never armed", func() bool {
+		f := srcs.fakeOf(moved)
+		return f != nil && f.told(moved, false) == 1
+	})
+	waitFor(t, "the old path's source was never closed", srcs.fakeOf(old).closed)
+}
+
+// TestWatcherKeepsRootsWhenTheEngineFails: a read failure is not evidence that a library
+// lost its roots, so the current set stands and the rescans keep coming.
+func TestWatcherKeepsRootsWhenTheEngineFails(t *testing.T) {
 	eng := &mockEngine{}
 	w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: "/lib"}}, Options{
 		Interval: 30 * time.Millisecond, FullRescanInterval: -1,
@@ -442,29 +693,9 @@ func TestWatcherFollowsARelocatedRoot(t *testing.T) {
 	defer func() { cancel(); <-done }()
 
 	waitFor(t, "the initial rescan never ran", func() bool { return eng.rescanCount() > 0 })
-	eng.setRoots(Root{LibraryPID: "L1", Path: "/moved"})
-
-	waitFor(t, "the relocated root was never followed", func() bool {
-		return w.libraryForPath("/moved/a.mp3") == "L1"
-	})
-	if got := w.libraryForPath("/lib/a.mp3"); got != "" {
-		t.Errorf("the old path still resolves to %q, want nothing", got)
-	}
-}
-
-// TestWatcherKeepsRootsWhenTheEngineFails: a read failure is not evidence that a library
-// lost its roots, so the current set stands and the rescans keep coming.
-func TestWatcherKeepsRootsWhenTheEngineFails(t *testing.T) {
-	eng := &mockEngine{rootsErr: waxerr.New(waxerr.CodeIO, "test", "unreadable")}
-	w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: "/lib"}}, Options{
-		Interval: 30 * time.Millisecond, FullRescanInterval: -1,
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- w.Run(ctx) }()
-	defer func() { cancel(); <-done }()
-
+	eng.mu.Lock()
+	eng.rootsErr = waxerr.New(waxerr.CodeIO, "test", "unreadable")
+	eng.mu.Unlock()
 	waitFor(t, "the rescans stopped after a roots read failure", func() bool { return eng.rescanCount() >= 3 })
 	eng.mu.Lock()
 	defer eng.mu.Unlock()
@@ -490,18 +721,13 @@ func TestLiveWatchArmsARootAddedLater(t *testing.T) {
 	go func() { done <- w.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, "the first root's arm never ended", func() bool { return armedOnce(w, Root{LibraryPID: "L1", Path: first}) })
 	if w.Degraded() {
 		t.Skip("filesystem watches unavailable in this environment")
 	}
 
 	eng.setRoots(Root{LibraryPID: "L1", Path: first}, Root{LibraryPID: "L2", Path: second})
-	waitFor(t, "the new root was never followed", func() bool {
-		return w.libraryForPath(filepath.Join(second, "x.mp3")) == "L2"
-	})
-	// The arm rides the same tick, on the event worker; give it a moment to land before
-	// the write, or the event has no watch to fire on.
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, "the new root was never armed", func() bool { return armedOnce(w, Root{LibraryPID: "L2", Path: second}) })
 
 	if err := os.WriteFile(filepath.Join(second, "new.mp3"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -529,14 +755,13 @@ func TestLiveWatchForgetsARemovedFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	lw := armedTree(t, root, 3)
-	w := &Watcher{log: lw.log}
 	deb := newDebouncer(time.Hour, func(string) {})
 	defer deb.stop()
 
 	if err := os.RemoveAll(gone); err != nil {
 		t.Fatal(err)
 	}
-	w.handleEvent(lw, deb, fsnotify.Event{Name: gone, Op: fsnotify.Remove})
+	lw.handle(deb, fsnotify.Event{Name: gone, Op: fsnotify.Remove})
 	if lw.total() != 1 {
 		t.Fatalf("total after a removal = %d, want 1", lw.total())
 	}
@@ -553,14 +778,13 @@ func TestLiveWatchForgetsAFolderMovedAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	lw := armedTree(t, root, 4)
-	w := &Watcher{log: lw.log}
 	deb := newDebouncer(time.Hour, func(string) {})
 	defer deb.stop()
 
 	if err := os.Rename(moved, filepath.Join(t.TempDir(), "b")); err != nil {
 		t.Fatal(err)
 	}
-	w.handleEvent(lw, deb, fsnotify.Event{Name: moved, Op: fsnotify.Rename})
+	lw.handle(deb, fsnotify.Event{Name: moved, Op: fsnotify.Rename})
 	if lw.total() != 1 {
 		t.Fatalf("total after a subtree moved away = %d, want 1", lw.total())
 	}
@@ -573,7 +797,7 @@ var quietLog = slog.New(slog.NewTextHandler(io.Discard, nil))
 // it with the test.
 func testSource(t *testing.T) source {
 	t.Helper()
-	src, err := newSource()
+	src, err := newSource(sourceConfig{})
 	if err != nil {
 		t.Skipf("filesystem events unavailable: %v", err)
 	}
@@ -585,8 +809,8 @@ func testSource(t *testing.T) source {
 // skipping where the environment cannot arm that many.
 func armedTree(t *testing.T, root string, limit int) *liveWatch {
 	t.Helper()
-	lw := &liveWatch{src: testSource(t), log: quietLog, max: limit}
-	if added, _ := lw.addTree(root, true); added != limit {
+	lw := &liveWatch{src: testSource(t), log: quietLog, share: (&watchBudget{max: limit}).share()}
+	if added, _, _ := lw.addTree(root, true); added != limit {
 		t.Skipf("armed %d of %d watches", added, limit)
 	}
 	return lw
@@ -600,7 +824,7 @@ func armArrivals(t *testing.T, lw *liveWatch, root string, names ...string) {
 		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if _, exhausted := lw.addTree(filepath.Join(root, name), false); exhausted {
+		if _, _, exhausted := lw.addTree(filepath.Join(root, name), false); exhausted {
 			t.Fatalf("arming %s hit the cap with %d armed", name, lw.total())
 		}
 	}
@@ -621,8 +845,7 @@ func TestLiveWatchRescansARemovedFolderItself(t *testing.T) {
 	if err := os.Remove(artist); err != nil {
 		t.Fatal(err)
 	}
-	w := &Watcher{log: lw.log}
-	w.handleEvent(lw, deb, fsnotify.Event{Name: artist, Op: fsnotify.Remove})
+	lw.handle(deb, fsnotify.Event{Name: artist, Op: fsnotify.Remove})
 	if dirs := pending(deb); !slices.Equal(dirs, []string{artist}) {
 		t.Fatalf("rescans scheduled for %v, want the removed folder alone", dirs)
 	}
@@ -641,12 +864,11 @@ func TestLiveWatchIgnoresAWriteOnAFolder(t *testing.T) {
 	lw := armedTree(t, root, 2)
 	deb := newDebouncer(time.Hour, func(string) {})
 	defer deb.stop()
-	w := &Watcher{log: lw.log}
-	w.handleEvent(lw, deb, fsnotify.Event{Name: artist, Op: fsnotify.Write})
+	lw.handle(deb, fsnotify.Event{Name: artist, Op: fsnotify.Write})
 	if dirs := pending(deb); len(dirs) != 0 {
 		t.Fatalf("a write on a folder scheduled %v, want nothing", dirs)
 	}
-	w.handleEvent(lw, deb, fsnotify.Event{Name: filepath.Join(artist, "x.mp3"), Op: fsnotify.Write})
+	lw.handle(deb, fsnotify.Event{Name: filepath.Join(artist, "x.mp3"), Op: fsnotify.Write})
 	if dirs := pending(deb); !slices.Equal(dirs, []string{artist}) {
 		t.Fatalf("a write on a file scheduled %v, want its folder", dirs)
 	}
@@ -668,6 +890,7 @@ type fakeSource struct {
 	adds   []string
 	drops  []string
 	lost   map[string]bool // watches let go without a word, until added again
+	trail  *trail          // notes each add, when set
 }
 
 func newFakeSource() *fakeSource {
@@ -677,6 +900,7 @@ func newFakeSource() *fakeSource {
 func (f *fakeSource) Add(dir string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.trail.note("add " + dir)
 	f.adds = append(f.adds, dir)
 	delete(f.lost, dir)
 	return nil
@@ -745,24 +969,23 @@ func (f *fakeSource) told(dir string, dropped bool) int {
 	return n
 }
 
-// TestServeLiveDropsTrashEventsAndMarksLostCoverage: a change inside the library trash
-// schedules nothing, since a rescan starting there would re-catalog what it holds; a
-// change beside it rescans its folder; and a source that lost a root's coverage leaves
-// the watcher degraded.
-func TestServeLiveDropsTrashEventsAndMarksLostCoverage(t *testing.T) {
+// TestServeLiveDropsTrashEvents: a change inside the library trash schedules nothing,
+// since a rescan starting there would re-catalog what it holds, and a change beside it
+// rescans its folder.
+func TestServeLiveDropsTrashEvents(t *testing.T) {
 	root := t.TempDir()
-	w := newWatcher(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{WriteSettle: 10 * time.Millisecond})
+	w := newWatcher(&mockEngine{}, nil, Options{WriteSettle: 10 * time.Millisecond})
+	u := unitOf(w, Root{LibraryPID: "L1", Path: root})
 	src := newFakeSource()
-	reqs := make(chan rescanReq, 8)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { w.serveLive(ctx, src, reqs, nil); close(done) }()
+	go func() { u.serve(ctx, src, ""); close(done) }()
 	defer func() { cancel(); <-done }()
 
 	src.events <- fsnotify.Event{Name: filepath.Join(root, model.TrashDirName, "x", "a.mp3"), Op: fsnotify.Create}
 	src.events <- fsnotify.Event{Name: filepath.Join(root, "Artist", "a.mp3"), Op: fsnotify.Create}
 	select {
-	case r := <-reqs:
+	case r := <-w.reqs:
 		if r.libPID != "L1" || r.subPath != filepath.Join(root, "Artist") {
 			t.Fatalf("first rescan = %+v, want the folder beside the trash", r)
 		}
@@ -772,138 +995,59 @@ func TestServeLiveDropsTrashEventsAndMarksLostCoverage(t *testing.T) {
 	// The trash change was scheduled first if it was scheduled at all, so by now its
 	// rescan would be here or arrive shortly.
 	select {
-	case r := <-reqs:
+	case r := <-w.reqs:
 		t.Fatalf("a change inside the trash scheduled %+v", r)
 	case <-time.After(200 * time.Millisecond):
-	}
-	if w.Degraded() {
-		t.Fatal("degraded before any coverage was lost")
-	}
-	src.errs <- fmt.Errorf("%w: %s", errCoverageLost, root)
-	waitFor(t, "a lost root left the watcher undegraded", w.Degraded)
-}
-
-// TestServeLiveDegradesWhenTheSourceEnds: a source whose streams close while the
-// watcher runs leaves it degraded, since nothing live is left behind them.
-func TestServeLiveDegradesWhenTheSourceEnds(t *testing.T) {
-	root := t.TempDir()
-	w := newWatcher(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{})
-	src := newFakeSource()
-	done := make(chan struct{})
-	go func() { w.serveLive(context.Background(), src, make(chan rescanReq, 8), nil); close(done) }()
-	waitFor(t, "the root was never armed", func() bool { return src.told(root, false) == 1 })
-	src.Close()
-	<-done
-	if !w.Degraded() {
-		t.Fatal("the source ended and the watcher is not degraded")
-	}
-}
-
-// TestServeLiveRescansEveryRootOnOverflow: an overflow lost events nothing can name, so
-// every root is rescanned now rather than at the scheduled tick.
-func TestServeLiveRescansEveryRootOnOverflow(t *testing.T) {
-	a, b := t.TempDir(), t.TempDir()
-	w := newWatcher(&mockEngine{}, []Root{{LibraryPID: "A", Path: a}, {LibraryPID: "B", Path: b}}, Options{WriteSettle: 10 * time.Millisecond})
-	src := newFakeSource()
-	reqs := make(chan rescanReq, 8)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { w.serveLive(ctx, src, reqs, nil); close(done) }()
-	defer func() { cancel(); <-done }()
-
-	src.errs <- fsnotify.ErrEventOverflow
-	got := map[model.PID]string{}
-	for range 2 {
-		select {
-		case r := <-reqs:
-			got[r.libPID] = r.subPath
-		case <-time.After(3 * time.Second):
-			t.Fatalf("rescans after an overflow = %v, want both roots", got)
-		}
-	}
-	if got["A"] != a || got["B"] != b {
-		t.Fatalf("rescans after an overflow = %v, want both roots whole", got)
 	}
 }
 
 // TestServeLiveRearmsARootOfferedAgain: a root whose watch went with its folder is
-// armed again when the tick offers it, and one still armed is left alone.
+// armed again on the next tick, and one still armed is left alone.
 func TestServeLiveRearmsARootOfferedAgain(t *testing.T) {
 	root := t.TempDir()
-	w := newWatcher(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{})
+	w := newWatcher(&mockEngine{}, nil, Options{})
+	u := unitOf(w, Root{LibraryPID: "L1", Path: root})
 	src := newFakeSource()
-	sets := make(chan []Root)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { w.serveLive(ctx, src, make(chan rescanReq, 8), sets); close(done) }()
+	go func() { u.serve(ctx, src, ""); close(done) }()
 	defer func() { cancel(); <-done }()
 	waitFor(t, "the root was never armed", func() bool { return src.told(root, false) == 1 })
 
-	sets <- []Root{{LibraryPID: "L1", Path: root}}
+	u.nudge()
+	waitFor(t, "the tick was never taken", func() bool { return len(u.tick) == 0 })
 	src.events <- fsnotify.Event{Name: root, Op: fsnotify.Rename}
 	waitFor(t, "the renamed root was never forgotten", func() bool { return src.told(root, true) == 1 })
 	if n := src.told(root, false); n != 1 {
 		t.Fatalf("the root was armed %d times while it held, want once", n)
 	}
-	sets <- []Root{{LibraryPID: "L1", Path: root}}
+	u.nudge()
 	waitFor(t, "the root was not armed again", func() bool { return src.told(root, false) == 2 })
 }
 
-// TestServeLiveReleasesARootThatLeftTheSet: a root the tick no longer offers, a removed
-// or relocated library, gives up its watches and those of the folders below it, so a
-// removed folder is not held open by the watcher; the roots still offered keep theirs.
-func TestServeLiveReleasesARootThatLeftTheSet(t *testing.T) {
+// TestALiveRootThatLeftTheSetIsLetGo: a root the engine no longer names, a removed or
+// relocated library, has its source closed, which lets every watch below it go, while a
+// root still named keeps its own.
+func TestALiveRootThatLeftTheSetIsLetGo(t *testing.T) {
+	t.Parallel()
 	stay, leave := t.TempDir(), t.TempDir()
-	below := filepath.Join(leave, "Artist")
-	if err := os.Mkdir(below, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	w := newWatcher(&mockEngine{}, []Root{{LibraryPID: "A", Path: stay}, {LibraryPID: "B", Path: leave}}, Options{})
-	src := newFakeSource()
-	sets := make(chan []Root)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { w.serveLive(ctx, src, make(chan rescanReq, 8), sets); close(done) }()
-	defer func() { cancel(); <-done }()
-	waitFor(t, "the roots were never armed", func() bool { return src.told(below, false) == 1 && src.told(stay, false) == 1 })
-
-	sets <- []Root{{LibraryPID: "A", Path: stay}}
-	waitFor(t, "the root that left was never released", func() bool {
-		return src.told(leave, true) == 1 && src.told(below, true) == 1
-	})
-	sets <- []Root{{LibraryPID: "A", Path: stay}}
-	time.Sleep(50 * time.Millisecond)
-	if src.told(stay, true) != 0 || src.told(stay, false) != 1 {
-		t.Fatalf("the root that stayed was dropped %d and armed %d times, want 0 and 1", src.told(stay, true), src.told(stay, false))
-	}
-}
-
-// TestRefreshRootsOffersEveryRoot: the tick offers the live layer the whole set, not
-// only the new roots, so a root whose watch went can be armed again and one that left
-// can be released.
-func TestRefreshRootsOffersEveryRoot(t *testing.T) {
+	mkdirs(t, filepath.Join(leave, "Artist"))
+	srcs := &rootSources{}
 	eng := &mockEngine{}
-	w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: "/lib"}}, Options{})
-	eng.setRoots(Root{LibraryPID: "L1", Path: "/lib"}, Root{LibraryPID: "L2", Path: "/lib2"})
-	sets := make(chan []Root, 1)
-	if err := w.refreshRoots(context.Background(), sets); err != nil {
-		t.Fatal(err)
-	}
-	want := []Root{{LibraryPID: "L1", Path: "/lib"}, {LibraryPID: "L2", Path: "/lib2"}}
-	if got := <-sets; !slices.Equal(got, want) {
-		t.Fatalf("offered %v, want %v", got, want)
-	}
-	// A tick the live layer has not caught up with replaces the set it has not read.
-	eng.setRoots(Root{LibraryPID: "L1", Path: "/lib"})
-	if err := w.refreshRoots(context.Background(), sets); err != nil {
-		t.Fatal(err)
-	}
-	eng.setRoots(Root{LibraryPID: "L3", Path: "/lib3"})
-	if err := w.refreshRoots(context.Background(), sets); err != nil {
-		t.Fatal(err)
-	}
-	if got := <-sets; !slices.Equal(got, []Root{{LibraryPID: "L3", Path: "/lib3"}}) {
-		t.Fatalf("offered %v after two ticks, want the newest set", got)
+	w := newWatcher(eng, []Root{{LibraryPID: "A", Path: stay}, {LibraryPID: "B", Path: leave}}, Options{
+		Interval: time.Hour, RootInterval: time.Hour, FullRescanInterval: -1, Live: true,
+	})
+	w.openSource = srcs.open
+	running(t, w)
+	waitFor(t, "the roots were never armed", func() bool {
+		a, b := srcs.fakeOf(stay), srcs.fakeOf(leave)
+		return a != nil && b != nil && a.told(stay, false) == 1 && b.told(filepath.Join(leave, "Artist"), false) == 1
+	})
+	eng.setRoots(Root{LibraryPID: "A", Path: stay})
+	w.Refresh()
+	waitFor(t, "the root that left kept its source", srcs.fakeOf(leave).closed)
+	if f := srcs.fakeOf(stay); f.closed() || f.told(stay, false) != 1 {
+		t.Fatalf("the root that stayed was closed %v and armed %d times, want open and armed once", f.closed(), f.told(stay, false))
 	}
 }
 
@@ -931,9 +1075,8 @@ func (b *lockedBuffer) count(s string) int {
 func TestWatcherStopsWhenItsLibraryIsGone(t *testing.T) {
 	eng := &mockEngine{}
 	var logs lockedBuffer
-	eng.setRoots(Root{LibraryPID: "L1", Path: "/lib"})
-	w := New(eng, []Root{{LibraryPID: "L1", Path: "/lib"}}, Options{Interval: 20 * time.Millisecond, FullRescanInterval: -1},
-		slog.New(slog.NewTextHandler(&logs, nil)))
+	w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: "/lib"}}, Options{Interval: 20 * time.Millisecond, FullRescanInterval: -1})
+	w.log = slog.New(slog.NewTextHandler(&logs, nil))
 	done := make(chan error, 1)
 	go func() { done <- w.Run(context.Background()) }()
 	waitFor(t, "the initial rescan never ran", func() bool { return eng.rescanCount() > 0 })
@@ -986,28 +1129,26 @@ func TestWatcherIdlesWithNoRootsLeft(t *testing.T) {
 
 // TestServeLiveSaysARootIsNotReachable: a root that is not there is reported once as not
 // reachable, not as a failed watch with a watch-limit hint, and the live layer keeps
-// serving, so the root is armed when a tick offers it after it is back.
+// serving, so the root is armed when a tick finds it back.
 func TestServeLiveSaysARootIsNotReachable(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "mount")
 	var logs lockedBuffer
-	w := New(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	w := newWatcher(&mockEngine{}, nil, Options{})
+	w.log = slog.New(slog.NewTextHandler(&logs, nil))
+	u := unitOf(w, Root{LibraryPID: "L1", Path: root})
 	src := newFakeSource()
-	sets := make(chan []Root)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { w.serveLive(ctx, src, make(chan rescanReq, 8), sets); close(done) }()
+	go func() { u.serve(ctx, src, ""); close(done) }()
 	defer func() { cancel(); <-done }()
-	offerSet := func() {
-		select {
-		case sets <- []Root{{LibraryPID: "L1", Path: root}}:
-		case <-time.After(3 * time.Second):
-			t.Fatal("the live layer stopped serving")
-		}
+	tick := func() {
+		u.nudge()
+		waitFor(t, "the live layer stopped serving", func() bool { return len(u.tick) == 0 })
 	}
 
 	waitFor(t, "the absent root was never reported", func() bool { return logs.count("library root is not reachable") == 1 })
-	offerSet()
-	offerSet()
+	tick()
+	tick()
 	if n := logs.count("library root is not reachable"); n != 1 {
 		t.Errorf("reported the absent root %d times, want once until it is back", n)
 	}
@@ -1017,7 +1158,7 @@ func TestServeLiveSaysARootIsNotReachable(t *testing.T) {
 	if err := os.Mkdir(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	offerSet()
+	tick()
 	waitFor(t, "the root was never armed once back", func() bool { return src.told(root, false) == 1 })
 }
 
@@ -1026,10 +1167,9 @@ func TestServeLiveSaysARootIsNotReachable(t *testing.T) {
 // context is still live.
 func TestWatcherStopsItsLiveLayerWithIt(t *testing.T) {
 	eng := &mockEngine{}
-	eng.setRoots(Root{LibraryPID: "L1", Path: t.TempDir()})
-	w := New(eng, eng.roots, Options{Interval: 20 * time.Millisecond, FullRescanInterval: -1, Live: true}, quietLog)
+	w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: t.TempDir()}}, Options{Interval: 20 * time.Millisecond, FullRescanInterval: -1, Live: true})
 	src := newFakeSource()
-	w.openSource = func() (source, error) { return src, nil }
+	w.openSource = func(sourceConfig) (source, error) { return src, nil }
 	done := make(chan error, 1)
 	go func() { done <- w.Run(context.Background()) }()
 	waitFor(t, "the initial rescan never ran", func() bool { return eng.rescanCount() > 0 })
@@ -1056,10 +1196,12 @@ func TestServeLiveSaysWhyARootIsOutOfReach(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs lockedBuffer
-	w := New(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	w := newWatcher(&mockEngine{}, nil, Options{})
+	w.log = slog.New(slog.NewTextHandler(&logs, nil))
+	u := unitOf(w, Root{LibraryPID: "L1", Path: root})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { w.serveLive(ctx, newFakeSource(), make(chan rescanReq, 8), nil); close(done) }()
+	go func() { u.serve(ctx, newFakeSource(), ""); close(done) }()
 	defer func() { cancel(); <-done }()
 	waitFor(t, "the root was never reported", func() bool { return logs.count("library root is not reachable") == 1 })
 	if logs.count("not a directory") != 1 || logs.count("err=<nil>") != 0 {
@@ -1091,9 +1233,9 @@ func TestLiveWatchUnwatchesOffItsLock(t *testing.T) {
 	}
 	src := &waitingSource{fakeSource: newFakeSource(), let: make(chan struct{}), removing: make(chan string, 8)}
 	defer close(src.let)
-	lw := &liveWatch{src: src, log: quietLog}
-	lw.armRoot(context.Background(), root)
-	go lw.release(root)
+	lw := &liveWatch{root: root, src: src, log: quietLog}
+	lw.armRoot(context.Background())
+	go lw.forget(root)
 	<-src.removing
 	done := make(chan struct{})
 	go func() { lw.watched(root); close(done) }()
@@ -1116,15 +1258,16 @@ func TestAStoppedWatchSaysNothingOfItsRoots(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	lw := &liveWatch{src: newFakeSource(), log: quietLog, check: check}
-	if n, ex := lw.armRoot(ctx, root); n != 0 || ex || lw.outOfReach() {
+	lw := &liveWatch{root: root, src: newFakeSource(), log: quietLog, check: check}
+	if n, ex := lw.armRoot(ctx); n != 0 || ex || lw.outOfReach() {
 		t.Errorf("arm under a stopped watch = %d, %v, out of reach %v; want nothing armed and no verdict", n, ex, lw.outOfReach())
 	}
 
 	var logs lockedBuffer
-	w := New(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	w := newWatcher(&mockEngine{}, nil, Options{})
+	w.log = slog.New(slog.NewTextHandler(&logs, nil))
 	w.rootCheck = check
-	w.serveLive(ctx, newFakeSource(), make(chan rescanReq, 8), nil)
+	unitOf(w, Root{LibraryPID: "L1", Path: root}).serve(ctx, newFakeSource(), "")
 	if logs.count("not reachable") != 0 || logs.count("could be armed") != 0 || w.Degraded() {
 		t.Errorf("a stopped watch spoke of its roots (degraded %v):\n%s", w.Degraded(), logs.buf.String())
 	}

@@ -585,8 +585,8 @@ func AllowAbsent() RootOption { return func(o *rootOptions) { o.allowAbsent = tr
 //
 // The store is the single source of truth for roots, so scan, organize, and import
 // pick the new root up immediately and the row survives a restart even if the embedder
-// never adds it to its own configuration. A running Watch follows it on its next
-// scheduled tick.
+// never adds it to its own configuration. A running Watch follows it within its root
+// refresh.
 func (l *Library) AddRoot(ctx context.Context, spec config.Root, opts ...RootOption) (*model.Library, error) {
 	if l.ReadOnly() {
 		return nil, waxerr.New(waxerr.CodeUnsupported, "Library.AddRoot", "adding a root requires a read-write library")
@@ -644,8 +644,8 @@ type RemoveRootOptions struct {
 // playlist entries, so AddRoot of the same path and a scan re-link it. The library's trash
 // journal goes too, its trashed files staying in the library's trash folder, which a scan
 // never reads, so an item the trash had archived reads purge once none of its entries is
-// left. The row is deleted with one library delta. A running Watch drops the root on its
-// next tick, and a Watch of this library alone stops.
+// left. The row is deleted with one library delta. A running Watch drops the root within
+// its root refresh, and a Watch of this library alone stops.
 //
 // It runs as a "remove-root" job under the filesystem lease, so it is CodeConflict while a
 // scan, organize, import or delete runs, and while it runs AddRoot of the same path is a
@@ -1435,7 +1435,7 @@ func (l *Library) fpcalcUsable(op string) error {
 
 // WatchActivity summarizes one watch cycle for a heartbeat consumer.
 type WatchActivity struct {
-	Trigger string // initial | scheduled | full | live
+	Trigger string // initial | follow | scheduled | full | live (see watch.Activity)
 	Changed bool
 }
 
@@ -1463,23 +1463,26 @@ type WatchOptions struct {
 // Stop the watcher to mutate manually, or run waxbin serve, which proxies mutations
 // over a local control socket. Idle lock release is deliberately post-1.0.
 //
-// The watched roots are re-read from the catalog on every scheduled tick, so a root
-// registered through AddRoot, moved by RelocateRoot or dropped by RemoveRoot is followed
-// without a restart, and with Live its tree is armed or released then too. A watch of
-// one library stops once that library is removed, returning CodeNotFound.
+// The watched roots are read again from the catalog within the root refresh (every
+// Interval, at most 30s), so a root registered through AddRoot, moved by RelocateRoot or
+// dropped by RemoveRoot is followed without a restart, and with Live its tree is armed or
+// released then too. A watch of every library starts with none registered and waits for
+// one. A watch of one library refuses a pid that names none, and stops once that library
+// is removed, returning CodeNotFound.
 func (l *Library) Watch(ctx context.Context, opts WatchOptions) error {
 	if l.ReadOnly() {
 		return waxerr.New(waxerr.CodeUnsupported, "Library.Watch", "watch requires a read-write library")
 	}
-	libs, err := l.resolveLibraries(ctx, opts.LibraryPID)
-	if err != nil {
-		return err
+	if opts.LibraryPID != "" {
+		if _, err := l.resolveLibraries(ctx, opts.LibraryPID); err != nil {
+			return err
+		}
 	}
 	var notify func(watch.Activity)
 	if opts.OnActivity != nil {
 		notify = func(a watch.Activity) { opts.OnActivity(WatchActivity{Trigger: a.Trigger, Changed: a.Changed}) }
 	}
-	w := watch.New(&watchEngine{lib: l, libPID: opts.LibraryPID}, watchRoots(libs), watch.Options{
+	w := watch.New(&watchEngine{lib: l, libPID: opts.LibraryPID}, watch.Options{
 		Interval:           opts.Interval,
 		FullRescanInterval: opts.FullRescanInterval,
 		Live:               opts.Live,

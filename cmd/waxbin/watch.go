@@ -46,6 +46,17 @@ fast-path's size+mtime check misses.`,
 				return err
 			}
 			defer lib.Close()
+			// Nothing can register a library while watch holds the catalog, so a watch
+			// with none would wait for good.
+			if libraryPID == "" {
+				libs, err := lib.Libraries(ctx(cmd))
+				if err != nil {
+					return err
+				}
+				if len(model.UserLibraries(libs)) == 0 {
+					return waxerr.New(waxerr.CodeInvalid, "watch", "no library roots configured")
+				}
+			}
 
 			// Exit cleanly on SIGINT/SIGTERM: cancel the watch context so Run returns a
 			// CodeCanceled error, then close (flush + release the lock).
@@ -91,6 +102,6 @@ fast-path's size+mtime check misses.`,
 	cmd.Flags().DurationVar(&writeSettle, "write-settle", 2*time.Second, "quiet window before a live rescan fires")
 	cmd.Flags().IntVar(&maxWatchDirs, "max-watch-dirs", 0, "cap live folder watches (0 = unlimited, though macOS and the BSDs stop at three quarters of the open-file limit; excess covered by scheduled rescans; unused on Windows, where one watch covers a root)")
 	cmd.Flags().BoolVar(&doAnalyze, "analyze", false, "run the analyze pass after a rescan that changed something")
-	cmd.Flags().BoolVar(&syncSources, "sync-sources", false, "sync podcast feeds and apply retention each cycle")
+	cmd.Flags().BoolVar(&syncSources, "sync-sources", false, "sync podcast feeds and apply retention each scheduled cycle")
 	return cmd
 }

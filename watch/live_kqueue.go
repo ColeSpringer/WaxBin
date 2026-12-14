@@ -13,13 +13,16 @@ import (
 // folderWrites is true: the folder source reports a folder written, not its files.
 const folderWrites = true
 
+// overflowRestarts is true, though the folder source reports no overflow.
+const overflowRestarts = true
+
 // newSource watches through kqueue, one descriptor a folder (folderSource).
-func newSource() (source, error) {
+func newSource(cfg sourceConfig) (source, error) {
 	q, err := newKqueue()
 	if err != nil {
 		return nil, err
 	}
-	return newFolderSource(q, nil), nil
+	return newFolderSource(q, cfg.spawn, cfg.ignore), nil
 }
 
 // watchCap stops the walk within three quarters of the open-file limit, since each

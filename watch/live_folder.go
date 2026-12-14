@@ -62,7 +62,8 @@ type folderQueue interface {
 // that hangs stalls only its own.
 type folderSource struct {
 	q        folderQueue
-	spawn    func(func()) // starts a listing; tests run them by hand
+	spawn    func(name string, fn func()) // starts its goroutines; tests run listings by hand
+	ignore   func(path string) bool       // the host's, asked with passOver of each entry listed
 	events   chan fsnotify.Event
 	errs     chan error
 	asks     chan folderAsk
@@ -144,14 +145,18 @@ type folderAsk struct {
 // errHeld answers a register for a folder another Add registered first.
 var errHeld = errors.New("watch: folder already held")
 
-// newFolderSource starts a source over q. spawn starts a listing; nil runs each on a
-// goroutine of its own.
-func newFolderSource(q folderQueue, spawn func(func())) *folderSource {
+// listingTask names the goroutines a folderSource lists its folders on.
+const listingTask = "folder listing"
+
+// newFolderSource starts a source over q, its goroutine and each listing started by
+// spawn, or each on a goroutine of its own when spawn is nil. A listing passes over the
+// entries passOver names with ignore, so one arriving reports nothing.
+func newFolderSource(q folderQueue, spawn func(name string, fn func()), ignore func(string) bool) *folderSource {
 	if spawn == nil {
-		spawn = func(list func()) { go list() }
+		spawn = func(_ string, fn func()) { go fn() }
 	}
 	s := &folderSource{
-		q: q, spawn: spawn,
+		q: q, spawn: spawn, ignore: ignore,
 		events:   make(chan fsnotify.Event),
 		errs:     make(chan error),
 		asks:     make(chan folderAsk, 1),
@@ -163,7 +168,7 @@ func newFolderSource(q folderQueue, spawn func(func())) *folderSource {
 		below:    map[string]map[string]bool{},
 		devices:  map[uint64]*deviceListings{},
 	}
-	go s.run()
+	spawn("folder source", s.run)
 	return s
 }
 
@@ -192,7 +197,7 @@ func (s *folderSource) Add(dir string) error {
 		}
 		return err
 	}
-	l, err := listFolder(dir)
+	l, err := listFolder(dir, s.ignore)
 	if err != nil {
 		_ = s.ask(folderAsk{kind: askRemove, path: dir})
 		return err
@@ -467,8 +472,8 @@ func (s *folderSource) start(f *folder, dl *deviceListings) {
 	dl.busy = true
 	f.started = s.batch
 	path, gen := f.path, f.gen
-	s.spawn(func() {
-		l, err := listFolder(path)
+	s.spawn(listingTask, func() {
+		l, err := listFolder(path, s.ignore)
 		s.postMu.Lock()
 		s.posted = append(s.posted, listed{f: f, dl: dl, gen: gen, listing: l, err: err})
 		s.postMu.Unlock()
@@ -608,8 +613,9 @@ func (s *folderSource) finish() {
 
 // listFolder reads a folder's subfolder names and hashes every other entry by its name,
 // the file standing under it (fileID), its size and its modification time, so a file
-// replaced under its own name changes the hash as a name does.
-func listFolder(dir string) (folderListing, error) {
+// replaced under its own name changes the hash as a name does. Entries passed over are
+// left out.
+func listFolder(dir string, ignore func(string) bool) (folderListing, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return folderListing{}, err
@@ -618,6 +624,9 @@ func listFolder(dir string) (folderListing, error) {
 	h := fnv.New64a()
 	var b [24]byte
 	for _, e := range entries {
+		if passOver(e.Name(), filepath.Join(dir, e.Name()), ignore) {
+			continue
+		}
 		if e.IsDir() {
 			l.subs[e.Name()] = true
 			continue

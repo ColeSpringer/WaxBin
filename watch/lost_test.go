@@ -26,11 +26,11 @@ func TestFollowArmsARootTheSourceLetGo(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog}
+	lw := &liveWatch{root: root, src: src, log: quietLog}
 	ctx := context.Background()
-	lw.armRoot(ctx, root)
+	lw.armRoot(ctx)
 	src.lose(root)
-	lw.follow(ctx, []Root{{LibraryPID: "L1", Path: root}})
+	lw.tick(ctx)
 	if n := src.told(root, false); n != 2 {
 		t.Fatalf("the root was armed %d times, want once more after its watch went", n)
 	}
@@ -45,21 +45,20 @@ func TestFollowWaitsForALostRootToComeBack(t *testing.T) {
 	mkdirs(t, root)
 	var logs lockedBuffer
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: slog.New(slog.NewTextHandler(&logs, nil))}
+	lw := &liveWatch{root: root, src: src, log: slog.New(slog.NewTextHandler(&logs, nil))}
 	ctx := context.Background()
-	set := []Root{{LibraryPID: "L1", Path: root}}
-	lw.armRoot(ctx, root)
+	lw.armRoot(ctx)
 	src.lose(root)
 	if err := os.Remove(root); err != nil {
 		t.Fatal(err)
 	}
-	lw.follow(ctx, set)
-	lw.follow(ctx, set)
+	lw.tick(ctx)
+	lw.tick(ctx)
 	if n := src.told(root, false); n != 1 || logs.count("not reachable") != 1 {
 		t.Fatalf("armed %d times, said %d times that it is out of reach; want no arm and one word:\n%s", n, logs.count("not reachable"), logs.buf.String())
 	}
 	mkdirs(t, root)
-	lw.follow(ctx, set)
+	lw.tick(ctx)
 	if n := src.told(root, false); n != 2 {
 		t.Fatalf("the root was armed %d times, want once more when it was back", n)
 	}
@@ -74,14 +73,14 @@ func TestFollowArmsAFolderTheSourceLetGoAsItStands(t *testing.T) {
 	vault, album := filepath.Join(root, "Vault"), filepath.Join(root, "Vault", "Album")
 	mkdirs(t, album)
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog}
+	lw := &liveWatch{root: root, src: src, log: quietLog}
 	ctx := context.Background()
-	lw.armRoot(ctx, root)
+	lw.armRoot(ctx)
 	src.lose(vault, album)
 	if err := os.Remove(album); err != nil { // the mount point stands empty
 		t.Fatal(err)
 	}
-	lw.follow(ctx, []Root{{LibraryPID: "L1", Path: root}})
+	lw.tick(ctx)
 	if n := src.told(vault, false); n != 2 || !lw.watched(vault) || lw.watched(album) {
 		t.Fatalf("vault armed %d times (watched %v), album watched %v; want vault alone armed again", n, lw.watched(vault), lw.watched(album))
 	}
@@ -96,18 +95,17 @@ func TestFollowLeavesALostFolderThatIsGoneToItsEvent(t *testing.T) {
 	gone := filepath.Join(root, "Gone")
 	mkdirs(t, gone)
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog}
+	lw := &liveWatch{root: root, src: src, log: quietLog}
 	ctx := context.Background()
-	lw.armRoot(ctx, root)
+	lw.armRoot(ctx)
 	if err := os.Remove(gone); err != nil {
 		t.Fatal(err)
 	}
 	src.lose(gone)
-	lw.follow(ctx, []Root{{LibraryPID: "L1", Path: root}})
+	lw.tick(ctx)
 	deb := newDebouncer(time.Hour, func(string) {})
 	defer deb.stop()
-	w := &Watcher{log: quietLog}
-	w.handleEvent(lw, deb, fsnotify.Event{Name: gone, Op: fsnotify.Remove})
+	lw.handle(deb, fsnotify.Event{Name: gone, Op: fsnotify.Remove})
 	if dirs := pending(deb); !slices.Equal(dirs, []string{gone}) {
 		t.Errorf("rescans scheduled for %v, want the folder that went", dirs)
 	}
@@ -121,11 +119,11 @@ func TestFollowArmsALostTreeOnce(t *testing.T) {
 	vault, album := filepath.Join(root, "Vault"), filepath.Join(root, "Vault", "Album")
 	mkdirs(t, album)
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog}
+	lw := &liveWatch{root: root, src: src, log: quietLog}
 	ctx := context.Background()
-	lw.armRoot(ctx, root)
+	lw.armRoot(ctx)
 	src.lose(vault, album)
-	lw.follow(ctx, []Root{{LibraryPID: "L1", Path: root}})
+	lw.tick(ctx)
 	if src.told(vault, false) != 2 || src.told(album, false) != 2 {
 		t.Errorf("armed vault %d and album %d times, want each once more", src.told(vault, false), src.told(album, false))
 	}
@@ -140,11 +138,11 @@ func TestFollowArmsALostTreeOnceBesideNamesThatSortBetween(t *testing.T) {
 	other, old := filepath.Join(root, "Vault 2"), filepath.Join(root, "Vault.old")
 	mkdirs(t, album, other, old)
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog}
+	lw := &liveWatch{root: root, src: src, log: quietLog}
 	ctx := context.Background()
-	lw.armRoot(ctx, root)
+	lw.armRoot(ctx)
 	src.lose(vault, album, other, old)
-	lw.follow(ctx, []Root{{LibraryPID: "L1", Path: root}})
+	lw.tick(ctx)
 	for _, dir := range []string{vault, album, other, old} {
 		if n := src.told(dir, false); n != 2 {
 			t.Errorf("%s armed %d times, want once more", dir, n)
@@ -162,22 +160,21 @@ func TestFollowArmsAFolderAgainOnTheVolumeMountedThere(t *testing.T) {
 	mkdirs(t, vault)
 	vols := map[string]string{vault: "under"}
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog, volume: func(dir string) (string, bool) {
+	lw := &liveWatch{root: root, src: src, log: quietLog, volume: func(dir string) (string, bool) {
 		v, ok := vols[dir]
 		return v, ok
 	}}
 	ctx := context.Background()
-	set := []Root{{LibraryPID: "L1", Path: root}}
-	lw.armRoot(ctx, root)
+	lw.armRoot(ctx)
 	src.lose(vault)
-	lw.follow(ctx, set)
-	lw.follow(ctx, set)
+	lw.tick(ctx)
+	lw.tick(ctx)
 	if n := src.told(vault, false); n != 2 {
 		t.Fatalf("vault armed %d times, want once more after its watch went and no more while nothing changed", n)
 	}
 	vols[vault] = "mounted"
-	lw.follow(ctx, set)
-	lw.follow(ctx, set)
+	lw.tick(ctx)
+	lw.tick(ctx)
 	if n := src.told(vault, false); n != 3 {
 		t.Fatalf("vault armed %d times, want once more on the volume mounted there", n)
 	}
@@ -194,26 +191,24 @@ func TestHandleEventArmsARemovedFolderThatStillStands(t *testing.T) {
 	mkdirs(t, vault, gone)
 	vols := map[string]string{vault: "under"}
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog, volume: func(dir string) (string, bool) {
+	lw := &liveWatch{root: root, src: src, log: quietLog, volume: func(dir string) (string, bool) {
 		v, ok := vols[dir]
 		return v, ok
 	}}
 	ctx := context.Background()
-	set := []Root{{LibraryPID: "L1", Path: root}}
-	lw.armRoot(ctx, root)
+	lw.armRoot(ctx)
 	deb := newDebouncer(time.Hour, func(string) {})
 	defer deb.stop()
-	w := &Watcher{log: quietLog}
 
-	w.handleEvent(lw, deb, fsnotify.Event{Name: vault, Op: fsnotify.Remove})
+	lw.handle(deb, fsnotify.Event{Name: vault, Op: fsnotify.Remove})
 	if err := os.Remove(gone); err != nil {
 		t.Fatal(err)
 	}
-	w.handleEvent(lw, deb, fsnotify.Event{Name: gone, Op: fsnotify.Remove})
+	lw.handle(deb, fsnotify.Event{Name: gone, Op: fsnotify.Remove})
 	if dirs := pending(deb); !slices.Equal(dirs, []string{gone, vault}) {
 		t.Errorf("rescans scheduled for %v, want both folders", dirs)
 	}
-	lw.follow(ctx, set)
+	lw.tick(ctx)
 	if n := src.told(vault, false); n != 2 || !lw.watched(vault) {
 		t.Fatalf("vault armed %d times (watched %v), want once more as it stands", n, lw.watched(vault))
 	}
@@ -221,7 +216,7 @@ func TestHandleEventArmsARemovedFolderThatStillStands(t *testing.T) {
 		t.Errorf("a folder that is gone was armed %d times (watched %v)", n, lw.watched(gone))
 	}
 	vols[vault] = "mounted"
-	lw.follow(ctx, set)
+	lw.tick(ctx)
 	if n := src.told(vault, false); n != 3 {
 		t.Fatalf("vault armed %d times, want once more on the volume mounted there", n)
 	}
@@ -237,21 +232,19 @@ func TestHandleEventLeavesARecreatedFolderToItsCreate(t *testing.T) {
 	mkdirs(t, album)
 	vols := map[string]string{album: "disk"}
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog, volume: func(dir string) (string, bool) {
+	lw := &liveWatch{root: root, src: src, log: quietLog, volume: func(dir string) (string, bool) {
 		v, ok := vols[dir]
 		return v, ok
 	}}
 	ctx := context.Background()
-	set := []Root{{LibraryPID: "L1", Path: root}}
-	lw.armRoot(ctx, root)
+	lw.armRoot(ctx)
 	deb := newDebouncer(time.Hour, func(string) {})
 	defer deb.stop()
-	w := &Watcher{log: quietLog}
-	w.handleEvent(lw, deb, fsnotify.Event{Name: album, Op: fsnotify.Remove})
-	w.handleEvent(lw, deb, fsnotify.Event{Name: album, Op: fsnotify.Create})
-	lw.follow(ctx, set)
+	lw.handle(deb, fsnotify.Event{Name: album, Op: fsnotify.Remove})
+	lw.handle(deb, fsnotify.Event{Name: album, Op: fsnotify.Create})
+	lw.tick(ctx)
 	vols[album] = "elsewhere"
-	lw.follow(ctx, set)
+	lw.tick(ctx)
 	if n := src.told(album, false); n != 2 || !lw.watched(album) {
 		t.Errorf("album armed %d times (watched %v), want once more, by its Create", n, lw.watched(album))
 	}
@@ -268,20 +261,18 @@ func TestHandleEventArmsALinkedRootReportedRemoved(t *testing.T) {
 	testpath.Symlink(t, real, link)
 	vols := map[string]string{link: "under"}
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog, volume: func(dir string) (string, bool) {
+	lw := &liveWatch{root: link, src: src, log: quietLog, volume: func(dir string) (string, bool) {
 		v, ok := vols[dir]
 		return v, ok
 	}}
 	ctx := context.Background()
-	set := []Root{{LibraryPID: "L1", Path: link}}
-	lw.armRoot(ctx, link)
+	lw.armRoot(ctx)
 	deb := newDebouncer(time.Hour, func(string) {})
 	defer deb.stop()
-	w := &Watcher{log: quietLog}
-	w.handleEvent(lw, deb, fsnotify.Event{Name: link, Op: fsnotify.Remove})
-	lw.follow(ctx, set)
+	lw.handle(deb, fsnotify.Event{Name: link, Op: fsnotify.Remove})
+	lw.tick(ctx)
 	vols[link] = "mounted"
-	lw.follow(ctx, set)
+	lw.tick(ctx)
 	if n := src.told(link, false); n != 3 {
 		t.Errorf("the linked root was armed %d times, want once more as it stands and again on the volume mounted there", n)
 	}
@@ -297,12 +288,12 @@ func TestSpillLeavesWhatNeedsALookToTheTick(t *testing.T) {
 	mkdirs(t, vault, arrived)
 	vols := map[string]string{vault: "under"}
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog, volume: func(dir string) (string, bool) {
+	lw := &liveWatch{root: root, src: src, log: quietLog, volume: func(dir string) (string, bool) {
 		v, ok := vols[dir]
 		return v, ok
 	}}
 	ctx := context.Background()
-	lw.armRoot(ctx, root)
+	lw.armRoot(ctx)
 	lw.forget(filepath.Join(root, "New")) // as if it arrived after the arm
 	deb := newDebouncer(time.Hour, func(string) {})
 	defer deb.stop()
@@ -311,14 +302,13 @@ func TestSpillLeavesWhatNeedsALookToTheTick(t *testing.T) {
 	if dirs := pending(deb); !slices.Equal(dirs, []string{root, vault}) {
 		t.Errorf("rescans scheduled for %v, want the removed folder and the new one's parent", dirs)
 	}
-	set := []Root{{LibraryPID: "L1", Path: root}}
-	lw.follow(ctx, set)
+	lw.tick(ctx)
 	if !lw.watched(vault) || !lw.watched(filepath.Join(root, "New")) || !lw.watched(arrived) {
 		t.Errorf("after the tick: vault %v, New %v, its album %v; want all armed", lw.watched(vault), lw.watched(filepath.Join(root, "New")), lw.watched(arrived))
 	}
 	// The removed folder that stands lost its watch, so its volume is watched.
 	vols[vault] = "mounted"
-	lw.follow(ctx, set)
+	lw.tick(ctx)
 	if n := src.told(vault, false); n != 3 {
 		t.Errorf("vault armed %d times, want once more on the volume mounted there", n)
 	}
@@ -335,7 +325,7 @@ func TestRearmReadsTheVolumeBeforeItArms(t *testing.T) {
 	vols := map[string]string{vault: "under"}
 	rearming := false
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog,
+	lw := &liveWatch{root: root, src: src, log: quietLog,
 		volume: func(dir string) (string, bool) {
 			v, ok := vols[dir]
 			return v, ok
@@ -348,13 +338,12 @@ func TestRearmReadsTheVolumeBeforeItArms(t *testing.T) {
 		},
 	}
 	ctx := context.Background()
-	set := []Root{{LibraryPID: "L1", Path: root}}
-	lw.armRoot(ctx, root)
+	lw.armRoot(ctx)
 	src.lose(vault)
 	rearming = true
-	lw.follow(ctx, set)
+	lw.tick(ctx)
 	rearming = false
-	lw.follow(ctx, set)
+	lw.tick(ctx)
 	if n := src.told(vault, false); n != 3 {
 		t.Errorf("vault armed %d times, want once more after its watch went and again for the volume mounted meanwhile", n)
 	}
@@ -368,12 +357,11 @@ func TestLiveWatchRescansAFolderItsSourceSaysWasWritten(t *testing.T) {
 	root := t.TempDir()
 	artist := filepath.Join(root, "Artist")
 	mkdirs(t, artist)
-	lw := &liveWatch{src: newFakeSource(), log: quietLog, byFolder: true}
-	lw.armRoot(context.Background(), root)
+	lw := &liveWatch{root: root, src: newFakeSource(), log: quietLog, byFolder: true}
+	lw.armRoot(context.Background())
 	deb := newDebouncer(time.Hour, func(string) {})
 	defer deb.stop()
-	w := &Watcher{log: quietLog}
-	w.handleEvent(lw, deb, fsnotify.Event{Name: artist, Op: fsnotify.Write})
+	lw.handle(deb, fsnotify.Event{Name: artist, Op: fsnotify.Write})
 	if dirs := pending(deb); !slices.Equal(dirs, []string{artist}) {
 		t.Fatalf("a written folder scheduled %v, want the folder", dirs)
 	}
@@ -421,8 +409,8 @@ func TestFolderLookSeesAFileGrow(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "a.flac")
 	writeFile(t, path)
-	first := folderLook(dir)
-	if again := folderLook(dir); again != first {
+	first := folderLook(dir, nil)
+	if again := folderLook(dir, nil); again != first {
 		t.Fatal("two looks at a quiet folder differ")
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
@@ -433,11 +421,11 @@ func TestFolderLookSeesAFileGrow(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	if folderLook(dir) == first {
+	if folderLook(dir, nil) == first {
 		t.Error("a look did not change when a file grew")
 	}
 	missing := filepath.Join(dir, "gone")
-	if gone, again := folderLook(missing), folderLook(missing); gone != again {
+	if gone, again := folderLook(missing, nil), folderLook(missing, nil); gone != again {
 		t.Error("two looks at a folder that is gone differ")
 	}
 }
@@ -463,46 +451,17 @@ func TestFollowArmsAFolderAVolumeIsMountedOn(t *testing.T) {
 		}
 		table := []string{"/"}
 		src := newFakeSource()
-		lw := &liveWatch{src: src, log: quietLog, mounts: func() ([]string, bool) { return table, true }}
+		lw := &liveWatch{root: root, src: src, log: quietLog, mounts: func() ([]string, bool) { return table, true }}
 		ctx := context.Background()
-		set := []Root{{LibraryPID: "L1", Path: root}}
-		lw.armRoot(ctx, root)
-		lw.follow(ctx, set)
+		lw.armRoot(ctx)
+		lw.tick(ctx)
 		vault := filepath.Join(root, "Vault")
 		table = []string{"/", filepath.Join(reached, "Vault")}
-		lw.follow(ctx, set)
-		lw.follow(ctx, set)
+		lw.tick(ctx)
+		lw.tick(ctx)
 		if n := src.told(vault, false); n != 2 {
 			t.Errorf("linked %v: %s armed %d times, want once more for the volume mounted on it", linked, vault, n)
 		}
-	}
-}
-
-// TestFollowArmsNothingARemovedLibraryLeftToTheTick: a folder an event left for the next
-// tick, in a library removed or relocated before it, stays unarmed: its watches went with
-// the library, and armed outside every root they would never be given back.
-func TestFollowArmsNothingARemovedLibraryLeftToTheTick(t *testing.T) {
-	t.Parallel()
-	for _, which := range []string{"a folder below it", "the root itself"} {
-		root := t.TempDir()
-		vault := filepath.Join(root, "Vault")
-		mkdirs(t, vault)
-		src := newFakeSource()
-		lw := &liveWatch{src: src, log: quietLog}
-		ctx := context.Background()
-		lw.armRoot(ctx, root)
-		deb := newDebouncer(time.Hour, func(string) {})
-		w := &Watcher{log: quietLog}
-		removed := vault
-		if which == "the root itself" {
-			removed = root
-		}
-		w.handleEvent(lw, deb, fsnotify.Event{Name: removed, Op: fsnotify.Remove})
-		lw.follow(ctx, nil)
-		if lw.total() != 0 {
-			t.Errorf("%s: %d folders armed after the library left, want none", which, lw.total())
-		}
-		deb.stop()
 	}
 }
 
@@ -515,9 +474,9 @@ func TestSpillLeavesAFloodOfFilesToOneLook(t *testing.T) {
 	album := filepath.Join(root, "Album")
 	mkdirs(t, album)
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog}
+	lw := &liveWatch{root: root, src: src, log: quietLog}
 	ctx := context.Background()
-	lw.armRoot(ctx, root)
+	lw.armRoot(ctx)
 	deb := newDebouncer(time.Hour, func(string) {})
 	defer deb.stop()
 	for i := range liveEventBuffer + 100 {
@@ -528,7 +487,7 @@ func TestSpillLeavesAFloodOfFilesToOneLook(t *testing.T) {
 	disc := filepath.Join(album, "CD2")
 	mkdirs(t, disc)
 	lw.spill(deb, fsnotify.Event{Name: disc, Op: fsnotify.Create})
-	lw.follow(ctx, []Root{{LibraryPID: "L1", Path: root}})
+	lw.tick(ctx)
 	if !lw.watched(disc) {
 		t.Error("the folder that arrived among the files was not armed")
 	}

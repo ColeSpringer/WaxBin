@@ -338,10 +338,18 @@ func (s *Service) Plan(ctx context.Context, req Request) (*Plan, error) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() {
+		// The litter a system leaves holds no audio, though a "._" resource fork, and a
+		// netatalk .AppleDouble folder of them, carries the audio's own name.
+		if d.IsDir() {
+			if path != req.Source && fsx.IsJunk(path) {
+				return fs.SkipDir
+			}
 			return nil
 		}
-		if isAudio(path) {
+		if d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() {
+			return nil
+		}
+		if isAudio(path) && !fsx.IsJunk(path) {
 			paths = append(paths, path)
 		}
 		return nil

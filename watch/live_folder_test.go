@@ -149,13 +149,20 @@ type folderRig struct {
 	pending []func()
 }
 
-func newFolderRig(t *testing.T) *folderRig {
+func newFolderRig(t *testing.T) *folderRig { return newFolderRigIgnoring(t, nil) }
+
+// newFolderRigIgnoring is newFolderRig with the host's ignore given to the source.
+func newFolderRigIgnoring(t *testing.T, ignore func(string) bool) *folderRig {
 	r := &folderRig{t: t, q: newFakeQueue()}
-	r.src = newFolderSource(r.q, func(list func()) {
+	r.src = newFolderSource(r.q, func(name string, fn func()) {
+		if name != listingTask {
+			go fn()
+			return
+		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.pending = append(r.pending, list)
-	})
+		r.pending = append(r.pending, fn)
+	}, ignore)
 	t.Cleanup(func() { r.src.Close() })
 	return r
 }
@@ -600,7 +607,7 @@ func TestFolderSourceClosesWithAListingThatNeverReturns(t *testing.T) {
 func TestFolderSourceRefusesAddsOnceItsQueueFailed(t *testing.T) {
 	t.Parallel()
 	q := newFakeQueue()
-	src := newFolderSource(q, nil)
+	src := newFolderSource(q, nil, nil)
 	defer src.Close()
 	if err := src.Add(t.TempDir()); err != nil {
 		t.Fatal(err)
@@ -668,7 +675,7 @@ func TestFolderSourceHoldsAFolderOnce(t *testing.T) {
 func TestFolderSourceListsOffItsGoroutine(t *testing.T) {
 	t.Parallel()
 	q, root := newFakeQueue(), t.TempDir()
-	src := newFolderSource(q, nil)
+	src := newFolderSource(q, nil, nil)
 	defer src.Close()
 	if err := src.Add(root); err != nil {
 		t.Fatal(err)

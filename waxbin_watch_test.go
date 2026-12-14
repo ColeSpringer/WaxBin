@@ -151,6 +151,54 @@ func TestWatchFollowsAddRoot(t *testing.T) {
 	waitFor(t, 4*time.Second, func() bool { return itemCount(t, lib, "Later") == 1 })
 }
 
+// TestWatchWithNoLibraryIdlesAndFollowsAddRoot: a watch over every library starts with
+// none registered and waits, so a host can build its watcher at boot, and a root added
+// later is followed and cataloged without a restart.
+func TestWatchWithNoLibraryIdlesAndFollowsAddRoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	lib, err := waxbin.OpenSeeded(t, ctx, waxbin.Options{DBPath: filepath.Join(t.TempDir(), "catalog.db")})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = lib.Close() })
+	writeFile(t, filepath.Join(root, "later.mp3"), testaudio.BuildMP3WithAudio("Later", "Artist", "Album", 1, testaudio.AudioWithSeed(5)))
+
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- lib.Watch(runCtx, waxbin.WatchOptions{Interval: 40 * time.Millisecond, FullRescanInterval: -1})
+	}()
+	select {
+	case err := <-done:
+		cancel()
+		t.Fatalf("watch with no library returned %v, want it waiting", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if _, err := lib.AddRoot(ctx, config.Root{Path: root, Mode: model.ModeInPlace}); err != nil {
+		cancel()
+		t.Fatalf("AddRoot: %v", err)
+	}
+	waitFor(t, 4*time.Second, func() bool { return itemCount(t, lib, "Later") == 1 })
+	cancel()
+	if err := <-done; !waxerr.Is(err, waxerr.CodeCanceled) {
+		t.Errorf("watch exit = %v, want CodeCanceled", err)
+	}
+}
+
+// TestWatchOfAnUnknownLibrarySaysSo: a mistyped library pid is refused up front as no
+// such library, not taken for one removed while the watch ran.
+func TestWatchOfAnUnknownLibrarySaysSo(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+	err := lib.Watch(ctx, waxbin.WatchOptions{LibraryPID: "nope", Interval: time.Hour})
+	if !waxerr.Is(err, waxerr.CodeNotFound) || !strings.Contains(err.Error(), "no such library: nope") {
+		t.Fatalf("watch of an unknown pid = %v, want CodeNotFound naming it", err)
+	}
+}
+
 func itemCount(t *testing.T, lib *waxbin.Library, title string) int {
 	t.Helper()
 	items, err := lib.Query(context.Background(), query.New(query.EntityItems).Where("title", query.OpIs, title).Build(), "")

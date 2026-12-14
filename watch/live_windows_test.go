@@ -104,8 +104,8 @@ func TestRecursiveSourceHoldsOnlyTheRoot(t *testing.T) {
 }
 
 // TestRecursiveSourceServesAnAddBehindAnUnreadEvent: a second root is armed while the
-// first's change waits for a reader, as at startup, where the watcher arms every root
-// before it reads.
+// first's change waits for a reader, which the source answers rather than waiting behind
+// the change.
 func TestRecursiveSourceServesAnAddBehindAnUnreadEvent(t *testing.T) {
 	first, second := t.TempDir(), t.TempDir()
 	src := testSource(t)
@@ -182,7 +182,7 @@ func TestRecursiveSourceReportsARootRemoved(t *testing.T) {
 // adds, and is fine to repeat.
 func TestRecursiveSourceCloseEndsTheStreams(t *testing.T) {
 	root := t.TempDir()
-	src, err := newSource()
+	src, err := newSource(sourceConfig{})
 	if err != nil {
 		t.Skipf("filesystem events unavailable: %v", err)
 	}
@@ -224,8 +224,8 @@ func TestRecursiveSourceReportsALinkedRootRemoved(t *testing.T) {
 }
 
 // TestFollowLeavesARootRenamedByCase: a root whose folder is renamed in case alone
-// resolves as it did, since a resolution keeps the names as the root spells them, so a
-// tick neither releases nor arms it again.
+// resolves as it did, since a resolution keeps the names as the root spells them, so it
+// is not taken for a root that reaches another folder, whose session would start over.
 func TestFollowLeavesARootRenamedByCase(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -235,15 +235,14 @@ func TestFollowLeavesARootRenamedByCase(t *testing.T) {
 	}
 	ctx := context.Background()
 	src := newFakeSource()
-	lw := &liveWatch{src: src, log: quietLog}
-	if _, ex := lw.armRoot(ctx, root); ex {
+	lw := &liveWatch{root: root, src: src, log: quietLog}
+	if _, ex := lw.armRoot(ctx); ex {
 		t.Fatal("arming hit a ceiling")
 	}
 	if err := os.Rename(root, filepath.Join(dir, "music")); err != nil {
 		t.Fatal(err)
 	}
-	lw.follow(ctx, []Root{{LibraryPID: "L1", Path: root}})
-	if src.told(root, true) != 0 || src.told(root, false) != 1 {
-		t.Errorf("a tick after a case-only rename told the source %v / dropped %v, want the root left alone", src.adds, src.drops)
+	if lw.retargeted(ctx) {
+		t.Error("a root renamed in case alone was taken for one that reaches another folder")
 	}
 }

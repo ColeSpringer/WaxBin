@@ -24,7 +24,7 @@ import (
 // so a watch on every folder, which fsnotify arms, would pin every folder that holds
 // one for as long as the watcher runs. One recursive watch per root holds only the
 // root open and reports changes anywhere below it.
-func newSource() (source, error) {
+func newSource(cfg sourceConfig) (source, error) {
 	port, err := windows.CreateIoCompletionPort(windows.InvalidHandle, 0, 0, 0)
 	if err != nil {
 		return nil, os.NewSyscallError("CreateIoCompletionPort", err)
@@ -39,7 +39,11 @@ func newSource() (source, error) {
 		roots:    map[uintptr]*rootWatch{},
 		closing:  map[uintptr]*rootWatch{},
 	}
-	go s.run()
+	if cfg.spawn != nil {
+		cfg.spawn("recursive source", s.run)
+	} else {
+		go s.run()
+	}
 	return s, nil
 }
 
@@ -50,6 +54,10 @@ func watchCap(int) int { return 0 }
 // folderWrites is false: a watch reports each entry that changes.
 const folderWrites = false
 
+// overflowRestarts is false: one watch covers the root whole, and an overflow leaves
+// nothing held that a new watch would set right.
+const overflowRestarts = false
+
 // fileID is 0 here, where the folder source never runs.
 func fileID(fs.FileInfo) uint64 { return 0 }
 
@@ -58,9 +66,10 @@ const notifyBuffer = 64 << 10
 
 const notifyMask = windows.FILE_NOTIFY_CHANGE_FILE_NAME | windows.FILE_NOTIFY_CHANGE_DIR_NAME | windows.FILE_NOTIFY_CHANGE_LAST_WRITE
 
-// recursiveSource reads every root's changes off one completion port. The reads are
-// issued from the goroutine that runs the port, pinned to its thread as fsnotify does,
-// since Windows may cancel a thread's pending reads when the thread exits.
+// recursiveSource reads the changes of the roots it is given off one completion port (the
+// live layer gives each root a source of its own). The reads are issued from the
+// goroutine that runs the port, pinned to its thread as fsnotify does, since Windows may
+// cancel a thread's pending reads when the thread exits.
 type recursiveSource struct {
 	port     windows.Handle
 	events   chan fsnotify.Event

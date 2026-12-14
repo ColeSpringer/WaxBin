@@ -7,8 +7,14 @@ import "github.com/fsnotify/fsnotify"
 // folderWrites is false: fsnotify reports each entry that changes, never the folder.
 const folderWrites = false
 
-// newSource watches one folder per Add through fsnotify.
-func newSource() (source, error) {
+// overflowRestarts is true: inotify forgets a watch only on an event, so an overflow that
+// lost a folder's removal leaves its watch on a folder that is gone, which a folder made
+// again under its name never gets.
+const overflowRestarts = true
+
+// newSource watches one folder per Add through fsnotify, whose reader goroutine is its
+// own.
+func newSource(sourceConfig) (source, error) {
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, err

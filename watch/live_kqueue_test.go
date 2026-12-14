@@ -22,7 +22,7 @@ import (
 
 func kqueueSource(t *testing.T, dirs ...string) source {
 	t.Helper()
-	src, err := newSource()
+	src, err := newSource(sourceConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,13 +171,13 @@ func TestKqueueHoldsADescriptorAFolder(t *testing.T) {
 		writeFile(t, file)
 		tree = append(tree, file)
 	}
-	src, err := newSource()
+	src, err := newSource(sourceConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer src.Close()
 	lw := &liveWatch{src: src, log: quietLog}
-	added, exhausted := lw.addTree(root, true)
+	added, _, exhausted := lw.addTree(root, true)
 	if added != 2 || exhausted {
 		t.Fatalf("armed %d folders (exhausted %v), want the root and the album", added, exhausted)
 	}
@@ -226,7 +226,7 @@ func TestKqueueEndsTheSessionWhenDescriptorsRunOut(t *testing.T) {
 		}
 	}
 
-	src, err := newSource()
+	src, err := newSource(sourceConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,18 +243,19 @@ func TestKqueueEndsTheSessionWhenDescriptorsRunOut(t *testing.T) {
 		t.Fatalf("Add past the limit = %v, want EMFILE", added)
 	}
 
-	w := New(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{}, quietLog)
-	if src, err = newSource(); err != nil {
+	w := newWatcher(&mockEngine{}, []Root{{LibraryPID: "L1", Path: root}}, Options{})
+	if src, err = newSource(sourceConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	// A session that does not end spent would serve until the deadline.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	lower()
-	spent := w.serveLive(ctx, src, make(chan rescanReq, 8), nil)
+	end, _ := unitOf(w, Root{LibraryPID: "L1", Path: root}).serve(ctx, src, "")
+	spent := end == endSpent
 	restore()
 	if !spent || !w.Degraded() {
-		t.Errorf("serveLive past the limit: spent %v, degraded %v; want a session ended for want of descriptors", spent, w.Degraded())
+		t.Errorf("serve past the limit: spent %v, degraded %v; want a session ended for want of descriptors", spent, w.Degraded())
 	}
 }
 

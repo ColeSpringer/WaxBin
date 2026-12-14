@@ -404,8 +404,10 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 		}
 		if d.IsDir() {
 			// Never descend into the library's trash: those files were deleted, and
-			// re-cataloging them would resurrect the items they backed.
-			if model.IsTrashName(d.Name()) {
+			// re-cataloging them would resurrect the items they backed. Nor into the
+			// folders a system leaves (netatalk's .AppleDouble holds resource forks under
+			// the audio's own names).
+			if model.IsTrashName(d.Name()) || fsx.IsJunk(d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
@@ -420,7 +422,9 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 
 		res.FilesSeen++
 		s.leaveFolders(ctx, req.Library, root, walkRoot, path, sc, res)
-		if isAudio(path) {
+		// A "._" resource fork macOS leaves beside the audio it copies carries the audio's
+		// name and none of its sound.
+		if isAudio(path) && !fsx.IsJunk(path) {
 			res.AudioFiles++
 			if err := s.scanAudioFile(ctx, req.Library, root, path, res, sc, ""); err != nil {
 				// A file the cancel cut short is no fault of the file's.
@@ -1185,12 +1189,12 @@ func countAudio(ctx context.Context, root string) int {
 			return ctx.Err()
 		}
 		if d.IsDir() {
-			if model.IsTrashName(d.Name()) {
+			if model.IsTrashName(d.Name()) || fsx.IsJunk(d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if d.Type().IsRegular() && isAudio(path) {
+		if d.Type().IsRegular() && isAudio(path) && !fsx.IsJunk(path) {
 			n++
 		}
 		return nil
