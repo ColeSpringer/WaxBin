@@ -154,6 +154,10 @@ type Action struct {
 	// one of a book's parts.
 	Unit              string
 	Joined, Alternate bool
+	// Multipart marks a file of a book that has other parts: parts the catalog holds of
+	// it, other files of the plan (every file of an assigned import is a part of its
+	// book), or a count of parts above one, as its assignment or the file's tags give it.
+	Multipart bool
 	// Position is a book part's position in its book as the staged file gives it
 	// (scan.PartPosition), which the cataloging scan keeps where the name the file is
 	// placed under no longer states it.
@@ -168,6 +172,9 @@ type Action struct {
 	// (Request.Assign), nil for one whose own tags and name already give its book, its place
 	// and the count of parts the assignment gives.
 	Assign *scan.Assignment
+	// Acquisition is the origin provenance recorded on the item the file imports as, nil
+	// for none. A host's acquired import gives each file its own (ImportAcquiredUnit).
+	Acquisition *model.AcquisitionInput
 }
 
 // Assignment files an import's files into one book whatever their tags say, for an
@@ -207,8 +214,6 @@ type Request struct {
 	// rule; the acquired single-file path forces a kind, which the cataloging scan pins
 	// with a kind lock when the rule would say otherwise.
 	ForceKind model.Kind
-	// Acquisition, when set, records origin provenance on each imported item.
-	Acquisition *model.AcquisitionInput
 	// Inbox says Source is a configured inbox folder, which holds staged imports rather
 	// than one book, so a file straight in it is in no book's folder.
 	Inbox bool
@@ -231,15 +236,14 @@ type Request struct {
 
 // Plan is a reviewable set of import actions.
 type Plan struct {
-	Source      string
-	Library     *model.Library
-	Profile     string
-	Copy        bool
-	DupPolicy   model.DupPolicy
-	Reserve     int64
-	TotalBytes  int64 // bytes the importable actions would bring in
-	Actions     []Action
-	Acquisition *model.AcquisitionInput // recorded on each imported item when set
+	Source     string
+	Library    *model.Library
+	Profile    string
+	Copy       bool
+	DupPolicy  model.DupPolicy
+	Reserve    int64
+	TotalBytes int64 // bytes the importable actions would bring in
+	Actions    []Action
 	// Inbox says Source is a configured inbox folder (Request.Inbox), and Acquired that
 	// the files were handed over (Request.Acquired), Source being the folder they share.
 	Inbox, Acquired bool
@@ -360,11 +364,10 @@ func (s *Service) Plan(ctx context.Context, req Request) (*Plan, error) {
 	return s.PlanPaths(ctx, req, paths, req.ForceKind)
 }
 
-// PlanFile plans a single acquired file (not a folder) into the request's target
-// library, forcing kind. It is the ImportAcquired path for tracks and books: the file
-// is classified against the same duplicate and collision rules as a folder import,
-// and Execute records the request's acquisition provenance. The caller has already
-// chosen the library, so this targets req.Library directly.
+// PlanFile plans a single file a host handed over (not a folder) into the request's
+// target library, forcing kind: the file is classified against the same duplicate and
+// collision rules as a folder import. The caller has already chosen the library, so this
+// targets req.Library directly.
 func (s *Service) PlanFile(ctx context.Context, req Request, path string, kind model.Kind) (*Plan, error) {
 	req.Acquired = true
 	return s.PlanPaths(ctx, req, []string{path}, kind)
@@ -395,7 +398,7 @@ func (s *Service) PlanPaths(ctx context.Context, req Request, paths []string, ki
 	}
 	plan := &Plan{
 		Source: req.Source, Inbox: req.Inbox, Acquired: req.Acquired, Library: req.Library, Profile: req.Profile.Name,
-		Copy: req.Copy, DupPolicy: req.DupPolicy, Reserve: req.ReserveBytes, Acquisition: req.Acquisition,
+		Copy: req.Copy, DupPolicy: req.DupPolicy, Reserve: req.ReserveBytes,
 	}
 	files := make([]*staged, 0, len(paths))
 	seen := make(map[string]bool, len(paths))
@@ -430,6 +433,11 @@ func (s *Service) PlanPaths(ctx context.Context, req Request, paths []string, ki
 		return nil, err
 	}
 	numbered := s.numberBooks(ctx, files, spelling)
+	if req.Assign != nil && len(files) > 1 {
+		for _, f := range files {
+			f.Multipart = true
+		}
+	}
 	if req.HoldUnits {
 		s.planUnits(ctx, numbered)
 	}
@@ -964,8 +972,8 @@ func (s *Service) importOne(ctx context.Context, plan *Plan, a *Action, lib *mod
 	// record lacks of the same acquisition: every item the file backs but those the put
 	// made from nothing. The write outlives a cancel: the file is imported once the put
 	// commits, and nothing would record its origin later.
-	if plan.Acquisition != nil && !outcome.AttachedAsCopy {
-		copyOf, err := s.store.PutAcquisitionForFile(settled, []byte(a.Dst), *plan.Acquisition, made)
+	if a.Acquisition != nil && !outcome.AttachedAsCopy {
+		copyOf, err := s.store.PutAcquisitionForFile(settled, []byte(a.Dst), *a.Acquisition, made)
 		if err != nil {
 			s.log.Warn("recording acquisition provenance", "dst", a.Dst, "err", err)
 		}

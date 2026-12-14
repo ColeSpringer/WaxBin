@@ -91,8 +91,14 @@ func (s *Service) numberBook(ctx context.Context, key string, files []*staged, s
 		}
 		return f
 	}
+	view, parts := s.catalogBook(ctx, lead[0])
+	multipart := view != nil || len(lead) > 1
 	for _, f := range files {
 		f.Unit, f.Alternate = "book\x00"+key, partOf[f] != nil
+		multipart = multipart || f.partCount() > 1
+	}
+	for _, f := range files {
+		f.Multipart = multipart
 	}
 
 	number := map[*staged]organize.PartNumber{}
@@ -100,7 +106,7 @@ func (s *Service) numberBook(ctx context.Context, key string, files []*staged, s
 	var last organize.PartNumber
 	var owner *staged
 	layout := ""
-	if view, parts := s.catalogBook(ctx, lead[0]); view != nil {
+	if view != nil {
 		v := *view
 		spellAuthor(&v, spelling)
 		layout, last = s.catalogNumbers(ctx, &v, parts, lead, number, used)
@@ -161,6 +167,15 @@ func (s *Service) numberBook(ctx context.Context, key string, files []*staged, s
 		}
 	}
 	return order
+}
+
+// partCount is the count of parts the book takes from a staged file: its assignment's when
+// that gives one, else the count the file's own tags state.
+func (s *staged) partCount() int {
+	if s.Assign != nil && s.Assign.Total > 0 {
+		return s.Assign.Total
+	}
+	return s.raw.TrackTotal
 }
 
 // catalogBook returns the book the catalog's target library holds under a staged part's

@@ -4299,7 +4299,7 @@ func (l *Library) ImportBatches(ctx context.Context, limit int) ([]*model.Import
 // AcquiredFile is a local media file to ingest as externally-acquired media (for
 // example one a source provider already fetched to disk). Path is required for a
 // track/book and optional for an episode (an episode may be ingested remote, to be
-// downloaded later from meta.SourceURL).
+// downloaded later from its address).
 //
 // PlaceholderCover says the picture in the file's tags stands in for a cover, as a
 // download's video thumbnail does. The import marks it (SetArtPlaceholder), so it shows
@@ -4308,6 +4308,14 @@ func (l *Library) ImportBatches(ctx context.Context, limit int) ([]*model.Import
 type AcquiredFile struct {
 	Path             string
 	PlaceholderCover bool
+	// SourceURL and SourceID are where this file was acquired from when that is not the
+	// acquisition's own address (AcquiredMeta's), as for each video of a playlist
+	// downloaded as an album. The file's item records them in place of the acquisition's,
+	// with the acquisition's source type and provider, unless the file is a part of a book
+	// that has others (inbox.Action.Multipart), however many come in this call: a book's
+	// parts make one item, which records the acquisition's address, or when that names
+	// none, the address of the part that makes the book.
+	SourceURL, SourceID string
 	// Disc and Part are a book part's place in the book AcquiredMeta.Book names, its whole
 	// place being model.PartPosition(Disc, Part) with Part below model.DiscStride; both 0
 	// leave the place to the file's own tags and name.
@@ -4336,7 +4344,8 @@ type AcquiredMeta struct {
 	// claim about the mechanism: the store writes manual when it first records the row,
 	// since an explicitly acquired item is never plain local, and leaves a standing type
 	// alone on a re-record. Passing manual is a claim and does replace one. Local is the
-	// read-side default for an item with no acquisition row.
+	// read-side default for an item with no acquisition row. SourceURL and SourceID are
+	// the acquisition's address, which a file's own (AcquiredFile) takes the place of.
 	SourceType      model.SourceType
 	SourceURL       string
 	SourceID        string
@@ -4449,8 +4458,10 @@ type AcquiredFileResult struct {
 // folder rule, the book numbering and the claims on destinations and audio see every file
 // of the unit at once, so a book's parts number among each other and two files bound for
 // one place are told apart before either lands. With meta.HoldUnits an album one of whose
-// tracks cannot land stays where it is whole, as a book always does. ApplyImport applies
-// the plan, checking it again first. ImportAcquired is the one-file form.
+// tracks cannot land stays where it is whole, as a book always does. Each file's action
+// carries the origin its item records (inbox.Action.Acquisition), the file's own address
+// included. ApplyImport applies the plan, checking it again first. ImportAcquired is the
+// one-file form.
 func (l *Library) ImportAcquiredUnit(ctx context.Context, files []AcquiredFile, kind model.Kind, meta AcquiredMeta) (*AcquiredUnitResult, error) {
 	const op = "Library.ImportAcquiredUnit"
 	if kind != model.KindTrack && kind != model.KindBook {
@@ -4491,8 +4502,8 @@ func (l *Library) importAcquiredUnit(ctx context.Context, op string, files []Acq
 	}
 	plan, err := l.importer.PlanPaths(ctx, inbox.Request{
 		Library: lib, Profile: prof, DupPolicy: meta.DupPolicy, Copy: meta.Copy,
-		ReserveBytes: l.opts.FreeSpaceReserveBytes, Acquisition: acquisitionInput(meta),
-		Hold: readOnlySources(libs, meta.Copy), HoldUnits: meta.HoldUnits, Acquired: true, Assign: assign,
+		ReserveBytes: l.opts.FreeSpaceReserveBytes, Hold: readOnlySources(libs, meta.Copy),
+		HoldUnits: meta.HoldUnits, Acquired: true, Assign: assign,
 	}, paths, kind)
 	if err != nil {
 		return nil, err
@@ -4509,7 +4520,7 @@ func (l *Library) importAcquiredUnit(ctx context.Context, op string, files []Acq
 			src = abs
 		}
 		if a := bySrc[src]; a != nil {
-			a.PlaceholderCover = f.PlaceholderCover
+			a.PlaceholderCover, a.Acquisition = f.PlaceholderCover, acquiredOrigin(meta, f, a.Multipart)
 			r.Outcome, r.Code, r.Restores, r.Assigned = a.Outcome, a.Code, a.Restores, a.Assign != nil
 			// Already-present is reported whatever the policy, from the cataloged files the
 			// plan's duplicate gate read, so a DupAllow import of a genuine duplicate still
@@ -4658,11 +4669,12 @@ func (l *Library) importAcquiredEpisode(ctx context.Context, file AcquiredFile, 
 		}
 		showPID = pod.PID
 	}
+	origin := acquiredOrigin(meta, file, false)
 	epTitle := strings.TrimSpace(meta.Title)
 	if epTitle == "" && file.Path != "" {
 		epTitle = filepath.Base(file.Path)
 	}
-	if epTitle == "" && meta.SourceURL == "" {
+	if epTitle == "" && origin.SourceURL == "" {
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "acquired episode needs a title, file, or source url")
 	}
 	pinned := true
@@ -4670,7 +4682,7 @@ func (l *Library) importAcquiredEpisode(ctx context.Context, file AcquiredFile, 
 		pinned = *meta.Pinned
 	}
 	res, err := l.podcasts.AddEpisode(ctx, showPID, model.FeedEpisode{
-		Title: epTitle, EnclosureURL: meta.SourceURL,
+		Title: epTitle, EnclosureURL: origin.SourceURL,
 	}, pinned)
 	if err != nil {
 		return nil, err
@@ -4685,10 +4697,22 @@ func (l *Library) importAcquiredEpisode(ctx context.Context, file AcquiredFile, 
 	}
 	// Record origin provenance on the episode item, so reads and queries can report
 	// where it came from.
-	if err := l.store.PutAcquisition(ctx, res.EpisodePID, *acquisitionInput(meta)); err != nil {
+	if err := l.store.PutAcquisition(ctx, res.EpisodePID, *origin); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// acquiredOrigin is the origin a file of an acquisition records on its item: the
+// acquisition's, with the file's own address in its place (AcquiredFile) unless the file
+// is a part of a book with others and the acquisition names an address of its own.
+func acquiredOrigin(meta AcquiredMeta, f AcquiredFile, multipart bool) *model.AcquisitionInput {
+	in := acquisitionInput(meta)
+	own := f.SourceURL != "" || f.SourceID != ""
+	if own && (!multipart || meta.SourceURL == "" && meta.SourceID == "") {
+		in.SourceURL, in.SourceID = f.SourceURL, f.SourceID
+	}
+	return in
 }
 
 // acquisitionInput builds the provenance row input from acquired metadata. The source

@@ -619,12 +619,11 @@ func TestAnImportFillsTheRecordOfAnItemThatTookOneIn(t *testing.T) {
 			Track: 1, Audio: testaudio.AudioWithSeed(1)})
 		st := &stampingStore{}
 		svc := inbox.New(st, nil, tc.cataloger, nil)
-		req := importRequest(t, staging)
-		req.Acquisition = &model.AcquisitionInput{SourceType: model.SourceYouTube, SourceURL: "https://example.test/song"}
-		plan, err := svc.Plan(ctx, req)
+		plan, err := svc.Plan(ctx, importRequest(t, staging))
 		if err != nil {
 			t.Fatal(err)
 		}
+		plan.Actions[0].Acquisition = &model.AcquisitionInput{SourceType: model.SourceYouTube, SourceURL: "https://example.test/song"}
 		if _, err := svc.Execute(ctx, plan); err != nil {
 			t.Fatal(err)
 		}
@@ -989,12 +988,11 @@ func TestTheStampOutlivesACancelDuringThePut(t *testing.T) {
 		Track: 1, Audio: testaudio.AudioWithSeed(1)})
 	st := &liveStampStore{}
 	svc := inbox.New(st, nil, cancelingCataloger{cancel}, nil)
-	req := importRequest(t, staging)
-	req.Acquisition = &model.AcquisitionInput{SourceType: model.SourceYouTube, SourceURL: "https://example.test/song"}
-	plan, err := svc.Plan(ctx, req)
+	plan, err := svc.Plan(ctx, importRequest(t, staging))
 	if err != nil {
 		t.Fatal(err)
 	}
+	plan.Actions[0].Acquisition = &model.AcquisitionInput{SourceType: model.SourceYouTube, SourceURL: "https://example.test/song"}
 	rep, err := svc.Execute(ctx, plan)
 	if err != nil || rep.Imported != 1 {
 		t.Fatalf("Execute = %+v (err %v), want the file imported", rep, err)

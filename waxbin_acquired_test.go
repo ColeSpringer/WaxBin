@@ -164,7 +164,8 @@ func TestImportAmbiguousRouteQuarantines(t *testing.T) {
 }
 
 // TestImportAcquiredEpisode verifies an acquired episode is ingested into the
-// internal podcast library under a manual show, pinned and downloaded.
+// internal podcast library under a manual show, pinned and downloaded, and that an address
+// given on its file is the episode's origin and enclosure.
 func TestImportAcquiredEpisode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -177,8 +178,9 @@ func TestImportAcquiredEpisode(t *testing.T) {
 
 	epFile := filepath.Join(acq, "ep.mp3")
 	writeFile(t, epFile, testaudio.BuildMP3WithAudio("Bonus Ep", "Host", "Show", 1, testaudio.AudioWithSeed(3)))
-	res, err := lib.ImportAcquired(ctx, waxbin.AcquiredFile{Path: epFile}, model.KindEpisode, waxbin.AcquiredMeta{
-		ShowTitle: "My Acquired Show", SourceType: model.SourceManual, Title: "Bonus Ep",
+	const address = "https://y/watch?v=ep"
+	res, err := lib.ImportAcquired(ctx, waxbin.AcquiredFile{Path: epFile, SourceURL: address}, model.KindEpisode, waxbin.AcquiredMeta{
+		ShowTitle: "My Acquired Show", SourceType: model.SourceManual, Title: "Bonus Ep", SourceURL: "https://y/playlist?list=PL",
 	})
 	if err != nil {
 		t.Fatalf("ImportAcquired episode: %v", err)
@@ -194,8 +196,8 @@ func TestImportAcquiredEpisode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Episode: %v", err)
 	}
-	if !ep.Episode.Downloaded || !ep.Episode.Pinned {
-		t.Fatalf("acquired episode = %+v, want downloaded and pinned", ep.Episode)
+	if !ep.Episode.Downloaded || !ep.Episode.Pinned || ep.Episode.EnclosureURL != address {
+		t.Fatalf("acquired episode = %+v, want downloaded and pinned, enclosed at %s", ep.Episode, address)
 	}
 	// The show is a manual show.
 	pod, err := lib.Podcasts().Get(ctx, ep.Episode.PodcastPID)
@@ -206,7 +208,7 @@ func TestImportAcquiredEpisode(t *testing.T) {
 		t.Fatalf("acquired show = %+v", pod)
 	}
 	// The episode's origin provenance is recorded and readable.
-	if acqRow, err := lib.Acquisition(ctx, res.EpisodePID); err != nil || acqRow.SourceType != model.SourceManual {
+	if acqRow, err := lib.Acquisition(ctx, res.EpisodePID); err != nil || acqRow.SourceType != model.SourceManual || acqRow.SourceURL != address {
 		t.Fatalf("episode acquisition = %+v err=%v", acqRow, err)
 	}
 }
@@ -1302,6 +1304,165 @@ func TestAcquiredBookPartsStampTheBookQuietly(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAnAcquiredAlbumRecordsEachTracksOwnAddress: a playlist downloaded as an album lands
+// as one unit, each track recording the address of its own video beside the acquisition's
+// source type and provider, and owing its file nothing. A file naming no address takes the
+// acquisition's, and one naming only a url takes no id from it.
+func TestAnAcquiredAlbumRecordsEachTracksOwnAddress(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	acq := t.TempDir()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+	files := []waxbin.AcquiredFile{stageTrack(t, acq, "One", 1, 91), stageTrack(t, acq, "Two", 2, 92), stageTrack(t, acq, "Three", 3, 93)}
+	files[0].SourceURL, files[0].SourceID = "https://y/watch?v=one", "one"
+	files[1].SourceURL = "https://y/watch?v=two"
+	res, err := lib.ImportAcquiredUnit(ctx, files, model.KindTrack, waxbin.AcquiredMeta{SourceType: model.SourceYouTube,
+		SourceURL: "https://y/playlist?list=PL", SourceID: "PL", Provider: "waxtap", ProviderVersion: "1"})
+	if err != nil {
+		t.Fatalf("ImportAcquiredUnit: %v", err)
+	}
+	if rep, err := lib.ApplyImport(ctx, res.Plan); err != nil || rep.Imported != 3 {
+		t.Fatalf("ApplyImport: %+v, %v", rep, err)
+	}
+	for title, want := range map[string][2]string{
+		"One": {"https://y/watch?v=one", "one"}, "Two": {"https://y/watch?v=two", ""}, "Three": {"https://y/playlist?list=PL", "PL"},
+	} {
+		pid := itemPIDByTitle(t, ctx, lib, title)
+		a, err := lib.Acquisition(ctx, pid)
+		if err != nil {
+			t.Fatalf("Acquisition of %s: %v", title, err)
+		}
+		if got := [2]string{a.SourceURL, a.SourceID}; got != want || a.SourceType != model.SourceYouTube || a.Provider != "waxtap" || a.ProviderVersion != "1" {
+			t.Errorf("%s origin = %+v, want %v by waxtap 1", title, a, want)
+		}
+		if owed := owedOn(t, ctx, lib, pid); len(owed) != 0 {
+			t.Errorf("%s owes its file %v", title, owed)
+		}
+	}
+}
+
+// TestAnAcquiredBookRecordsTheAddressOfTheWholeBook: a book's parts make one item, so a book
+// handed over in several parts records the acquisition's address whatever its parts name, or
+// with none the address of the part that made it, while a book of one file, as each video of
+// a playlist of whole audiobooks is, records its file's own.
+func TestAnAcquiredBookRecordsTheAddressOfTheWholeBook(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const playlist = "https://y/playlist?list=PL"
+	for _, c := range []struct {
+		name, unit string
+		albums     []string
+		total      int
+		want       map[string]string
+	}{
+		{"parts under a playlist", playlist, []string{"Long Book", "Long Book"}, 0, map[string]string{"Long Book": playlist}},
+		{"parts under no address", "", []string{"Long Book", "Long Book"}, 2, map[string]string{"Long Book": "https://y/watch?v=1"}},
+		{"whole books under a playlist", playlist, []string{"First Book", "Second Book"}, 0,
+			map[string]string{"First Book": "https://y/watch?v=1", "Second Book": "https://y/watch?v=2"}},
+	} {
+		acq := t.TempDir()
+		lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+		var files []waxbin.AcquiredFile
+		for i, album := range c.albums {
+			src := filepath.Join(acq, fmt.Sprintf("part%d.mp3", i+1))
+			spec := testaudio.MP3Spec{Title: "Chapter", Artist: "Author", Album: album, Audio: testaudio.AudioWithSeed(byte(i + 1))}
+			if c.total > 0 {
+				spec.Track, spec.TrackTotal = i+1, c.total
+			}
+			writeFile(t, src, testaudio.BuildMP3FromSpec(spec))
+			files = append(files, waxbin.AcquiredFile{Path: src, SourceURL: fmt.Sprintf("https://y/watch?v=%d", i+1)})
+		}
+		res, err := lib.ImportAcquiredUnit(ctx, files, model.KindBook, waxbin.AcquiredMeta{SourceType: model.SourceYouTube, SourceURL: c.unit})
+		if err != nil {
+			t.Fatalf("%s: ImportAcquiredUnit: %v", c.name, err)
+		}
+		if rep, err := lib.ApplyImport(ctx, res.Plan); err != nil || rep.Imported != len(files) {
+			t.Fatalf("%s: ApplyImport: %+v, %v", c.name, rep, err)
+		}
+		for title, want := range c.want {
+			if a, err := lib.Acquisition(ctx, itemPIDByTitle(t, ctx, lib, title)); err != nil || a.SourceURL != want {
+				t.Errorf("%s: %s origin = %+v (err %v), want %s", c.name, title, a, err, want)
+			}
+		}
+	}
+}
+
+// TestABookAcquiredPartByPartRecordsTheAcquisitionsAddress: a book whose parts come in one
+// call at a time, as each download finishes, records the acquisition's address as it would
+// handed over whole, whenever the book has other parts: by the count its assignment or its
+// tags give, by the parts the catalog holds of it, or by the files of its import that a
+// broken download kept from landing.
+func TestABookAcquiredPartByPartRecordsTheAcquisitionsAddress(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const playlist = "https://y/playlist?list=PL"
+	acquisition := func(book *waxbin.AcquiredBook, version string) waxbin.AcquiredMeta {
+		return waxbin.AcquiredMeta{SourceType: model.SourceYouTube, SourceURL: playlist, Provider: "waxtap",
+			ProviderVersion: version, Book: book}
+	}
+	part := func(spec testaudio.MP3Spec, n int) waxbin.AcquiredFile {
+		src := filepath.Join(t.TempDir(), fmt.Sprintf("part%d.mp3", n))
+		writeFile(t, src, testaudio.BuildMP3FromSpec(spec))
+		return waxbin.AcquiredFile{Path: src, SourceURL: fmt.Sprintf("https://y/watch?v=%d", n)}
+	}
+	land := func(lib *waxbin.Library, m waxbin.AcquiredMeta, want int, files ...waxbin.AcquiredFile) {
+		t.Helper()
+		res, err := lib.ImportAcquiredUnit(ctx, files, model.KindBook, m)
+		if err != nil {
+			t.Fatalf("ImportAcquiredUnit: %v", err)
+		}
+		if rep, err := lib.ApplyImport(ctx, res.Plan); err != nil || rep.Imported != want {
+			t.Fatalf("ApplyImport = %+v (err %v), want %d imported", rep, err, want)
+		}
+	}
+	origin := func(lib *waxbin.Library, parts int) *model.Acquisition {
+		t.Helper()
+		a, err := lib.Acquisition(ctx, acquiredBook(t, ctx, lib, parts).PID)
+		if err != nil {
+			t.Fatalf("Acquisition: %v", err)
+		}
+		return a
+	}
+	open := func() *waxbin.Library {
+		return openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+	}
+	counted := &waxbin.AcquiredBook{Title: "Long Book", Author: "Author", Parts: 2}
+
+	lib := open()
+	first := part(titled("One", 1), 1)
+	first.Part = 1
+	land(lib, acquisition(counted, ""), 1, first)
+	if a := origin(lib, 1); a.SourceURL != playlist {
+		t.Errorf("a first part of a book counted two parts: origin = %+v, want %s", a, playlist)
+	}
+	second := part(titled("Two", 2), 2)
+	second.Part = 2
+	land(lib, acquisition(&waxbin.AcquiredBook{PID: acquiredBook(t, ctx, lib, 1).PID}, "2"), 1, second)
+	if a := origin(lib, 2); a.SourceURL != playlist || a.ProviderVersion != "2" {
+		t.Errorf("a later part added by the book's pid: origin = %+v, want %s filled with version 2", a, playlist)
+	}
+
+	lib = open()
+	land(lib, acquisition(nil, ""), 1, part(testaudio.MP3Spec{Title: "Chapter", Artist: "Author", Album: "Long Book",
+		Track: 1, TrackTotal: 2, Audio: testaudio.AudioWithSeed(1)}, 1))
+	if a := origin(lib, 1); a.SourceURL != playlist {
+		t.Errorf("a first part whose tags count two parts: origin = %+v, want %s", a, playlist)
+	}
+
+	lib = open()
+	broken := part(titled("Two", 2), 2)
+	if err := os.Remove(broken.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(broken.Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	land(lib, acquisition(&waxbin.AcquiredBook{Title: "Long Book", Author: "Author"}, ""), 1, part(titled("One", 1), 1), broken)
+	if a := origin(lib, 1); a.SourceURL != playlist {
+		t.Errorf("a part landing beside a broken download: origin = %+v, want %s", a, playlist)
 	}
 }
 
