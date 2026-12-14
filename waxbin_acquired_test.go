@@ -1394,7 +1394,9 @@ func TestAnAcquiredBookRecordsTheAddressOfTheWholeBook(t *testing.T) {
 // call at a time, as each download finishes, records the acquisition's address as it would
 // handed over whole, whenever the book has other parts: by the count its assignment or its
 // tags give, by the parts the catalog holds of it, or by the files of its import that a
-// broken download kept from landing.
+// broken download kept from landing. A part an assignment files with no count may have
+// others yet, whether they are planned before it lands or after; only a count of one
+// makes it a whole book, which records its own.
 func TestABookAcquiredPartByPartRecordsTheAcquisitionsAddress(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1408,15 +1410,23 @@ func TestABookAcquiredPartByPartRecordsTheAcquisitionsAddress(t *testing.T) {
 		writeFile(t, src, testaudio.BuildMP3FromSpec(spec))
 		return waxbin.AcquiredFile{Path: src, SourceURL: fmt.Sprintf("https://y/watch?v=%d", n)}
 	}
-	land := func(lib *waxbin.Library, m waxbin.AcquiredMeta, want int, files ...waxbin.AcquiredFile) {
+	plan := func(lib *waxbin.Library, m waxbin.AcquiredMeta, files ...waxbin.AcquiredFile) *waxbin.AcquiredUnitResult {
 		t.Helper()
 		res, err := lib.ImportAcquiredUnit(ctx, files, model.KindBook, m)
 		if err != nil {
 			t.Fatalf("ImportAcquiredUnit: %v", err)
 		}
+		return res
+	}
+	apply := func(lib *waxbin.Library, res *waxbin.AcquiredUnitResult, want int) {
+		t.Helper()
 		if rep, err := lib.ApplyImport(ctx, res.Plan); err != nil || rep.Imported != want {
 			t.Fatalf("ApplyImport = %+v (err %v), want %d imported", rep, err, want)
 		}
+	}
+	land := func(lib *waxbin.Library, m waxbin.AcquiredMeta, want int, files ...waxbin.AcquiredFile) {
+		t.Helper()
+		apply(lib, plan(lib, m, files...), want)
 	}
 	origin := func(lib *waxbin.Library, parts int) *model.Acquisition {
 		t.Helper()
@@ -1463,6 +1473,36 @@ func TestABookAcquiredPartByPartRecordsTheAcquisitionsAddress(t *testing.T) {
 	land(lib, acquisition(&waxbin.AcquiredBook{Title: "Long Book", Author: "Author"}, ""), 1, part(titled("One", 1), 1), broken)
 	if a := origin(lib, 1); a.SourceURL != playlist {
 		t.Errorf("a part landing beside a broken download: origin = %+v, want %s", a, playlist)
+	}
+
+	named := &waxbin.AcquiredBook{Title: "Long Book", Author: "Author"}
+	lib = open()
+	land(lib, acquisition(named, ""), 1, part(titled("One", 1), 1))
+	if a := origin(lib, 1); a.SourceURL != playlist {
+		t.Errorf("a first part its assignment gives no count: origin = %+v, want %s", a, playlist)
+	}
+	land(lib, acquisition(named, ""), 1, part(titled("Two", 2), 2))
+	if a := origin(lib, 2); a.SourceURL != playlist {
+		t.Errorf("the next part by the same assignment: origin = %+v, want %s", a, playlist)
+	}
+
+	lib = open()
+	early := []*waxbin.AcquiredUnitResult{
+		plan(lib, acquisition(named, ""), part(titled("One", 1), 1)),
+		plan(lib, acquisition(named, ""), part(titled("Two", 2), 2)),
+	}
+	for _, res := range early {
+		apply(lib, res, 1)
+	}
+	if a := origin(lib, 2); a.SourceURL != playlist {
+		t.Errorf("two parts planned before either landed: origin = %+v, want %s", a, playlist)
+	}
+
+	lib = open()
+	whole := &waxbin.AcquiredBook{Title: "Short Book", Author: "Author", Parts: 1}
+	land(lib, acquisition(whole, ""), 1, part(titled("Whole", 1), 1))
+	if a := origin(lib, 1); a.SourceURL != "https://y/watch?v=1" {
+		t.Errorf("a book its assignment counts one part: origin = %+v, want the file's own address", a)
 	}
 }
 

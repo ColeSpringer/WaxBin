@@ -4314,7 +4314,10 @@ type AcquiredFile struct {
 	// with the acquisition's source type and provider, unless the file is a part of a book
 	// that has others (inbox.Action.Multipart), however many come in this call: a book's
 	// parts make one item, which records the acquisition's address, or when that names
-	// none, the address of the part that makes the book.
+	// none, the address of the part that makes the book. A file AcquiredMeta.Book files is
+	// taken for such a part even when it comes alone, as parts filed one call at a time
+	// do, unless a count of one (AcquiredBook.Parts, or the file's tags) makes it the
+	// whole book.
 	SourceURL, SourceID string
 	// Disc and Part are a book part's place in the book AcquiredMeta.Book names, its whole
 	// place being model.PartPosition(Disc, Part) with Part below model.DiscStride; both 0

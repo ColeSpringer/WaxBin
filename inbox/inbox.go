@@ -157,6 +157,8 @@ type Action struct {
 	// Multipart marks a file of a book that has other parts: parts the catalog holds of
 	// it, other files of the plan (every file of an assigned import is a part of its
 	// book), or a count of parts above one, as its assignment or the file's tags give it.
+	// The one file of an assigned import with no count is marked too, since its book may
+	// take more parts in later imports; only a count of one makes it the whole book.
 	Multipart bool
 	// Position is a book part's position in its book as the staged file gives it
 	// (scan.PartPosition), which the cataloging scan keeps where the name the file is
@@ -433,9 +435,9 @@ func (s *Service) PlanPaths(ctx context.Context, req Request, paths []string, ki
 		return nil, err
 	}
 	numbered := s.numberBooks(ctx, files, spelling)
-	if req.Assign != nil && len(files) > 1 {
+	if req.Assign != nil {
 		for _, f := range files {
-			f.Multipart = true
+			f.Multipart = f.Multipart || len(files) > 1 || f.partCount() != 1
 		}
 	}
 	if req.HoldUnits {

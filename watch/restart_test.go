@@ -25,7 +25,8 @@ func (o *rootSources) opened(root string) int {
 }
 
 // restartRig runs a live watcher over root and other, a fake source for each session, with
-// rootInterval, when given, in place of quiet's hour.
+// rootInterval, when given, in place of quiet's hour. The fakes hold a watch per folder, as
+// inotify and kqueue do, so an overflow restarts a session on Windows too.
 func restartRig(t *testing.T, root, other string, rootInterval ...time.Duration) (*Watcher, *rootSources, *mockEngine, *activityLog, *trail) {
 	t.Helper()
 	tr := &trail{}
@@ -46,6 +47,7 @@ func restartRig(t *testing.T, root, other string, rootInterval ...time.Duration)
 	}
 	w := newWatcher(eng, roots, opts)
 	w.openSource = srcs.open
+	w.restartOnOverflow = true
 	running(t, w)
 	settled(t, eng, len(roots))
 	return w, srcs, eng, &acts, tr
@@ -415,10 +417,11 @@ func TestAnOverflowingRecheckSetIsWalkedOnTheNextTick(t *testing.T) {
 	}
 }
 
-// TestABurstOfOverflowsRestartsOnceItStops: a copy into the library that overflows the
-// source again and again keeps its session serving, said to be degraded, and restarts it
-// once the overflows have stopped for the root interval: the tree is walked and the root
-// rescanned once after the burst, not every root interval during it.
+// TestABurstOfOverflowsRestartsOnceItStops: a copy into the library that overflows a
+// source holding a watch per folder again and again keeps its session serving, said to be
+// degraded, and restarts it once the overflows have stopped for the root interval: the
+// tree is walked and the root rescanned once after the burst, not every root interval
+// during it.
 func TestABurstOfOverflowsRestartsOnceItStops(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		root := t.TempDir()
@@ -429,6 +432,7 @@ func TestABurstOfOverflowsRestartsOnceItStops(t *testing.T) {
 		opts.Interval, opts.RootInterval = 24*time.Hour, 30*time.Second
 		w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: root}}, opts)
 		w.openSource = srcs.open
+		w.restartOnOverflow = true
 		stop := bubbleRun(t, w)
 		defer stop()
 		synctest.Wait()
