@@ -913,22 +913,37 @@ func wholeFileHolderTx(ctx context.Context, tx *sql.Tx, lost map[int64]lostEdge)
 }
 
 // movePlacesIntoRipTx moves an item's resume positions and bookmarks onto the rip
-// track whose window holds each, as an offset into it; a resume position replaces the
-// track's own only when it is the later listening.
+// track whose window holds each, as an offset into it, and announces each track and
+// bookmark it moved; a resume position replaces the track's own only when it is the later
+// listening. The item goes after, so its own cleared place is not announced.
 func movePlacesIntoRipTx(ctx context.Context, tx *sql.Tx, itemID int64, ws []ripWindow) error {
 	states, marks, err := itemPlacesTx(ctx, tx, itemID)
 	if err != nil {
 		return err
 	}
+	moved := map[int64]bool{}
 	for _, p := range states {
 		w, off := holding(ws, p.pos)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO play_state(user_id, item_id, position_ms, last_progress_at, updated_at)
+		r, err := tx.ExecContext(ctx, `INSERT INTO play_state(user_id, item_id, position_ms, last_progress_at, updated_at)
 			VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT(user_id, item_id) DO UPDATE SET position_ms = excluded.position_ms,
 				last_progress_at = excluded.last_progress_at, updated_at = MAX(play_state.updated_at, excluded.updated_at)
 			WHERE play_state.last_progress_at IS NULL OR play_state.last_progress_at < excluded.last_progress_at`,
-			p.key, w.item, off, p.at, p.updated); err != nil {
+			p.key, w.item, off, p.at, p.updated)
+		if err != nil {
 			return err
+		}
+		n, err := r.RowsAffected()
+		if err != nil {
+			return err
+		}
+		moved[w.item] = moved[w.item] || n > 0
+	}
+	for _, w := range ws {
+		if moved[w.item] {
+			if err := playStateMovedTx(ctx, tx, w.item); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE play_state SET position_ms = 0, last_progress_at = NULL
@@ -937,7 +952,7 @@ func movePlacesIntoRipTx(ctx context.Context, tx *sql.Tx, itemID int64, ws []rip
 	}
 	for _, m := range marks {
 		w, off := holding(ws, m.pos)
-		if _, err := tx.ExecContext(ctx, "UPDATE bookmark SET item_id = ?, position_ms = ? WHERE id = ?", w.item, off, m.key); err != nil {
+		if err := bookmarksMovedTx(ctx, tx, "UPDATE bookmark SET item_id = ?, position_ms = ? WHERE id = ? RETURNING pid", w.item, off, m.key); err != nil {
 			return err
 		}
 	}

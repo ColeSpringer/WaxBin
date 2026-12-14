@@ -31,6 +31,8 @@ type departure struct {
 // conversions between a whole file and a cue rip, and how a rebuild restores a stamp. A
 // from the change log has named goes with a delete there naming to (fromLogged); the
 // caller logs to, as an update where a client knew it and as a create where none could.
+// Play state the item holds is announced under to: a fold that brought it here named
+// from, and what a client holds under to was the state of the item that carried it.
 func handPIDTx(ctx context.Context, tx *sql.Tx, from, to model.PID, fromLogged bool) (bool, error) {
 	r, err := tx.ExecContext(ctx, `UPDATE playable_item SET pid = ?1 WHERE pid = ?2
 		AND NOT EXISTS (SELECT 1 FROM playable_item WHERE pid = ?1)`, string(to), string(from))
@@ -47,7 +49,19 @@ func handPIDTx(ctx context.Context, tx *sql.Tx, from, to model.PID, fromLogged b
 		}
 	}
 	if fromLogged {
-		return true, appendMergedChange(ctx, tx, "item", from, to)
+		if err := appendMergedChange(ctx, tx, "item", from, to); err != nil {
+			return false, err
+		}
+	}
+	var held bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM play_state
+		WHERE item_id = (SELECT id FROM playable_item WHERE pid = ?))`, string(to)).Scan(&held); err != nil {
+		return false, err
+	}
+	if held {
+		if err := appendChange(ctx, tx, "play_state", to, model.OpUpdate); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }
@@ -101,21 +115,24 @@ func (d departure) sources(item int64) []int64 {
 // unfinishForArrivalTx keeps a book finished, as a part joins it from the items in from,
 // only for a listener who finished one of them: the book anyone else finished did not hold
 // the part. A part new to the catalog (from empty) comes from no one, so the book is
-// finished for no one.
+// finished for no one. A finish it clears is announced on its own, since the part may move
+// no place that would announce it.
 func unfinishForArrivalTx(ctx context.Context, tx *sql.Tx, bookID int64, from []int64, now int64) error {
-	if len(from) == 0 {
-		_, err := tx.ExecContext(ctx, `UPDATE play_state SET finished = 0, played_changed_at = MAX(COALESCE(played_changed_at, 0), ?)
-			WHERE item_id = ? AND finished = 1`, now, bookID)
+	q := `UPDATE play_state SET finished = 0, played_changed_at = MAX(COALESCE(played_changed_at, 0), ?)
+		WHERE item_id = ? AND finished = 1`
+	args := []any{now, bookID}
+	if len(from) > 0 {
+		q += ` AND NOT EXISTS (SELECT 1 FROM play_state s
+			WHERE s.user_id = play_state.user_id AND s.finished = 1 AND s.item_id IN ` + placeholders(len(from)) + `)`
+		for _, id := range from {
+			args = append(args, id)
+		}
+	}
+	r, err := tx.ExecContext(ctx, q, args...)
+	if err != nil {
 		return err
 	}
-	args := []any{now, bookID}
-	for _, id := range from {
-		args = append(args, id)
-	}
-	_, err := tx.ExecContext(ctx, `UPDATE play_state SET finished = 0, played_changed_at = MAX(COALESCE(played_changed_at, 0), ?)
-		WHERE item_id = ? AND finished = 1 AND NOT EXISTS (SELECT 1 FROM play_state s
-			WHERE s.user_id = play_state.user_id AND s.finished = 1 AND s.item_id IN `+placeholders(len(from))+`)`, args...)
-	return err
+	return playStateMovedIfTx(ctx, tx, bookID, r)
 }
 
 // partSpan is a part's place on its book's timeline: where it starts, how long it runs
@@ -762,16 +779,29 @@ func finishedByTx(ctx context.Context, tx *sql.Tx, items []int64) (map[int64]sql
 }
 
 // finishTx marks each of items played and finished for the users in by, with the stamp
-// their finish carried where it is the later one.
+// their finish carried where it is the later one, and announces each item it changed.
 func finishTx(ctx context.Context, tx *sql.Tx, items []int64, by map[int64]sql.NullInt64, now int64) error {
-	for user, stamp := range by {
-		for _, id := range items {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO play_state(user_id, item_id, played, finished, played_changed_at, updated_at)
+	for _, id := range items {
+		changed := false
+		for user, stamp := range by {
+			r, err := tx.ExecContext(ctx, `INSERT INTO play_state(user_id, item_id, played, finished, played_changed_at, updated_at)
 				VALUES (?, ?, 1, 1, ?, ?)
 				ON CONFLICT(user_id, item_id) DO UPDATE SET played = 1, finished = 1, updated_at = excluded.updated_at,
 					played_changed_at = CASE WHEN excluded.played_changed_at > COALESCE(play_state.played_changed_at, 0)
-						THEN excluded.played_changed_at ELSE play_state.played_changed_at END`,
-				user, id, stamp, now); err != nil {
+						THEN excluded.played_changed_at ELSE play_state.played_changed_at END
+				WHERE play_state.finished = 0 OR excluded.played_changed_at > COALESCE(play_state.played_changed_at, 0)`,
+				user, id, stamp, now)
+			if err != nil {
+				return err
+			}
+			n, err := r.RowsAffected()
+			if err != nil {
+				return err
+			}
+			changed = changed || n > 0
+		}
+		if changed {
+			if err := playStateMovedTx(ctx, tx, id); err != nil {
 				return err
 			}
 		}
