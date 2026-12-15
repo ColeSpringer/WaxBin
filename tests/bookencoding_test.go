@@ -344,7 +344,7 @@ func TestAOneFileBookAcquiredAgainNamesNoPart(t *testing.T) {
 		t.Errorf("organize after the import would move %v and hold %v", moves, held)
 	}
 	trashFiles(t, ctx, lib, book, 64)
-	if moves := organizeMoves(t, ctx, lib); len(moves) != 1 || !strings.HasSuffix(moves[0], "/Dune.mp3") {
+	if moves := organizeMoves(t, ctx, lib); len(moves) != 1 || !strings.HasSuffix(moves[0], string(filepath.Separator)+"Dune.mp3") {
 		t.Errorf("organize after the trash would move %v, want the part to the book's own name", moves)
 	}
 	verifyClean(t, ctx, lib)
