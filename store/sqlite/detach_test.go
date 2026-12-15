@@ -50,7 +50,7 @@ func TestDetachMovesMemberToHeuristicAlbum(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seq: %v", err)
 	}
-	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid1)
+	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid1, false)
 	if err != nil {
 		t.Fatalf("detach: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestDetachRefusesLastMember(t *testing.T) {
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
 	albumPID := scalarStr(t, st, "SELECT pid FROM album")
 
-	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid)
+	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid, false)
 	if !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("last-member detach = %v, want CodeInvalid", err)
 	}
@@ -171,7 +171,7 @@ func TestDetachMovesReleaseGroupKeyedMember(t *testing.T) {
 	pid1 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
 	pid2 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T2'"))
 
-	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid1)
+	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid1, false)
 	if err != nil {
 		t.Fatalf("detach: %v", err)
 	}
@@ -223,7 +223,7 @@ func TestDetachRefusesLastMemberOfGroupKeyedAlbum(t *testing.T) {
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
 	rgPID := scalarStr(t, st, "SELECT pid FROM release_group")
 
-	_, err := st.DetachItemFromMBIDAlbum(ctx, pid)
+	_, err := st.DetachItemFromMBIDAlbum(ctx, pid, false)
 	if !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("last-member detach = %v, want CodeInvalid", err)
 	}
@@ -248,7 +248,7 @@ func TestDetachRefusesHeuristicAlbum(t *testing.T) {
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
 	albumID := memberAlbumID(t, st, pid)
 
-	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("heuristic-album detach = %v, want CodeInvalid", err)
 	}
 	if id := memberAlbumID(t, st, pid); id != albumID {
@@ -272,7 +272,7 @@ func TestDetachRefusesNonTrack(t *testing.T) {
 	})
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='Dune'"))
 
-	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("book detach = %v, want CodeInvalid", err)
 	}
 	assertVerifyClean(t, st)
@@ -290,7 +290,7 @@ func TestDetachRetagRescanReadopts(t *testing.T) {
 	st, lib, albumID, _, _, _, pid1, _ := detachFixture(t, relMBID)
 	ctx := context.Background()
 
-	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid1); err != nil {
+	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid1, false); err != nil {
 		t.Fatalf("detach: %v", err)
 	}
 	detachedTo := memberAlbumID(t, st, pid1)
@@ -318,4 +318,54 @@ func TestDetachRetagRescanReadopts(t *testing.T) {
 		t.Errorf("after a retag rescan the member sits on album %d, want the identified %d", id, albumID)
 	}
 	assertVerifyClean(t, st)
+}
+
+// TestDetachFinishesAnOwedStrip: a catalog-only detach owes the file both release ids
+// whole. Detaching the member again, now on an album with no id, is refused unless it
+// strips, when it names where the member sits and writes nothing, leaving the strip owed
+// until the write-back lands.
+func TestDetachFinishesAnOwedStrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, _, _, _, _, _, pid1, _ := detachFixture(t, "4e4e4e4e-4e4e-4e4e-4e4e-4e4e4e4e4e4e")
+	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid1, false)
+	if err != nil {
+		t.Fatalf("detach: %v", err)
+	}
+	file := model.PID(scalarStr(t, st, `SELECT f.pid FROM file f JOIN item_file itf ON itf.file_id = f.id
+		JOIN playable_item pi ON pi.id = itf.item_id WHERE pi.pid = ?`, string(pid1)))
+	owesBoth := func(stage string) {
+		t.Helper()
+		for _, key := range []string{model.OwedAlbumMBID, model.OwedReleaseGroupMBID} {
+			got, err := st.OwedStrips(ctx, key, []model.PID{file})
+			if err != nil {
+				t.Fatalf("%s: owed strips: %v", stage, err)
+			}
+			if s, ok := got[file]; !ok || !s.All {
+				t.Errorf("%s: %s strip = %+v, want the whole tag", stage, key, got)
+			}
+		}
+	}
+	owesBoth("after the detach")
+
+	seq, err := st.LatestChangeSeq(ctx)
+	if err != nil {
+		t.Fatalf("seq: %v", err)
+	}
+	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid1, false); !waxerr.Is(err, waxerr.CodeInvalid) ||
+		!strings.Contains(err.Error(), "write-back") {
+		t.Fatalf("detach again without a strip = %v, want CodeInvalid naming write-back", err)
+	}
+	again, err := st.DetachItemFromMBIDAlbum(ctx, pid1, true)
+	if err != nil {
+		t.Fatalf("detach again with a strip: %v", err)
+	}
+	want := model.DetachReport{ItemPID: pid1, NewAlbumPID: rep.NewAlbumPID, NewReleaseGroupPID: rep.NewReleaseGroupPID}
+	if *again != want {
+		t.Errorf("report = %+v, want %+v", *again, want)
+	}
+	if now, _ := st.LatestChangeSeq(ctx); now != seq {
+		t.Errorf("change log moved from %d to %d, want nothing written", seq, now)
+	}
+	owesBoth("after the second detach")
 }

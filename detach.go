@@ -3,7 +3,6 @@ package waxbin
 import (
 	"context"
 
-	"github.com/colespringer/waxbin/meta"
 	"github.com/colespringer/waxbin/model"
 )
 
@@ -15,7 +14,8 @@ import (
 type DetachOptions struct {
 	// WriteBack also strips the release and release-group ids from the member's own
 	// files. Without it the catalog change is the whole detach, and the file's tags
-	// still name the release, so a scan that re-resolves the item adopts it back.
+	// still name the release, so a scan that re-resolves the item adopts it back until a
+	// detach with WriteBack strips them.
 	WriteBack bool
 }
 
@@ -30,26 +30,47 @@ type DetachOptions struct {
 // MUSICBRAINZ_RELEASEGROUPID tags, which is what makes the detach survive a rescan.
 // Write-back runs after the catalog change committed, so a file that cannot be written
 // is reported through a *WriteBackError while the detach itself stands.
+//
+// A member whose album and release group hold no id while its files still owe a strip, a
+// detach's or an mbid clear's, is detached again with opts.WriteBack to pay it: the files
+// lose what their owed rows say, the catalog is untouched, and the report's OldAlbumPID is
+// empty. Without opts.WriteBack that member is refused. A member whose chain still holds an
+// id, as an album's do after its clear when their files also name a release group, is
+// detached as usual.
 func (l *Library) Detach(ctx context.Context, itemPID model.PID, opts DetachOptions) (*model.DetachReport, error) {
-	rep, err := l.store.DetachItemFromMBIDAlbum(ctx, itemPID)
+	rep, err := l.store.DetachItemFromMBIDAlbum(ctx, itemPID, opts.WriteBack)
 	if err != nil {
 		return nil, err
 	}
 	if !opts.WriteBack {
 		return rep, nil
 	}
-	return rep, l.writeBackDetach(ctx, itemPID)
+	return rep, l.writeBackDetach(ctx, rep)
 }
 
 // releaseIDsOwed are the owed keys of the two MusicBrainz release ids a detach takes off
 // the files (model.DiagTagWriteOwed).
 var releaseIDsOwed = []string{model.OwedAlbumMBID, model.OwedReleaseGroupMBID}
 
-// writeBackDetach clears the two MusicBrainz release tags from a detached member's
-// file. Only a track can be detached, so that is a single file, but it goes through the
-// shared write-back engine like every other fan-out, which is what applies the
-// shared-file guard and records the drift a refusal leaves behind.
-func (l *Library) writeBackDetach(ctx context.Context, itemPID model.PID) error {
-	return l.writeBackItemTags(ctx, "waxbin.Detach", itemPID,
-		[]meta.TagEdit{{Key: "MUSICBRAINZ_ALBUMID"}, {Key: "MUSICBRAINZ_RELEASEGROUPID"}}, releaseIDsOwed)
+// writeBackDetach takes the release ids a detached member's files owe off them: both
+// tags whole after a detach, which also reaches a file the detach could not owe and has it
+// refused and reported, and what the owed rows say when the call only finished an earlier
+// strip.
+func (l *Library) writeBackDetach(ctx context.Context, rep *model.DetachReport) error {
+	files, err := l.store.ItemFiles(ctx, rep.ItemPID)
+	if err != nil {
+		return writeBackSetupFailure(rep.ItemPID, nil, err)
+	}
+	wbErr := &WriteBackError{ItemPID: rep.ItemPID}
+	if len(files) == 0 {
+		return wbErr.noFiles()
+	}
+	var detached map[string]model.OwedStrip
+	if rep.OldAlbumPID != "" {
+		detached = map[string]model.OwedStrip{model.OwedAlbumMBID: {All: true}, model.OwedReleaseGroupMBID: {All: true}}
+	}
+	if err := l.stripOwedIDs(ctx, "waxbin.Detach", files, releaseIDsOwed, detached, nil, nil, wbErr); err != nil {
+		return err
+	}
+	return wbErr.result()
 }

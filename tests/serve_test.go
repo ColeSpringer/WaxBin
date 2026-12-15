@@ -2162,6 +2162,9 @@ func TestServeProxiedEditEntityNamesMovedAlbums(t *testing.T) {
 	if !slices.Equal(res.MovedAlbums, []string{edition}) || len(res.Merges) != 0 {
 		t.Errorf("result = %+v, want the edition %s moved and nothing merged", res, edition)
 	}
+	if res.StripsOwed != 2 {
+		t.Errorf("strips owed = %d, want both members' files owing the catalog-only clear's strip", res.StripsOwed)
+	}
 }
 
 // TestServeAcquisitionCuration runs both acquisition verbs end to end over the socket:

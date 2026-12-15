@@ -24,7 +24,14 @@ func newDetachCmd(g *globals) *cobra.Command {
 			"until the next scan re-resolves the item: that is its next retag, move, or content " +
 			"change, and not every scan (a byte-identical `scan --force` re-resolves nothing). " +
 			"--write-back strips MUSICBRAINZ_ALBUMID and MUSICBRAINZ_RELEASEGROUPID from the " +
-			"file, which makes the detach durable.",
+			"file, which makes the detach durable.\n\n" +
+			"A member whose album and release group hold no id while its file still names one " +
+			"the catalog gave up has only that strip left: after a detach without --write-back, " +
+			"or when a release-group clear moved its album to a group of its own. Running " +
+			"detach on it with --write-back takes off what the file still names and leaves the " +
+			"catalog as it is. A member whose album or group still holds an id is detached as " +
+			"usual: after an album's mbid clear on files that also name a release group, repeat " +
+			"that clear with --write-back instead.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			m, _, err := g.openMutator(cmd)
@@ -51,6 +58,16 @@ func newDetachCmd(g *globals) *cobra.Command {
 					NewAlbumPID: string(rep.NewAlbumPID), NewReleaseGroupPID: string(rep.NewReleaseGroupPID),
 				})
 			}
+			if rep.OldAlbumPID == "" {
+				// The member was off the id already, so only its file's strip was left.
+				if warning == "" {
+					fmt.Fprintf(out(cmd), "stripped the release ids %s's file still named; it stays on album %s (release group %s)\n",
+						rep.ItemPID, rep.NewAlbumPID, rep.NewReleaseGroupPID)
+				} else {
+					fmt.Fprintf(out(cmd), "%s stays on album %s (release group %s)\n", rep.ItemPID, rep.NewAlbumPID, rep.NewReleaseGroupPID)
+				}
+				return nil
+			}
 			if rep.NewAlbumPID == "" {
 				// The member grouped on the release id alone, so there is no heuristic
 				// chain for it to land on, exactly as a scan of the stripped file finds.
@@ -74,21 +91,22 @@ func newDetachCmd(g *globals) *cobra.Command {
 func detachDurabilityWarning(writeBack bool, err error) string {
 	if !writeBack {
 		return "warning: the file's tags still name the release, so the linkage returns on " +
-			"its next retag, move, or content change; pass --write-back to strip them"
+			"its next retag, move, or content change; detach it again with --write-back to strip them"
 	}
 	// A refused or failed strip is reported as a warning and leaves a nil error behind,
 	// so without this the caveat would be silent in the one case it matters most.
 	if _, ok := errors.AsType[*waxbin.WriteBackError](err); ok {
-		return "warning: the strip did not land, so the file still names the release and " +
-			"the detach reverts on its next retag, move, or content change"
+		return "warning: the strip did not land, so the file still names the release, and its " +
+			"next retag, move, or content change links the member to it again"
 	}
 	return ""
 }
 
-// detachView is the JSON shape for a detach: the album left and the chain landed on.
+// detachView is the JSON shape for a detach: the album left and the chain landed on. A
+// detach that only paid an owed strip left no album.
 type detachView struct {
 	ItemPID            string `json:"itemPid"`
-	OldAlbumPID        string `json:"oldAlbumPid"`
+	OldAlbumPID        string `json:"oldAlbumPid,omitempty"`
 	NewAlbumPID        string `json:"newAlbumPid,omitempty"`
 	NewReleaseGroupPID string `json:"newReleaseGroupPid,omitempty"`
 }

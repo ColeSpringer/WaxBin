@@ -2412,11 +2412,13 @@ func (l *Library) writeBackItem(ctx context.Context, op string, itemPID model.PI
 
 // fileWrite is what a write-back's per-file write did: res is the rewrite that went in, nil
 // when none did; refused names each key the file would not take, with why; settles, when
-// not nil, are the owed fields the file pays in place of the call's.
+// not nil, are the owed fields the file pays in place of the call's; strips are the owed
+// release ids whose strip the write carried (stripOwedIDs).
 type fileWrite struct {
 	res     *meta.WriteResult
 	refused []keyRefusal
 	settles []string
+	strips  []string
 	// picture is set by a write of the file's picture, after which the catalog is told
 	// what the file states now (model.FileStateUpdate.Cover).
 	picture bool
@@ -2546,6 +2548,9 @@ func (l *Library) writeBackFiles(ctx context.Context, op string, origin model.Di
 		// value the format could not store is reported below as lost instead.
 		if err := l.store.SettleTagWriteOwed(ctx, ref.FilePID, fileSettles); err != nil {
 			l.log.Warn("tag write owed settle", "path", path, "err", err)
+		}
+		if err := l.store.SettleOwedStrips(ctx, ref.FilePID, fw.strips); err != nil {
+			l.log.Warn("owed strip settle", "path", path, "err", err)
 		}
 		// A value the on-disk format cannot store leaves the bytes unchanged but is still
 		// a real loss, and WaxLabel reports it as an unrepresented warning even on a

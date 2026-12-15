@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/colespringer/waxbin/identity"
@@ -1382,6 +1383,363 @@ func TestEntityEditClearNamesTheIDsItTookBack(t *testing.T) {
 		rep := clearEntityMBID(t, st, model.MergeReleaseGroup, group)
 		if !slices.Equal(rep.ClearedIDs, want) {
 			t.Errorf("column set to %q: cleared ids = %v, want %v", set, rep.ClearedIDs, want)
+		}
+	}
+}
+
+// owedStripsOf reads the strip key's owed rows hold on every file in the catalog.
+func owedStripsOf(t *testing.T, st *Store, key string) map[model.PID]model.OwedStrip {
+	t.Helper()
+	rows, err := st.rdb().Query("SELECT pid FROM file ORDER BY id")
+	if err != nil {
+		t.Fatalf("files: %v", err)
+	}
+	defer rows.Close()
+	var files []model.PID
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			t.Fatalf("file pid: %v", err)
+		}
+		files = append(files, model.PID(pid))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("files: %v", err)
+	}
+	got, err := st.OwedStrips(context.Background(), key, files)
+	if err != nil {
+		t.Fatalf("owed strips: %v", err)
+	}
+	return got
+}
+
+// owedRowDetail reads the detail of one file's owed row for key, "" when there is none.
+func owedRowDetail(t *testing.T, st *Store, file model.PID, key string) string {
+	t.Helper()
+	return scalarStr(t, st, `SELECT COALESCE((SELECT d.detail FROM file_diagnostic d JOIN file f ON f.id = d.file_id
+		WHERE f.pid = ? AND d.origin = 'edit' AND d.code = 'tag_write_owed' AND d.tag_key = ?), '')`, string(file), key)
+}
+
+// twoTaggedMembers scans two tracks of one album whose files name the release id.
+func twoTaggedMembers(t *testing.T, release string) (*Store, model.PID) {
+	t.Helper()
+	st, lib := entityFixture(t)
+	for i, title := range []string{"T1", "T2"} {
+		putTrack(t, st, lib.ID, trackSpec{
+			path: "/lib/Alpha/One/0" + string(rune('1'+i)) + ".flac", essence: "e" + title, content: "c" + title,
+			title: title, artist: "Alpha", albumArt: "Alpha", album: "One", genre: "Rock", year: 2001,
+			mbRelease: release, durationMS: 100,
+		})
+	}
+	return st, entityPIDByCol(t, st, "album", "match_key", "mbid:"+release)
+}
+
+// TestEntityEditClearRecordsWhatItsStripTakes: a clear records on each member file's owed
+// row the ids a write-back has to take off it. A hand set in between writes the plain owed
+// note, which leaves the recorded id in place, so the next clear adds its own beside it.
+func TestEntityEditClearRecordsWhatItsStripTakes(t *testing.T) {
+	t.Parallel()
+	const keyed, handSet = "45454545-4545-4545-4545-454545454545", "46464646-4646-4646-4646-464646464646"
+	st, album := twoTaggedMembers(t, keyed)
+	want := func(stage string, ids ...string) {
+		t.Helper()
+		got := owedStripsOf(t, st, model.OwedAlbumMBID)
+		if len(got) != 2 {
+			t.Fatalf("%s: strips on %d files, want both members: %v", stage, len(got), got)
+		}
+		for file, s := range got {
+			if s.All || !slices.Equal(s.IDs, ids) {
+				t.Errorf("%s: %s strips %+v, want %v", stage, file, s, ids)
+			}
+			if d := owedRowDetail(t, st, file, model.OwedAlbumMBID); !strings.Contains(d, "gave up") {
+				t.Errorf("%s: %s detail = %q, want the strip's own sentence", stage, file, d)
+			}
+		}
+	}
+	clearEntityMBID(t, st, model.MergeAlbum, album)
+	want("first clear", keyed)
+
+	if _, err := st.EditEntityFields(context.Background(), model.MergeAlbum, album, map[string]string{"mbid": handSet},
+		model.Attribution{Source: model.SourceUser}, model.LockOff, true); err != nil {
+		t.Fatalf("set by hand: %v", err)
+	}
+	got := owedStripsOf(t, st, model.OwedAlbumMBID)
+	for file, s := range got {
+		if !slices.Equal(s.IDs, []string{keyed}) {
+			t.Errorf("after the set: %s strips %+v, want the first clear's id kept", file, s)
+		}
+		if d := owedRowDetail(t, st, file, model.OwedAlbumMBID); strings.Contains(d, "gave up") {
+			t.Errorf("after the set: %s detail = %q, want the plain set sentence", file, d)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("after the set: strips on %d files, want both members", len(got))
+	}
+
+	reclearEntityMBID(t, st, model.MergeAlbum, album)
+	want("second clear", keyed, handSet)
+}
+
+// TestSettledStripKeepsAUserSetIDOwed: once a strip lands, a file's row goes, unless the
+// album it sits under holds an id a user set, which the file still lacks; that row stays,
+// owing the set.
+func TestSettledStripKeepsAUserSetIDOwed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const keyed, handSet = "47474747-4747-4747-4747-474747474747", "48484848-4848-4848-4848-484848484848"
+	st, album := twoTaggedMembers(t, keyed)
+	clearEntityMBID(t, st, model.MergeAlbum, album)
+	first := model.PID(scalarStr(t, st, "SELECT pid FROM file ORDER BY id LIMIT 1"))
+	second := model.PID(scalarStr(t, st, "SELECT pid FROM file ORDER BY id DESC LIMIT 1"))
+	if err := st.SettleOwedStrips(ctx, first, []string{model.OwedAlbumMBID}); err != nil {
+		t.Fatalf("settle: %v", err)
+	}
+	if d := owedRowDetail(t, st, first, model.OwedAlbumMBID); d != "" {
+		t.Errorf("row after the settle = %q, want it gone", d)
+	}
+
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": handSet},
+		model.Attribution{Source: model.SourceUser}, model.LockOff, true); err != nil {
+		t.Fatalf("set by hand: %v", err)
+	}
+	if err := st.SettleOwedStrips(ctx, second, []string{model.OwedAlbumMBID}); err != nil {
+		t.Fatalf("settle: %v", err)
+	}
+	if got := owedStripsOf(t, st, model.OwedAlbumMBID); len(got) != 0 {
+		t.Errorf("strips after both settles = %v, want none", got)
+	}
+	d := owedRowDetail(t, st, second, model.OwedAlbumMBID)
+	if d == "" || strings.Contains(d, "gave up") {
+		t.Errorf("row after the settle = %q, want it kept as the plain set", d)
+	}
+}
+
+// artMarkers counts an entity's art backfill markers.
+func artMarkers(t *testing.T, st *Store, et model.ArtEntity, id int64) int {
+	t.Helper()
+	front, aux := artBackfillHalfTypes(et)
+	return scalarInt(t, st, "SELECT COUNT(*) FROM entity_enrichment WHERE entity_type IN (?, ?) AND entity_id = ?", front, aux, id)
+}
+
+// artRows counts an entity's art rows.
+func artRows(t *testing.T, st *Store, et model.ArtEntity, id int64) int {
+	t.Helper()
+	return scalarInt(t, st, "SELECT COUNT(*) FROM art_map WHERE entity_type = ? AND entity_id = ?", string(et), id)
+}
+
+// TestEntityEditSameIDKeepsArtAndMarkers: setting the id an entity already holds asks
+// nothing new of a provider, so the art enrichment fetched under it and the backfill's
+// markers stand. That is how a host pays an owed id, by setting it again with write-back.
+func TestEntityEditSameIDKeepsArtAndMarkers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	user := model.Attribution{Source: model.SourceUser}
+	front := model.ArtHalf{Asked: true, Provider: "mock"}
+	check := func(t *testing.T, st *Store, et model.MergeEntity, art model.ArtEntity, pid model.PID, id int64, mbid string) {
+		t.Helper()
+		rows, markers := artRows(t, st, art, id), artMarkers(t, st, art, id)
+		if rows == 0 || markers == 0 {
+			t.Fatalf("fixture: %d art rows and %d markers, want some of each", rows, markers)
+		}
+		if _, err := st.EditEntityFields(ctx, et, pid, map[string]string{"mbid": strings.ToUpper(mbid)},
+			user, model.LockOn, false); err != nil {
+			t.Fatalf("set the same id: %v", err)
+		}
+		if n := artRows(t, st, art, id); n != rows {
+			t.Errorf("art rows after the same id = %d, want %d", n, rows)
+		}
+		if n := artMarkers(t, st, art, id); n != markers {
+			t.Errorf("art markers after the same id = %d, want %d", n, markers)
+		}
+		assertVerifyClean(t, st)
+	}
+
+	t.Run("album", func(t *testing.T) {
+		const release = "49494949-4949-4949-4949-494949494949"
+		st, album := twoTaggedMembers(t, release)
+		id := entityIDByCol(t, st, "album", "pid", string(album))
+		if err := st.ApplyAlbumArtBackfill(ctx, model.AlbumArtBackfill{
+			AlbumID: id, PID: album, Front: front, Aux: front, Art: rgEnrichArt("al-front"),
+			AuxArt: map[model.ArtRole]*model.ArtImage{model.ArtRoleBack: rgEnrichArt("al-back")},
+		}); err != nil {
+			t.Fatalf("album art backfill: %v", err)
+		}
+		check(t, st, model.MergeAlbum, model.ArtAlbum, album, id, release)
+	})
+
+	t.Run("release group", func(t *testing.T) {
+		const rgMBID = "4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a"
+		st, group, id := rgArtFixture(t, rgMBID)
+		if err := st.ApplyReleaseGroupArtBackfill(ctx, model.ReleaseGroupArtBackfill{
+			ReleaseGroupID: id, PID: group, Front: front, Aux: front, Art: rgEnrichArt("rg-front"),
+			AuxArt: map[model.ArtRole]*model.ArtImage{model.ArtRoleDisc: rgEnrichArt("rg-disc")},
+		}); err != nil {
+			t.Fatalf("group art backfill: %v", err)
+		}
+		check(t, st, model.MergeReleaseGroup, model.ArtReleaseGroup, group, id, rgMBID)
+	})
+
+	t.Run("artist", func(t *testing.T) {
+		const artistMBID = "4b4b4b4b-4b4b-4b4b-4b4b-4b4b4b4b4b4b"
+		st, lib := entityFixture(t)
+		putTrack(t, st, lib.ID, trackSpec{path: "/lib/Alpha/One/01.flac", essence: "e1", content: "c1",
+			title: "T1", artist: "Alpha", albumArt: "Alpha", album: "One", year: 2001, durationMS: 100})
+		artist := entityPIDByCol(t, st, "artist", "name", "Alpha")
+		id := entityIDByCol(t, st, "artist", "name", "Alpha")
+		if err := st.ApplyArtistEnrichment(ctx, model.ArtistEnrichment{
+			ArtistID: id, PID: artist, Matched: true, MBID: artistMBID,
+		}); err != nil {
+			t.Fatalf("enrich artist: %v", err)
+		}
+		if err := st.ApplyArtistArtBackfill(ctx, model.ArtistArtBackfill{
+			ArtistID: id, PID: artist, Front: front, Aux: front, Art: rgEnrichArt("ar-front"),
+			AuxArt: map[model.ArtRole]*model.ArtImage{model.ArtRoleBackground: rgEnrichArt("ar-background")},
+		}); err != nil {
+			t.Fatalf("artist art backfill: %v", err)
+		}
+		check(t, st, model.MergeArtist, model.ArtArtist, artist, id, artistMBID)
+	})
+}
+
+// TestEntityEditUnchangedBarcodeKeepsMarkers: an album's barcode set to the value it
+// already holds is no new evidence, so a release match that found nothing and the art
+// backfill's markers both stand.
+func TestEntityEditUnchangedBarcodeKeepsMarkers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	const barcode = "0075992739429"
+	putTrack(t, st, lib.ID, trackSpec{path: "/lib/Alpha/One/01.flac", essence: "e1", content: "c1",
+		title: "T1", artist: "Alpha", albumArt: "Alpha", album: "One", year: 2001, barcode: barcode, durationMS: 100})
+	album := entityPIDByCol(t, st, "album", "title", "One")
+	id := entityIDByCol(t, st, "album", "title", "One")
+	if err := st.ApplyAlbumReleaseMatch(ctx, model.AlbumReleaseMatch{AlbumID: id, PID: album, Provider: "musicbrainz:edition"}); err != nil {
+		t.Fatalf("release match: %v", err)
+	}
+	if err := st.ApplyAlbumArtBackfill(ctx, model.AlbumArtBackfill{
+		AlbumID: id, PID: album, Front: model.ArtHalf{Asked: true, Provider: "mock"}, Art: rgEnrichArt("al-front"),
+	}); err != nil {
+		t.Fatalf("album art backfill: %v", err)
+	}
+	const identity = "SELECT COUNT(*) FROM entity_enrichment WHERE entity_type = 'album' AND entity_id = ? AND matched = 0"
+	markers := artMarkers(t, st, model.ArtAlbum, id)
+	if scalarInt(t, st, identity, id) != 1 || markers == 0 {
+		t.Fatalf("fixture: want the unmatched marker and art markers")
+	}
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"barcode": barcode},
+		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		t.Fatalf("edit barcode: %v", err)
+	}
+	if n := scalarInt(t, st, identity, id); n != 1 {
+		t.Errorf("unmatched markers after the same barcode = %d, want 1", n)
+	}
+	if n := artMarkers(t, st, model.ArtAlbum, id); n != markers {
+		t.Errorf("art markers after the same barcode = %d, want %d", n, markers)
+	}
+}
+
+// reclearEntityMBID repeats clearEntityMBID over the lock the first clear set, as a retry
+// of its strip does.
+func reclearEntityMBID(t *testing.T, st *Store, et model.MergeEntity, pid model.PID) *model.EntityEditReport {
+	t.Helper()
+	rep, err := st.EditEntityFields(context.Background(), et, pid, map[string]string{"mbid": ""},
+		model.Attribution{Source: model.SourceUser}, model.LockOn, true)
+	if err != nil {
+		t.Fatalf("clear %s mbid again: %v", et, err)
+	}
+	return rep
+}
+
+// TestEntityEditClearWithNothingToDisownKeepsArt: a clear repeated once the entity holds
+// no id (the way a host retries a strip) takes back nothing, so what enrichment found
+// since the first clear stands, its identity marker included.
+func TestEntityEditClearWithNothingToDisownKeepsArt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	front := model.ArtHalf{Asked: true, Provider: "mock"}
+
+	t.Run("album", func(t *testing.T) {
+		st, album := twoTaggedMembers(t, "4c4c4c4c-4c4c-4c4c-4c4c-4c4c4c4c4c4c")
+		id := entityIDByCol(t, st, "album", "pid", string(album))
+		clearEntityMBID(t, st, model.MergeAlbum, album)
+		if err := st.ApplyAlbumReleaseMatch(ctx, model.AlbumReleaseMatch{AlbumID: id, PID: album, Provider: "musicbrainz:edition"}); err != nil {
+			t.Fatalf("release match: %v", err)
+		}
+		if err := st.ApplyAlbumArtBackfill(ctx, model.AlbumArtBackfill{AlbumID: id, PID: album, Front: front, Art: rgEnrichArt("al-front")}); err != nil {
+			t.Fatalf("album art backfill: %v", err)
+		}
+		rows, markers := artRows(t, st, model.ArtAlbum, id), artMarkers(t, st, model.ArtAlbum, id)
+		rep := reclearEntityMBID(t, st, model.MergeAlbum, album)
+		if len(rep.ClearedIDs) != 0 {
+			t.Errorf("cleared ids = %v, want none", rep.ClearedIDs)
+		}
+		if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_enrichment WHERE entity_type = 'album' AND entity_id = ?", id); n != 1 {
+			t.Errorf("identity markers after the repeat = %d, want 1", n)
+		}
+		if n := artRows(t, st, model.ArtAlbum, id); n != rows {
+			t.Errorf("art rows after the repeat = %d, want %d", n, rows)
+		}
+		if n := artMarkers(t, st, model.ArtAlbum, id); n != markers {
+			t.Errorf("art markers after the repeat = %d, want %d", n, markers)
+		}
+	})
+
+	t.Run("release group", func(t *testing.T) {
+		st, group, id := rgArtFixture(t, "4d4d4d4d-4d4d-4d4d-4d4d-4d4d4d4d4d4d")
+		clearEntityMBID(t, st, model.MergeReleaseGroup, group)
+		if err := st.ApplyReleaseGroupEnrichment(ctx, model.ReleaseGroupEnrichment{ReleaseGroupID: id, PID: group}); err != nil {
+			t.Fatalf("group enrichment: %v", err)
+		}
+		if err := st.ApplyReleaseGroupArtBackfill(ctx, model.ReleaseGroupArtBackfill{
+			ReleaseGroupID: id, PID: group, Front: front, Art: rgEnrichArt("rg-front"),
+		}); err != nil {
+			t.Fatalf("group art backfill: %v", err)
+		}
+		rows, markers := artRows(t, st, model.ArtReleaseGroup, id), artMarkers(t, st, model.ArtReleaseGroup, id)
+		reclearEntityMBID(t, st, model.MergeReleaseGroup, group)
+		if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_enrichment WHERE entity_type = 'release_group' AND entity_id = ?", id); n != 1 {
+			t.Errorf("identity markers after the repeat = %d, want 1", n)
+		}
+		if n := artRows(t, st, model.ArtReleaseGroup, id); n != rows {
+			t.Errorf("art rows after the repeat = %d, want %d", n, rows)
+		}
+		if n := artMarkers(t, st, model.ArtReleaseGroup, id); n != markers {
+			t.Errorf("art markers after the repeat = %d, want %d", n, markers)
+		}
+	})
+}
+
+// TestEntityEditUnchangedValueAnnouncesOnlyTheEntity: an edit that moves no value still
+// writes its curation row, so the entity's delta goes out, but no member changed and none
+// is announced. A changed value announces every member as well.
+func TestEntityEditUnchangedValueAnnouncesOnlyTheEntity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	for i, title := range []string{"T1", "T2"} {
+		putTrack(t, st, lib.ID, trackSpec{
+			path: "/lib/Alpha/One/0" + string(rune('1'+i)) + ".flac", essence: "e" + title, content: "c" + title,
+			title: title, artist: "Alpha", albumArt: "Alpha", album: "One", label: "Harvest", durationMS: 100,
+		})
+	}
+	album := entityPIDByCol(t, st, "album", "title", "One")
+	for _, c := range []struct {
+		label string
+		items int
+	}{{"Harvest", 0}, {"EMI", 2}} {
+		seq, err := st.LatestChangeSeq(ctx)
+		if err != nil {
+			t.Fatalf("seq: %v", err)
+		}
+		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"label": c.label},
+			model.Attribution{Source: model.SourceUser}, model.LockOff, false); err != nil {
+			t.Fatalf("edit label %q: %v", c.label, err)
+		}
+		if n := changeCountFor(t, st, seq, "album", string(album), model.OpUpdate); n != 1 {
+			t.Errorf("label %q: album updates = %d, want 1", c.label, n)
+		}
+		if n := changeCount(t, st, seq, "item", model.OpUpdate); n != c.items {
+			t.Errorf("label %q: item updates = %d, want %d", c.label, n, c.items)
 		}
 	}
 }

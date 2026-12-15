@@ -2904,3 +2904,233 @@ func TestALostKeyIsNamedInItsFailure(t *testing.T) {
 		t.Errorf("MOOD on disk = %v (err %v), want it written", fm.Tags.Custom["MOOD"], err)
 	}
 }
+
+// clearGroupID clears a release group's id, with write-back or without, over the lock an
+// earlier clear set.
+func clearGroupID(t *testing.T, ctx context.Context, lib *waxbin.Library, group model.PID, writeBack bool) (*model.EntityEditReport, error) {
+	t.Helper()
+	return lib.EditEntity(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": ""},
+		waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: true})
+}
+
+// TestAMovedEditionsStripIsPaidThroughItsNewGroup: a catalog-only group clear that settles
+// a differently-titled edition under a group of its own leaves that edition's files owing
+// the strip. The group they sit under now holds no id, so clearing it with write-back pays
+// them, and the old group's own repeat pays the rest.
+func TestAMovedEditionsStripIsPaidThroughItsNewGroup(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	db := filepath.Join(t.TempDir(), "catalog.db")
+	const rgMBID = "5b5b5b5b-5b5b-5b5b-5b5b-5b5b5b5b5b5b"
+	mbTags := []testaudio.TXXXFrame{{Desc: "MusicBrainz Release Group Id", Value: rgMBID}}
+	plain := filepath.Join(root, "01 One", "01.mp3")
+	edition := filepath.Join(root, "02 Two", "01.mp3")
+	writeFile(t, plain, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+		Title: "One", Artist: "Alpha", AlbumArtist: "Alpha", Album: "One", Track: 1,
+		Audio: testaudio.AudioWithSeed(1), TXXX: mbTags,
+	}))
+	writeFile(t, edition, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+		Title: "Two", Artist: "Alpha", AlbumArtist: "Alpha", Album: "Two", Track: 1,
+		Audio: testaudio.AudioWithSeed(2), TXXX: mbTags,
+	}))
+	lib := openManaged(t, ctx, db, root)
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	group := model.PID(catalogScalar[string](t, ctx, db,
+		"SELECT pid FROM release_group WHERE match_key = ?", "mbid:"+rgMBID))
+	rep, err := clearGroupID(t, ctx, lib, group, false)
+	if err != nil {
+		t.Fatalf("catalog-only clear: %v", err)
+	}
+	if len(rep.MovedAlbums) != 1 {
+		t.Fatalf("report = %+v, want the edition moved", rep)
+	}
+	two := itemPIDByTitle(t, ctx, lib, "Two")
+	v, err := lib.Get(ctx, two)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if v.ReleaseGroupPID == group {
+		t.Fatalf("the edition still sits under %s", group)
+	}
+	if _, err := clearGroupID(t, ctx, lib, v.ReleaseGroupPID, true); err != nil {
+		t.Fatalf("clear the new group with write-back: %v", err)
+	}
+	if _, g := fileIDs(t, edition); g != "" {
+		t.Errorf("the edition's file still names group %q, want it stripped", g)
+	}
+	if _, g := fileIDs(t, plain); g != rgMBID {
+		t.Errorf("the other edition's file names group %q, want it left for its own group", g)
+	}
+	if _, err := clearGroupID(t, ctx, lib, group, true); err != nil {
+		t.Fatalf("clear the old group again with write-back: %v", err)
+	}
+	if _, g := fileIDs(t, plain); g != "" {
+		t.Errorf("the other edition's file still names group %q, want it stripped", g)
+	}
+	for _, title := range []string{"One", "Two"} {
+		if got := owedOn(t, ctx, lib, itemPIDByTitle(t, ctx, lib, title)); len(got) != 0 {
+			t.Errorf("owed on %s = %v, want none", title, got)
+		}
+	}
+}
+
+// TestALaterStripLeavesAMergedMembersOwnID: a group's catalog-only clear owes its strip to
+// a member an album merge brought in from another group, and the strip paid later takes
+// only the cleared id, so that member keeps the id of its own group.
+func TestALaterStripLeavesAMergedMembersOwnID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	db := filepath.Join(t.TempDir(), "catalog.db")
+	const cleared, other = "5c5c5c5c-5c5c-5c5c-5c5c-5c5c5c5c5c5c", "5d5d5d5d-5d5d-5d5d-5d5d-5d5d5d5d5d5d"
+	own, merged := filepath.Join(root, "a", "01.mp3"), filepath.Join(root, "c", "01.mp3")
+	for i, f := range []struct{ path, group string }{{own, cleared}, {merged, other}} {
+		writeFile(t, f.path, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+			Title: "One", Artist: "Alpha", AlbumArtist: "Alpha", Album: "One", Track: 1,
+			Audio: testaudio.AudioWithSeed(byte(i + 1)), TXXX: []testaudio.TXXXFrame{{Desc: "MusicBrainz Release Group Id", Value: f.group}},
+		}))
+	}
+	lib := openManaged(t, ctx, db, root)
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	albumUnder := func(group string) model.PID {
+		return model.PID(catalogScalar[string](t, ctx, db, `SELECT al.pid FROM album al
+			JOIN release_group rg ON rg.id = al.release_group_id WHERE rg.match_key = ?`, "mbid:"+group))
+	}
+	if _, err := lib.Merge(ctx, model.MergeAlbum, albumUnder(cleared), albumUnder(other)); err != nil {
+		t.Fatalf("merge the other group's album in: %v", err)
+	}
+	group := model.PID(catalogScalar[string](t, ctx, db,
+		"SELECT pid FROM release_group WHERE match_key = ?", "mbid:"+cleared))
+	if _, err := clearGroupID(t, ctx, lib, group, false); err != nil {
+		t.Fatalf("catalog-only clear: %v", err)
+	}
+	if _, err := clearGroupID(t, ctx, lib, group, true); err != nil {
+		t.Fatalf("clear again with write-back: %v", err)
+	}
+	for path, want := range map[string]string{own: "", merged: other} {
+		if _, g := fileIDs(t, path); g != want {
+			t.Errorf("%s names group %q, want %q", filepath.Base(filepath.Dir(path)), g, want)
+		}
+	}
+	items, err := lib.Query(ctx, query.New(query.EntityItems).Build(), "")
+	if err != nil || len(items) != 2 {
+		t.Fatalf("items = %d (err %v), want both members", len(items), err)
+	}
+	for _, it := range items {
+		if got := owedOn(t, ctx, lib, it.PID); len(got) != 0 {
+			t.Errorf("item %s owes %v, want none", it.PID, got)
+		}
+	}
+}
+
+// TestARetryOnTheSurvivorStripsOnlyTheMovers: a catalog-only clear that merged the album
+// into its heuristic twin is paid by clearing the twin, which holds no id, with
+// write-back: the members the clear moved in lose the id, and the twin's own file, which
+// owes nothing, is not rewritten.
+func TestARetryOnTheSurvivorStripsOnlyTheMovers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	db := filepath.Join(t.TempDir(), "catalog.db")
+	const release = "5e5e5e5e-5e5e-5e5e-5e5e-5e5e5e5e5e5e"
+	tagged, untagged := filepath.Join(root, "01.mp3"), filepath.Join(root, "02.mp3")
+	writeFile(t, tagged, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+		Title: "One", Artist: "Alpha", AlbumArtist: "Alpha", Album: "Twin", Track: 1,
+		Audio: testaudio.AudioWithSeed(1), TXXX: []testaudio.TXXXFrame{{Desc: "MusicBrainz Album Id", Value: release}},
+	}))
+	writeFile(t, untagged, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+		Title: "Two", Artist: "Alpha", AlbumArtist: "Alpha", Album: "Twin", Track: 2,
+		Audio: testaudio.AudioWithSeed(2),
+	}))
+	lib := openManaged(t, ctx, db, root)
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	identified := model.PID(catalogScalar[string](t, ctx, db, "SELECT pid FROM album WHERE match_key = ?", "mbid:"+release))
+	rep, err := lib.EditEntity(ctx, model.MergeAlbum, identified, map[string]string{"mbid": ""},
+		waxbin.EntityEditOptions{Lock: model.LockOn})
+	if err != nil {
+		t.Fatalf("catalog-only clear: %v", err)
+	}
+	if rep.MergedInto == "" {
+		t.Fatalf("report = %+v, want the album merged into its twin", rep)
+	}
+	before, err := os.ReadFile(untagged)
+	if err != nil {
+		t.Fatalf("read the twin's file: %v", err)
+	}
+	// The merge carried the clear's lock onto the survivor, so the repeat forces it.
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, rep.MergedInto, map[string]string{"mbid": ""},
+		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: true}); err != nil {
+		t.Fatalf("clear the survivor with write-back: %v", err)
+	}
+	if a, _ := fileIDs(t, tagged); a != "" {
+		t.Errorf("the moved member's file still names %q, want it stripped", a)
+	}
+	after, err := os.ReadFile(untagged)
+	if err != nil {
+		t.Fatalf("read the twin's file: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("the twin's own file was rewritten, want it left alone")
+	}
+	for _, title := range []string{"One", "Two"} {
+		if got := owedOn(t, ctx, lib, itemPIDByTitle(t, ctx, lib, title)); len(got) != 0 {
+			t.Errorf("owed on %s = %v, want none", title, got)
+		}
+	}
+}
+
+// TestAStripLandingUnderAHandSetIDLeavesItOwed: a clear that merges the album into a twin
+// whose id a person set owes the moved files that id. The write-back strips the cleared id
+// from them, and the set id stays owed until it is written.
+func TestAStripLandingUnderAHandSetIDLeavesItOwed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	db := filepath.Join(t.TempDir(), "catalog.db")
+	const wrong, right = "5f5f5f5f-5f5f-5f5f-5f5f-5f5f5f5f5f5f", "60606060-6060-6060-6060-606060606060"
+	tagged := filepath.Join(root, "01.mp3")
+	writeFile(t, tagged, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+		Title: "One", Artist: "Alpha", AlbumArtist: "Alpha", Album: "Twin", Track: 1,
+		Audio: testaudio.AudioWithSeed(1), TXXX: []testaudio.TXXXFrame{{Desc: "MusicBrainz Album Id", Value: wrong}},
+	}))
+	writeFile(t, filepath.Join(root, "02.mp3"), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+		Title: "Two", Artist: "Alpha", AlbumArtist: "Alpha", Album: "Twin", Track: 2,
+		Audio: testaudio.AudioWithSeed(2),
+	}))
+	lib := openManaged(t, ctx, db, root)
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	identified := model.PID(catalogScalar[string](t, ctx, db, "SELECT pid FROM album WHERE match_key = ?", "mbid:"+wrong))
+	twin := model.PID(catalogScalar[string](t, ctx, db, "SELECT pid FROM album WHERE match_key <> ?", "mbid:"+wrong))
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, twin, map[string]string{"mbid": right},
+		waxbin.EntityEditOptions{Lock: model.LockOn}); err != nil {
+		t.Fatalf("set the twin's id: %v", err)
+	}
+	rep, err := lib.EditEntity(ctx, model.MergeAlbum, identified, map[string]string{"mbid": ""},
+		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn})
+	if err != nil {
+		t.Fatalf("clear with write-back: %v", err)
+	}
+	if rep.MergedInto != twin {
+		t.Fatalf("report merged into %q, want the twin %q", rep.MergedInto, twin)
+	}
+	if a, _ := fileIDs(t, tagged); a != "" {
+		t.Errorf("the moved file names %q, want the cleared id stripped", a)
+	}
+	one := itemPIDByTitle(t, ctx, lib, "One")
+	if got := owedOn(t, ctx, lib, one); !slices.Equal(got, []string{"album.mbid"}) {
+		t.Errorf("owed on the moved member = %v, want the twin's id", got)
+	}
+	diags, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{ItemPID: one, Code: model.DiagTagWriteOwed})
+	if err != nil || len(diags) != 1 || strings.Contains(diags[0].Detail, "gave up") {
+		t.Errorf("owed rows = %+v (err %v), want the set's own sentence", diags, err)
+	}
+}

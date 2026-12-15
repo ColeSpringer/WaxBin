@@ -41,7 +41,9 @@ import (
 // and set_tags are added methods, set_tags replacing set_tag (a client asking for set_tag
 // meets an unknown method); a write-back failure naming the key it is about, or a value
 // lost, is an added field. Later on 26, set_art_placeholder, cancel_job and run_book_parts
-// are added methods.
+// are added methods, a detach with write-back of a member whose file still owes a strip,
+// which an older server refused, answers with an empty oldAlbumPid, and edit_entity's
+// result carries stripsOwed, an added field.
 const ProtocolVersion = 26
 
 // ReasonUnknownMethod is a server's refusal of a method it does not have, which is how a
@@ -522,11 +524,13 @@ type EntityMerge struct {
 // settled under a group of their own, which a client refetches to see where they went.
 //
 // The report's member list and cleared ids are not carried: they steer the member-file
-// fan, which runs in the server's own process.
+// fan, which runs in the server's own process. StripsOwed counts the member files still
+// owing an mbid clear's strip once the call is done (model.EntityEditReport).
 type EditEntityResult struct {
 	MergedInto        string             `json:"mergedInto,omitempty"`
 	Merges            []EntityMerge      `json:"merges,omitempty"`
 	MovedAlbums       []string           `json:"movedAlbums,omitempty"`
+	StripsOwed        int                `json:"stripsOwed,omitempty"`
 	WriteBackFailures []WriteBackFailure `json:"writeBackFailures,omitempty"`
 }
 
@@ -581,7 +585,9 @@ type DetachParams struct {
 // DetachResult is the detach response payload: the album the member left, the album and
 // release group it landed on, and the files a write-back could not rewrite (empty
 // without write-back or after a clean one). The two new pids are empty when the member
-// grouped on nothing but the release id.
+// grouped on nothing but the release id. OldAlbumPID is empty when the member was off the
+// id already and the call only stripped what its file still owed; the new pids then name
+// where it sits.
 type DetachResult struct {
 	OldAlbumPID        string             `json:"oldAlbumPid"`
 	NewAlbumPID        string             `json:"newAlbumPid,omitempty"`

@@ -244,7 +244,7 @@ func TestAlbumYearFollowsADetach(t *testing.T) {
 	if got := albumYearOf(t, st, "Release"); got != "1999" {
 		t.Fatalf("album year = %q, want 1999", got)
 	}
-	if _, err := st.DetachItemFromMBIDAlbum(ctx, pids[0]); err != nil {
+	if _, err := st.DetachItemFromMBIDAlbum(ctx, pids[0], false); err != nil {
 		t.Fatalf("detach: %v", err)
 	}
 	if got := scalarStr(t, st, "SELECT COALESCE(CAST(year AS TEXT),'') FROM album WHERE match_key = ?", "mbid:"+rel); got != "2001" {

@@ -122,15 +122,26 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 			"RELEASECOUNTRY, and ALBUMSORT, a release group's MUSICBRAINZ_RELEASEGROUPID, and an " +
 			"artist's ARTISTSORT. An id goes on every member file or none: when one of them is " +
 			"in a read-only library, off disk, or shared, it is held from all of them and stays " +
-			"owed, and the same edit writes it once they can take it. A release group's sort and " +
-			"type, an artist's mbid, and an album's media stay catalog-only.\n\n" +
+			"owed, and the same edit with --write-back writes it once they can take it, with " +
+			"--force while the field is locked. A value edited to what the entity already holds " +
+			"changes nothing in the catalog, so repeating an edit with --write-back is how a " +
+			"value it left owed reaches the files. A release group's sort and type, an artist's " +
+			"mbid, and an album's media stay catalog-only.\n\n" +
 			"Clearing an album's or release group's mbid with `--set mbid=` re-keys the chain, " +
 			"but the member files still name the id, so a catalog-only clear lasts until a scan " +
 			"re-resolves them: their next retag, move, or content change, and not every scan. " +
 			"With --write-back the clear also strips that one id from every member file, which " +
 			"is what makes it durable. An album clear strips MUSICBRAINZ_ALBUMID and a " +
 			"release-group clear strips MUSICBRAINZ_RELEASEGROUPID; neither takes the other's, " +
-			"since the identity the clear left standing still has to resolve.",
+			"since the identity the clear left standing still has to resolve.\n\n" +
+			"A clear without --write-back, or one a file refused, leaves the strip owed " +
+			"(`waxbin diagnostics` lists it). To pay it later, go to the album or release group " +
+			"the members sit under now: if it holds no id, clear its mbid again with " +
+			"--write-back, which changes nothing in the catalog and strips what the files owe; " +
+			"if it holds one, because the clear merged it into a twin with an id or an id was " +
+			"set since, set that id again with --write-back, which replaces the tag whole. " +
+			"`waxbin detach <item> --write-back` pays one member's file once neither its album " +
+			"nor its release group holds an id, as for an album a release-group clear moved.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			et := model.MergeEntity(args[0])
@@ -151,7 +162,7 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 				WriteBack: writeBack, Lock: lockChange(noLock, keepLock), Force: force,
 			})
 			// Classified before surfacing, which reports the failures and returns nil.
-			warning := entityClearDurabilityWarning(et, edits, writeBack, err)
+			warning := entityClearDurabilityWarning(et, edits, writeBack, rep)
 			if err := surfaceWriteBack(cmd, err); err != nil {
 				return err
 			}
@@ -167,12 +178,13 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 				MergedInto  model.PID         `json:"mergedInto,omitempty"`
 				Merges      []entityMergeView `json:"merges,omitempty"`
 				MovedAlbums []string          `json:"movedAlbums,omitempty"`
+				StripsOwed  int               `json:"stripsOwed,omitempty"`
 			}{Type: string(et), PID: pid, Fields: len(edits)}
 			if rep == nil {
 				return reply(cmd, g, view, fmt.Sprintf("edited %d field(s) on %s %s\n", len(edits), et, pid))
 			}
 			view.MergedInto, view.Merges = rep.MergedInto, entityMergeViews(rep.Merges)
-			view.MovedAlbums = pidStrings(rep.MovedAlbums)
+			view.MovedAlbums, view.StripsOwed = pidStrings(rep.MovedAlbums), rep.StripsOwed
 			text := fmt.Sprintf("edited %d field(s) on %s %s\n", len(edits), et, pid)
 			if rep.MergedInto != "" {
 				text = fmt.Sprintf("cleared the mbid; %s %s merged into %s\n", et, pid, rep.MergedInto)
@@ -399,28 +411,52 @@ func renameDurabilityWarning(writeBack bool, err error) string {
 // entityClearDurabilityWarning returns the caveat to print after an album or release-group
 // mbid clear, or "" when there is none. The chain the members resolve onto comes from the
 // ids in their files, so a clear those files still name is undone by the next scan that
-// re-resolves them. Any other edit, and an artist clear (which re-keys nothing), gets no
-// caveat.
-func entityClearDurabilityWarning(et model.MergeEntity, edits map[string]string, writeBack bool, err error) string {
+// re-resolves them. The caveat follows the member files that still owe the clear's strip
+// once the call is done (EntityEditReport.StripsOwed), so a clear that took nothing back
+// and left nothing owed, or one its write-back paid, gets none. So does any other edit, and
+// an artist clear, which re-keys nothing.
+func entityClearDurabilityWarning(et model.MergeEntity, edits map[string]string, writeBack bool, rep *model.EntityEditReport) string {
 	if et != model.MergeAlbum && et != model.MergeReleaseGroup {
 		return ""
 	}
 	if v, ok := edits["mbid"]; !ok || strings.TrimSpace(v) != "" {
 		return ""
 	}
+	if rep == nil || rep.StripsOwed == 0 {
+		return ""
+	}
 	if !writeBack {
-		return "warning: the member files still name the id, so the linkage returns on their " +
-			"next retag, move, or content change; pass --write-back to strip it"
+		return fmt.Sprintf("warning: %d member file(s) still name the id, so the linkage returns on their "+
+			"next retag, move, or content change. ", rep.StripsOwed) + entityStripHint(et, rep)
 	}
-	// A refused or failed strip is reported as a warning and leaves a nil error behind,
-	// so without this the caveat would be silent in the one case it matters most.
-	if _, ok := errors.AsType[*waxbin.WriteBackError](err); ok {
-		return "warning: the strip did not reach every member, so those files still name the " +
-			"id and re-fork the identity on their next retag, move, or content change. A file " +
-			"shared by several items or carrying offset windows is refused every time, so an " +
-			"album ripped to one backing file with a cue sheet cannot be made durable this way"
+	return fmt.Sprintf("warning: the strip did not reach %d member file(s), so they still name the id "+
+		"and re-fork the identity on their next retag, move, or content change. ", rep.StripsOwed) + entityStripHint(et, rep)
+}
+
+// entityStripHint says how to strip the member files once they can be written: the clear
+// repeated on the entity it named, or paid through the one it merged into, and for an
+// album a group clear moved, through the group it sits under now. An entity holding an id
+// by then is paid by setting that id again, since clearing it would disown it.
+func entityStripHint(et model.MergeEntity, rep *model.EntityEditReport) string {
+	pay := func(target string) string {
+		return "clear the mbid of " + target + " with --write-back if it holds no id, or set its id again with --write-back if it holds one"
 	}
-	return ""
+	var b strings.Builder
+	if rep != nil && rep.MergedInto != "" {
+		fmt.Fprintf(&b, "The %s merged into %s, so to strip its files, %s, adding --force while the field is locked.",
+			strings.ReplaceAll(string(et), "_", " "), rep.MergedInto, pay(string(rep.MergedInto)))
+	} else {
+		b.WriteString("Repeat this clear with --write-back to strip it, adding --force while the field is locked.")
+	}
+	if rep != nil && len(rep.MovedAlbums) > 0 {
+		moved, whose, target := "Album %s now sits under another release group (`waxbin entity info album <pid>` names it)", "its", "that group"
+		if len(rep.MovedAlbums) > 1 {
+			moved, whose, target = "Albums %s now sit under other release groups (`waxbin entity info album <pid>` names each)", "their", "each group"
+		}
+		fmt.Fprintf(&b, " "+moved+"; to strip %s members' files, %s, or strip one member's file with "+
+			"`waxbin detach <item> --write-back`.", strings.Join(pidStrings(rep.MovedAlbums), ", "), whose, pay(target))
+	}
+	return b.String()
 }
 
 func newEntityShowCmd(g *globals) *cobra.Command {

@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -77,7 +78,8 @@ const (
 	// lands the value clears it, so a failed or refused write-back leaves it standing, apart
 	// from a custom tag the file's format writes as a field of its own, which no write-back
 	// can ever carry there. A scan that re-reads the file clears it once the catalog holds
-	// what the file says; a writer replacing its set never drops one.
+	// what the file says; a writer replacing its set never drops one. Making the same edit
+	// again with write-back pays it, with force past a lock the first edit set.
 	DiagTagWriteOwed DiagnosticCode = "tag_write_owed"
 	// DiagCorruptAudio marks audio that is truncated, has no frames, or would not
 	// decode cleanly. Two writers record it. The scan's half comes from the tag parse
@@ -118,6 +120,13 @@ const (
 // detach or an mbid clear takes off the files and a user's set puts on them, owed as well
 // to a file that joins the album later without them. An entity value written to member
 // files is keyed "<entity>.<field>" ("album.label", "artist.sort").
+//
+// An owed release id taken off by a detach or a clear records what its payment strips
+// (OwedStrip), so it can be paid any time later. The album or release group the file sits
+// under decides how: one that holds an id has it set again with write-back, which
+// replaces the tag whole, and one that holds none has its mbid cleared again with
+// write-back, either with force while the field is locked; a detach with write-back pays
+// one member's file once neither its album nor its release group holds an id.
 const (
 	OwedArt              = "art"
 	OwedAcquisition      = "acquisition"
@@ -125,6 +134,31 @@ const (
 	OwedAlbumMBID        = "album.mbid"
 	OwedReleaseGroupMBID = "release_group.mbid"
 )
+
+// OwedStrip is what paying an owed release id takes off a file's tag: every value it
+// holds (All, a detach's), or the ids a clear took back.
+type OwedStrip struct {
+	All bool
+	IDs []string
+}
+
+// Merge returns s with o added. A strip of every value takes in any ids, and ids join
+// without a repeat, compared without case.
+func (s OwedStrip) Merge(o OwedStrip) OwedStrip {
+	if s.All || o.All {
+		return OwedStrip{All: true}
+	}
+	out := OwedStrip{IDs: slices.Clone(s.IDs)}
+	for _, id := range o.IDs {
+		if !slices.ContainsFunc(out.IDs, func(have string) bool { return strings.EqualFold(have, id) }) {
+			out.IDs = append(out.IDs, id)
+		}
+	}
+	return out
+}
+
+// Empty reports a strip that takes nothing off.
+func (s OwedStrip) Empty() bool { return !s.All && len(s.IDs) == 0 }
 
 // Valid reports whether c is a known diagnostic code. Every writer records
 // codes from this vocabulary, so a filter naming anything else is a typo to

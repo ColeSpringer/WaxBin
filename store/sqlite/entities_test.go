@@ -818,7 +818,7 @@ func TestAdoptedMemberSurvivesAnEdit(t *testing.T) {
 	}
 	// And the escape hatch still works for it: detach is how one member comes off an
 	// album an id ties it to, adopted or keyed.
-	rep, err := st.DetachItemFromMBIDAlbum(ctx, adopted.ItemPID)
+	rep, err := st.DetachItemFromMBIDAlbum(ctx, adopted.ItemPID, false)
 	if err != nil {
 		t.Fatalf("detach the adopted member: %v", err)
 	}

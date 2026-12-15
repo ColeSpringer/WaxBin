@@ -47,11 +47,17 @@ import (
 // scan reconciliation exists to avoid; that case belongs to the whole-entity escape
 // hatch, and the message names the one that holds the id.
 //
+// A member already off any id whose files still owe a strip, its own detach's or an mbid
+// clear's, has only the strip left to do. With strip set (the facade's write-back) that is
+// no refusal: the report names the album and group the member sits under, OldAlbumPID is
+// empty, and nothing is written. Without it the refusal says to detach again with
+// write-back.
+//
 // The scan re-key reconciliation cannot fire on this write. An album keyed on its own
 // release id fails its heuristic-pair guard outright; a group-keyed one passes that but
 // fails the shared-release-group guard, since the freed member lands under a heuristic
 // group and the album it left stays under the identified one.
-func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID) (*model.DetachReport, error) {
+func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, strip bool) (*model.DetachReport, error) {
 	const op = "store.Detach"
 	rep := &model.DetachReport{ItemPID: itemPID}
 	err := s.writeTx(ctx, func(tx *sql.Tx) error {
@@ -90,6 +96,23 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID) 
 		groupKeyed := strings.HasPrefix(albumKey.String, heuristicAlbumKeyPrefix+mbidKeyPrefix)
 		columnKeyed := albumMBID.String != ""
 		if !albumKeyed && !groupKeyed && !columnKeyed {
+			var owes bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM item_file itf
+				JOIN file_diagnostic d ON d.file_id = itf.file_id AND d.origin = ? AND d.code = ?
+				WHERE itf.item_id = ? AND d.tag_key IN (?, ?) AND d.strip <> '')`,
+				string(model.OriginEdit), string(model.DiagTagWriteOwed), itemID,
+				model.OwedAlbumMBID, model.OwedReleaseGroupMBID).Scan(&owes); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			switch {
+			case owes && strip:
+				rep.NewAlbumPID, rep.NewReleaseGroupPID = model.PID(albumPID.String), model.PID(rgPID.String)
+				return nil
+			case owes:
+				return waxerr.New(waxerr.CodeInvalid, op,
+					"this item's album chain carries no MusicBrainz id, but its file still names one the catalog gave up: "+
+						"detach it again with write-back to strip it")
+			}
 			return waxerr.New(waxerr.CodeInvalid, op,
 				"this item's album chain carries no MusicBrainz id, so its members already resolve from their own tags")
 		}
@@ -145,10 +168,15 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID) 
 		rep.NewAlbumPID = model.PID(newAlbumPID.String)
 		rep.NewReleaseGroupPID = model.PID(newRGPID.String)
 
-		// The file still names the album it left until a write-back strips both ids.
-		if err := noteOwedItemTx(ctx, tx, itemID, kind,
-			[]string{model.OwedAlbumMBID, model.OwedReleaseGroupMBID}, model.Attribution{Source: model.SourceUser}); err != nil {
+		// The file still names the album it left until a write-back strips both ids whole.
+		files, err := owableItemFilesTx(ctx, tx, itemID)
+		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		for _, key := range []string{model.OwedAlbumMBID, model.OwedReleaseGroupMBID} {
+			if err := noteOwedStripTx(ctx, tx, files, key, model.OwedStrip{All: true}, model.Attribution{Source: model.SourceUser}); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 		}
 
 		// The member's own columns are unchanged, but which album it belongs to is not, so

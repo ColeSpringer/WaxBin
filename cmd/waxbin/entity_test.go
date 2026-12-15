@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -91,41 +90,37 @@ func TestEntityStarRateArgValidation(t *testing.T) {
 }
 
 // TestEntityClearDurabilityWarning: the caveat rides on an album or release-group mbid
-// clear alone, and tracks whether the id actually came off the member files rather than
-// whether --write-back was asked for. A strip that reported failures is surfaced as a
-// warning and returns a nil error, which is the case where the identity forks back.
+// clear alone, and on whether member files still owe its strip once the call is done
+// (EntityEditReport.StripsOwed), not on whether --write-back was asked for. A clear that
+// took nothing back and left nothing owed, as on an album that never had an id, says
+// nothing.
 func TestEntityClearDurabilityWarning(t *testing.T) {
 	t.Parallel()
-	stripFailed := &waxbin.WriteBackError{
-		ItemPID: "al1",
-		Failures: []waxbin.WriteBackFailure{{
-			Path:   "/lib/one/rip.flac",
-			Reason: "on-disk tag write-back is unavailable for a file shared by multiple items",
-		}},
-	}
 	clear := map[string]string{"mbid": ""}
+	owed, none := &model.EntityEditReport{StripsOwed: 2}, &model.EntityEditReport{}
 	for _, tc := range []struct {
 		name      string
 		et        model.MergeEntity
 		edits     map[string]string
 		writeBack bool
-		err       error
+		rep       *model.EntityEditReport
 		want      string
 	}{
-		{"no write-back", model.MergeAlbum, clear, false, nil, "pass --write-back"},
-		{"clean strip", model.MergeAlbum, clear, true, nil, ""},
-		{"failed strip", model.MergeAlbum, clear, true, error(stripFailed), "shared by several items"},
-		{"failed strip wrapped", model.MergeReleaseGroup, clear, true,
-			errors.Join(errors.New("ctx"), stripFailed), "shared by several items"},
-		{"release group without write-back", model.MergeReleaseGroup, clear, false, nil, "pass --write-back"},
+		{"no write-back", model.MergeAlbum, clear, false, owed, "Repeat this clear with --write-back"},
+		{"no write-back names the files", model.MergeAlbum, clear, false, owed, "2 member file(s) still name the id"},
+		{"no write-back, nothing owed", model.MergeAlbum, clear, false, none, ""},
+		{"clean strip", model.MergeAlbum, clear, true, none, ""},
+		{"failed strip", model.MergeAlbum, clear, true, owed, "the strip did not reach 2 member file(s)"},
+		{"failed strip names the repeat", model.MergeAlbum, clear, true, owed, "Repeat this clear with --write-back"},
+		{"release group without write-back", model.MergeReleaseGroup, clear, false, owed, "--force while the field is locked"},
 		// An artist mbid clear re-keys nothing, and a set is not a clear, so neither is
 		// the gesture the caveat is about.
-		{"artist clear", model.MergeArtist, clear, false, nil, ""},
-		{"mbid set", model.MergeAlbum, map[string]string{"mbid": "  " + strings.Repeat("a", 8) + "  "}, false, nil, ""},
-		{"other field", model.MergeAlbum, map[string]string{"label": ""}, false, nil, ""},
+		{"artist clear", model.MergeArtist, clear, false, owed, ""},
+		{"mbid set", model.MergeAlbum, map[string]string{"mbid": "  " + strings.Repeat("a", 8) + "  "}, false, owed, ""},
+		{"other field", model.MergeAlbum, map[string]string{"label": ""}, false, owed, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := entityClearDurabilityWarning(tc.et, tc.edits, tc.writeBack, tc.err)
+			got := entityClearDurabilityWarning(tc.et, tc.edits, tc.writeBack, tc.rep)
 			if tc.want == "" {
 				if got != "" {
 					t.Fatalf("warning = %q, want none", got)
@@ -135,7 +130,38 @@ func TestEntityClearDurabilityWarning(t *testing.T) {
 			if !strings.Contains(got, tc.want) {
 				t.Fatalf("warning = %q, want it to mention %q", got, tc.want)
 			}
+			// A cue rip's tracks take no release id from the rip, so its clear is durable
+			// and no warning may say otherwise.
+			if strings.Contains(got, "cue sheet") {
+				t.Fatalf("warning = %q, want no claim about cue rips", got)
+			}
 		})
+	}
+}
+
+// TestEntityClearHintFollowsTheMembers: the way to strip the files later names where the
+// members went. A clear that merged the entity away names the survivor and the rule for
+// paying through it, and one that moved albums to another group names them and the
+// one-file detach.
+func TestEntityClearHintFollowsTheMembers(t *testing.T) {
+	t.Parallel()
+	clear := map[string]string{"mbid": ""}
+	merged := entityClearDurabilityWarning(model.MergeAlbum, clear, false,
+		&model.EntityEditReport{MergedInto: "al2", StripsOwed: 1})
+	for _, want := range []string{"al2", "if it holds no id", "set its id again with --write-back"} {
+		if !strings.Contains(merged, want) {
+			t.Errorf("merged hint = %q, want it to mention %q", merged, want)
+		}
+	}
+	if strings.Contains(merged, "Repeat this clear") {
+		t.Errorf("merged hint = %q, want no repeat on a pid that is gone", merged)
+	}
+	moved := entityClearDurabilityWarning(model.MergeReleaseGroup, clear, false,
+		&model.EntityEditReport{MovedAlbums: []model.PID{"al3", "al4"}, StripsOwed: 3})
+	for _, want := range []string{"Repeat this clear", "al3, al4", "waxbin detach <item> --write-back"} {
+		if !strings.Contains(moved, want) {
+			t.Errorf("moved hint = %q, want it to mention %q", moved, want)
+		}
 	}
 }
 

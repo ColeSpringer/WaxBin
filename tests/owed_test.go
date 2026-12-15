@@ -17,6 +17,7 @@ import (
 	"github.com/colespringer/waxbin/internal/testimage"
 	"github.com/colespringer/waxbin/meta"
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/query"
 )
 
 // owedOn lists the owed keys on an item's files, sorted and without repeats.
@@ -582,5 +583,406 @@ func TestOwedArtSettlesWhenTheFileCarriesAnOversizedCover(t *testing.T) {
 	}
 	if got := owedOn(t, ctx, lib, one); len(got) != 0 {
 		t.Errorf("owed once the file carries the catalog's bytes = %v, want none", got)
+	}
+}
+
+// fetchedCover stores a front cover on an entity as enrichment would, so a test can see
+// whether an edit took it back.
+func fetchedCover(t *testing.T, ctx context.Context, lib *waxbin.Library, et model.ArtEntity, pid model.PID) {
+	t.Helper()
+	if err := lib.SetEntityArt(ctx, et, pid, model.ArtRoleFront, solidPNG(t, color.RGBA{B: 255, A: 255}),
+		waxbin.ArtEditOptions{Source: model.SourceEnrichment, Provider: "coverartarchive"}); err != nil {
+		t.Fatalf("fetched cover: %v", err)
+	}
+}
+
+// hasFetchedCover reports whether an entity still holds the cover fetchedCover stored.
+func hasFetchedCover(t *testing.T, ctx context.Context, lib *waxbin.Library, et model.ArtEntity, pid model.PID) bool {
+	t.Helper()
+	roles, err := lib.ArtRoles(ctx, model.EntityRef{Type: et, PID: pid})
+	if err != nil {
+		t.Fatalf("art roles: %v", err)
+	}
+	return slices.ContainsFunc(roles, func(r model.ArtRoleInfo) bool {
+		return r.Role == model.ArtRoleFront && r.Source == model.SourceEnrichment
+	})
+}
+
+// owesAny reports whether an item's files owe any of keys. A cover stored through
+// SetEntityArt owes its own row, which these tests leave out.
+func owesAny(t *testing.T, ctx context.Context, lib *waxbin.Library, pid model.PID, keys ...string) []string {
+	t.Helper()
+	return slices.DeleteFunc(owedOn(t, ctx, lib, pid), func(k string) bool { return !slices.Contains(keys, k) })
+}
+
+// clearAlbumID clears an album's id, with write-back or without, over the lock an earlier
+// clear set.
+func clearAlbumID(t *testing.T, ctx context.Context, lib *waxbin.Library, album model.PID, writeBack bool) error {
+	t.Helper()
+	_, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""},
+		waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: true})
+	return err
+}
+
+// TestRepeatedAlbumClearPaysItsStrip: a catalog-only clear leaves the id owed on every
+// member file. The same clear repeated with write-back strips it from each and owes
+// nothing more, and the cover enrichment fetched since the first clear stands, since the
+// repeat took back no id.
+func TestRepeatedAlbumClearPaysItsStrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release = "51515151-5151-5151-5151-515151515151"
+	lib, root, one, two := twoMemberAlbum(t, ctx, []testaudio.TXXXFrame{{Desc: "MusicBrainz Album Id", Value: release}})
+	v, err := lib.Get(ctx, one)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if err := clearAlbumID(t, ctx, lib, v.AlbumPID, false); err != nil {
+		t.Fatalf("catalog-only clear: %v", err)
+	}
+	fetchedCover(t, ctx, lib, model.ArtAlbum, v.AlbumPID)
+	if err := clearAlbumID(t, ctx, lib, v.AlbumPID, true); err != nil {
+		t.Fatalf("clear again with write-back: %v", err)
+	}
+	for _, name := range []string{"One.mp3", "Two.mp3"} {
+		if album, _ := fileIDs(t, filepath.Join(root, name)); album != "" {
+			t.Errorf("%s still names release %q, want it stripped", name, album)
+		}
+	}
+	for _, pid := range []model.PID{one, two} {
+		if got := owesAny(t, ctx, lib, pid, "album.mbid"); len(got) != 0 {
+			t.Errorf("owed on %s = %v, want none", pid, got)
+		}
+	}
+	if !hasFetchedCover(t, ctx, lib, model.ArtAlbum, v.AlbumPID) {
+		t.Error("the fetched cover went with the repeated clear, want it standing")
+	}
+}
+
+// TestSettingAnIDPaysAClearsStrip: an album given another id after a catalog-only clear
+// pays the owed strip with the set, which replaces the tag whole, so its files name the
+// new id alone.
+func TestSettingAnIDPaysAClearsStrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release, fixed = "52525252-5252-5252-5252-525252525252", "53535353-5353-5353-5353-535353535353"
+	lib, root, one, two := twoMemberAlbum(t, ctx, []testaudio.TXXXFrame{{Desc: "MusicBrainz Album Id", Value: release}})
+	v, err := lib.Get(ctx, one)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if err := clearAlbumID(t, ctx, lib, v.AlbumPID, false); err != nil {
+		t.Fatalf("catalog-only clear: %v", err)
+	}
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"mbid": fixed},
+		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: true}); err != nil {
+		t.Fatalf("set with write-back: %v", err)
+	}
+	for _, name := range []string{"One.mp3", "Two.mp3"} {
+		if album, _ := fileIDs(t, filepath.Join(root, name)); album != fixed {
+			t.Errorf("%s names release %q, want %q alone", name, album, fixed)
+		}
+	}
+	for _, pid := range []model.PID{one, two} {
+		if got := owedOn(t, ctx, lib, pid); len(got) != 0 {
+			t.Errorf("owed on %s = %v, want none", pid, got)
+		}
+	}
+}
+
+// TestAValueWriteBackLeavesAnOwedStrip: a write-back of another album value after a
+// catalog-only clear writes that value and leaves the id, which only a clear or a set
+// pays, still on the files and still owed.
+func TestAValueWriteBackLeavesAnOwedStrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release = "54545454-5454-5454-5454-545454545454"
+	lib, root, one, _ := twoMemberAlbum(t, ctx, []testaudio.TXXXFrame{{Desc: "MusicBrainz Album Id", Value: release}})
+	v, err := lib.Get(ctx, one)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if err := clearAlbumID(t, ctx, lib, v.AlbumPID, false); err != nil {
+		t.Fatalf("catalog-only clear: %v", err)
+	}
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"label": "Harvest"},
+		waxbin.EntityEditOptions{WriteBack: true}); err != nil {
+		t.Fatalf("label with write-back: %v", err)
+	}
+	fm, err := meta.NewReader().Read(ctx, filepath.Join(root, "One.mp3"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if fm.Tags.Label != "Harvest" || fm.Tags.MBReleaseID != release {
+		t.Errorf("file label %q and release %q, want Harvest and the id kept", fm.Tags.Label, fm.Tags.MBReleaseID)
+	}
+	if got := owedOn(t, ctx, lib, one); !slices.Equal(got, []string{"album.mbid"}) {
+		t.Errorf("owed = %v, want [album.mbid]", got)
+	}
+}
+
+// TestARefusedStripIsPaidOnceTheLibraryTakesWrites: a clear whose write-back a read-only
+// library refused leaves the strip owed, and repeating the clear once the library takes
+// writes strips the files, though the repeat takes back no id.
+func TestARefusedStripIsPaidOnceTheLibraryTakesWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release = "55555555-5656-5656-5656-565656565656"
+	lib, root, one, two := twoMemberAlbum(t, ctx, []testaudio.TXXXFrame{{Desc: "MusicBrainz Album Id", Value: release}})
+	v, err := lib.Get(ctx, one)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	libs, err := lib.Libraries(ctx)
+	if err != nil {
+		t.Fatalf("libraries: %v", err)
+	}
+	if _, err := lib.SetLibraryReadOnly(ctx, libs[0].PID, true); err != nil {
+		t.Fatalf("read-only: %v", err)
+	}
+	var wbErr *waxbin.WriteBackError
+	if err := clearAlbumID(t, ctx, lib, v.AlbumPID, true); !errors.As(err, &wbErr) {
+		t.Fatalf("clear in a read-only library = %v, want a WriteBackError", err)
+	}
+	if album, _ := fileIDs(t, filepath.Join(root, "One.mp3")); album != release {
+		t.Fatalf("file names %q, want the refused strip to leave %q", album, release)
+	}
+	if _, err := lib.SetLibraryReadOnly(ctx, libs[0].PID, false); err != nil {
+		t.Fatalf("writable: %v", err)
+	}
+	if err := clearAlbumID(t, ctx, lib, v.AlbumPID, true); err != nil {
+		t.Fatalf("clear again: %v", err)
+	}
+	for _, name := range []string{"One.mp3", "Two.mp3"} {
+		if album, _ := fileIDs(t, filepath.Join(root, name)); album != "" {
+			t.Errorf("%s still names release %q, want it stripped", name, album)
+		}
+	}
+	for _, pid := range []model.PID{one, two} {
+		if got := owedOn(t, ctx, lib, pid); len(got) != 0 {
+			t.Errorf("owed on %s = %v, want none", pid, got)
+		}
+	}
+}
+
+// TestDetachAgainFinishesACatalogOnlyDetach: detaching a member again with write-back
+// after a catalog-only detach strips both release ids from its file and owes nothing more,
+// though the member already sits on an album with no id.
+func TestDetachAgainFinishesACatalogOnlyDetach(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release, group = "57575757-5757-5757-5757-575757575757", "58585858-5858-5858-5858-585858585858"
+	lib, root, one, two := twoMemberAlbum(t, ctx, []testaudio.TXXXFrame{
+		{Desc: "MusicBrainz Album Id", Value: release}, {Desc: "MusicBrainz Release Group Id", Value: group},
+	})
+	first, err := lib.Detach(ctx, one, waxbin.DetachOptions{})
+	if err != nil {
+		t.Fatalf("detach: %v", err)
+	}
+	rep, err := lib.Detach(ctx, one, waxbin.DetachOptions{WriteBack: true})
+	if err != nil {
+		t.Fatalf("detach again with write-back: %v", err)
+	}
+	if rep.OldAlbumPID != "" || rep.NewAlbumPID != first.NewAlbumPID {
+		t.Errorf("report = %+v, want no album left and the member still on %s", rep, first.NewAlbumPID)
+	}
+	if a, g := fileIDs(t, filepath.Join(root, "One.mp3")); a != "" || g != "" {
+		t.Errorf("file still names %q/%q, want both stripped", a, g)
+	}
+	if a, _ := fileIDs(t, filepath.Join(root, "Two.mp3")); a != release {
+		t.Errorf("the other member names %q, want it untouched", a)
+	}
+	if got := owedOn(t, ctx, lib, one); len(got) != 0 {
+		t.Errorf("owed = %v, want none", got)
+	}
+	if got := owedOn(t, ctx, lib, two); len(got) != 0 {
+		t.Errorf("owed on the other member = %v, want none", got)
+	}
+}
+
+// TestDetachPaysAClearsStripForOneFile: after a catalog-only album clear, detaching one
+// member with write-back strips the cleared id from that member's file alone.
+func TestDetachPaysAClearsStripForOneFile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release = "59595959-5959-5959-5959-595959595959"
+	lib, root, one, two := twoMemberAlbum(t, ctx, []testaudio.TXXXFrame{{Desc: "MusicBrainz Album Id", Value: release}})
+	v, err := lib.Get(ctx, one)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if err := clearAlbumID(t, ctx, lib, v.AlbumPID, false); err != nil {
+		t.Fatalf("catalog-only clear: %v", err)
+	}
+	if _, err := lib.Detach(ctx, one, waxbin.DetachOptions{WriteBack: true}); err != nil {
+		t.Fatalf("detach with write-back: %v", err)
+	}
+	if a, _ := fileIDs(t, filepath.Join(root, "One.mp3")); a != "" {
+		t.Errorf("detached file still names %q, want it stripped", a)
+	}
+	if a, _ := fileIDs(t, filepath.Join(root, "Two.mp3")); a != release {
+		t.Errorf("the other member names %q, want the id left for its own payment", a)
+	}
+	if got := owedOn(t, ctx, lib, one); len(got) != 0 {
+		t.Errorf("owed on the detached member = %v, want none", got)
+	}
+	if got := owedOn(t, ctx, lib, two); !slices.Equal(got, []string{"album.mbid"}) {
+		t.Errorf("owed on the other member = %v, want [album.mbid]", got)
+	}
+}
+
+// TestReassertingOwedValuesPaysThem: values set catalog-only are owed until the same edit
+// is made again with write-back, which writes the id and the label to every member file
+// and, the id being the one the album holds, leaves the cover fetched under it.
+func TestReassertingOwedValuesPaysThem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release = "5a5a5a5a-5a5a-5a5a-5a5a-5a5a5a5a5a5a"
+	lib, root, one, two := twoMemberAlbum(t, ctx, nil)
+	v, err := lib.Get(ctx, one)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	edits := map[string]string{"mbid": release, "label": "Harvest"}
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, v.AlbumPID, edits, waxbin.EntityEditOptions{Lock: model.LockOn}); err != nil {
+		t.Fatalf("catalog-only set: %v", err)
+	}
+	if got := owedOn(t, ctx, lib, one); !slices.Equal(got, []string{"album.label", "album.mbid"}) {
+		t.Fatalf("owed = %v, want the id and the label", got)
+	}
+	fetchedCover(t, ctx, lib, model.ArtAlbum, v.AlbumPID)
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, v.AlbumPID, edits,
+		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: true}); err != nil {
+		t.Fatalf("the same edit with write-back: %v", err)
+	}
+	r := meta.NewReader()
+	for _, name := range []string{"One.mp3", "Two.mp3"} {
+		fm, err := r.Read(ctx, filepath.Join(root, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if fm.Tags.MBReleaseID != release || fm.Tags.Label != "Harvest" {
+			t.Errorf("%s names release %q and label %q, want both written", name, fm.Tags.MBReleaseID, fm.Tags.Label)
+		}
+	}
+	for _, pid := range []model.PID{one, two} {
+		if got := owesAny(t, ctx, lib, pid, "album.mbid", "album.label"); len(got) != 0 {
+			t.Errorf("owed on %s = %v, want none", pid, got)
+		}
+	}
+	if !hasFetchedCover(t, ctx, lib, model.ArtAlbum, v.AlbumPID) {
+		t.Error("the fetched cover went with the same id, want it standing")
+	}
+}
+
+// TestDetachAfterAnAlbumClearStillDetaches: files naming both release ids keep their album
+// under the group's id after a catalog-only album clear, so a detach with write-back there
+// is a full detach and not the payment of the clear's strip, which the repeated clear is.
+func TestDetachAfterAnAlbumClearStillDetaches(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib, _, one, _ := twoMemberAlbum(t, ctx, []testaudio.TXXXFrame{
+		{Desc: "MusicBrainz Album Id", Value: "62626262-6262-6262-6262-626262626262"},
+		{Desc: "MusicBrainz Release Group Id", Value: "63636363-6363-6363-6363-636363636363"},
+	})
+	v, err := lib.Get(ctx, one)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if err := clearAlbumID(t, ctx, lib, v.AlbumPID, false); err != nil {
+		t.Fatalf("catalog-only clear: %v", err)
+	}
+	rep, err := lib.Detach(ctx, one, waxbin.DetachOptions{WriteBack: true})
+	if err != nil {
+		t.Fatalf("detach with write-back: %v", err)
+	}
+	if rep.OldAlbumPID != v.AlbumPID || rep.NewAlbumPID == v.AlbumPID {
+		t.Errorf("report = %+v, want the member detached off album %s", rep, v.AlbumPID)
+	}
+}
+
+// TestAClearReportsTheStripsItLeavesOwed: an album clear reports how many member files
+// still owe its strip once the call is done. That is every member after a catalog-only
+// clear or one whose write-back a read-only library refused, none once a repeat with
+// write-back strips them, and none for an album that never had an id.
+func TestAClearReportsTheStripsItLeavesOwed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clear := func(t *testing.T, lib *waxbin.Library, pid model.PID, writeBack bool) *model.EntityEditReport {
+		t.Helper()
+		v, err := lib.Get(ctx, pid)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		rep, err := lib.EditEntity(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"mbid": ""},
+			waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: true})
+		var wbErr *waxbin.WriteBackError
+		if err != nil && !errors.As(err, &wbErr) {
+			t.Fatalf("clear: %v", err)
+		}
+		return rep
+	}
+	tagged := []testaudio.TXXXFrame{{Desc: "MusicBrainz Album Id", Value: "64646464-6464-6464-6464-646464646464"}}
+
+	lib, _, one, _ := twoMemberAlbum(t, ctx, tagged)
+	if rep := clear(t, lib, one, false); rep.StripsOwed != 2 {
+		t.Errorf("catalog-only clear: strips owed = %d, want both members", rep.StripsOwed)
+	}
+	if rep := clear(t, lib, one, true); rep.StripsOwed != 0 {
+		t.Errorf("repeat with write-back: strips owed = %d, want none", rep.StripsOwed)
+	}
+
+	held, _, heldOne, _ := twoMemberAlbum(t, ctx, tagged)
+	libs, err := held.Libraries(ctx)
+	if err != nil {
+		t.Fatalf("libraries: %v", err)
+	}
+	if _, err := held.SetLibraryReadOnly(ctx, libs[0].PID, true); err != nil {
+		t.Fatalf("read-only: %v", err)
+	}
+	if rep := clear(t, held, heldOne, true); rep.StripsOwed != 2 {
+		t.Errorf("refused write-back: strips owed = %d, want both members", rep.StripsOwed)
+	}
+
+	plain, _, plainOne, _ := twoMemberAlbum(t, ctx, nil)
+	if rep := clear(t, plain, plainOne, false); rep.StripsOwed != 0 {
+		t.Errorf("album with no id: strips owed = %d, want none", rep.StripsOwed)
+	}
+}
+
+// TestARipsClearOwesNoStrip: a cue rip's tracks take no release id from the rip, so the id
+// their album holds came from a hand set or enrichment, and clearing it leaves nothing on
+// disk that could put it back. No strip is owed, with write-back or without.
+func TestARipsClearOwesNoStrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	writeCueRip(t, filepath.Join(root, "rip"), 11, "One", "Two")
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+	scanLib(t, ctx, lib)
+	items, err := lib.Query(ctx, query.New(query.EntityItems).Build(), "")
+	if err != nil || len(items) != 2 || !items[0].Virtual {
+		t.Fatalf("items = %d (err %v), want the rip's two virtual tracks", len(items), err)
+	}
+	album := items[0].AlbumPID
+	for _, writeBack := range []bool{false, true} {
+		if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": "65656565-6565-6565-6565-656565656565"},
+			waxbin.EntityEditOptions{Lock: model.LockOn, Force: true}); err != nil {
+			t.Fatalf("set the id: %v", err)
+		}
+		rep, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""},
+			waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: true})
+		var wbErr *waxbin.WriteBackError
+		if err != nil && !errors.As(err, &wbErr) {
+			t.Fatalf("clear (write-back %t): %v", writeBack, err)
+		}
+		if rep.StripsOwed != 0 {
+			t.Errorf("clear (write-back %t): strips owed = %d, want none", writeBack, rep.StripsOwed)
+		}
+		for _, it := range items {
+			if got := owesAny(t, ctx, lib, it.PID, "album.mbid"); len(got) != 0 {
+				t.Errorf("clear (write-back %t): %s owes %v, want nothing", writeBack, it.PID, got)
+			}
+		}
 	}
 }

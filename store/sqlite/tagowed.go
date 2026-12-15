@@ -20,12 +20,17 @@ func noteOwedItemTx(ctx context.Context, tx *sql.Tx, itemID int64, kind string, 
 	if len(keys) == 0 || (kind != string(model.KindTrack) && kind != string(model.KindBook)) {
 		return nil
 	}
-	ids, err := queryInt64sTx(ctx, tx, `SELECT f.id FROM item_file itf JOIN file f ON f.id = itf.file_id
-		WHERE itf.item_id = ? AND NOT `+fileSharedOrVirtualExpr, itemID)
+	ids, err := owableItemFilesTx(ctx, tx, itemID)
 	if err != nil {
 		return err
 	}
 	return noteOwedTx(ctx, tx, ids, keys, attr)
+}
+
+// owableItemFilesTx lists the files of an item a write-back can reach.
+func owableItemFilesTx(ctx context.Context, tx *sql.Tx, itemID int64) ([]int64, error) {
+	return queryInt64sTx(ctx, tx, `SELECT f.id FROM item_file itf JOIN file f ON f.id = itf.file_id
+		WHERE itf.item_id = ? AND NOT `+fileSharedOrVirtualExpr, itemID)
 }
 
 // noteOwedMembersTx is noteOwedItemTx over the member files an entity's values are
@@ -34,30 +39,157 @@ func noteOwedMembersTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, en
 	if len(keys) == 0 {
 		return nil
 	}
-	ids, err := queryInt64sTx(ctx, tx, "SELECT DISTINCT f.id "+entityMemberFilesFrom(et)+
-		" AND NOT "+fileSharedOrVirtualExpr, entityID)
+	ids, err := owableMemberFilesTx(ctx, tx, et, entityID)
 	if err != nil {
 		return err
 	}
 	return noteOwedTx(ctx, tx, ids, keys, attr)
 }
 
+// owableMemberFilesTx lists the member files of an entity a write-back can reach.
+func owableMemberFilesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, entityID int64) ([]int64, error) {
+	return queryInt64sTx(ctx, tx, "SELECT DISTINCT f.id "+entityMemberFilesFrom(et)+
+		" AND NOT "+fileSharedOrVirtualExpr, entityID)
+}
+
 // noteOwedTx writes the owed rows, naming attr as the setter of each value; a key owed
-// already takes the new setter.
+// already takes the new setter, and keeps what its payment strips.
 func noteOwedTx(ctx context.Context, tx *sql.Tx, fileIDs []int64, keys []string, attr model.Attribution) error {
 	now := nowNS()
 	for _, id := range fileIDs {
 		for _, k := range keys {
 			if err := upsertFileDiagnosticTx(ctx, tx, id, model.OriginEdit, "", model.FileDiagnostic{
 				Code: model.DiagTagWriteOwed, Severity: model.SeverityInfo, TagKey: k,
-				Detail: k + " was edited in the catalog and not written to the file",
-				Source: attr.Source, Provider: attr.Provider,
+				Detail: owedDetail(k), Source: attr.Source, Provider: attr.Provider,
 			}, now); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// owedDetail is an owed row's detail for a value the file has yet to take.
+func owedDetail(key string) string {
+	return key + " was edited in the catalog and not written to the file"
+}
+
+// owedStripAll is the strip column's spelling of every value the tag holds.
+const owedStripAll = "*"
+
+func parseOwedStrip(s string) model.OwedStrip {
+	if s == owedStripAll {
+		return model.OwedStrip{All: true}
+	}
+	var out model.OwedStrip
+	for id := range strings.SplitSeq(s, "\n") {
+		if id != "" {
+			out.IDs = append(out.IDs, id)
+		}
+	}
+	return out
+}
+
+func formatOwedStrip(s model.OwedStrip) string {
+	if s.All {
+		return owedStripAll
+	}
+	return strings.Join(s.IDs, "\n")
+}
+
+// noteOwedStripTx owes key (an Owed release id) on the files as noteOwedTx does, and adds
+// strip to what each row's payment takes off the file. The row says the file names an id
+// the catalog gave up, which tells a strip from a set; a later plain note (a set, a merge
+// owing the survivor's id) puts the set's sentence back and keeps the strip.
+func noteOwedStripTx(ctx context.Context, tx *sql.Tx, fileIDs []int64, key string, strip model.OwedStrip, attr model.Attribution) error {
+	if strip.Empty() {
+		return nil
+	}
+	if err := noteOwedTx(ctx, tx, fileIDs, []string{key}, attr); err != nil {
+		return err
+	}
+	for _, id := range fileIDs {
+		var cur string
+		if err := tx.QueryRowContext(ctx, `SELECT strip FROM file_diagnostic
+			WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ?`,
+			id, string(model.OriginEdit), string(model.DiagTagWriteOwed), key).Scan(&cur); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE file_diagnostic SET strip = ?, detail = ?
+			WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ?`,
+			formatOwedStrip(parseOwedStrip(cur).Merge(strip)), key+": the file still names an id the catalog gave up",
+			id, string(model.OriginEdit), string(model.DiagTagWriteOwed), key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// OwedStrips returns, for each of files whose owed row for key carries one, what paying
+// the row takes off the file.
+func (s *Store) OwedStrips(ctx context.Context, key string, files []model.PID) (map[model.PID]model.OwedStrip, error) {
+	const op = "store.OwedStrips"
+	out := map[model.PID]model.OwedStrip{}
+	err := chunkSlice(uniquePIDs(files), idBatchSize, func(chunk []model.PID) error {
+		rows, err := s.rdb().QueryContext(ctx, `SELECT f.pid, d.strip FROM file f
+			JOIN file_diagnostic d ON d.file_id = f.id AND d.origin = ? AND d.code = ? AND d.tag_key = ?
+			WHERE f.pid IN `+inArray+` AND d.strip <> ''`,
+			string(model.OriginEdit), string(model.DiagTagWriteOwed), key, pidArray(chunk))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var pid, strip string
+			if err := rows.Scan(&pid, &strip); err != nil {
+				return err
+			}
+			out[model.PID(pid)] = parseOwedStrip(strip)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	return out, nil
+}
+
+// SettleOwedStrips records that a write took off a file what its owed rows for keys said
+// to strip. Each row goes, unless the album or release group the file's item sits under
+// holds an id a user set, which the file still lacks: that row stays, owing the set.
+func (s *Store) SettleOwedStrips(ctx context.Context, filePID model.PID, keys []string) error {
+	const op = "store.SettleOwedStrips"
+	if len(keys) == 0 {
+		return nil
+	}
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		fileID, err := idByPIDTx(ctx, tx, "file", filePID, op)
+		if err != nil {
+			return err
+		}
+		var albumSet, groupSet bool
+		err = tx.QueryRowContext(ctx, `SELECT `+userIDSetOn("album", "al")+`, `+userIDSetOn("release_group", "rg")+`
+			FROM item_file itf JOIN track t ON t.item_id = itf.item_id JOIN album al ON al.id = t.album_id
+			LEFT JOIN release_group rg ON rg.id = al.release_group_id
+			WHERE itf.file_id = ? LIMIT 1`, fileID).Scan(&albumSet, &groupSet)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		for _, key := range keys {
+			held := key == model.OwedAlbumMBID && albumSet || key == model.OwedReleaseGroupMBID && groupSet
+			q := `DELETE FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ?`
+			args := []any{fileID, string(model.OriginEdit), string(model.DiagTagWriteOwed), key}
+			if held {
+				q = `UPDATE file_diagnostic SET strip = '', detail = ? WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ?`
+				args = append([]any{owedDetail(key)}, args...)
+			}
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
+		return nil
+	})
+	return err
 }
 
 // SettleTagWriteOwed clears a file's owed rows for fields, once a write-back landed them.

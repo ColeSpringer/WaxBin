@@ -238,6 +238,7 @@ func (m *mutator) EditEntity(ctx context.Context, entityType model.MergeEntity, 
 		}
 		rep := &model.EntityEditReport{
 			MergedInto: model.PID(res.MergedInto), Merges: mergesFromWire(res.Merges), MovedAlbums: toPIDs(res.MovedAlbums),
+			StripsOwed: res.StripsOwed,
 		}
 		return rep, writeBackErr(entityPID, edits, res.WriteBackFailures)
 	}

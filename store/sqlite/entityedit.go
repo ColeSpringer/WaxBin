@@ -72,17 +72,20 @@ func entityColumnForField(field string) string {
 // its column, which is what lets the facade write the id to the member files. Enrichment
 // fills the column the same way.
 //
-// Any mbid edit, a set as much as a clear, drops the art enrichment fetched for the
-// entity in every role no lock holds, and its art backfill marker, so the next pass asks
-// again under the new id rather than keeping pictures of what the entity no longer claims
-// to be.
+// An mbid edit that moves the id, a set to another one or a clear that takes one back,
+// drops the art enrichment fetched for the entity in every role no lock holds, and its art
+// backfill marker, so the next pass asks again under the new id rather than keeping
+// pictures of what the entity no longer claims to be. A value edited to what the entity
+// already holds changes nothing beyond its curation row and the entity's delta, which is
+// what lets a caller pay an owed value by making the same edit again with write-back.
 //
 // The undo is only as durable as the tags on disk. The members still carry the release id,
 // so the next scan that re-resolves them, meaning a retag, move, or content change rather
 // than every scan, computes the mbid key again and forks a fresh identified chain while the
 // re-keyed row drains. Stripping those tags is the durable fix and this edit is DB-only:
 // the strip belongs to the facade, which fans it across the member files when EditEntity is
-// asked for write-back.
+// asked for write-back. The clear records the ids it took back on each member file's owed
+// row (noteOwedStripTx), so a write-back that comes later still knows what to strip.
 //
 // A release-group clear also settles each dependent album onto the chain its own members
 // compute, which sends a differently-titled edition to a group of its own. The report
@@ -210,7 +213,8 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		// Owed on the members before the edit: a clear that merges the entity away hands
 		// the survivor members whose files never carried what the clear removed. Those
 		// members are also the whole of what a write-back writes, for the same reason, and
-		// are read only when the edit has something a file carries.
+		// are read only when the edit has something a file carries. Every album or group
+		// clear reads them, since the files may still owe the strip of an earlier one.
 		v, edited := norm["mbid"]
 		cleared := edited && v == ""
 		strips := cleared && (entityType == model.MergeAlbum || entityType == model.MergeReleaseGroup)
@@ -224,12 +228,38 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 				return err
 			}
 		}
-		owed, err := entityOwedKeysTx(ctx, tx, entityType, table, entityID, fields, norm)
+		prior, err := entityPriorValuesTx(ctx, tx, entityType, table, entityID, fields)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
+		// moved reports a field the edit changes. An album's or a group's clear changes the
+		// id when it takes one back, which the key can hold with the column empty.
+		moved := func(f string) bool {
+			switch {
+			case f == "mbid" && strips:
+				return len(rep.ClearedIDs) > 0
+			case f == "mbid":
+				return !strings.EqualFold(prior[f], norm[f])
+			}
+			return prior[f] != norm[f]
+		}
+		var owed []string
+		for _, f := range fields {
+			if model.EntityFieldWritable(entityType, f) && moved(f) && !(f == "mbid" && strips) {
+				owed = append(owed, string(entityType)+"."+f)
+			}
+		}
 		if err := noteOwedMembersTx(ctx, tx, entityType, entityID, owed, attr); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if strips && moved("mbid") {
+			files, err := owableMemberFilesTx(ctx, tx, entityType, entityID)
+			if err == nil {
+				err = noteOwedStripTx(ctx, tx, files, string(entityType)+".mbid", model.OwedStrip{IDs: rep.ClearedIDs}, attr)
+			}
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 		}
 
 		now := nowNS()
@@ -241,7 +271,7 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 			if err := upsertEntityCurationTx(ctx, tx, string(entityType), entityID, f, attr, norm[f], lock, now); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if entityType == model.MergeAlbum && norm[f] != "" && slices.Contains(albumMatchEvidence, f) {
+			if entityType == model.MergeAlbum && norm[f] != "" && slices.Contains(albumMatchEvidence, f) && moved(f) {
 				newEvidence = true
 			}
 		}
@@ -257,18 +287,18 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
-		// Two things go on every mbid edit, not just a clear: an art backfill's marker and the
-		// art enrichment fetched. Those queues walk by name, but the id rides the request when
-		// there is one, so a corrected or newly-supplied id is an answer no provider has been
-		// asked with and a marker naming the old state would suppress it for good. The art was
-		// fetched for the entity this one no longer claims to be, and leaving it would close
-		// the vacancies the marker delete just opened, so the re-ask would find nothing to do
-		// and the wrong pictures would stand. Only enrichment's own rows go
-		// (clearEnrichmentArtTx), so a hand-set picture and the member tracks' embedded
-		// covers are untouched.
+		// Two things go on every mbid edit that moves the id, not just a clear: an art
+		// backfill's marker and the art enrichment fetched. Those queues walk by name, but the
+		// id rides the request when there is one, so a corrected or newly-supplied id is an
+		// answer no provider has been asked with and a marker naming the old state would
+		// suppress it for good. The art was fetched for the entity this one no longer claims
+		// to be, and leaving it would close the vacancies the marker delete just opened, so the
+		// re-ask would find nothing to do and the wrong pictures would stand. Only
+		// enrichment's own rows go (clearEnrichmentArtTx), so a hand-set picture and the
+		// member tracks' embedded covers are untouched.
 		// Before the re-key, so the in-place and guard-skip paths are covered too; a merge
 		// deletes it again for nothing.
-		if _, edited := norm["mbid"]; edited {
+		if edited && moved("mbid") {
 			var (
 				artType model.ArtEntity
 				err     error
@@ -295,7 +325,7 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		// from ever being re-decided. And the match key goes back to its heuristic form, so
 		// the members follow the row rather than staying pinned to the id.
 		var survivor model.PID
-		if cleared {
+		if cleared && moved("mbid") {
 			switch entityType {
 			case model.MergeAlbum:
 				if err := clearAlbumMarkerTx(ctx, tx, entityID); err != nil {
@@ -348,7 +378,11 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		// Fan a delta out to every item the entity backs, so a delta consumer re-resolves
 		// the changed identifier/sort, then an entity delta. Read here rather than before
 		// the clear: a merge already repointed these items and wrote their deltas, so the
-		// only path that reaches this read is the one where the row is still standing.
+		// only path that reaches this read is the one where the row is still standing. An
+		// edit that moved no value changed no member, and its curation row is the entity's.
+		if !slices.ContainsFunc(fields, moved) {
+			return appendChange(ctx, tx, table, entityPID, model.OpUpdate)
+		}
 		members, err := affectedItemPIDs(ctx, tx, entityType, entityID)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -719,30 +753,39 @@ func rewriteOrMergeEntityKeyTx(ctx context.Context, tx *sql.Tx, et model.MergeEn
 	return "", dropFoldTx(ctx, tx, et, newKey)
 }
 
-// entityOwedKeysTx names what an entity edit owes its member files ("album.label"): each
-// field a write-back fans into their tags whose value the edit changes, and the id an
-// album's or a release group's mbid clear takes off them.
-func entityOwedKeysTx(ctx context.Context, tx *sql.Tx, entityType model.MergeEntity, table string, entityID int64, fields []string, norm map[string]string) ([]string, error) {
-	var out []string
+// entityPriorValuesTx reads what each edited field holds before the edit: its column, or
+// for a sort override the curation row's value, "" for none.
+func entityPriorValuesTx(ctx context.Context, tx *sql.Tx, entityType model.MergeEntity, table string, entityID int64, fields []string) (map[string]string, error) {
+	out := make(map[string]string, len(fields))
+	var cols []string
 	for _, f := range fields {
-		strip := f == "mbid" && norm[f] == "" && (entityType == model.MergeAlbum || entityType == model.MergeReleaseGroup)
-		if !strip && !model.EntityFieldWritable(entityType, f) {
+		if f == "sort" {
+			var v sql.NullString
+			err := tx.QueryRowContext(ctx, `SELECT value FROM entity_curation
+				WHERE entity_type = ? AND entity_id = ? AND field = 'sort'`, string(entityType), entityID).Scan(&v)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			out[f] = v.String
 			continue
 		}
-		var prior sql.NullString
-		var err error
-		if f == "sort" {
-			err = tx.QueryRowContext(ctx, `SELECT value FROM entity_curation
-				WHERE entity_type = ? AND entity_id = ? AND field = 'sort'`, string(entityType), entityID).Scan(&prior)
-		} else {
-			err = tx.QueryRowContext(ctx, "SELECT "+entityColumnForField(f)+" FROM "+table+" WHERE id = ?", entityID).Scan(&prior)
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		if prior.String != norm[f] {
-			out = append(out, string(entityType)+"."+f)
-		}
+		cols = append(cols, f)
+	}
+	if len(cols) == 0 {
+		return out, nil
+	}
+	exprs := make([]string, len(cols))
+	vals := make([]sql.NullString, len(cols))
+	dests := make([]any, len(cols))
+	for i, f := range cols {
+		exprs[i], dests[i] = entityColumnForField(f), &vals[i]
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT "+strings.Join(exprs, ", ")+" FROM "+table+" WHERE id = ?", entityID).
+		Scan(dests...); err != nil {
+		return nil, err
+	}
+	for i, f := range cols {
+		out[f] = vals[i].String
 	}
 	return out, nil
 }

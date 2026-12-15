@@ -94,17 +94,26 @@ func ValidReleaseGroupType(s string) bool { return releaseGroupTypes[s] }
 // MemberPIDs is the items the edit fans onto, as it found them under the entity before any
 // write: an album's or a release group's tracks, and the tracks an artist is the primary
 // artist of. Write-back writes their files and no others, wherever a clear took them. It is
-// read only for an edit with something a file carries. ClearedIDs is the MusicBrainz ids
-// an album's or a release group's mbid clear took back: the column's, and the one its key
-// was anchored on where that was another. Write-back strips those from the member files
-// and leaves any other id a file names, such as one a merge brought in. Like
+// read only for an edit with something a file carries, and for every album or group
+// clear, since the files may owe an earlier clear's strip. ClearedIDs is the MusicBrainz
+// ids an album's or a release group's mbid clear took back: the column's, and the one its
+// key was anchored on where that was another; it is empty for a clear that found no id.
+// The clear records them on each member file's owed row, and write-back strips what those
+// rows hold, leaving any other id a file names, such as one a merge brought in. Like
 // EntityRenameReport.MemberEdits, neither is carried on the wire.
+//
+// StripsOwed is how many of those member files still owe the strip of the id an album's or
+// a release group's mbid clear takes back, this clear's or an earlier one's, once the call
+// is done, write-back included. A file several items share or a cue rip's never owes one:
+// a rip's tracks take no release id from it. Library.EditEntity fills it, for a clear
+// alone.
 type EntityEditReport struct {
 	MergedInto  PID
 	Merges      []EntityMerge
 	MovedAlbums []PID
 	MemberPIDs  []PID
 	ClearedIDs  []string
+	StripsOwed  int
 }
 
 // EntityRenamable reports whether an entity type can be renamed, which means it has
@@ -181,7 +190,8 @@ type EntityRenameReport struct {
 // MusicBrainz release id, the album it left, and the album and release group it landed
 // on. The two new pids are empty when the member's own tags carry no grouping evidence
 // beyond the release id, which leaves it ungrouped exactly as a scan of those tags
-// would.
+// would. OldAlbumPID is empty when the member sat off any id already and the call only
+// stripped what its files still owed; the new pids then name where it sits.
 type DetachReport struct {
 	ItemPID            PID
 	OldAlbumPID        PID
