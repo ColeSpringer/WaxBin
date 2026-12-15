@@ -285,6 +285,12 @@ func TestFolderSourceReportsWhatAWriteChanged(t *testing.T) {
 		t.Parallel()
 		r, root := newFolderRig(t), t.TempDir()
 		writeFile(t, filepath.Join(root, "a.flac"))
+		// fileID reads 0 on Windows, where the folder source never runs.
+		if info, err := os.Stat(filepath.Join(root, "a.flac")); err != nil {
+			t.Fatal(err)
+		} else if fileID(info) == 0 {
+			t.Skip("a file has no identity here, so only the clock could tell the two apart")
+		}
 		r.add(root)
 		// An editor's save: the new file is renamed over the old one.
 		writeFile(t, filepath.Join(root, ".a.flac.tmp"))
