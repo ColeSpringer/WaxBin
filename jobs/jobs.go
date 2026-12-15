@@ -137,12 +137,14 @@ func (m *Manager) Run(ctx context.Context, spec Spec, fn func(context.Context, *
 	}
 	// Registered before the row is written and dropped after it is finalized, so a reader
 	// who finds the row running can cancel the job, and one who cannot finds it finished.
+	// The pid is held apart from job, which a refused row returns as nil.
+	pid := job.PID
 	m.mu.Lock()
-	m.running[job.PID] = cancel
+	m.running[pid] = cancel
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
-		delete(m.running, job.PID)
+		delete(m.running, pid)
 		m.mu.Unlock()
 	}()
 	if cerr := m.store.CreateJob(ctx, job); cerr != nil {

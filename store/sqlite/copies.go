@@ -583,7 +583,7 @@ func refreshCopyDiagnosticsTx(ctx context.Context, tx *sql.Tx, itemID int64) err
 				d.Code, d.Detail = model.DiagDuplicateCopy, p.display
 				break
 			}
-			if book && p.position == e.position && model.OtherEncoding(p.lost.file, e.lost.file) {
+			if book && p.position == e.position && model.OtherEncoding(p.lost.file, e.lost.file, p.lost.encoding || e.lost.encoding) {
 				d.Detail = p.display
 			}
 		}
@@ -889,12 +889,14 @@ func appendItemUpdateTx(ctx context.Context, tx *sql.Tx, itemID int64) error {
 }
 
 // lostEdge is the edge a file held on an item when it left the item: its role,
-// position and window, and the file as model.OtherEncoding reads it.
+// position and window, the file as model.OtherEncoding reads it, and whether a host
+// assigned its audio to the item as another encoding of its part.
 type lostEdge struct {
 	role       string
 	position   int
 	start, end sql.NullInt64
 	file       model.File
+	encoding   bool
 }
 
 // window is the stretch of the file a rip's track played, in milliseconds, as the span a
@@ -911,14 +913,19 @@ func (e lostEdge) window() partSpan {
 	return w
 }
 
-// lostFileCols reads what lostEdge.file holds from the file alias f.
-const lostFileCols = `COALESCE(f.codec, ''), COALESCE(f.sample_rate, 0), COALESCE(f.bit_depth, 0), COALESCE(f.duration_ms, 0)`
+// lostFileCols reads what lostEdge.file holds from the file alias f, and its encoding from
+// f's edge itf.
+const lostFileCols = `COALESCE(f.codec, ''), COALESCE(f.sample_rate, 0), COALESCE(f.bit_depth, 0), COALESCE(f.duration_ms, 0), ` + encodingCol
+
+// encodingCol reads whether a host assigned the audio of the file f to the item of its
+// edge itf as another encoding of a part (model.AssignedPlace.Encoding).
+const encodingCol = `EXISTS(SELECT 1 FROM assigned_part ap WHERE ap.essence_hash = f.essence_hash AND ap.item_id = itf.item_id AND ap.encoding = 1)`
 
 func (e *lostEdge) fileFields() []any {
-	return []any{&e.file.Codec, &e.file.SampleRate, &e.file.BitDepth, &e.file.DurationMS}
+	return []any{&e.file.Codec, &e.file.SampleRate, &e.file.BitDepth, &e.file.DurationMS, &e.encoding}
 }
 
-// altCandidate is an alternate edge an item can promote.
+// altCandidate is an alternate edge an item can promote. encoding is lostEdge's.
 type altCandidate struct {
 	fileID, libraryID int64
 	pid               model.PID
@@ -930,6 +937,7 @@ type altCandidate struct {
 	quality           model.File
 	position          int
 	start, end        sql.NullInt64
+	encoding          bool
 }
 
 // file is the candidate's file as model.OtherEncoding reads it.
@@ -946,7 +954,7 @@ func (c altCandidate) file() model.File {
 func bestAlternateTx(ctx context.Context, tx *sql.Tx, itemID int64, keep func(altCandidate) bool, worst reach) (*altCandidate, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT f.id, f.pid, f.path, f.display_path, f.library_id, l.root, l.read_only,
 			COALESCE(f.essence_hash, ''), COALESCE(f.codec, ''), COALESCE(f.bitrate, 0), COALESCE(f.sample_rate, 0),
-			COALESCE(f.bit_depth, 0), COALESCE(f.duration_ms, 0), itf.position, itf.start_frames, itf.end_frames
+			COALESCE(f.bit_depth, 0), COALESCE(f.duration_ms, 0), itf.position, itf.start_frames, itf.end_frames, `+encodingCol+`
 		FROM item_file itf JOIN file f ON f.id = itf.file_id JOIN library l ON l.id = f.library_id
 		WHERE itf.item_id = ? AND itf.role = 'alternate'`, itemID)
 	if err != nil {
@@ -959,7 +967,7 @@ func bestAlternateTx(ctx context.Context, tx *sql.Tx, itemID int64, keep func(al
 		var root []byte
 		if err := rows.Scan(&c.fileID, &c.pid, &c.path, &c.display, &c.libraryID, &root, &c.readOnly, &c.essence,
 			&c.quality.Codec, &c.quality.Bitrate, &c.quality.SampleRate, &c.quality.BitDepth, &c.quality.DurationMS,
-			&c.position, &c.start, &c.end); err != nil {
+			&c.position, &c.start, &c.end, &c.encoding); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1065,7 +1073,7 @@ func promoteLostTx(ctx context.Context, tx *sql.Tx, itemID int64, book bool, los
 		// A copy of the part, or another encoding of it at its position (model.OtherEncoding).
 		keep = func(c altCandidate) bool {
 			return (lost.file.EssenceHash != "" && c.essence == lost.file.EssenceHash) ||
-				(c.position == lost.position && model.OtherEncoding(lost.file, c.file()))
+				(c.position == lost.position && model.OtherEncoding(lost.file, c.file(), lost.encoding || c.encoding))
 		}
 	case lost.role != primaryRole:
 		return nil, nil

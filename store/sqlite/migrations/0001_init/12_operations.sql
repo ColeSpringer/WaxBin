@@ -110,6 +110,17 @@ CREATE TABLE trash_item (
 ) WITHOUT ROWID;
 CREATE INDEX trash_item_pid ON trash_item(item_pid);
 
+-- The item each audio of a removed library backed (RemoveLibrary), of the kind it was. A
+-- scan reading a file no row holds looks here after the trash (FileStanding), so a file read
+-- again under the root added back keeps its item's kind lock; a file of the audio cataloged
+-- again drops the row.
+CREATE TABLE removed_file (
+  essence_hash TEXT    PRIMARY KEY,
+  item_id      INTEGER NOT NULL REFERENCES playable_item(id) ON DELETE CASCADE,
+  item_kind    TEXT    NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX removed_file_item ON removed_file(item_id);
+
 -- A trash move written before the file is moved, holding everything its trash row needs,
 -- so an open after a crash between the move and the catalog write can finish or drop it.
 CREATE TABLE trash_pending (

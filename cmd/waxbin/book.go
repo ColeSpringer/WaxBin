@@ -125,7 +125,8 @@ func newBookPartCmd(g *globals) *cobra.Command {
 			"file there whatever its tags say, and the book keeps its title, author and " +
 			"identifiers, until --clear withdraws the assignment, a kind change makes the file a " +
 			"track, or the book goes. A one-part book a file leaves folds into the book it joins, and " +
-			"the file's copies go with it. --clear withdraws the assignment and files each file as " +
+			"the file's copies go with it, as its other encodings go with a part moved within its book. " +
+			"--clear withdraws the assignment and files each file as " +
 			"later scans will, by its own tags and its folder; a file with no assignment is left as " +
 			"it is. `book <pid>` marks the assigned parts.",
 		Args: cobra.MinimumNArgs(1),

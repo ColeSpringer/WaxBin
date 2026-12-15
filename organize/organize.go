@@ -329,19 +329,29 @@ func (o *Organizer) itemMoves(ctx context.Context, root, rel string, p Profile, 
 		if err != nil {
 			return nil, err
 		}
+		alts := map[string]bool{}
+		for _, f := range files {
+			if f.Role == "alternate" {
+				alts[pathx.CollisionKey(f.DisplayPath)] = true
+			}
+		}
 		files = slices.DeleteFunc(files, func(f model.ItemFileRef) bool { return f.Role == "alternate" })
 		if len(files) > 1 {
-			return o.planBookParts(root, rel, it.PID, it.PartTotal, files), nil
+			return o.planBookParts(root, rel, it.PID, it.PartTotal, files, alts), nil
 		}
 		// A lone part past the first is a part of a book whose other parts are not
 		// here yet, named as it will be beside them; a lone first part is a
 		// single-file book as often as not, and keeps the book's own name.
 		if len(files) == 1 {
+			book, ext := rel, filepath.Ext(it.DisplayPath)
+			var part, last PartNumber
 			if p := PartAt(files[0].Position); p.Track > 0 {
-				if last, ok := LonePart(p, it.PartTotal); ok {
-					rel = BookPartRelPath(rel, p, last, filepath.Ext(it.DisplayPath))
+				if l, ok := LonePart(p, it.PartTotal); ok {
+					part, last = p, l
+					rel = BookPartRelPath(rel, p, last, ext)
 				}
 			}
+			rel = partName(root, book, rel, part, last, ext, alts)
 		}
 	}
 	dst := filepath.Join(root, rel)
@@ -514,7 +524,7 @@ func CopyRelPath(rel string, part, last PartNumber, n int, ext string) string {
 // are unique, so two source parts that happen to share a basename across folders no
 // longer render to the same destination and get silently dropped by collision
 // detection, the split this function exists to prevent.
-func (o *Organizer) planBookParts(root, rel string, itemPID model.PID, trackTotal int, files []model.ItemFileRef) []Action {
+func (o *Organizer) planBookParts(root, rel string, itemPID model.PID, trackTotal int, files []model.ItemFileRef, alts map[string]bool) []Action {
 	// All-or-nothing: if any part cannot be placed (no path, or outside this managed
 	// root), the parts here are held where they are rather than moving some parts and
 	// stranding others, the split this function exists to prevent. Roots are
@@ -541,7 +551,8 @@ func (o *Organizer) planBookParts(root, rel string, itemPID model.PID, trackTota
 	numbers, last := NumberParts(places, trackTotal)
 	acts := make([]Action, 0, len(files))
 	for i, fl := range files {
-		partRel := BookPartRelPath(rel, numbers[i], last, filepath.Ext(fl.DisplayPath))
+		ext := filepath.Ext(fl.DisplayPath)
+		partRel := partName(root, rel, BookPartRelPath(rel, numbers[i], last, ext), numbers[i], last, ext, alts)
 		dst := filepath.Join(root, partRel)
 		a := Action{
 			ItemPID: itemPID, FilePID: fl.FilePID,
@@ -553,6 +564,17 @@ func (o *Organizer) planBookParts(root, rel string, itemPID model.PID, trackTota
 		acts = append(acts, a)
 	}
 	return orderBookMoves(acts)
+}
+
+// partName is the name a book's part takes in root: its own, rel, unless an alternate of
+// the book holds that (alts, by collision key), which organize never moves; then the first
+// copy name of the part beside book, the book's rendered path, that none holds, as an import
+// names one.
+func partName(root, book, rel string, part, last PartNumber, ext string, alts map[string]bool) string {
+	for n := 2; alts[pathx.CollisionKey(filepath.Join(root, rel))]; n++ {
+		rel = CopyRelPath(book, part, last, n, ext)
+	}
+	return rel
 }
 
 // orderBookMoves orders a book's moves so a part moves after the part whose name it takes

@@ -4321,7 +4321,8 @@ type AcquiredFile struct {
 	SourceURL, SourceID string
 	// Disc and Part are a book part's place in the book AcquiredMeta.Book names, its whole
 	// place being model.PartPosition(Disc, Part) with Part below model.DiscStride; both 0
-	// leave the place to the file's own tags and name.
+	// leave the place to the file's own tags and name, or for an encoding of a book's part
+	// (AcquiredBook.Encodings) name the book's only part.
 	Disc, Part int
 }
 
@@ -4333,11 +4334,22 @@ type AcquiredFile struct {
 // from its title and author (a catalog-only title edit, a key from an ASIN), which title and
 // author alone would not find. Parts is how many parts the book has; with none a standing
 // book keeps its count, and a book the import makes takes the count its parts state.
+//
+// Encodings says the files are other encodings of the parts of the book PID names, as a
+// better download of the same edition is, each of the part at the place it is given
+// (AcquiredFile.Part, which a file of a book of several parts needs; a file given none
+// encodes the book's only part). A file and its part pair as one part when they run as
+// long (model.EncodingLengthsMatch), in one codec too, the better encoding playing and the
+// other kept as its alternate, and later scans keep the pair. A file given a place no part
+// holds becomes the part there, unless a part of the book stands at no number
+// (inbox.HoldNoPart); one given the place of a part that does not run as long is held
+// (inbox.HoldPlaceTaken). A file held holds the book's other files with it.
 type AcquiredBook struct {
-	PID    model.PID
-	Title  string
-	Author string
-	Parts  int
+	PID       model.PID
+	Title     string
+	Author    string
+	Parts     int
+	Encodings bool
 }
 
 // AcquiredMeta carries the origin provenance recorded against an acquired item plus
@@ -4365,8 +4377,8 @@ type AcquiredMeta struct {
 	HoldUnits bool
 	// Book names the book a book's parts are filed into (AcquiredBook); nil leaves each part
 	// to its tags. A part whose own tags and name give that book and its place imports as it
-	// would without it, and the rest keep the assignment for later scans
-	// (Library.AssignBookParts).
+	// would without it, unless it is another encoding of a part (AcquiredBook.Encodings), and
+	// the rest keep the assignment for later scans (Library.AssignBookParts).
 	Book *AcquiredBook
 
 	// Episode ingest.
@@ -4452,7 +4464,8 @@ type AcquiredFileResult struct {
 	AlreadyPresentPID model.PID
 	AttachedTo        model.PID
 	// Assigned says the file is filed by the book AcquiredMeta.Book names rather than by its
-	// own tags, which do not give that book and place.
+	// own tags, which do not give that book and place, or is another encoding of a part
+	// (AcquiredBook.Encodings).
 	Assigned bool
 }
 
@@ -4564,10 +4577,13 @@ func (l *Library) acquiredAssignment(ctx context.Context, op string, files []Acq
 	if b.Parts < 0 {
 		return nil, refuse("a book has no fewer than 0 parts")
 	}
-	asg := &inbox.Assignment{Parts: b.Parts, Places: map[string]int{}}
+	asg := &inbox.Assignment{Parts: b.Parts, Places: map[string]int{}, Encodings: b.Encodings}
+	var own []int // the positions of the parts of the book PID names
 	switch {
 	case b.PID != "" && (b.Title != "" || b.Author != ""):
 		return nil, refuse("a book is named by its pid or by its title and author, not both")
+	case b.Encodings && b.PID == "":
+		return nil, refuse("a book whose parts are encoded again is named by its pid")
 	case b.PID != "":
 		st, err := l.store.BookStanding(ctx, b.PID)
 		if err != nil {
@@ -4585,9 +4601,13 @@ func (l *Library) acquiredAssignment(ctx context.Context, op string, files []Acq
 			return nil, err
 		}
 		for _, p := range parts {
-			if p.Role != "alternate" && p.LibraryPID != lib.PID {
+			if p.Role == "alternate" {
+				continue
+			}
+			if p.LibraryPID != lib.PID {
 				return nil, refuse("book " + string(b.PID) + " has files in another library than " + lib.DisplayRoot)
 			}
+			own = append(own, p.Position)
 		}
 		asg.BookPID, asg.Key, asg.Title, asg.Author = b.PID, st.Key, st.Title, v.Artist
 	case strings.TrimSpace(b.Title) == "":
@@ -4596,11 +4616,16 @@ func (l *Library) acquiredAssignment(ctx context.Context, op string, files []Acq
 		asg.Title, asg.Author = strings.TrimSpace(b.Title), strings.TrimSpace(b.Author)
 	}
 	for _, f := range files {
+		p := model.PartPosition(f.Disc, f.Part)
 		switch {
 		case f.Disc < 0 || f.Part < 0 || f.Part >= model.DiscStride || f.Disc > 0 && f.Part == 0:
 			return nil, refuse(fmt.Sprintf("disc %d part %d is no part's place (parts number from 1, below %d)", f.Disc, f.Part, model.DiscStride))
-		case f.Part == 0:
+		case f.Part == 0 && !b.Encodings:
 			continue
+		case f.Part == 0 && len(own) != 1:
+			return nil, refuse(f.Path + " is given no part, which an encoding of a part of a book of several names (AcquiredFile.Part)")
+		case f.Part == 0:
+			p = own[0] // a book's only part, which may stand at no number
 		case b.Parts > 0 && f.Part > b.Parts:
 			return nil, refuse(fmt.Sprintf("part %d is past the book's %d parts", f.Part, b.Parts))
 		}
@@ -4608,7 +4633,6 @@ func (l *Library) acquiredAssignment(ctx context.Context, op string, files []Acq
 		if abs, err := filepath.Abs(path); err == nil {
 			path = abs
 		}
-		p := model.PartPosition(f.Disc, f.Part)
 		for other, q := range asg.Places {
 			if q == p && other != path {
 				return nil, refuse(fmt.Sprintf("two files are given disc %d part %d", f.Disc, f.Part))

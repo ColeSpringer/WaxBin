@@ -215,7 +215,8 @@ const removeBatch = 500
 // row under it is detached as a trash detach does it: an alternate in another library
 // takes the place of a primary or part, and an item left with no file is archived as
 // root-removed, its pid, play state and list entries kept, so adding the root back and
-// scanning re-links it. The library's trash journal goes too, leaving its trashed files
+// scanning re-links it, its kind lock too (each audio keeps a removed_file row naming its
+// item, which FileStanding reads). The library's trash journal goes too, leaving its trashed files
 // where they lie (an item the trash archived reads purge once no entry is left for it),
 // then the row with one library delta. The files go removeBatch at a time, each batch its
 // own transaction, beat (when set) hearing the files detached so far and the total after

@@ -260,7 +260,8 @@ const trashStandingQ = `SELECT t.orig_path, '', ` + standingItemCols + `
 // or a copy), a row in this library first, else one holding the same bytes (a file moved
 // before its first read under an extent a tag library bump renamed), else the item the
 // trash journal says the file backed when the trash took it, so a file put back by hand is
-// the item it was. A primary or part edge outranks an alternate. It is nil when nothing
+// the item it was, else the item its audio backed when its library was removed, so a root
+// added back is. A primary or part edge outranks an alternate. It is nil when nothing
 // holds the file or its audio.
 func (s *Store) FileStanding(ctx context.Context, libraryID int64, path []byte, essence, content string) (*model.FileStanding, error) {
 	const op = "store.FileStanding"
@@ -279,6 +280,8 @@ func (s *Store) FileStanding(ctx context.Context, libraryID int64, path []byte, 
 			[]any{content, libraryID}, content == ""},
 		{fmt.Sprintf(trashStandingQ, "orig_path"), []any{path, libraryID}, false},
 		{fmt.Sprintf(trashStandingQ, "essence_hash"), []any{essence, libraryID}, essence == ""},
+		{`SELECT '', '', ` + standingItemCols + ` FROM removed_file rf
+			JOIN playable_item pi ON pi.id = rf.item_id AND pi.kind = rf.item_kind WHERE rf.essence_hash = ?`, []any{essence}, essence == ""},
 	}
 	for _, l := range lookups {
 		if l.skip {

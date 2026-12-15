@@ -15,7 +15,7 @@ func newImportCmd(g *globals) *cobra.Command {
 		profile, dup, showPID, showTitle, epTitle     string
 		book, author, bookPID                         string
 		disc, part, parts                             int
-		apply, asCopy, noPin, placeholder             bool
+		apply, asCopy, noPin, placeholder, encoding   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "import <file>",
@@ -29,7 +29,10 @@ func newImportCmd(g *globals) *cobra.Command {
 			"--book with --author, or --book-pid, files a book's part into that book at --disc and " +
 			"--part whatever its tags say, and later scans keep it there (`book part --clear` " +
 			"withdraws that); --book-pid adds a part to a standing book whose title has moved " +
-			"since its key was made.",
+			"since its key was made. With --encoding the file is another encoding of the part of " +
+			"the --book-pid book at --disc and --part (of its only part, given none), as a better " +
+			"download of the same edition is: the two pair as one part when they run as long, and " +
+			"the better of them plays.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kind := model.Kind(as)
@@ -51,9 +54,9 @@ func newImportCmd(g *globals) *cobra.Command {
 			case bookPID != "" && (book != "" || author != ""):
 				return waxerr.New(waxerr.CodeInvalid, "import", "--book-pid names the book; --book and --author go without it")
 			case book != "" || bookPID != "":
-				meta.Book = &waxbin.AcquiredBook{PID: model.PID(bookPID), Title: book, Author: author, Parts: parts}
-			case author != "" || parts != 0:
-				return waxerr.New(waxerr.CodeInvalid, "import", "--author and --parts go with --book or --book-pid")
+				meta.Book = &waxbin.AcquiredBook{PID: model.PID(bookPID), Title: book, Author: author, Parts: parts, Encodings: encoding}
+			case author != "" || parts != 0 || encoding:
+				return waxerr.New(waxerr.CodeInvalid, "import", "--author, --parts and --encoding go with --book or --book-pid")
 			}
 			if kind == model.KindEpisode && noPin {
 				no := false
@@ -112,6 +115,7 @@ func newImportCmd(g *globals) *cobra.Command {
 	f.IntVar(&disc, "disc", 0, "the disc the part is on in its book")
 	f.IntVar(&part, "part", 0, "the part's number on its disc (0 = the number its own tags give it)")
 	f.IntVar(&parts, "parts", 0, "how many parts the book has")
+	f.BoolVar(&encoding, "encoding", false, "the file is another encoding of the part at --disc and --part (book, with --book-pid)")
 	f.BoolVar(&placeholder, "placeholder-cover", false,
 		"the picture in the file's tags stands in for a cover, as a video thumbnail does (track/book; see `art placeholder`)")
 	_ = cmd.MarkFlagRequired("as")

@@ -5,29 +5,6 @@ and is the single source of truth for an audio collection. It indexes, organizes
 searches, browses, and tracks per-user state across **music, audiobooks, and
 podcasts**.
 
-## Design tenets
-
-- **No CGO, no external binaries.** Cataloging is pure Go for every format via
-  [WaxLabel], and so is the analysis pass (decode, loudness, fingerprint, and
-  waveforms) via [WaxFlow]. The two libraries cover the same containers, so
-  WaxBin can decode every format it catalogs, on every host, apart from a few rare
-  codecs such as MPEG Layer II and AC-3. `fpcalc` is the sole remaining optional
-  subprocess: when present on PATH, or at the configured `fpcalc_path`, analyze
-  fingerprints with Chromaprint (the pure-Go fingerprint covers a file it cannot read)
-  and enrichment uses it for AcoustID.
-- **Hard scan/analyze boundary.** Scanning is I/O-bound and never decodes PCM;
-  loudness, fingerprinting, and peaks live only in a resumable analyze pass.
-- **Source of truth.** Consumers read the catalog through WaxBin's canonical
-  read API instead of rebuilding their own view of the filesystem.
-- **Stable identities.** Every surfaced entity has an opaque sortable public id
-  (ULID) that survives re-tag, move, and re-encode. Field provenance and locks
-  keep enrichment and organize from ever overwriting curated data.
-- **Library + CLI, no network daemon.** Storage is SQLite (WAL) on a local
-  filesystem, with a flock-based single-writer ownership seam. The only server is an
-  optional local control **socket** (`waxbin serve`), a unix socket that lets a second
-  terminal mutate the catalog while one process holds the write lock. There is no HTTP
-  or network listener.
-
 ## Quick start
 
 ```sh

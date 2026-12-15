@@ -444,6 +444,12 @@ func insertFileRow(ctx context.Context, tx *sql.Tx, libraryID int64, pid model.P
 	if err != nil {
 		return 0, err
 	}
+	// The audio is cataloged again, so what its removed library left of it is done.
+	if f.EssenceHash != "" {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM removed_file WHERE essence_hash = ?", f.EssenceHash); err != nil {
+			return 0, err
+		}
+	}
 	return r.LastInsertId()
 }
 

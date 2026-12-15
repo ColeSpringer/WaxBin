@@ -10,30 +10,35 @@ import (
 	"strconv"
 )
 
-// mp3FrameLen is the byte length of a 128 kbps, 44100 Hz MPEG-1 Layer III frame
-// (144 * 128000 / 44100 = 417).
-const mp3FrameLen = 417
+// mp3BitrateIndex is the MPEG-1 Layer III header's index of each bit rate in kb/s.
+var mp3BitrateIndex = map[int]byte{32: 1, 40: 2, 48: 3, 56: 4, 64: 5, 80: 6, 96: 7, 112: 8, 128: 9,
+	160: 10, 192: 11, 224: 12, 256: 13, 320: 14}
 
 // mp3Frame builds one valid MPEG-1 Layer III frame: a real 4-byte frame header
-// (sync, MPEG1/L3, 128 kbps, 44100 Hz, stereo) followed by main-data filled with
-// fill. A real header matters because WaxLabel's essence hash covers the decoded
-// frames, so a fake sync word alone yields "no audio essence". main-data is part
-// of the hashed region, so two frames with different fill have different essence.
-func mp3Frame(fill byte) []byte {
-	f := make([]byte, mp3FrameLen)
-	f[0], f[1], f[2], f[3] = 0xFF, 0xFB, 0x90, 0x00
+// (sync, MPEG1/L3, kbps, 44100 Hz, stereo) followed by main-data filled with fill,
+// 144 * kbps * 1000 / 44100 bytes in all (417 at 128 kb/s). A real header matters
+// because WaxLabel's essence hash covers the decoded frames, so a fake sync word alone
+// yields "no audio essence". main-data is part of the hashed region, so two frames with
+// different fill have different essence.
+func mp3Frame(kbps int, fill byte) []byte {
+	f := make([]byte, 144*kbps*1000/44100)
+	f[0], f[1], f[2], f[3] = 0xFF, 0xFB, mp3BitrateIndex[kbps]<<4, 0x00
 	for i := 4; i < len(f); i++ {
 		f[i] = fill
 	}
 	return f
 }
 
-// frames concatenates n MPEG frames whose fill bytes derive from seed, so a
+// frames concatenates n 128 kb/s MPEG frames whose fill bytes derive from seed, so a
 // distinct seed yields distinct (but deterministic) audio essence.
-func frames(n int, seed byte) []byte {
-	out := make([]byte, 0, n*mp3FrameLen)
+func frames(n int, seed byte) []byte { return FramesAt(128, n, seed) }
+
+// FramesAt is frames at another bit rate (a key of mp3BitrateIndex). Every frame plays
+// 1152 samples, so n frames run as long at any rate: one part in two encodings.
+func FramesAt(kbps, n int, seed byte) []byte {
+	var out []byte
 	for i := range n {
-		out = append(out, mp3Frame(seed+byte(i*7+3))...)
+		out = append(out, mp3Frame(kbps, seed+byte(i*7+3))...)
 	}
 	return out
 }

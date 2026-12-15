@@ -23,12 +23,12 @@ func (s *Store) AssignedPart(ctx context.Context, path []byte, essence, content 
 	const op = "store.AssignedPart"
 	var ap model.AssignedPart
 	var position sql.NullInt64
-	err := s.rdb().QueryRowContext(ctx, `SELECT `+folderBookCols+`, ap.position
+	err := s.rdb().QueryRowContext(ctx, `SELECT `+folderBookCols+`, ap.position, ap.encoding
 		FROM assigned_part ap JOIN playable_item pi ON pi.id = ap.item_id AND pi.kind = 'book'
 		WHERE ap.essence_hash IN (?, (SELECT essence_hash FROM file WHERE path = ?))
 		   OR ap.essence_hash IN (SELECT essence_hash FROM file WHERE content_hash = ? AND ? <> '')
 		ORDER BY ap.essence_hash = ? DESC LIMIT 1`, essence, path, content, content, essence).Scan(
-		&ap.Book.ItemPID, &ap.Book.Key, &ap.Book.Title, &ap.Book.Files, &ap.Book.Primary, &position)
+		&ap.Book.ItemPID, &ap.Book.Key, &ap.Book.Title, &ap.Book.Files, &ap.Book.Primary, &position, &ap.Encoding)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -59,14 +59,14 @@ func (s *Store) BookStanding(ctx context.Context, pid model.PID) (*model.FolderB
 
 // recordAssignedTx records a put's assignment of the file's audio to the book, and drops the
 // assignment of the audio the file held before (prior) once no file holds that audio.
-func recordAssignedTx(ctx context.Context, tx *sql.Tx, essence, prior string, itemID int64, position *int) error {
+func recordAssignedTx(ctx context.Context, tx *sql.Tx, essence, prior string, itemID int64, place *model.AssignedPlace) error {
 	var pos sql.NullInt64
-	if position != nil {
-		pos = sql.NullInt64{Int64: int64(*position), Valid: true}
+	if place.Position != nil {
+		pos = sql.NullInt64{Int64: int64(*place.Position), Valid: true}
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO assigned_part(essence_hash, item_id, position) VALUES (?, ?, ?)
-		ON CONFLICT(essence_hash) DO UPDATE SET item_id = excluded.item_id, position = excluded.position`,
-		essence, itemID, pos); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO assigned_part(essence_hash, item_id, position, encoding) VALUES (?, ?, ?, ?)
+		ON CONFLICT(essence_hash) DO UPDATE SET item_id = excluded.item_id, position = excluded.position, encoding = excluded.encoding`,
+		essence, itemID, pos, place.Encoding); err != nil {
 		return err
 	}
 	if prior == "" || prior == essence {

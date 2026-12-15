@@ -113,6 +113,7 @@ const (
 	HoldLandedSince      HoldCode = "landed-since"       // its audio reached the catalog since the plan
 	HoldBookGone         HoldCode = "book-gone"          // the book it is assigned to is no longer one
 	HoldPlaceTaken       HoldCode = "place-taken"        // another part of its book holds its assigned place
+	HoldNoPart           HoldCode = "no-part"            // an encoding given a place no part holds, in a book with a part at no number
 )
 
 // Occupant is what turned an action away: the file at Path (with the catalog's file and
@@ -172,7 +173,7 @@ type Action struct {
 	PlaceholderCover bool
 	// Assign is the assignment the cataloging scan records for a file of an assigned import
 	// (Request.Assign), nil for one whose own tags and name already give its book, its place
-	// and the count of parts the assignment gives.
+	// and the count of parts the assignment gives, unless it is another encoding of a part.
 	Assign *scan.Assignment
 	// Acquisition is the origin provenance recorded on the item the file imports as, nil
 	// for none. A host's acquired import gives each file its own (ImportAcquiredUnit).
@@ -185,13 +186,17 @@ type Action struct {
 // empty Author takes, for every file, the first author a file states). Parts is how many
 // parts the book has (see model.AssignedPlace), and Places gives a file its place in the
 // book (model.PartPosition) by its absolute path; a file with none takes the place its tags
-// and name give it.
+// and name give it. Encodings says each file Places places is another encoding of the part
+// the book holds there (model.AssignedPlace.Encoding): it is named beside that part when
+// the two run as long, held with its book when they do not, and a part where none stands
+// unless a part of the book stands at no number (HoldNoPart).
 type Assignment struct {
 	BookPID       model.PID
 	Key           string
 	Title, Author string
 	Parts         int
 	Places        map[string]int
+	Encodings     bool
 }
 
 // Request configures an import.
@@ -520,6 +525,10 @@ func (s *staged) file() model.File {
 		BitDepth: s.tags.BitDepth, Bitrate: s.tags.Bitrate, DurationMS: s.tags.DurationMS}
 }
 
+// encodes says the import assigns the staged file as another encoding of the part at its
+// place (Assignment.Encodings).
+func (s *staged) encodes() bool { return s.Assign != nil && s.Assign.Encoding }
+
 // staged is a file classified for import before its destination is settled: its tags as
 // read and as its destination renders from them and, for a book, the book's key and the
 // file's position in it.
@@ -586,8 +595,11 @@ func (s *Service) classify(ctx context.Context, req Request, path string) *stage
 			if numbered {
 				st.place, st.placeStated, st.placeGiven = place, true, true
 			}
-			if own != st.book || numbered && ownPlace != place || asg.Parts > 0 && st.raw.TrackTotal != asg.Parts {
-				a.Assign = &scan.Assignment{BookPID: asg.BookPID, Title: asg.Title, Author: asg.Author, Total: asg.Parts}
+			// An encoding's assignment is recorded whatever its tags say, since it alone pairs
+			// the file with its part.
+			encoding := asg.Encodings && numbered
+			if encoding || own != st.book || numbered && ownPlace != place || asg.Parts > 0 && st.raw.TrackTotal != asg.Parts {
+				a.Assign = &scan.Assignment{BookPID: asg.BookPID, Title: asg.Title, Author: asg.Author, Total: asg.Parts, Encoding: encoding}
 				if numbered {
 					a.Assign.Position = &place
 				}

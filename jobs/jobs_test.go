@@ -493,3 +493,28 @@ func TestCancelBeforeTheRowExists(t *testing.T) {
 		t.Fatalf("row = %+v (err %v), want canceled on request under the given pid", row, err)
 	}
 }
+
+// failedCreateStore refuses every job row, as a store does once its caller's context ends.
+type failedCreateStore struct{ model.JobStore }
+
+func (failedCreateStore) CreateJob(ctx context.Context, _ *model.Job) error {
+	return waxerr.New(waxerr.CodeIO, "store.CreateJob", "context canceled")
+}
+
+// TestAJobWhoseRowIsRefusedReturnsTheError: a run whose row cannot be written, as one a
+// watch starts while its context ends, returns that error with no job, frees its lease and
+// runs nothing.
+func TestAJobWhoseRowIsRefusedReturnsTheError(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, st := newManager(t)
+	m := jobs.NewManager(failedCreateStore{JobStore: st}, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ran := false
+	job, err := m.Run(ctx, jobs.Spec{Kind: "scan", Scope: "scan"}, func(context.Context, *jobs.Handle) error { ran = true; return nil })
+	if job != nil || !waxerr.Is(err, waxerr.CodeIO) || ran {
+		t.Fatalf("Run = %+v, %v (ran %v); want the refusal back and nothing run", job, err, ran)
+	}
+	if ok, err := st.AcquireLease(ctx, &model.Lease{Scope: "scan", Owner: "other", AcquiredAt: 1, HeartbeatAt: 1}); err != nil || !ok {
+		t.Fatalf("lease after the refusal = %v (err %v), want it free", ok, err)
+	}
+}

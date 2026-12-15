@@ -1087,6 +1087,47 @@ func TestAnAssignedPartReturnsFromTheTrashAndARootAddedBack(t *testing.T) {
 	verifyClean(t, ctx, lib)
 }
 
+// TestAForcedBookComesBackWithItsRoot: a book acquired as one whose parts' tags say no more
+// than an album's, so its kind lock alone makes it a book, comes back as that book under its
+// pid, with its place in it, when its library is removed and added back.
+func TestAForcedBookComesBackWithItsRoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	lib, err := waxbin.OpenSeeded(t, ctx, waxbin.Options{DBPath: filepath.Join(t.TempDir(), "catalog.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lib.Close() })
+	managed, err := lib.AddRoot(ctx, config.Root{Path: root, Mode: model.ModeManaged, Profile: "waxbin-native"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagged := func(title string, track int) acquirePart {
+		return acquirePart{spec: testaudio.MP3Spec{Title: title, Artist: "Frank Herbert", AlbumArtist: "Frank Herbert", Album: "Dune",
+			Track: track, TrackTotal: 3, Audio: testaudio.AudioWithSeed(byte(track))}, part: track}
+	}
+	acquireBook(t, ctx, lib, dune, tagged("One", 1), tagged("Two", 2), tagged("Three", 3))
+	book := acquiredBook(t, ctx, lib, 3).PID
+	if err := lib.Playback().Checkpoint(ctx, "", book, 700, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.RemoveRoot(ctx, managed.PID, waxbin.RemoveRootOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.AddRoot(ctx, config.Root{Path: root, Mode: model.ModeManaged, Profile: "waxbin-native"}); err != nil {
+		t.Fatal(err)
+	}
+	scanLib(t, ctx, lib)
+	if b := acquiredBook(t, ctx, lib, 3); b.PID != book || b.State != model.StatePresent {
+		t.Errorf("after the root came back the book is %s %s, want %s present", b.PID, b.State, book)
+	}
+	if st, err := lib.Playback().State(ctx, "", book); err != nil || st.PositionMS != 700 {
+		t.Errorf("play state = %+v (err %v), want it at 700 ms", st, err)
+	}
+	verifyClean(t, ctx, lib)
+}
+
 // TestALaterAcquisitionByPIDAddsAPart: a part acquired later for a book named by its pid
 // joins it after a catalog-only title edit has left its key behind, joins a book keyed by
 // its ASIN, and takes a place on a second disc.

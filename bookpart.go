@@ -59,7 +59,9 @@ const (
 // book withdraws the assignment of the file's audio and files the file as every later scan
 // will, by its own tags and the folder rule, in the same write; a file whose audio has no
 // assignment is left as it is. The audio's other files (its copies) are read again with the
-// file, so the whole audio moves at once.
+// file, so the whole audio moves at once, and a part moved within its book takes the other
+// encodings it held at its old place along. A host's word that the audio is another encoding
+// of its part stands while it stays in that book.
 //
 // Refused before anything changes: no changes, a file named twice, a number past a disc's
 // places, a target that is no book, a file that is an episode's, backs several items or a cue

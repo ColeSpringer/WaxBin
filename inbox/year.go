@@ -147,7 +147,7 @@ func (s *Service) planUnits(ctx context.Context, files []*staged) {
 func (s *Service) copyOfPart(ctx context.Context, f *staged, unit string, files []*staged) bool {
 	for _, g := range files {
 		if g != f && g.Outcome == OutcomeImport && g.Unit == unit &&
-			(f.Essence != "" && f.Essence == g.Essence || g.place == f.place && model.OtherEncoding(g.file(), f.file())) {
+			(f.Essence != "" && f.Essence == g.Essence || g.place == f.place && model.OtherEncoding(g.file(), f.file(), g.encodes() || f.encodes())) {
 			return true
 		}
 	}
@@ -155,7 +155,7 @@ func (s *Service) copyOfPart(ctx context.Context, f *staged, unit string, files 
 	for _, p := range parts {
 		a, err := s.store.FileByPID(ctx, p.FilePID)
 		if err == nil && (f.Essence != "" && f.Essence == a.EssenceHash ||
-			f.placeStated && f.place == p.Position && model.OtherEncoding(f.file(), *a)) {
+			f.placeStated && f.place == p.Position && model.OtherEncoding(f.file(), *a, f.encodes())) {
 			return true
 		}
 	}

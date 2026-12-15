@@ -254,3 +254,56 @@ func TestImportRefusesABookPIDBesideATitle(t *testing.T) {
 		}
 	}
 }
+
+// TestImportEncodingPairsWithItsPart: import --encoding files a part again at another bit
+// rate as the other encoding of the part --part names, so the book keeps one part there; with
+// no book it is a usage error.
+func TestImportEncodingPairsWithItsPart(t *testing.T) {
+	t.Parallel()
+	db, root := filepath.Join(t.TempDir(), "catalog.db"), t.TempDir()
+	openCLILib(t, context.Background(), db, root, false).Close()
+	src := filepath.Join(t.TempDir(), "upload.mp3")
+	writeTestFile(t, src, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: "Two", Audio: testaudio.FramesAt(64, 20, 2)}))
+	out, err := runCLIJSON(t, db, root, "import", src, "--as", "book", "--book", "Dune", "--author", "Frank Herbert", "--part", "2", "--apply")
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	var rep struct {
+		Data struct {
+			Files []struct {
+				ItemPID string `json:"itemPid"`
+			} `json:"files"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Data.Files) != 1 {
+		t.Fatalf("report = %s (err %v), want one file", out, err)
+	}
+	book := rep.Data.Files[0].ItemPID
+	better := filepath.Join(t.TempDir(), "better.mp3")
+	writeTestFile(t, better, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: "Two", Audio: testaudio.FramesAt(128, 20, 2)}))
+	out, err = runCLIJSON(t, db, root, "import", better, "--as", "book", "--book-pid", book, "--part", "2", "--encoding", "--apply")
+	if err != nil {
+		t.Fatalf("import --encoding: %v", err)
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Data.Files) != 1 || rep.Data.Files[0].ItemPID != book {
+		t.Fatalf("report = %s (err %v), want the file imported into %s", out, err, book)
+	}
+	out, err = runCLIJSON(t, db, root, "book", book)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown struct {
+		Data struct {
+			Parts []struct {
+				Position int `json:"position"`
+			} `json:"parts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &shown); err != nil || len(shown.Data.Parts) != 1 || shown.Data.Parts[0].Position != 2 {
+		t.Errorf("book = %s (err %v), want one part at 2", out, err)
+	}
+	if _, err := runCLIText(t, db, root, "import", better, "--as", "book", "--encoding"); !waxerr.Is(err, waxerr.CodeInvalid) ||
+		!strings.Contains(err.Error(), "--encoding") {
+		t.Errorf("--encoding with no book = %v, want a usage error", err)
+	}
+}

@@ -372,8 +372,8 @@ type ItemFileRef struct {
 	Path        []byte // raw bytes of the current path
 	DisplayPath string
 	Position    int
-	// Assigned says a host assigned this part's audio to the book (AssignedPart), so a scan
-	// files it there whatever its tags say.
+	// Assigned says a host assigned this file's audio to the book (AssignedPart), so a scan
+	// files it there whatever its tags say, as a part or an alternate.
 	Assigned bool
 	// Role is the file's edge role: "primary", "part", or "alternate" for a file that
 	// backs the item without owning its metadata (a copy of its audio, or a lesser
@@ -484,9 +484,11 @@ type FolderBook struct {
 
 // AssignedPart is the place a host assigned an audio in a book: the book, and the part's
 // position there, nil when the host gave no number and the file's own tags number it.
+// Encoding is AssignedPlace's.
 type AssignedPart struct {
 	Book     FolderBook
 	Position *int
+	Encoding bool
 }
 
 // StatedBook is what a book file's own tags state of its title and of the fields that name
@@ -501,10 +503,14 @@ type StatedBook struct {
 // AssignedPlace is what a put records for an assigned part: its position, nil when the
 // file's own tags number it, and the parts the assignment says its book has. With no Total
 // a standing book keeps the count it holds whatever the part's tags state, and a book the
-// put makes takes the count its file states.
+// put makes takes the count its file states. Encoding says the file is another encoding
+// of the part at Position, so the two pair whenever they run as long, in one codec too
+// (OtherEncoding); with no part there the file is the part. The store keeps that word while
+// the audio stays in the book, whatever a later assignment there says.
 type AssignedPlace struct {
 	Position *int
 	Total    int
+	Encoding bool
 }
 
 // EnrichedTagRow is one file an enrichment write-back should stamp, carrying the

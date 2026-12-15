@@ -74,7 +74,7 @@ func (s *Service) numberBook(ctx context.Context, key string, files []*staged, s
 	partOf := map[*staged]*staged{}
 	for _, f := range files {
 		i := slices.IndexFunc(lead, func(p *staged) bool {
-			return p.Essence != "" && p.Essence == f.Essence || p.place == f.place && model.OtherEncoding(p.file(), f.file())
+			return p.Essence != "" && p.Essence == f.Essence || p.place == f.place && model.OtherEncoding(p.file(), f.file(), p.encodes() || f.encodes())
 		})
 		switch {
 		case i < 0:
@@ -218,21 +218,35 @@ func (s *Service) catalogNumbers(ctx context.Context, view *model.ItemView, part
 	for _, f := range lead {
 		for i, a := range audio {
 			if a != nil && (f.Essence != "" && f.Essence == a.EssenceHash ||
-				f.placeStated && f.place == parts[i].Position && model.OtherEncoding(f.file(), *a)) {
+				f.placeStated && f.place == parts[i].Position && model.OtherEncoding(f.file(), *a, f.encodes())) {
 				twin[f] = i
 				break
 			}
 		}
 	}
 	// A place an assignment gives a part is held by no other: one a part of the book holds
-	// keeps the staged part out, and with it the rest of the book.
+	// keeps the staged part out, and with it the rest of the book, as it does an encoding of
+	// that part that does not run as long. An encoding given a place no part holds is a part
+	// there, unless a part of the book stands at no number, which no given place names.
+	unnumbered := slices.IndexFunc(parts, func(p model.ItemFileRef) bool {
+		_, place := model.SplitPartPosition(p.Position)
+		return place == 0
+	})
 	for _, f := range lead {
 		if _, ok := twin[f]; ok || !f.placeGiven {
 			continue
 		}
-		if i := slices.IndexFunc(parts, func(p model.ItemFileRef) bool { return p.Position == f.place }); i >= 0 {
-			f.Refuse(OutcomeQuarantine, HoldPlaceTaken, "its assigned place is held by part "+parts[i].DisplayPath,
-				&Occupant{Path: parts[i].DisplayPath, FilePID: parts[i].FilePID})
+		switch i := slices.IndexFunc(parts, func(p model.ItemFileRef) bool { return p.Position == f.place }); {
+		case i >= 0:
+			reason := "its assigned place is held by part " + parts[i].DisplayPath
+			if f.encodes() {
+				reason += ", which does not run as long"
+			}
+			f.Refuse(OutcomeQuarantine, HoldPlaceTaken, reason, &Occupant{Path: parts[i].DisplayPath, FilePID: parts[i].FilePID})
+		case f.encodes() && unnumbered >= 0:
+			p := parts[unnumbered]
+			f.Refuse(OutcomeQuarantine, HoldNoPart, "no part of its book stands at its assigned place, and part "+p.DisplayPath+" stands at no number",
+				&Occupant{Path: p.DisplayPath, FilePID: p.FilePID})
 		}
 	}
 	type entry struct {
@@ -267,6 +281,14 @@ func (s *Service) catalogNumbers(ctx context.Context, view *model.ItemView, part
 		places[i] = organize.PartAt(e.pos)
 	}
 	numbers, last := organize.NumberParts(places, view.PartTotal)
+	// A book left at one part keeps the name organize gives a lone part.
+	if len(all) == 1 {
+		if l, ok := organize.LonePart(places[0], view.PartTotal); ok {
+			last = l
+		} else {
+			numbers[0] = organize.PartNumber{}
+		}
+	}
 	partNumber := make([]organize.PartNumber, len(parts))
 	for i, e := range all {
 		if e.f != nil {

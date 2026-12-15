@@ -697,13 +697,15 @@ type FileOptions struct {
 
 // Assignment is a host's place for a file in a book: the book BookPID names, or with none
 // the book Title by Author keys from those alone (an empty Author leaves the file's own),
-// at Position when it is set (model.PartPosition), with Total the parts the book has (see
+// at Position when it is set (model.PartPosition), with Total the parts the book has and
+// Encoding saying the file is another encoding of the part at Position (see
 // model.AssignedPlace).
 type Assignment struct {
 	BookPID       model.PID
 	Title, Author string
 	Total         int
 	Position      *int
+	Encoding      bool
 }
 
 // ScanFileWith is ScanFileAs with the options an import passes. A file whose folder is
@@ -1074,7 +1076,7 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 			if asg.book != nil {
 				bin.Item.IdentityKey = asg.book.Key
 			}
-			bin.Assigned, bin.Stated = &model.AssignedPlace{Position: asg.position, Total: asg.total}, stated
+			bin.Assigned, bin.Stated = &model.AssignedPlace{Position: asg.position, Total: asg.total, Encoding: asg.encoding}, stated
 		}
 		bin.Withdraw = sc.withdraw
 		bookKey = bin.Item.IdentityKey

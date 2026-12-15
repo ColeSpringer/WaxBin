@@ -106,10 +106,13 @@ CREATE INDEX chapter_file ON chapter(file_id);
 -- audio by this, whatever its tags say, until the assignment is withdrawn, the file is
 -- read as a track by force, or the book goes. One audio has one place. Keyed by the audio
 -- and the item's rowid, which outlive a file row and a re-key, so a moved file, a copy, a
--- restore and a root added back find the book again.
+-- restore and a root added back find the book again. encoding 1 says the audio is another
+-- encoding of the part at its place (model.AssignedPlace.Encoding), which a later assignment
+-- in the same book leaves standing.
 CREATE TABLE assigned_part (
   essence_hash TEXT PRIMARY KEY,
   item_id      INTEGER NOT NULL REFERENCES playable_item(id) ON DELETE CASCADE,
-  position     INTEGER
+  position     INTEGER,
+  encoding     INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE INDEX assigned_part_item ON assigned_part(item_id);

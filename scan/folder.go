@@ -454,13 +454,15 @@ func (s *Scanner) rejoin(ctx context.Context, lib *model.Library, root, path str
 
 // heldPart is the assignment a read files its file by: the book a stored assignment or a
 // named book gives (nil for one a first read names by title and author), the title and
-// author that name it then, the parts it has (0 for the files to say), and the part's
-// place, nil for the one the file's own tags give.
+// author that name it then, the parts it has (0 for the files to say), the part's place,
+// nil for the one the file's own tags give, and whether the file is another encoding of
+// the part there.
 type heldPart struct {
 	book          *model.FolderBook
 	title, author string
 	total         int
 	position      *int
+	encoding      bool
 }
 
 // state puts the book the assignment names in the tags in place of the one they name.
@@ -496,7 +498,7 @@ func (s *Scanner) assignedRead(ctx context.Context, lib *model.Library, path, es
 		return nil, "", nil
 	}
 	if a := sc.assign; a != nil {
-		h := &heldPart{title: strings.TrimSpace(a.Title), author: strings.TrimSpace(a.Author), total: a.Total, position: a.Position}
+		h := &heldPart{title: strings.TrimSpace(a.Title), author: strings.TrimSpace(a.Author), total: a.Total, position: a.Position, encoding: a.Encoding}
 		if a.BookPID != "" {
 			b, err := s.cat.BookStanding(ctx, a.BookPID)
 			if err != nil {
@@ -513,5 +515,5 @@ func (s *Scanner) assignedRead(ctx context.Context, lib *model.Library, path, es
 	if err != nil || ap == nil {
 		return nil, "", err
 	}
-	return &heldPart{book: &ap.Book, position: ap.Position}, "", nil
+	return &heldPart{book: &ap.Book, position: ap.Position, encoding: ap.Encoding}, "", nil
 }
