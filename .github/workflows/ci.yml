@@ -229,13 +229,21 @@ jobs:
       - name: Test (race)
         # The race detector needs cgo; scope it to the test toolchain only so the
         # shipped binaries stay pure no-CGO. -count=1 because the restored build
-        # cache would otherwise hand back earlier test results. -race also turns on
-        # checkptr, which stays on for WaxBin's own code; modernc's transpiled SQLite
-        # keeps its memory outside the Go heap, where checkptr checks nothing and
-        # still costs about a quarter of each store-heavy package's CPU.
+        # cache would otherwise hand back earlier test results. modernc's transpiled
+        # SQLite and libc build without -race and the checkptr it turns on. Their C
+        # heap and stacks are mmap'd pages outside the Go heap, which neither tool
+        # watches (the memgrind audit at each modernc bump does), so there the two
+        # checked only modernc's own globals and connection state; race alone was
+        # about two thirds of store/sqlite's CPU. The second -gcflags gives modernc's
+        # Go driver (modernc.org/sqlite) -race back, since the last match wins;
+        # WaxBin's own code keeps both.
         env:
           CGO_ENABLED: "1"
-        run: go test -race -count=1 -gcflags='modernc.org/...=-d=checkptr=0' ./...
+        run: >-
+          go test -race -count=1
+          -gcflags='modernc.org/...=-d=checkptr=0 -race=false'
+          -gcflags='modernc.org/sqlite=-d=checkptr=0'
+          ./...
 
       - name: The filesystem tests ran
         # Plain go test prints nothing for a skipped test, so a fixture that stopped
