@@ -80,6 +80,17 @@ func shape(t *testing.T, path string) string {
 		}
 		fmt.Fprintf(&b, "rows %s %d\n", name, n)
 	}
+
+	thumbs := query(t, sqlite.ThumbFile(path))
+	for _, q := range []string{"PRAGMA user_version", "PRAGMA auto_vacuum", "PRAGMA journal_mode", "PRAGMA page_size",
+		"SELECT group_concat(type || ' ' || name || ' ' || IFNULL(sql, ''), char(10) ORDER BY type, name) FROM sqlite_master",
+		"SELECT COUNT(*) FROM thumb"} {
+		var v string
+		if err := thumbs.QueryRow(q).Scan(&v); err != nil {
+			t.Fatalf("thumbnail file %q: %v", q, err)
+		}
+		fmt.Fprintf(&b, "thumbs %s: %s\n", q, v)
+	}
 	return b.String()
 }
 
@@ -99,6 +110,11 @@ func TestSeededCatalogMatchesAFreshOne(t *testing.T) {
 	fresh := filepath.Join(t.TempDir(), "fresh.db")
 	openOnce(t, fresh)
 	seeded := Seed(t, filepath.Join(t.TempDir(), "seeded.db"))
+	// The seed carries the thumbnail file laid out, so its open has nothing to lay out.
+	var version int64
+	if err := query(t, sqlite.ThumbFile(seeded)).QueryRow("PRAGMA user_version").Scan(&version); err != nil || version == 0 {
+		t.Errorf("the seeded thumbnail file is at layout version %d (err %v) before its open, want it laid out", version, err)
+	}
 	openOnce(t, seeded)
 	if f, s := shape(t, fresh), shape(t, seeded); f != s {
 		t.Errorf("a seeded catalog differs from a fresh one:\nfresh:\n%s\nseeded:\n%s", f, s)
@@ -111,7 +127,8 @@ func TestSeededCatalogMatchesAFreshOne(t *testing.T) {
 }
 
 // TestSeedPublishesThePathOnce: seeders racing for one path leave one whole catalog and
-// nothing beside it, and a file already there is left as it is.
+// its thumbnail file and nothing else, and a catalog already there is left as it is,
+// without a thumbnail file made beside it.
 func TestSeedPublishesThePathOnce(t *testing.T) {
 	t.Parallel()
 	want, err := seed()
@@ -128,18 +145,21 @@ func TestSeedPublishesThePathOnce(t *testing.T) {
 	if err := errors.Join(errs...); err != nil {
 		t.Fatalf("racing seeders: %v", err)
 	}
-	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("the catalog holds %d bytes (err %v), want the %d-byte seed", len(got), err, len(want))
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want.catalog) {
+		t.Fatalf("the catalog holds %d bytes (err %v), want the %d-byte seed", len(got), err, len(want.catalog))
+	}
+	if got, err := os.ReadFile(sqlite.ThumbFile(path)); err != nil || !bytes.Equal(got, want.thumbs) {
+		t.Fatalf("the thumbnail file holds %d bytes (err %v), want the %d-byte seed", len(got), err, len(want.thumbs))
 	}
 	// Windows lists a removed file a scanner still holds until the scanner lets go.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		entries, err := os.ReadDir(filepath.Dir(path))
-		if err == nil && len(entries) == 1 {
+		if err == nil && len(entries) == 2 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Errorf("the folder holds %d entries (err %v), want the catalog alone", len(entries), err)
+			t.Errorf("the folder holds %d entries (err %v), want the catalog and its thumbnail file", len(entries), err)
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -147,11 +167,17 @@ func TestSeedPublishesThePathOnce(t *testing.T) {
 	if err := os.WriteFile(path, []byte("a catalog of its own"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(sqlite.ThumbFile(path)); err != nil {
+		t.Fatal(err)
+	}
 	if err := seedAt(path); err != nil {
 		t.Fatalf("seed over a file: %v", err)
 	}
 	if got, _ := os.ReadFile(path); string(got) != "a catalog of its own" {
 		t.Errorf("seeding replaced a file already there")
+	}
+	if _, err := os.Lstat(sqlite.ThumbFile(path)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("seeding beside a catalog made a thumbnail file (err %v)", err)
 	}
 }
 

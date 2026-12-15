@@ -13,60 +13,73 @@ import (
 	"testing"
 )
 
-// catalogSeed holds the bytes of an empty migrated catalog, built once for the
-// whole test binary. Applying the schema costs several times what copying the
-// file it produces costs, and almost every test here wants a catalog of its own,
-// so the suite used to spend most of its wall clock re-running the same DDL
-// through a race-instrumented SQLite. The default user and its change row a first
-// open leaves are taken out, so each catalog's own first open makes them and no two
-// share a user pid. internal/testcatalog builds the same seed for other packages;
-// this copy exists because those tests cannot be imported from here.
-var catalogSeed = sync.OnceValues(func() ([]byte, error) {
+// catalogSeed holds the bytes of an empty migrated catalog and of the thumbnail file
+// its first open lays out, built once for the whole test binary. Applying the schema
+// costs several times what copying the file it produces costs, and almost every test
+// here wants a catalog of its own, so the suite used to spend most of its wall clock
+// re-running the same DDL through a race-instrumented SQLite. Laying out the thumbnail
+// file takes eight syncs, each a disk flush on Windows. The default user and its change
+// row a first open leaves are taken out, so each catalog's own first open makes them
+// and no two share a user pid. internal/testcatalog builds the same seed for other
+// packages; this copy exists because those tests cannot be imported from here.
+var catalogSeed = sync.OnceValues(func() (seedFiles, error) {
 	dir, err := os.MkdirTemp("", "waxbin-seed")
 	if err != nil {
-		return nil, err
+		return seedFiles{}, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	path := filepath.Join(dir, "seed.db")
 	st, err := Open(context.Background(), OpenOptions{Path: path, Owner: "seed"})
 	if err != nil {
-		return nil, err
+		return seedFiles{}, err
 	}
-	// Close checkpoints the WAL, so the one file carries the whole catalog.
+	// Close checkpoints both WALs, so each file carries its whole content.
 	if err := st.Close(); err != nil {
-		return nil, err
+		return seedFiles{}, err
+	}
+	thumbs, err := os.ReadFile(ThumbFile(path))
+	if err != nil {
+		return seedFiles{}, err
 	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
-		return nil, err
+		return seedFiles{}, err
 	}
 	_, err = db.Exec("DELETE FROM user; DELETE FROM change_log; DELETE FROM sqlite_sequence")
 	// The last connection to close checkpoints the deletes into the file.
 	if err = errors.Join(err, db.Close()); err != nil {
-		return nil, err
+		return seedFiles{}, err
 	}
-	return os.ReadFile(path)
+	catalog, err := os.ReadFile(path)
+	return seedFiles{catalog: catalog, thumbs: thumbs}, err
 })
 
-// seedCatalog writes an empty migrated catalog to path and returns path. Opening
-// it finds no pending migration and lands where a first open would.
+type seedFiles struct{ catalog, thumbs []byte }
+
+// seedCatalog writes an empty migrated catalog and its thumbnail file to path and
+// returns path. Opening it finds no pending migration and lands where a first open
+// would.
 func seedCatalog(tb testing.TB, path string) string {
 	tb.Helper()
-	blob, err := catalogSeed()
+	seed, err := catalogSeed()
 	if err != nil {
 		tb.Fatalf("build catalog seed: %v", err)
 	}
-	if err := os.WriteFile(path, blob, 0o600); err != nil {
+	if err := os.WriteFile(ThumbFile(path), seed.thumbs, 0o600); err != nil {
+		tb.Fatalf("write thumbnail seed: %v", err)
+	}
+	if err := os.WriteFile(path, seed.catalog, 0o600); err != nil {
 		tb.Fatalf("write catalog seed: %v", err)
 	}
 	return path
 }
 
 // catalogShape describes everything a test could tell apart between two empty
-// catalogs: the schema itself, the version and baseline it was stamped with, and
-// what each table already holds. Values that are stamped from the clock are left
-// out, since the seed is built once and the catalogs it fills are not.
+// catalogs: the schema itself, the version and baseline it was stamped with, what
+// each table already holds, and the thumbnail file beside it. Values that are
+// stamped from the clock are left out, since the seed is built once and the
+// catalogs it fills are not.
 func catalogShape(t *testing.T, st *Store) string {
 	t.Helper()
 	ctx := context.Background()
@@ -111,6 +124,14 @@ func catalogShape(t *testing.T, st *Store) string {
 		}
 		fmt.Fprintf(&b, "rows %s %d\n", name, n)
 	}
+
+	for _, p := range []string{"user_version", "auto_vacuum", "journal_mode", "page_size"} {
+		fmt.Fprintf(&b, "thumbs %s=%s\n", p, scalarStr(t, st, "PRAGMA thumbs."+p))
+	}
+	fmt.Fprintf(&b, "thumbs schema\n%s\nthumbs rows %d\n",
+		scalarStr(t, st, `SELECT group_concat(type || ' ' || name || ' ' || IFNULL(sql, ''), char(10)
+			ORDER BY type, name) FROM thumbs.sqlite_master`),
+		scalarInt(t, st, "SELECT COUNT(*) FROM thumbs.thumb"))
 	return b.String()
 }
 
@@ -132,7 +153,12 @@ func TestSeededCatalogMatchesAFreshOne(t *testing.T) {
 	}
 
 	fresh := catalogShape(t, open(filepath.Join(t.TempDir(), "fresh.db")))
-	seeded := open(seedCatalog(t, filepath.Join(t.TempDir(), "seeded.db")))
+	path := seedCatalog(t, filepath.Join(t.TempDir(), "seeded.db"))
+	// The seed carries the thumbnail file laid out, so its open has nothing to lay out.
+	if v := dbInt(t, thumbFileDB(t, path), "PRAGMA user_version"); v != thumbLayoutVersion {
+		t.Errorf("the seeded thumbnail file is at layout version %d before its open, want %d", v, thumbLayoutVersion)
+	}
+	seeded := open(path)
 	if shape := catalogShape(t, seeded); fresh != shape {
 		t.Errorf("a seeded catalog differs from a fresh one:\nfresh:\n%s\nseeded:\n%s", fresh, shape)
 	}
