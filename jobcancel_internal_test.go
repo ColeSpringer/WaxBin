@@ -145,7 +145,7 @@ func threeTracks(t *testing.T, mode model.Mode) (*Library, string) {
 	if mode == model.ModeManaged {
 		roots[0].Profile = "waxbin-native"
 	}
-	lib, err := OpenSeeded(t, context.Background(), Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"), Roots: roots})
+	lib, err := openSeeded(t, context.Background(), Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"), Roots: roots})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -230,7 +230,7 @@ func analyzedPair(t *testing.T) (*Library, model.PID) {
 	const rate = 22050
 	writeRaw(t, filepath.Join(root, "a.wav"), testaudio.EncodeWAV16(rate, testaudio.RichSignal(rate, 5, testaudio.MusicalPartials, 1)))
 	writeRaw(t, filepath.Join(root, "b.wav"), testaudio.EncodeWAV16(rate, testaudio.RichSignal(rate, 5, testaudio.AltPartials, 2)))
-	lib, err := OpenSeeded(t, ctx, Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"),
+	lib, err := openSeeded(t, ctx, Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"),
 		Roots: []config.Root{{Path: root, Mode: model.ModeManaged, Profile: "waxbin-native"}}})
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -305,7 +305,7 @@ func TestCancelJobEndsABackgroundEnrich(t *testing.T) {
 			}
 			return nil, nil
 		}}
-	lib, err := OpenSeeded(t, ctx, Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"),
+	lib, err := openSeeded(t, ctx, Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"),
 		Roots: []config.Root{{Path: root, Mode: model.ModeManaged, Profile: "waxbin-native"}}, EnrichmentProviders: []enrich.Provider{art}})
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -418,7 +418,7 @@ func TestCancelJobEndsABackgroundUnfold(t *testing.T) {
 	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
 	writeRaw(t, filepath.Join(root, "a.mp3"), testaudio.BuildMP3WithAudio("One", "The Beatles", "One", 1, testaudio.AudioWithSeed(1)))
 	writeRaw(t, filepath.Join(root, "b.mp3"), testaudio.BuildMP3WithAudio("Two", "Beatles", "Two", 1, testaudio.AudioWithSeed(2)))
-	lib, err := OpenSeeded(t, ctx, Options{DBPath: db, Roots: []config.Root{{Path: root, Mode: model.ModeInPlace}}})
+	lib, err := openSeeded(t, ctx, Options{DBPath: db, Roots: []config.Root{{Path: root, Mode: model.ModeInPlace}}})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -462,7 +462,7 @@ func TestCancelJobRefusals(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := filepath.Join(t.TempDir(), "catalog.db")
-	lib, err := OpenSeeded(t, ctx, Options{DBPath: db, Roots: []config.Root{{Path: t.TempDir(), Mode: model.ModeInPlace}}})
+	lib, err := openSeeded(t, ctx, Options{DBPath: db, Roots: []config.Root{{Path: t.TempDir(), Mode: model.ModeInPlace}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,7 +549,7 @@ func TestACanceledImportLeavesNoPlacedFileUncataloged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	root, staging := t.TempDir(), t.TempDir()
-	lib, err := OpenSeeded(t, ctx, Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"),
+	lib, err := openSeeded(t, ctx, Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"),
 		Roots: []config.Root{{Path: root, Mode: model.ModeManaged, Profile: "waxbin-native"}}})
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -596,7 +596,7 @@ func TestACanceledImportLeavesNoPlacedFileUncataloged(t *testing.T) {
 func TestACanceledAssignedImportFilesWhatLandedByItsAssignment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	lib, err := OpenSeeded(t, ctx, Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"),
+	lib, err := openSeeded(t, ctx, Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"),
 		Roots: []config.Root{{Path: t.TempDir(), Mode: model.ModeManaged, Profile: "waxbin-native"}}})
 	if err != nil {
 		t.Fatalf("open: %v", err)

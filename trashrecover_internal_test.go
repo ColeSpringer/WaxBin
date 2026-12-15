@@ -27,7 +27,7 @@ func TestATrashMoveCutOffByACrashRestores(t *testing.T) {
 	}
 	opts := Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"),
 		Roots: []config.Root{{Path: root, Mode: model.ModeManaged, Profile: "waxbin-native"}}}
-	lib, err := OpenSeeded(t, ctx, opts)
+	lib, err := openSeeded(t, ctx, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestATrashMoveCutOffByACrashRestores(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	lib, err = OpenSeeded(t, ctx, opts)
+	lib, err = openSeeded(t, ctx, opts)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}

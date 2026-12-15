@@ -102,7 +102,7 @@ func TestMarkMissingTakesAnUnverifiedRootForUnmounted(t *testing.T) {
 	if err := os.WriteFile(path, testaudio.BuildMP3("Song", "Artist", "Album", 1), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := OpenSeeded(t, ctx, Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"),
+	lib, err := openSeeded(t, ctx, Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"),
 		Roots: []config.Root{{Path: root, Mode: model.ModeInPlace}}})
 	if err != nil {
 		t.Fatal(err)

@@ -82,7 +82,7 @@ func kindChapters(t *testing.T, n int, media model.MediaType) (*Library, string,
 			Title: fmt.Sprintf("Chapter %02d", i), Artist: "Jane Austen", AlbumArtist: "Jane Austen", Album: "Persuasion",
 			Genre: "Speech", Track: i, Audio: testaudio.AudioWithSeed(byte(i * 13))}))
 	}
-	lib, err := OpenSeeded(t, ctx, Options{DBPath: db, Roots: []config.Root{{Path: root, Mode: model.ModeManaged, Profile: "waxbin-native"}}})
+	lib, err := openSeeded(t, ctx, Options{DBPath: db, Roots: []config.Root{{Path: root, Mode: model.ModeManaged, Profile: "waxbin-native"}}})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -102,7 +102,7 @@ func kindChapters(t *testing.T, n int, media model.MediaType) (*Library, string,
 		if err := lib.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if lib, err = OpenSeeded(t, ctx, Options{DBPath: db, Roots: []config.Root{{Path: root, Mode: model.ModeManaged, Media: media,
+		if lib, err = openSeeded(t, ctx, Options{DBPath: db, Roots: []config.Root{{Path: root, Mode: model.ModeManaged, Media: media,
 			Profile: "waxbin-native"}}}); err != nil {
 			t.Fatalf("reopen: %v", err)
 		}

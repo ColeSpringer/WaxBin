@@ -17,7 +17,7 @@ import (
 // three times. So every direct read-write open outside the store's own tests shows that
 // it is seeded or says why not, rather than leaving a reader, or this test, to work out
 // whether its path is fresh: the path is built by testcatalog.Seed, the open is
-// read-only, it sits in a package's seeded helper (OpenSeeded, openSeeded), or a comment
+// read-only, it sits in a package's seeded helper (openSeeded), or a comment
 // line above it starts "Not seeded:" and gives the reason, as for a reopen or an open the
 // test expects to be refused.
 //
@@ -70,7 +70,7 @@ func TestFreshCatalogsAreSeeded(t *testing.T) {
 }
 
 // seededHelpers open through testcatalog.Seed themselves.
-var seededHelpers = map[string]bool{"OpenSeeded": true, "openSeeded": true}
+var seededHelpers = map[string]bool{"openSeeded": true}
 
 // unseededOpens lists the opens in f that neither show a seed nor give a reason.
 func unseededOpens(fset *token.FileSet, f *ast.File) []token.Position {
