@@ -285,6 +285,11 @@ type ScanItemResult struct {
 	// catalog-only edit the file does not carry, or a value the reader now derives
 	// differently. It can be set over unchanged audio bytes, which is a forced rescan.
 	MetadataChanged bool
+	// FactsChanged reports that the write stored one of the file's facts (its length,
+	// codec, container, bitrate, sample rate, channels or bit depth) otherwise than the
+	// catalog held it. Over unchanged bytes that is a tag library measuring the file
+	// anew, which a forced rescan after an upgrade finds.
+	FactsChanged bool
 	// AttachedAsCopy reports that the file is an alternate of an existing item: the same
 	// audio as the item's primary, or another encoding of its recording. ItemPID names
 	// that item, whose metadata the file's tags did not touch.

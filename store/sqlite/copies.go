@@ -623,9 +623,11 @@ func dropCopyDiagnosticsTx(ctx context.Context, tx *sql.Tx, fileID int64) error 
 // Its cover is the item's only while no file ahead of it states one, and its read finding
 // none can be what shows the item's front is on disk nowhere (settleFrontTx). A missing
 // item the file belongs to is present again, its primary being on disk. The item emits
-// one update when the edge is new, it came back, or its front moved.
+// one update when the edge is new, it came back, or its front moved. yielded says the file
+// was the item's primary and gave its place to a better encoding, so the item's running
+// times sum another file's length now.
 func (s *Store) attachCopyTx(ctx context.Context, tx *sql.Tx, in model.PutScannedTrackInput, fileID int64, filePID model.PID,
-	itemID int64, primary *standingPrimary, fileTitle itemTitle, fileTrack model.Track, res *model.ScanItemResult, now int64, seen scannedCover) error {
+	itemID int64, primary *standingPrimary, fileTitle itemTitle, fileTrack model.Track, res *model.ScanItemResult, now int64, seen scannedCover, yielded bool) error {
 	const op = "store.PutScannedTrack"
 	var itemPID model.PID
 	if err := tx.QueryRowContext(ctx, "SELECT pid FROM playable_item WHERE id = ?", itemID).Scan(&itemPID); err != nil {
@@ -658,7 +660,7 @@ func (s *Store) attachCopyTx(ctx context.Context, tx *sql.Tx, in model.PutScanne
 	if err := recordLineageTx(ctx, tx, in.Job, res.Absorbed, nil); err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	if changed {
+	if changed || yielded {
 		if err := affected.collect(ctx, tx, itemID); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -695,7 +697,9 @@ func (s *Store) attachCopyTx(ctx context.Context, tx *sql.Tx, in model.PutScanne
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 
-	if res.FileCreated || res.ContentChanged || res.Relinked {
+	// The item's view reads its primary, so a copy's own new bytes or facts are the
+	// file's update alone.
+	if res.FileCreated || res.ContentChanged || res.Relinked || res.FactsChanged {
 		if err := appendChange(ctx, tx, "file", filePID, opFor(res.FileCreated)); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}

@@ -284,10 +284,18 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 				if err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
-				if revived || artChanged {
+				// Every track shows the file's facts, and the last runs to the file's end.
+				if res.FactsChanged {
+					if err := affected.collect(ctx, tx, ex.itemID); err != nil {
+						return waxerr.Wrap(waxerr.CodeIO, op, err)
+					}
+				}
+				if revived || artChanged || res.FactsChanged {
 					if err := appendItemUpdateTx(ctx, tx, ex.itemID); err != nil {
 						return waxerr.Wrap(waxerr.CodeIO, op, err)
 					}
+				}
+				if revived || artChanged {
 					setChanged, res.Revived = true, res.Revived || revived
 				}
 				continue
@@ -397,7 +405,7 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 
-		if res.FileCreated || res.ContentChanged || res.Relinked {
+		if res.FileCreated || res.ContentChanged || res.Relinked || res.FactsChanged {
 			if err := appendChange(ctx, tx, "file", filePID, opFor(res.FileCreated)); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}

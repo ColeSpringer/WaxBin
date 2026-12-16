@@ -195,6 +195,26 @@ func TestCopyRePutIsSilent(t *testing.T) {
 	}
 }
 
+// TestACopyMeasuredAnewLogsOnlyItsFile: a copy read again over the same bytes at another
+// length logs its own file's update and nothing for its item, whose view reads the primary.
+func TestACopyMeasuredAnewLogsOnlyItsFile(t *testing.T) {
+	t.Parallel()
+	st, lib, root := openCopyStore(t)
+	p1, p2 := filepath.Join(root, "a", "1.mp3"), filepath.Join(root, "b", "1.mp3")
+	_, r2 := putCopyPair(t, st, lib, p1, p2)
+	seq := headSeq(t, st)
+
+	in2 := input(lib.ID, p2, "sha256:SAME", "sha256:C2", "Retagged")
+	in2.Track.Album = "Other Album"
+	in2.File.DurationMS = 950
+	again := mustPut(t, st, in2)
+	cs := changesAfter(t, st, seq)
+	if !again.AttachedAsCopy || !again.FactsChanged || len(cs) != 1 || cs[0].EntityType != "file" ||
+		cs[0].EntityPID != r2.FilePID || cs[0].Op != model.OpUpdate {
+		t.Errorf("re-read copy = %+v with deltas %+v, want one file update", again, cs)
+	}
+}
+
 func TestCopyLeavesThePrimaryOwningTheItem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -741,6 +761,91 @@ func TestEncodingTakeoverIgnoresWalkOrder(t *testing.T) {
 	}
 	if ds := diagsOf(t, st, rm.FilePID, model.DiagAlternateEncoding); len(ds) != 1 || ds[0].Detail != pf {
 		t.Errorf("mp3 diagnostics = %+v, want alternate_encoding naming %s", ds, pf)
+	}
+}
+
+// artistRunningTime is the running time the item's artist reports.
+func artistRunningTime(t *testing.T, st *sqlite.Store, item model.PID) int64 {
+	t.Helper()
+	ctx := context.Background()
+	it, err := st.ItemByPID(ctx, item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infos, err := st.EntityByPIDs(ctx, read.EntityArtist, []model.PID{it.ArtistPID})
+	if err != nil || infos[it.ArtistPID] == nil {
+		t.Fatalf("artist %s: %v", it.ArtistPID, err)
+	}
+	return infos[it.ArtistPID].TotalDurationMS
+}
+
+// TestAYieldToABetterEncodingMovesTheRunningTimes: the primary, read again at the path it
+// moved to, yields to the better encoding that waited as an alternate, and the item's
+// artist sums the new primary's length.
+func TestAYieldToABetterEncodingMovesTheRunningTimes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib, root := openCopyStore(t)
+	encoding := func(path, essence, codec string, durationMS int64, bitrate, depth int) model.PutScannedTrackInput {
+		touch(t, path)
+		in := input(lib.ID, path, essence, "sha256:C"+essence, "Song")
+		in.Item.IdentityKey, in.Track.MBID = "mbid:rec-8", "rec-8"
+		in.File.Codec, in.File.Bitrate, in.File.SampleRate, in.File.BitDepth = codec, bitrate, 44100, depth
+		in.File.DurationMS = durationMS
+		return in
+	}
+	p1, moved, pf := filepath.Join(root, "a", "1.mp3"), filepath.Join(root, "b", "1.mp3"), filepath.Join(root, "f", "1.flac")
+	mp3 := encoding(p1, "EMP3", "mp3", 1000, 320000, 0)
+	rm := mustPut(t, st, mp3)
+	if err := os.Remove(p1); err != nil {
+		t.Fatal(err)
+	}
+	mustPut(t, st, encoding(pf, "EFLAC", "flac", 990, 900000, 16))
+	touch(t, moved)
+	mp3.File.Path, mp3.File.DisplayPath = []byte(moved), moved
+	if r := mustPut(t, st, mp3); !r.AttachedAsCopy {
+		t.Fatalf("mp3 at its new path = %+v, want it yielding to the flac", r)
+	}
+	if d := artistRunningTime(t, st, rm.ItemPID); d != 990 {
+		t.Errorf("artist running time = %d, want 990, the flac's", d)
+	}
+	if rep, err := st.VerifyDerived(ctx); err != nil || !rep.Consistent() {
+		t.Errorf("verify = %+v (err %v), want consistent", rep, err)
+	}
+}
+
+// TestATakeoverByAWaitingEncodingMovesTheRunningTimes: once the primary's library is made
+// read-only, the writable encoding waiting as an alternate takes the item over when read
+// again, and the item's artist sums its length.
+func TestATakeoverByAWaitingEncodingMovesTheRunningTimes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib, root := openCopyStore(t)
+	archive, archiveRoot := addCopyLibrary(t, st)
+	encoding := func(libID int64, path, essence, codec string, durationMS int64, bitrate, depth int) model.PutScannedTrackInput {
+		touch(t, path)
+		in := input(libID, path, essence, "sha256:C"+essence, "Song")
+		in.Item.IdentityKey, in.Track.MBID = "mbid:rec-9", "rec-9"
+		in.File.Codec, in.File.Bitrate, in.File.SampleRate, in.File.BitDepth = codec, bitrate, 44100, depth
+		in.File.DurationMS = durationMS
+		return in
+	}
+	rf := mustPut(t, st, encoding(archive.ID, filepath.Join(archiveRoot, "1.flac"), "EFLAC", "flac", 990, 900000, 16))
+	mp3 := encoding(lib.ID, filepath.Join(root, "1.mp3"), "EMP3", "mp3", 1000, 320000, 0)
+	if r := mustPut(t, st, mp3); !r.AttachedAsCopy {
+		t.Fatalf("mp3 = %+v, want it waiting as an alternate of the flac", r)
+	}
+	if _, err := st.SetLibraryReadOnly(ctx, archive.PID, true); err != nil {
+		t.Fatal(err)
+	}
+	if r := mustPut(t, st, mp3); r.AttachedAsCopy || r.ItemPID != rf.ItemPID {
+		t.Fatalf("mp3 read again = %+v, want it taking %s over", r, rf.ItemPID)
+	}
+	if d := artistRunningTime(t, st, rf.ItemPID); d != 1000 {
+		t.Errorf("artist running time = %d, want 1000, the mp3's", d)
+	}
+	if rep, err := st.VerifyDerived(ctx); err != nil || !rep.Consistent() {
+		t.Errorf("verify = %+v (err %v), want consistent", rep, err)
 	}
 }
 

@@ -183,17 +183,19 @@ type Result struct {
 	// created twelve virtual tracks counts once).
 	ItemsCreated int
 	// ItemsUpdated is audio files whose content changed, whose rescan re-derived a
-	// stored field over unchanged bytes (a forced rescan of a catalog-only edit), that
-	// joined an existing item as a new file of it (a book's next part, a better encoding
-	// taking the item over), or that brought a missing item back.
+	// stored field over unchanged bytes (a forced rescan of a catalog-only edit) or
+	// measured them anew (model.ScanItemResult.FactsChanged), that joined an existing
+	// item as a new file of it (a book's next part, a better encoding taking the item
+	// over), or that brought a missing item back.
 	ItemsUpdated int
 	// SidecarsUpdated is audio files whose .lrc/.cue or cover change was applied
 	// without the audio changing.
 	SidecarsUpdated int
 	// Copies is audio files that joined an existing item as alternates: the same audio
 	// as its primary, or another encoding of its recording, newly found or given up by
-	// another item or a part's place. A copy read again is Unchanged, or ItemsUpdated when
-	// its bytes changed, and one moved with its folder is Unchanged and Relinked.
+	// another item or a part's place. A copy read again is Unchanged, SidecarsUpdated when
+	// its read moved only the item's cover, or ItemsUpdated when its bytes or facts changed
+	// or it brought its item back, and one moved with its folder counts in Relinked too.
 	Copies int
 	// Unchanged is audio files the scan left as they were: fast-pathed on a size and
 	// mtime match, or read in full and found the same.

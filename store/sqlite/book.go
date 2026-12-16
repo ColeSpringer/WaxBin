@@ -407,10 +407,10 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
-		if changed || chaptersChanged {
+		if changed || chaptersChanged || res.FactsChanged {
 			// The book row exists now (the primary created it); refresh its denormalized
-			// total duration so a new part or a changed chapter span is reflected, and
-			// its genres' running times, which count it.
+			// total duration so a new part, a changed chapter span or a part measured anew
+			// is reflected, and its genres' running times, which count it.
 			if err := refreshBookDuration(ctx, tx, itemID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -462,7 +462,7 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 			}
 		}
 
-		if res.FileCreated || res.ContentChanged || res.Relinked {
+		if res.FileCreated || res.ContentChanged || res.Relinked || res.FactsChanged {
 			if err := appendChange(ctx, tx, "file", filePID, opFor(res.FileCreated)); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -472,8 +472,9 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 		// a part's bytes change. Attaching the second file of a multi-file book has
 		// created=false and ContentChanged=false, so without FileCreated/Relinked here a
 		// change_log tailer would never refresh the existing book. An externally-changed
-		// .cue (chaptersChanged with unchanged audio) also warrants a delta.
-		if created || res.ContentChanged || res.FileCreated || res.Relinked || link.changed || res.MetadataChanged || chaptersChanged || stateChanged || artChanged || acqAdded || tagsChanged || kindLocked {
+		// .cue (chaptersChanged with unchanged audio) also warrants a delta, as does any part
+		// measured anew, whose facts the book's total and its file list read.
+		if created || res.ContentChanged || res.FileCreated || res.Relinked || link.changed || res.MetadataChanged || res.FactsChanged || chaptersChanged || stateChanged || artChanged || acqAdded || tagsChanged || kindLocked {
 			if err := appendChange(ctx, tx, "item", itemPID, putItemOp(created, handed)); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -498,6 +499,7 @@ func (s *Store) resolveScannedFile(ctx context.Context, tx *sql.Tx, libraryID in
 		return 0, "", 0, "", err
 	} else if existing != nil {
 		res.ContentChanged = existing.ContentHash != file.ContentHash
+		res.FactsChanged = factsMoved(existing, file)
 		if err := updateFileRow(ctx, tx, existing.ID, file, now); err != nil {
 			return 0, "", 0, "", err
 		}
@@ -512,6 +514,7 @@ func (s *Store) resolveScannedFile(ctx context.Context, tx *sql.Tx, libraryID in
 			res.Relinked = true
 			res.RelinkedFrom = string(relink.Path)
 			res.ContentChanged = relink.ContentHash != file.ContentHash
+			res.FactsChanged = factsMoved(relink, file)
 			if err := updateFileRow(ctx, tx, relink.ID, file, now); err != nil {
 				return 0, "", 0, "", err
 			}
@@ -1110,7 +1113,7 @@ func (s *Store) attachBookCopyTx(ctx context.Context, tx *sql.Tx, in model.PutSc
 	}); err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	if res.FileCreated || res.ContentChanged || res.Relinked {
+	if res.FileCreated || res.ContentChanged || res.Relinked || res.FactsChanged {
 		if err := appendChange(ctx, tx, "file", filePID, opFor(res.FileCreated)); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -1197,27 +1200,34 @@ func refreshBookDuration(ctx context.Context, tx *sql.Tx, itemID int64) error {
 }
 
 // refreshBookDurationQ and refreshAllBookDurationsQ write the stored totals from
-// bookEffectiveDurationSum: one book's, and every book's whose total moved.
+// bookEffectiveDurationSum: one book's, and every book's whose total moved, returning
+// those books.
 var (
 	refreshBookDurationQ     = "UPDATE book SET total_duration_ms = " + fmt.Sprintf(bookEffectiveDurationSum, "book.item_id") + " WHERE item_id = ?"
 	refreshAllBookDurationsQ = `UPDATE book SET total_duration_ms = s.total
 		FROM (SELECT b.item_id AS id, ` + fmt.Sprintf(bookEffectiveDurationSum, "b.item_id") + ` AS total FROM book b) s
-		WHERE book.item_id = s.id AND book.total_duration_ms <> s.total`
+		WHERE book.item_id = s.id AND book.total_duration_ms <> s.total
+		RETURNING book.item_id`
 )
 
 // refreshAllBookDurations recomputes every book's total from its current parts. The
 // per-write refreshes keep the column current; this whole-catalog pass is the repair
-// for drift `db verify` reports, and it is the only way back for a book that lost its
-// last part before the detach path shed the total, since a rescan cannot help when
-// the file it would re-read is gone. It writes only the books whose total moved, each
-// sum computed once, and returns how many.
+// for drift `db verify` reports, which a plain rescan leaves alone, since a put refreshes
+// a book's total only when one of its parts changes. It writes only the books whose total
+// moved, each sum computed once, and returns how many. A book's item view reads its
+// length from the total, so each book it moves gets an update delta.
 func refreshAllBookDurations(ctx context.Context, tx *sql.Tx) (int, error) {
-	r, err := tx.ExecContext(ctx, refreshAllBookDurationsQ)
+	moved, err := queryInt64sTx(ctx, tx, refreshAllBookDurationsQ)
 	if err != nil {
 		return 0, err
 	}
-	n, _ := r.RowsAffected()
-	return int(n), nil
+	slices.Sort(moved)
+	for _, id := range moved {
+		if err := appendItemUpdateTx(ctx, tx, id); err != nil {
+			return 0, err
+		}
+	}
+	return len(moved), nil
 }
 
 // isbnKeyMove is a book whose stored isbn_key is not the key its ISBN folds to, with the

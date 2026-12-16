@@ -727,6 +727,40 @@ func TestRefreshRollupsRepairsBookDuration(t *testing.T) {
 	}
 }
 
+// TestRefreshRollupsAnnouncesEachBookTotalItMoves: a book's item view reads its length
+// from the stored total, so the repair logs one update for each book whose total it
+// rewrote and none for a book already right.
+func TestRefreshRollupsAnnouncesEachBookTotalItMoves(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	drifted := putBook(t, st, lib.ID, bookSpec{path: "/lib/ra/1.m4b", essence: "ra1", content: "rac1",
+		title: "Drifted", author: "Auth", durationMS: 1000}).ItemPID
+	right := putBook(t, st, lib.ID, bookSpec{path: "/lib/rb/1.m4b", essence: "rb1", content: "rbc1",
+		title: "Right", author: "Auth", durationMS: 2000}).ItemPID
+	if _, err := st.wdb().ExecContext(ctx,
+		"UPDATE book SET total_duration_ms = 999999 WHERE item_id = (SELECT id FROM playable_item WHERE pid = ?)",
+		string(drifted)); err != nil {
+		t.Fatalf("stage the drift: %v", err)
+	}
+	seq := latestSeq(t, st)
+	rep, err := st.RefreshRollups(ctx)
+	if err != nil {
+		t.Fatalf("RefreshRollups: %v", err)
+	}
+	if rep.BookDurations != 1 {
+		t.Errorf("book totals moved = %d, want 1", rep.BookDurations)
+	}
+	for pid, want := range map[model.PID]int{drifted: 1, right: 0} {
+		if all, updates := itemChanges(t, st, seq, pid); all != want || updates != want {
+			t.Errorf("deltas for %s = %d (%d updates), want %d", pid, all, updates, want)
+		}
+	}
+	if v, err := st.ItemByPID(ctx, drifted); err != nil || v.DurationMS != 1000 {
+		t.Errorf("repaired view = %+v (err %v), want 1000 ms", v, err)
+	}
+}
+
 func TestZeroDurationPartAdvancesTimeline(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)

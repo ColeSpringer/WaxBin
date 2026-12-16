@@ -551,6 +551,8 @@ func TestVerdictOfPartitionsEveryOutcome(t *testing.T) {
 		{"a copy read again brings its item back", model.ScanItemResult{AttachedAsCopy: true, Revived: true}, VerdictRevived, updated},
 		{"new bytes", model.ScanItemResult{ContentChanged: true}, VerdictUpdated, updated},
 		{"a re-derived field", model.ScanItemResult{MetadataChanged: true}, VerdictUpdated, updated},
+		{"the same bytes measured anew", model.ScanItemResult{FactsChanged: true}, VerdictUpdated, updated},
+		{"a copy measured anew", model.ScanItemResult{AttachedAsCopy: true, FactsChanged: true}, VerdictUpdated, updated},
 		{"a file row new to a standing item", model.ScanItemResult{FileCreated: true}, VerdictUpdated, updated},
 		{"a copy with new bytes", model.ScanItemResult{AttachedAsCopy: true, ContentChanged: true}, VerdictUpdated, updated},
 		{"a sidecar alone", model.ScanItemResult{SidecarsChanged: true}, VerdictSidecars, sidecars},

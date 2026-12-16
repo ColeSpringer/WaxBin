@@ -11,7 +11,7 @@ const (
 	VerdictJoined    Verdict = "joined"    // the file joined a standing item: a book's next part, an encoding taking it over
 	VerdictCopy      Verdict = "copy"      // the file joined a standing item as an alternate
 	VerdictRevived   Verdict = "revived"   // the file brought a missing item back
-	VerdictUpdated   Verdict = "updated"   // new bytes, a re-derived field, a new row for a standing item
+	VerdictUpdated   Verdict = "updated"   // new bytes, a re-derived field or fact, a new row for a standing item
 	VerdictSidecars  Verdict = "sidecars"  // only a sidecar (lyrics, a cue sheet, a cover) changed
 	VerdictUnchanged Verdict = "unchanged" // nothing changed
 )
@@ -26,7 +26,7 @@ func VerdictOf(out *model.ScanItemResult) Verdict {
 		return VerdictCopy
 	case out.Revived:
 		return VerdictRevived
-	case out.AttachedAsCopy && out.ContentChanged:
+	case out.AttachedAsCopy && (out.ContentChanged || out.FactsChanged):
 		return VerdictUpdated
 	case out.AttachedAsCopy && out.SidecarsChanged:
 		return VerdictSidecars
@@ -34,7 +34,7 @@ func VerdictOf(out *model.ScanItemResult) Verdict {
 		return VerdictUnchanged
 	case out.Joined:
 		return VerdictJoined
-	case out.ContentChanged, out.MetadataChanged, out.FileCreated:
+	case out.ContentChanged, out.MetadataChanged, out.FactsChanged, out.FileCreated:
 		return VerdictUpdated
 	case out.SidecarsChanged:
 		return VerdictSidecars

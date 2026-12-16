@@ -493,7 +493,7 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 					if primary, err = primaryFileTx(ctx, tx, prior.itemID); err != nil {
 						return waxerr.Wrap(waxerr.CodeIO, op, err)
 					}
-					return s.attachCopyTx(ctx, tx, in, fileID, filePID, prior.itemID, primary, fileTitle, fileTrack, res, now, seen)
+					return s.attachCopyTx(ctx, tx, in, fileID, filePID, prior.itemID, primary, fileTitle, fileTrack, res, now, seen, true)
 				}
 			}
 			if primary != nil && primary.fileID != fileID {
@@ -502,7 +502,7 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 				if !better {
-					return s.attachCopyTx(ctx, tx, in, fileID, filePID, prior.itemID, primary, fileTitle, fileTrack, res, now, seen)
+					return s.attachCopyTx(ctx, tx, in, fileID, filePID, prior.itemID, primary, fileTitle, fileTrack, res, now, seen, false)
 				}
 				if err := demoteToAlternateTx(ctx, tx, prior.itemID, primary.fileID); err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -579,6 +579,13 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 			// (which is what rebuilds the FTS row), so refresh the search row directly or the
 			// new tag values would not be searchable until the next audio change.
 			if err := syncSearchFTS(ctx, tx, itemID, in.Track); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
+		// The running times sum the primary's length, which a takeover or a new measurement
+		// moves.
+		if (res.FactsChanged || demoted) && !entitiesResolved {
+			if err := affected.collect(ctx, tx, itemID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
@@ -691,17 +698,18 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 
 		// Emit change_log rows only for real changes, so a no-op rescan is silent
 		// (essence-first change detection) and delta consumers don't re-process.
-		if res.FileCreated || res.ContentChanged || res.Relinked {
+		if res.FileCreated || res.ContentChanged || res.Relinked || res.FactsChanged {
 			if err := appendChange(ctx, tx, "file", filePID, opFor(res.FileCreated)); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
-		// Emit an item delta on create, a content change, a re-derived field, a state
-		// transition (a restored file flipping missing -> present), a lyrics/cover-only
-		// change, OR a newly attributed origin, so a delta consumer never serves stale
-		// metadata/art after any real change. acqAdded is true only when a row was actually
-		// inserted, so a rescan of an already-attributed item stays silent.
-		if created || res.ContentChanged || res.MetadataChanged || stateChanged || lyricsChanged || artChanged || acqAdded || tagsChanged || demoted || kindLocked {
+		// Emit an item delta on create, a content change, a re-derived field, the file
+		// measured anew, a state transition (a restored file flipping missing -> present),
+		// a lyrics/cover-only change, OR a newly attributed origin, so a delta consumer
+		// never serves stale metadata/art after any real change. acqAdded is true only when
+		// a row was actually inserted, so a rescan of an already-attributed item stays
+		// silent.
+		if created || res.ContentChanged || res.MetadataChanged || res.FactsChanged || stateChanged || lyricsChanged || artChanged || acqAdded || tagsChanged || demoted || kindLocked {
 			if err := appendChange(ctx, tx, "item", itemPID, putItemOp(created, handed)); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -723,6 +731,7 @@ func (s *Store) resolveFile(ctx context.Context, tx *sql.Tx, in model.PutScanned
 		return 0, "", "", err
 	} else if existing != nil {
 		res.ContentChanged = existing.ContentHash != in.File.ContentHash
+		res.FactsChanged = factsMoved(existing, in.File)
 		if err := updateFileRow(ctx, tx, existing.ID, in.File, now); err != nil {
 			return 0, "", "", err
 		}
@@ -741,6 +750,7 @@ func (s *Store) resolveFile(ctx context.Context, tx *sql.Tx, in model.PutScanned
 			res.Relinked = true
 			res.RelinkedFrom = string(relink.Path)
 			res.ContentChanged = relink.ContentHash != in.File.ContentHash
+			res.FactsChanged = factsMoved(relink, in.File)
 			if err := updateFileRow(ctx, tx, relink.ID, in.File, now); err != nil {
 				return 0, "", "", err
 			}

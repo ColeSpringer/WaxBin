@@ -469,6 +469,15 @@ func updateFileRow(ctx context.Context, tx *sql.Tx, id int64, f model.File, now 
 	return err
 }
 
+// factsMoved reports whether a read states one of a file's facts otherwise than its row
+// held it: the ones fileFactCols reads, less the size and the first sighting, which only
+// new bytes or a new row move.
+func factsMoved(was *model.File, read model.File) bool {
+	return was.DurationMS != read.DurationMS || was.Codec != read.Codec || was.Container != read.Container ||
+		was.Bitrate != read.Bitrate || was.SampleRate != read.SampleRate || was.Channels != read.Channels ||
+		was.BitDepth != read.BitDepth
+}
+
 // The prefixes identity.BookKey puts on a book key anchored to a strong identifier. Both
 // are emitted in the canonical form the catalog stores: an ASIN lowercased, an ISBN run
 // through identity.ISBNKey.
