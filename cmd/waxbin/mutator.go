@@ -272,6 +272,7 @@ func (m *mutator) Detach(ctx context.Context, itemPID model.PID, opts waxbin.Det
 		rep := &model.DetachReport{
 			ItemPID: itemPID, OldAlbumPID: model.PID(res.OldAlbumPID),
 			NewAlbumPID: model.PID(res.NewAlbumPID), NewReleaseGroupPID: model.PID(res.NewReleaseGroupPID),
+			StripsOwed: res.StripsOwed,
 		}
 		return rep, writeBackErr(itemPID, nil, res.WriteBackFailures)
 	}

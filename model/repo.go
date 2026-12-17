@@ -361,13 +361,21 @@ type KindTargetFile struct {
 // position is its disc times DiscStride plus its place on the disc.
 const DiscStride = 100000
 
+// BackMatterPlace is the place a book's back matter takes ("Epilogue", "Credits"), after
+// any chapter a three-digit number can name.
+const BackMatterPlace = 1000
+
 // PartPosition is the position of a book part on a disc at a place.
 func PartPosition(disc, place int) int { return disc*DiscStride + place }
 
-// SplitPartPosition is the disc and place a book part's position holds.
+// SplitPartPosition is the disc and place a book part's position holds. A place of 0 or
+// BackMatterPlace is one to sort by, not a number to name the part by (PartNumbered).
 func SplitPartPosition(position int) (disc, place int) {
 	return position / DiscStride, position % DiscStride
 }
+
+// PartNumbered reports whether a part's place is a number, 1 to 999.
+func PartNumbered(place int) bool { return place > 0 && place < BackMatterPlace }
 
 // ItemFileRef is one backing file of an item, in reading order. organize uses it
 // to move every part of a multi-file book, not just the representative primary,

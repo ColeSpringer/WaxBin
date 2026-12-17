@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/colespringer/waxbin"
+	"github.com/colespringer/waxbin/config"
 	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/internal/testaudio"
 	"github.com/colespringer/waxbin/meta"
@@ -1530,20 +1531,19 @@ func TestEditEntityWriteBackStripsAfterGroupMergeAndMove(t *testing.T) {
 	}
 }
 
-// TestEditEntityWriteBackRefusedKeepsTheMBID: a member whose backing file the write-back
-// engine will not rewrite per item (a virtual or shared file, which is what a cue-sheet
-// rip looks like) comes back as a *WriteBackError while the catalog clear stands, and that
-// member's file still names the release. The classification is what the CLI reads to
-// decide the durability caveat still applies; the other member is stripped either way.
+// TestEditEntityWriteBackRefusedKeepsTheMBID: a member whose file sits in a library that
+// takes no writes comes back as a *WriteBackError while the catalog clear stands, and its
+// file still names the release and still owes the strip, which the report counts. The
+// member in a writable library is stripped either way.
 func TestEditEntityWriteBackRefusedKeepsTheMBID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	root := t.TempDir()
+	held, open := t.TempDir(), t.TempDir()
 	db := filepath.Join(t.TempDir(), "catalog.db")
 	const relMBID = "21212121-2121-2121-2121-212121212121"
 	mbTags := []testaudio.TXXXFrame{{Desc: "MusicBrainz Album Id", Value: relMBID}}
-	first := filepath.Join(root, "01.mp3")
-	second := filepath.Join(root, "02.mp3")
+	first := filepath.Join(held, "01.mp3")
+	second := filepath.Join(open, "02.mp3")
 	writeFile(t, first, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
 		Title: "One", Artist: "Alpha", AlbumArtist: "Alpha", Album: "Both", Track: 1,
 		Audio: testaudio.AudioWithSeed(1), TXXX: mbTags,
@@ -1553,16 +1553,22 @@ func TestEditEntityWriteBackRefusedKeepsTheMBID(t *testing.T) {
 		Audio: testaudio.AudioWithSeed(2), TXXX: mbTags,
 	}))
 
-	lib := openManaged(t, ctx, db, root)
+	lib, err := openSeeded(t, ctx, waxbin.Options{DBPath: db, Roots: []config.Root{
+		{Path: held, Mode: model.ModeManaged, Profile: "waxbin-native"},
+		{Path: open, Mode: model.ModeManaged, Profile: "waxbin-native"},
+	}})
+	if err != nil {
+		t.Fatalf("open library: %v", err)
+	}
+	t.Cleanup(func() { _ = lib.Close() })
 	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
 		t.Fatalf("scan: %v", err)
 	}
 	album := model.PID(catalogScalar[string](t, ctx, db,
 		"SELECT pid FROM album WHERE match_key = ?", "mbid:"+relMBID))
-	makeBackingFileVirtual(t, ctx, db, model.PID(catalogScalar[string](t, ctx, db,
-		"SELECT pid FROM playable_item WHERE title = ?", "One")))
+	setReadOnly(t, ctx, lib, libraryPIDFor(t, ctx, lib, held), true)
 
-	_, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""},
+	rep, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""},
 		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn})
 	var wbErr *waxbin.WriteBackError
 	if !errors.As(err, &wbErr) {
@@ -1570,6 +1576,9 @@ func TestEditEntityWriteBackRefusedKeepsTheMBID(t *testing.T) {
 	}
 	if len(wbErr.Failures) != 1 {
 		t.Errorf("write-back failures = %+v, want the one refused file", wbErr.Failures)
+	}
+	if rep == nil || rep.StripsOwed != 1 {
+		t.Errorf("report = %+v, want the refused file still owing its strip", rep)
 	}
 	if k := catalogScalar[string](t, ctx, db, "SELECT match_key FROM album WHERE pid = ?", string(album)); k == "mbid:"+relMBID {
 		t.Errorf("album match_key = %q, want the catalog clear to stand", k)
@@ -1836,10 +1845,10 @@ func TestDetachWriteBackStripsMBTags(t *testing.T) {
 	}
 }
 
-// TestDetachWriteBackRefusedKeepsTheTags: a file the write-back engine will not rewrite
-// per item (a virtual or shared backing file) comes back as a *WriteBackError while the
-// catalog detach stands, and the release ids are still on disk. That classification is
-// what the CLI reads to decide whether the durability caveat still applies.
+// TestDetachWriteBackRefusedKeepsTheTags: a member whose file sits in a library that takes
+// no writes comes back as a *WriteBackError while the catalog detach stands, the release
+// id is still on disk, and the report counts the file as still owing its strip, which is
+// what the CLI reads to keep the durability caveat.
 func TestDetachWriteBackRefusedKeepsTheTags(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1863,7 +1872,7 @@ func TestDetachWriteBackRefusedKeepsTheTags(t *testing.T) {
 	}
 	member := model.PID(catalogScalar[string](t, ctx, db,
 		"SELECT pid FROM playable_item WHERE title = ?", "One"))
-	makeBackingFileVirtual(t, ctx, db, member)
+	setReadOnly(t, ctx, lib, libraryPIDFor(t, ctx, lib, root), true)
 
 	rep, err := lib.Detach(ctx, member, waxbin.DetachOptions{WriteBack: true})
 	var wbErr *waxbin.WriteBackError
@@ -1875,6 +1884,9 @@ func TestDetachWriteBackRefusedKeepsTheTags(t *testing.T) {
 	}
 	if rep == nil || rep.NewAlbumPID == "" || rep.NewAlbumPID == rep.OldAlbumPID {
 		t.Fatalf("report = %+v, want the catalog detach to stand", rep)
+	}
+	if rep.StripsOwed != 1 {
+		t.Errorf("strips owed = %d, want the refused file", rep.StripsOwed)
 	}
 	fm, err := meta.NewReader().Read(ctx, first)
 	if err != nil {

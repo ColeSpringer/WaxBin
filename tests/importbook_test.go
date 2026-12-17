@@ -1847,3 +1847,30 @@ func TestAnAcquiredBookIsNamedOneWay(t *testing.T) {
 		t.Errorf("a pid and a title = %v, want refused", err)
 	}
 }
+
+// TestAnAcquiredBookPutsItsBackMatterLast: an acquisition counting its parts gives two of
+// them the back-matter place, which several parts share, and a later acquisition adds a
+// third there; each lands, and all three read after the numbered parts.
+func TestAnAcquiredBookPutsItsBackMatterLast(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+	book := waxbin.AcquiredBook{Title: "Dune", Author: "Frank Herbert", Parts: 4}
+	acquireBook(t, ctx, lib, book, acquirePart{spec: titled("One", 1), part: 1}, acquirePart{spec: titled("Two", 2), part: 2},
+		acquirePart{spec: titled("Epilogue", 3), part: model.BackMatterPlace}, acquirePart{spec: titled("Credits", 4), part: model.BackMatterPlace})
+	pid := acquiredBook(t, ctx, lib, 4).PID
+	acquireBook(t, ctx, lib, waxbin.AcquiredBook{PID: pid}, acquirePart{spec: titled("Afterword", 5), part: model.BackMatterPlace})
+	d, err := lib.Book(ctx, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Files) != 5 {
+		t.Fatalf("Dune holds %d parts, want 5", len(d.Files))
+	}
+	for i, p := range d.Files {
+		if want := []int{1, 2}; i < 2 && p.Position != want[i] || i >= 2 && p.Position != model.BackMatterPlace {
+			t.Errorf("part %d sits at %d, want the numbered parts and then the back matter", i+1, p.Position)
+		}
+	}
+	verifyClean(t, ctx, lib)
+}

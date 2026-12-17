@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -320,10 +321,28 @@ func TestDetachRetagRescanReadopts(t *testing.T) {
 	assertVerifyClean(t, st)
 }
 
-// TestDetachFinishesAnOwedStrip: a catalog-only detach owes the file both release ids
-// whole. Detaching the member again, now on an album with no id, is refused unless it
-// strips, when it names where the member sits and writes nothing, leaving the strip owed
-// until the write-back lands.
+// memberFile returns the pid of an item's file.
+func memberFile(t *testing.T, st *Store, item model.PID) model.PID {
+	t.Helper()
+	return model.PID(scalarStr(t, st, `SELECT f.pid FROM file f JOIN item_file itf ON itf.file_id = f.id
+		JOIN playable_item pi ON pi.id = itf.item_id WHERE pi.pid = ?`, string(item)))
+}
+
+// stripOn reads what file's owed row for key strips, and whether it has one.
+func stripOn(t *testing.T, st *Store, key string, file model.PID) (model.OwedStrip, bool) {
+	t.Helper()
+	got, err := st.OwedStrips(context.Background(), key, []model.PID{file})
+	if err != nil {
+		t.Fatalf("owed strips: %v", err)
+	}
+	s, ok := got[file]
+	return s, ok
+}
+
+// TestDetachFinishesAnOwedStrip: a catalog-only detach owes the file the album's release
+// id whole, and nothing of a release group that holds no id. Detaching the member again,
+// now on an album with no id, is refused unless it strips, when it names where the member
+// sits and writes nothing, leaving the strip owed until the write-back lands.
 func TestDetachFinishesAnOwedStrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -332,21 +351,17 @@ func TestDetachFinishesAnOwedStrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("detach: %v", err)
 	}
-	file := model.PID(scalarStr(t, st, `SELECT f.pid FROM file f JOIN item_file itf ON itf.file_id = f.id
-		JOIN playable_item pi ON pi.id = itf.item_id WHERE pi.pid = ?`, string(pid1)))
-	owesBoth := func(stage string) {
+	file := memberFile(t, st, pid1)
+	owes := func(stage string) {
 		t.Helper()
-		for _, key := range []string{model.OwedAlbumMBID, model.OwedReleaseGroupMBID} {
-			got, err := st.OwedStrips(ctx, key, []model.PID{file})
-			if err != nil {
-				t.Fatalf("%s: owed strips: %v", stage, err)
-			}
-			if s, ok := got[file]; !ok || !s.All {
-				t.Errorf("%s: %s strip = %+v, want the whole tag", stage, key, got)
-			}
+		if s, ok := stripOn(t, st, model.OwedAlbumMBID, file); !ok || !s.All {
+			t.Errorf("%s: album strip = %+v, want the whole tag", stage, s)
+		}
+		if s, ok := stripOn(t, st, model.OwedReleaseGroupMBID, file); ok {
+			t.Errorf("%s: release group strip = %+v, want none for a group with no id", stage, s)
 		}
 	}
-	owesBoth("after the detach")
+	owes("after the detach")
 
 	seq, err := st.LatestChangeSeq(ctx)
 	if err != nil {
@@ -367,5 +382,228 @@ func TestDetachFinishesAnOwedStrip(t *testing.T) {
 	if now, _ := st.LatestChangeSeq(ctx); now != seq {
 		t.Errorf("change log moved from %d to %d, want nothing written", seq, now)
 	}
-	owesBoth("after the second detach")
+	owes("after the second detach")
+}
+
+// TestDetachLeavesTheTagOfAGroupTheMemberStaysUnder: a member leaving an album keyed on its
+// release id stays under a release group that holds its id in its column alone, so its
+// file keeps naming that group, and only the album's id is owed.
+func TestDetachLeavesTheTagOfAGroupTheMemberStaysUnder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const group = "4f4f4f4f-4f4f-4f4f-4f4f-4f4f4f4f4f4f"
+	st, _, _, _, rgID, rgPID, pid1, pid2 := detachFixture(t, "50505050-5050-5050-5050-505050505050")
+	if err := st.ApplyReleaseGroupEnrichment(ctx, model.ReleaseGroupEnrichment{
+		ReleaseGroupID: int64(rgID), PID: model.PID(rgPID), Matched: true, MBID: group}); err != nil {
+		t.Fatalf("group match: %v", err)
+	}
+	at := int64(scalarInt(t, st, `SELECT updated_at FROM entity_curation
+		WHERE entity_type = 'release_group' AND entity_id = ? AND field = 'mbid'`, rgID))
+	for _, item := range []model.PID{pid1, pid2} {
+		if err := st.SettleEnrichmentWrite(ctx, memberFile(t, st, item), 0, 0, at); err != nil {
+			t.Fatalf("settle the group's write: %v", err)
+		}
+	}
+	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid1, false)
+	if err != nil {
+		t.Fatalf("detach: %v", err)
+	}
+	if rep.NewReleaseGroupPID != model.PID(rgPID) {
+		t.Fatalf("report = %+v, want the member still under %s", rep, rgPID)
+	}
+	file := memberFile(t, st, pid1)
+	if s, ok := stripOn(t, st, model.OwedAlbumMBID, file); !ok || !s.All {
+		t.Errorf("album strip = %+v, want the whole tag", s)
+	}
+	if s, ok := stripOn(t, st, model.OwedReleaseGroupMBID, file); ok {
+		t.Errorf("release group strip = %+v, want none: the member stays under the group", s)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestDetachRefusesAMemberItsOwnTagsKeepOnTheAlbum: an album holding its id in its column
+// alone, as enrichment leaves one, is where its members' own tags and folder put them, so
+// detaching one would move nothing and owe nothing. That is refused, naming the album's
+// clear. A member whose own file's id adopted it from another folder does leave, and owes
+// the album's id.
+func TestDetachRefusesAMemberItsOwnTagsKeepOnTheAlbum(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release = "51525152-5152-5152-5152-515251525152"
+	st, album, _ := twoUntaggedMembers(t)
+	enrichAlbumID(t, st, album, release)
+	pid1 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'T1'"))
+	seq, err := st.LatestChangeSeq(ctx)
+	if err != nil {
+		t.Fatalf("seq: %v", err)
+	}
+	_, err = st.DetachItemFromMBIDAlbum(ctx, pid1, false)
+	if !waxerr.Is(err, waxerr.CodeInvalid) {
+		t.Fatalf("detach = %v, want CodeInvalid", err)
+	}
+	if want := "waxbin entity edit album " + string(album) + " --set mbid="; !strings.Contains(err.Error(), want) {
+		t.Errorf("refusal = %q, want it to name %q", err, want)
+	}
+	if now, _ := st.LatestChangeSeq(ctx); now != seq {
+		t.Errorf("change log moved from %d to %d, want nothing written", seq, now)
+	}
+	if n := owedRowCount(t, st, model.OwedAlbumMBID) + owedRowCount(t, st, model.OwedReleaseGroupMBID); n != 0 {
+		t.Errorf("owed id rows = %d, want none", n)
+	}
+
+	libID := int64(scalarInt(t, st, "SELECT id FROM library"))
+	putTrack(t, st, libID, trackSpec{
+		path: "/lib/Alpha/Bonus/01.flac", essence: "eT3", content: "cT3",
+		title: "T3", artist: "Alpha", albumArt: "Alpha", album: "One", durationMS: 100, mbRelease: release,
+	})
+	adopted := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'T3'"))
+	if got := scalarStr(t, st, `SELECT a.pid FROM album a JOIN track t ON t.album_id = a.id
+		JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?`, string(adopted)); got != string(album) {
+		t.Fatalf("the file naming the id sits on %s, want it adopted onto %s", got, album)
+	}
+	rep, err := st.DetachItemFromMBIDAlbum(ctx, adopted, false)
+	if err != nil {
+		t.Fatalf("detach the adopted member: %v", err)
+	}
+	if rep.OldAlbumPID != album || rep.NewAlbumPID == album {
+		t.Errorf("report = %+v, want the member moved off %s", rep, album)
+	}
+	if s, ok := stripOn(t, st, model.OwedAlbumMBID, memberFile(t, st, adopted)); !ok || !s.All {
+		t.Errorf("album strip = %+v, want the whole tag", s)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestDetachOwesTheEnrichedIDOnlyWhereItWasWritten: a member leaving an album keyed on its
+// release group's id owes that id, which its file names. The release id enrichment matched
+// for the album is owed only once its tag write reached the file, the first member's here.
+func TestDetachOwesTheEnrichedIDOnlyWhereItWasWritten(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release, group = "53545354-5354-5354-5354-535453545354", "55565556-5556-5556-5556-555655565556"
+	st, lib, _, albumPID := groupKeyedFixture(t, group)
+	putTrack(t, st, lib.ID, trackSpec{
+		path: "/lib/Alpha/One/03.flac", essence: "eT3", content: "cT3", title: "T3", artist: "Alpha", albumArt: "Alpha",
+		album: "One", genre: "Rock", year: 2001, mbReleaseGroup: group,
+	})
+	at := enrichAlbumID(t, st, model.PID(albumPID), release)
+	pid1 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'T1'"))
+	pid2 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'T2'"))
+	if err := st.SettleEnrichmentWrite(ctx, memberFile(t, st, pid1), 0, at, 0); err != nil {
+		t.Fatalf("settle the write: %v", err)
+	}
+	for _, c := range []struct {
+		item  model.PID
+		album bool
+	}{{pid1, true}, {pid2, false}} {
+		if _, err := st.DetachItemFromMBIDAlbum(ctx, c.item, false); err != nil {
+			t.Fatalf("detach %s: %v", c.item, err)
+		}
+		file := memberFile(t, st, c.item)
+		if s, ok := stripOn(t, st, model.OwedAlbumMBID, file); ok != c.album || ok && !s.All {
+			t.Errorf("%s: album strip = %+v (owed %t), want owed %t", c.item, s, ok, c.album)
+		}
+		if s, ok := stripOn(t, st, model.OwedReleaseGroupMBID, file); !ok || !s.All {
+			t.Errorf("%s: release group strip = %+v, want the whole tag", c.item, s)
+		}
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestDetachRefusesAMemberAMergeFoldsBackOntoTheAlbum: a member of an album a merge folded
+// into another lands back on the survivor by the fold, so a detach would move nothing and
+// owe nothing. That is refused, naming the folds.
+func TestDetachRefusesAMemberAMergeFoldsBackOntoTheAlbum(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	for _, f := range []struct{ path, title string }{
+		{"/lib/Alpha/One/01.flac", "T1"}, {"/lib/Alpha/One/02.flac", "T2"}, {"/lib/Alpha/One Bonus/01.flac", "T3"},
+	} {
+		putTrack(t, st, lib.ID, trackSpec{path: f.path, essence: "e" + f.title, content: "c" + f.title, title: f.title,
+			artist: "Alpha", albumArt: "Alpha", album: "One", durationMS: 100})
+	}
+	survivor := model.PID(scalarStr(t, st, `SELECT a.pid FROM album a JOIN track t ON t.album_id = a.id
+		JOIN playable_item pi ON pi.id = t.item_id WHERE pi.title = 'T1'`))
+	loser := model.PID(scalarStr(t, st, `SELECT a.pid FROM album a JOIN track t ON t.album_id = a.id
+		JOIN playable_item pi ON pi.id = t.item_id WHERE pi.title = 'T3'`))
+	if survivor == loser {
+		t.Fatalf("both folders sit on album %s, want two albums", survivor)
+	}
+	if _, err := st.MergeEntity(ctx, model.MergeAlbum, survivor, loser); err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	enrichAlbumID(t, st, survivor, "57585758-5758-5758-5758-575857585758")
+	bonus := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'T3'"))
+	seq, err := st.LatestChangeSeq(ctx)
+	if err != nil {
+		t.Fatalf("seq: %v", err)
+	}
+	_, err = st.DetachItemFromMBIDAlbum(ctx, bonus, false)
+	if !waxerr.Is(err, waxerr.CodeInvalid) || !strings.Contains(err.Error(), "entity folds album") {
+		t.Fatalf("detach = %v, want CodeInvalid naming the folds", err)
+	}
+	if now, _ := st.LatestChangeSeq(ctx); now != seq {
+		t.Errorf("change log moved from %d to %d, want nothing written", seq, now)
+	}
+	if n := owedRowCount(t, st, model.OwedAlbumMBID) + owedRowCount(t, st, model.OwedReleaseGroupMBID); n != 0 {
+		t.Errorf("owed id rows = %d, want none", n)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestDetachPaysAStripWhereItsOwnTagsKeepTheMember: a catalog-only clear of the release
+// group id the files name re-keys their album, which holds enrichment's release id in its
+// column alone, onto the key the members' own tags make. A member there cannot be detached,
+// but its file still owes the group's strip: a detach with the strip takes off only that,
+// and one without says to strip it.
+func TestDetachPaysAStripWhereItsOwnTagsKeepTheMember(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release, group = "63646364-6364-6364-6364-636463646364", "65666566-6566-6566-6566-656665666566"
+	st, lib, _, albumPID := groupKeyedFixture(t, group)
+	putTrack(t, st, lib.ID, trackSpec{
+		path: "/lib/Alpha/One/03.flac", essence: "eT3", content: "cT3", title: "T3", artist: "Alpha", albumArt: "Alpha",
+		album: "One", genre: "Rock", year: 2001, mbReleaseGroup: group,
+	})
+	enrichAlbumID(t, st, model.PID(albumPID), release)
+	clearEntityMBID(t, st, model.MergeReleaseGroup, entityPIDByCol(t, st, "release_group", "match_key", "mbid:"+group))
+	pid1 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'T1'"))
+	if s, ok := stripOn(t, st, model.OwedReleaseGroupMBID, memberFile(t, st, pid1)); !ok || !slices.Equal(s.IDs, []string{group}) {
+		t.Fatalf("group strip after the clear = %+v (owed %t), want the group's id", s, ok)
+	}
+	seq, err := st.LatestChangeSeq(ctx)
+	if err != nil {
+		t.Fatalf("seq: %v", err)
+	}
+	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid1, false); !waxerr.Is(err, waxerr.CodeInvalid) || !strings.Contains(err.Error(), "write-back") {
+		t.Fatalf("detach without the strip = %v, want CodeInvalid naming write-back", err)
+	}
+	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid1, true)
+	if err != nil {
+		t.Fatalf("detach with the strip: %v", err)
+	}
+	sits := model.PID(scalarStr(t, st, `SELECT a.pid FROM album a JOIN track t ON t.album_id = a.id
+		JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?`, string(pid1)))
+	if rep.OldAlbumPID != "" || rep.NewAlbumPID != sits {
+		t.Errorf("report = %+v, want no album left and the member still on %s", rep, sits)
+	}
+	if now, _ := st.LatestChangeSeq(ctx); now != seq {
+		t.Errorf("change log moved from %d to %d, want nothing written", seq, now)
+	}
+}
+
+// TestDetachOfAnEnrichedSinglesTrackNamesTheAlbum: the only member of an album holding its
+// id in its column alone is refused, and the refusal names that album's clear.
+func TestDetachOfAnEnrichedSinglesTrackNamesTheAlbum(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	putTrack(t, st, lib.ID, trackSpec{path: "/lib/Alpha/Single/01.flac", essence: "e1", content: "c1", title: "T1",
+		artist: "Alpha", albumArt: "Alpha", album: "Single", durationMS: 100})
+	album := model.PID(scalarStr(t, st, "SELECT pid FROM album"))
+	enrichAlbumID(t, st, album, "67686768-6768-6768-6768-676867686768")
+	_, err := st.DetachItemFromMBIDAlbum(context.Background(), model.PID(scalarStr(t, st, "SELECT pid FROM playable_item")), false)
+	if want := "waxbin entity edit album " + string(album) + " --set mbid="; !waxerr.Is(err, waxerr.CodeInvalid) || !strings.Contains(err.Error(), want) {
+		t.Errorf("detach = %v, want CodeInvalid naming %q", err, want)
+	}
 }

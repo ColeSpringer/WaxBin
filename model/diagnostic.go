@@ -117,8 +117,8 @@ const (
 
 // The DiagTagWriteOwed keys other than an item field or a credit: the item's front cover,
 // its acquisition, an album's front cover, and the two MusicBrainz release ids, which a
-// detach or an mbid clear takes off the files and a user's set puts on them, owed as well
-// to a file that joins the album later without them. An entity value written to member
+// detach or an mbid clear takes off the files naming them and a user's set puts on them,
+// owed as well to a file that joins the album later without them. An entity value written to member
 // files is keyed "<entity>.<field>" ("album.label", "artist.sort").
 //
 // An owed release id taken off by a detach or a clear records what its payment strips

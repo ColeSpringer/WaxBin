@@ -481,7 +481,7 @@ func NumberParts(places []PartNumber, trackTotal int) ([]PartNumber, PartNumber)
 	last := PartNumber{Track: trackTotal}
 	seen := make(map[PartNumber]bool, len(places))
 	for _, p := range places {
-		if p.Track < 1 || p.Track >= 1000 || seen[p] {
+		if !model.PartNumbered(p.Track) || seen[p] {
 			for i := range out {
 				out[i] = PartNumber{Track: i + 1}
 			}
@@ -499,7 +499,7 @@ func NumberParts(places []PartNumber, trackTotal int) ([]PartNumber, PartNumber)
 // lone first part is a single-file book as often as not.
 func LonePart(place PartNumber, trackTotal int) (PartNumber, bool) {
 	last := PartNumber{Disc: place.Disc, Track: max(place.Track, trackTotal)}
-	return last, place.Track > 0 && place.Track < 1000 && (place.Track > 1 || place.Disc > 1 || trackTotal > 1)
+	return last, model.PartNumbered(place.Track) && (place.Track > 1 || place.Disc > 1 || trackTotal > 1)
 }
 
 // BookPartRelPath names one part of a multi-file book in the book's folder: rel is the

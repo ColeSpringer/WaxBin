@@ -1436,7 +1436,8 @@ func twoTaggedMembers(t *testing.T, release string) (*Store, model.PID) {
 
 // TestEntityEditClearRecordsWhatItsStripTakes: a clear records on each member file's owed
 // row the ids a write-back has to take off it. A hand set in between writes the plain owed
-// note, which leaves the recorded id in place, so the next clear adds its own beside it.
+// note, which leaves the recorded id in place. The set reached no file, so the next clear
+// adds nothing beside it and puts the strip's own sentence back.
 func TestEntityEditClearRecordsWhatItsStripTakes(t *testing.T) {
 	t.Parallel()
 	const keyed, handSet = "45454545-4545-4545-4545-454545454545", "46464646-4646-4646-4646-464646464646"
@@ -1477,7 +1478,7 @@ func TestEntityEditClearRecordsWhatItsStripTakes(t *testing.T) {
 	}
 
 	reclearEntityMBID(t, st, model.MergeAlbum, album)
-	want("second clear", keyed, handSet)
+	want("second clear", keyed)
 }
 
 // TestSettledStripKeepsAUserSetIDOwed: once a strip lands, a file's row goes, unless the
@@ -1512,6 +1513,271 @@ func TestSettledStripKeepsAUserSetIDOwed(t *testing.T) {
 	if d == "" || strings.Contains(d, "gave up") {
 		t.Errorf("row after the settle = %q, want it kept as the plain set", d)
 	}
+}
+
+// catalogFiles returns the pids of every file in the catalog, in the order they arrived.
+func catalogFiles(t *testing.T, st *Store) []model.PID {
+	t.Helper()
+	rows, err := st.rdb().Query("SELECT pid FROM file ORDER BY id")
+	if err != nil {
+		t.Fatalf("files: %v", err)
+	}
+	defer rows.Close()
+	var out []model.PID
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			t.Fatalf("file pid: %v", err)
+		}
+		out = append(out, model.PID(pid))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("files: %v", err)
+	}
+	return out
+}
+
+// twoUntaggedMembers scans two tracks of one album whose files name no release id.
+func twoUntaggedMembers(t *testing.T) (*Store, model.PID, []model.PID) {
+	t.Helper()
+	st, lib := entityFixture(t)
+	for i, title := range []string{"T1", "T2"} {
+		putTrack(t, st, lib.ID, trackSpec{
+			path: "/lib/Alpha/One/0" + string(rune('1'+i)) + ".flac", essence: "e" + title, content: "c" + title,
+			title: title, artist: "Alpha", albumArt: "Alpha", album: "One", genre: "Rock", year: 2001, durationMS: 100,
+		})
+	}
+	return st, model.PID(scalarStr(t, st, "SELECT pid FROM album")), catalogFiles(t, st)
+}
+
+// enrichAlbumID records the release id enrichment matched for an album, and returns the
+// time its curation row carries, which a file's tag write of it is stamped with.
+func enrichAlbumID(t *testing.T, st *Store, album model.PID, release string) int64 {
+	t.Helper()
+	id := entityIDByCol(t, st, "album", "pid", string(album))
+	if err := st.ApplyAlbumReleaseMatch(context.Background(), model.AlbumReleaseMatch{
+		AlbumID: id, PID: album, Matched: true, MBID: release}); err != nil {
+		t.Fatalf("release match: %v", err)
+	}
+	return int64(scalarInt(t, st, `SELECT updated_at FROM entity_curation
+		WHERE entity_type = 'album' AND entity_id = ? AND field = 'mbid' AND source = 'enrichment'`, id))
+}
+
+// owedRowCount counts the owed rows for key across the catalog, strips or not.
+func owedRowCount(t *testing.T, st *Store, key string) int {
+	t.Helper()
+	return scalarInt(t, st, `SELECT COUNT(*) FROM file_diagnostic
+		WHERE origin = 'edit' AND code = 'tag_write_owed' AND tag_key = ?`, key)
+}
+
+// wantStrips checks what the owed rows for key strip, file by file: want maps a file to
+// the ids its row strips, and a file it leaves out owes none.
+func wantStrips(t *testing.T, st *Store, key string, want map[model.PID][]string) {
+	t.Helper()
+	got := owedStripsOf(t, st, key)
+	for file, ids := range want {
+		if s := got[file]; s.All || !slices.Equal(s.IDs, ids) {
+			t.Errorf("%s strips %+v, want %v", file, s, ids)
+		}
+	}
+	for file, s := range got {
+		if _, ok := want[file]; !ok {
+			t.Errorf("%s strips %+v, want nothing owed", file, s)
+		}
+	}
+}
+
+// TestAClearOwesItsStripWhereAFileCanNameTheID: a clear owes its strip only on the member
+// files that can name the id it took back. An id enrichment matched is on the files its
+// tag write reached and an id a user set on the files it was written to, so a file neither
+// reached owes nothing, and the row that owed it the set goes. The id the key came from,
+// read from member tags, is owed on every file, beside a hand-set column's where that
+// landed, and so is an id whose origin is unknown, such as one a merge brought in.
+func TestAClearOwesItsStripWhereAFileCanNameTheID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const id, keyed = "4c4c4c4c-4c4c-4c4c-4c4c-4c4c4c4c4c4c", "4d4d4d4d-4d4d-4d4d-4d4d-4d4d4d4d4d4d"
+	user := model.Attribution{Source: model.SourceUser}
+	setByHand := func(t *testing.T, st *Store, album model.PID, release string) {
+		t.Helper()
+		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": release},
+			user, model.LockOff, true); err != nil {
+			t.Fatalf("set by hand: %v", err)
+		}
+	}
+	landed := func(t *testing.T, st *Store, file model.PID) {
+		t.Helper()
+		if err := st.SettleTagWriteOwed(ctx, file, []string{model.OwedAlbumMBID}); err != nil {
+			t.Fatalf("settle the set: %v", err)
+		}
+	}
+
+	t.Run("enrichment, never written", func(t *testing.T) {
+		t.Parallel()
+		st, album, _ := twoUntaggedMembers(t)
+		enrichAlbumID(t, st, album, id)
+		if rep := clearEntityMBID(t, st, model.MergeAlbum, album); !slices.Equal(rep.ClearedIDs, []string{id}) {
+			t.Errorf("cleared ids = %v, want the matched id taken back", rep.ClearedIDs)
+		}
+		wantStrips(t, st, model.OwedAlbumMBID, nil)
+		if n := owedRowCount(t, st, model.OwedAlbumMBID); n != 0 {
+			t.Errorf("owed rows = %d, want none", n)
+		}
+	})
+	t.Run("enrichment, written to one file", func(t *testing.T) {
+		t.Parallel()
+		st, album, files := twoUntaggedMembers(t)
+		at := enrichAlbumID(t, st, album, id)
+		if err := st.SettleEnrichmentWrite(ctx, files[0], 0, at, 0); err != nil {
+			t.Fatalf("settle the write: %v", err)
+		}
+		clearEntityMBID(t, st, model.MergeAlbum, album)
+		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {id}})
+	})
+	t.Run("set by hand, never written", func(t *testing.T) {
+		t.Parallel()
+		st, album, _ := twoUntaggedMembers(t)
+		setByHand(t, st, album, id)
+		if n := owedRowCount(t, st, model.OwedAlbumMBID); n != 2 {
+			t.Fatalf("owed rows after the set = %d, want both members", n)
+		}
+		clearEntityMBID(t, st, model.MergeAlbum, album)
+		wantStrips(t, st, model.OwedAlbumMBID, nil)
+		if n := owedRowCount(t, st, model.OwedAlbumMBID); n != 0 {
+			t.Errorf("owed rows after the clear = %d, want the set's rows gone", n)
+		}
+	})
+	t.Run("set by hand, written to one file", func(t *testing.T) {
+		t.Parallel()
+		st, album, files := twoUntaggedMembers(t)
+		setByHand(t, st, album, id)
+		landed(t, st, files[0])
+		clearEntityMBID(t, st, model.MergeAlbum, album)
+		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {id}})
+		if d := owedRowDetail(t, st, files[1], model.OwedAlbumMBID); d != "" {
+			t.Errorf("row on the file the set never reached = %q, want it gone", d)
+		}
+	})
+	t.Run("keyed, under a column set by hand", func(t *testing.T) {
+		t.Parallel()
+		st, album := twoTaggedMembers(t, keyed)
+		files := catalogFiles(t, st)
+		setByHand(t, st, album, id)
+		landed(t, st, files[0])
+		clearEntityMBID(t, st, model.MergeAlbum, album)
+		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {id, keyed}, files[1]: {keyed}})
+	})
+	t.Run("merged in", func(t *testing.T) {
+		t.Parallel()
+		st, lib := entityFixture(t)
+		for i, release := range []string{"", keyed} {
+			putTrack(t, st, lib.ID, trackSpec{
+				path: "/lib/Alpha/One/0" + string(rune('1'+i)) + ".flac", essence: "e" + string(rune('1'+i)), content: "c" + string(rune('1'+i)),
+				title: "T" + string(rune('1'+i)), artist: "Alpha", albumArt: "Alpha", album: "One", mbRelease: release, durationMS: 100,
+			})
+		}
+		survivor := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE match_key <> ?", "mbid:"+keyed))
+		loser := entityPIDByCol(t, st, "album", "match_key", "mbid:"+keyed)
+		if _, err := st.MergeEntity(ctx, model.MergeAlbum, survivor, loser); err != nil {
+			t.Fatalf("merge: %v", err)
+		}
+		files := catalogFiles(t, st)
+		clearEntityMBID(t, st, model.MergeAlbum, survivor)
+		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {keyed}, files[1]: {keyed}})
+	})
+}
+
+// TestAHandSetKeepingAnEnrichedIDOwesItWhereItIsNotWritten: a person setting the id
+// enrichment matched, to lock it, takes it over from enrichment, whose tag write reached
+// one file only. The other file owes the set from then on, and a later clear owes the strip
+// on the file the id reached alone.
+func TestAHandSetKeepingAnEnrichedIDOwesItWhereItIsNotWritten(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const id = "59605960-5960-5960-5960-596059605960"
+	st, album, files := twoUntaggedMembers(t)
+	at := enrichAlbumID(t, st, album, id)
+	if err := st.SettleEnrichmentWrite(ctx, files[0], 0, at, 0); err != nil {
+		t.Fatalf("settle the write: %v", err)
+	}
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": id},
+		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		t.Fatalf("set the same id by hand: %v", err)
+	}
+	if d := owedRowDetail(t, st, files[0], model.OwedAlbumMBID); d != "" {
+		t.Errorf("row on the written file = %q, want none", d)
+	}
+	if d := owedRowDetail(t, st, files[1], model.OwedAlbumMBID); d == "" || strings.Contains(d, "gave up") {
+		t.Errorf("row on the file the write never reached = %q, want it owing the set", d)
+	}
+	reclearEntityMBID(t, st, model.MergeAlbum, album)
+	wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {id}})
+	if d := owedRowDetail(t, st, files[1], model.OwedAlbumMBID); d != "" {
+		t.Errorf("row on the file the id never reached after the clear = %q, want it gone", d)
+	}
+}
+
+// TestASameIDSetAsEnrichmentKeepsWhereItReached: an edit attributed to enrichment that
+// keeps the id names it on the files it reached before, whether enrichment's tag write or
+// a hand set's write-back put it there, so a later clear owes the strip on those files.
+func TestASameIDSetAsEnrichmentKeepsWhereItReached(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const id = "61626162-6162-6162-6162-616261626162"
+	enrichment := model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}
+	reassert := func(t *testing.T, st *Store, album model.PID) {
+		t.Helper()
+		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": id},
+			enrichment, model.LockUnchanged, true); err != nil {
+			t.Fatalf("set the same id as enrichment: %v", err)
+		}
+	}
+	t.Run("after enrichment's write", func(t *testing.T) {
+		t.Parallel()
+		st, album, files := twoUntaggedMembers(t)
+		at := enrichAlbumID(t, st, album, id)
+		if err := st.SettleEnrichmentWrite(ctx, files[0], 0, at, 0); err != nil {
+			t.Fatalf("settle the write: %v", err)
+		}
+		reassert(t, st, album)
+		reclearEntityMBID(t, st, model.MergeAlbum, album)
+		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {id}})
+	})
+	t.Run("after a hand set's write-back", func(t *testing.T) {
+		t.Parallel()
+		st, album, files := twoUntaggedMembers(t)
+		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": id},
+			model.Attribution{Source: model.SourceUser}, model.LockOff, false); err != nil {
+			t.Fatalf("set by hand: %v", err)
+		}
+		if err := st.SettleTagWriteOwed(ctx, files[0], []string{model.OwedAlbumMBID}); err != nil {
+			t.Fatalf("settle the set: %v", err)
+		}
+		reassert(t, st, album)
+		reclearEntityMBID(t, st, model.MergeAlbum, album)
+		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {id}})
+	})
+}
+
+// TestARetagNamingTheEnrichedIDOwesItsStrip: a file retagged by hand with the id
+// enrichment matched names it, though no tag write put it there, so the scan reading it
+// records that, and a clear owes that file its strip.
+func TestARetagNamingTheEnrichedIDOwesItsStrip(t *testing.T) {
+	t.Parallel()
+	const id = "4e4f4e4f-4e4f-4e4f-4e4f-4e4f4e4f4e4f"
+	st, album, files := twoUntaggedMembers(t)
+	enrichAlbumID(t, st, album, id)
+	libID := int64(scalarInt(t, st, "SELECT id FROM library"))
+	putTrack(t, st, libID, trackSpec{
+		path: "/lib/Alpha/One/01.flac", essence: "eT1", content: "cT1-retagged",
+		title: "T1", artist: "Alpha", albumArt: "Alpha", album: "One", genre: "Rock", year: 2001, durationMS: 100,
+		mbRelease: id,
+	})
+	if got := scalarStr(t, st, "SELECT a.pid FROM album a JOIN track t ON t.album_id = a.id JOIN playable_item pi ON pi.id = t.item_id WHERE pi.title = 'T1'"); got != string(album) {
+		t.Fatalf("the retagged member sits on %s, want %s", got, album)
+	}
+	clearEntityMBID(t, st, model.MergeAlbum, album)
+	wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {id}})
 }
 
 // artMarkers counts an entity's art backfill markers.

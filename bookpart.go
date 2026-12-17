@@ -15,7 +15,9 @@ import (
 
 // BookPartChange is one part AssignBookParts files: FilePID's file into the book BookPID
 // names, at Disc and Part (model.PartPosition), or with both 0 at the number the file's own
-// tags give it. An empty BookPID withdraws the file's assignment.
+// tags give it. A Part of model.BackMatterPlace on the book's last disc files it after every
+// numbered part, as back matter, a place several parts may share. An empty BookPID
+// withdraws the file's assignment.
 type BookPartChange struct {
 	FilePID model.PID `json:"filePid"`
 	BookPID model.PID `json:"bookPid,omitempty"`
@@ -161,9 +163,11 @@ func (l *Library) bookPartReads(ctx context.Context, op string, changes []BookPa
 				return nil, waxerr.New(waxerr.CodeInvalid, op, g.DisplayPath+" and "+f.DisplayPath+" hold the same audio, which takes one place")
 			}
 		}
+		// The back matter is a place several parts share, so it is taken by none.
+		backMatter := c.Part == model.BackMatterPlace
 		if c.Part > 0 {
 			p := model.PartPosition(c.Disc, c.Part)
-			if e, ok := places[c.BookPID][p]; ok && (e == "" || e != f.Essence) {
+			if e, ok := places[c.BookPID][p]; ok && !backMatter && (e == "" || e != f.Essence) {
 				return nil, waxerr.New(waxerr.CodeInvalid, op, fmt.Sprintf("two parts are given disc %d part %d of book %s", c.Disc, c.Part, c.BookPID)).
 					WithReason(ReasonBookPartPlaceTaken)
 			}
@@ -197,7 +201,7 @@ func (l *Library) bookPartReads(ctx context.Context, op string, changes []BookPa
 				return nil, waxerr.New(waxerr.CodeInvalid, op, fmt.Sprintf("book %s has parts in another library than %s", c.BookPID, f.DisplayPath)).
 					WithReason(ReasonBookPartOtherLibrary)
 			}
-			if r.position != nil {
+			if r.position != nil && !backMatter {
 				i := slices.IndexFunc(parts, func(p model.ItemFileRef) bool { return p.Position == *r.position && p.FilePID != f.FilePID })
 				if i >= 0 && !movesOff(byFile, parts[i].FilePID, c.BookPID, *r.position) {
 					// Another file of the same audio holding the place is this part.

@@ -1059,6 +1059,7 @@ func detachResult(rep *model.DetachReport, failures []proxy.WriteBackFailure) pr
 		OldAlbumPID:        string(rep.OldAlbumPID),
 		NewAlbumPID:        string(rep.NewAlbumPID),
 		NewReleaseGroupPID: string(rep.NewReleaseGroupPID),
+		StripsOwed:         rep.StripsOwed,
 		WriteBackFailures:  failures,
 	}
 }

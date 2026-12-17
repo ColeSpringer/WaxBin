@@ -139,6 +139,56 @@ func TestEntityClearDurabilityWarning(t *testing.T) {
 	}
 }
 
+// TestAClearOfAnIDNoFileNamesSaysNothing: an album id set without --write-back never
+// reached the member files, so clearing it leaves nothing on disk to strip, and the clear
+// prints no warning and reports no strip owed.
+func TestAClearOfAnIDNoFileNamesSaysNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	db := filepath.Join(t.TempDir(), "catalog.db")
+	for i, title := range []string{"One", "Two"} {
+		writeAsset(t, filepath.Join(root, "Both", title+".mp3"), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+			Title: title, Artist: "Alpha", AlbumArtist: "Alpha", Album: "Both", Track: i + 1,
+			Audio: testaudio.AudioWithSeed(byte(71 + i)),
+		}))
+	}
+	lib := openCLILib(t, ctx, db, root, false)
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	items, err := lib.Query(ctx, query.New(query.EntityItems).Build(), "")
+	if err != nil || len(items) != 2 {
+		t.Fatalf("items = %d (err %v), want 2", len(items), err)
+	}
+	album := string(items[0].AlbumPID)
+	if err := lib.Close(); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, string) {
+		t.Helper()
+		cmd := newRootCmd(&globals{})
+		var stdout, stderr bytes.Buffer
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+		cmd.SetArgs(append([]string{"--db", db, "--root", root + ":managed:waxbin-native"}, args...))
+		if err := cmd.ExecuteContext(ctx); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return stdout.String(), stderr.String()
+	}
+	const id = "72727272-7272-7272-7272-727272727272"
+	run("entity", "edit", "album", album, "--set", "mbid="+id)
+	if out, stderr := run("--json", "entity", "edit", "album", album, "--set", "mbid=", "--force"); strings.Contains(out, "stripsOwed") ||
+		strings.Contains(stderr, "warning") {
+		t.Errorf("clear --json printed %s and %q, want no strip owed and no warning", out, stderr)
+	}
+	run("entity", "edit", "album", album, "--set", "mbid="+id, "--force")
+	if _, stderr := run("entity", "edit", "album", album, "--set", "mbid=", "--force"); strings.Contains(stderr, "warning") {
+		t.Errorf("clear printed %q, want no warning", stderr)
+	}
+}
+
 // TestEntityClearHintFollowsTheMembers: the way to strip the files later names where the
 // members went. A clear that merged the entity away names the survivor and the rule for
 // paying through it, and one that moved albums to another group names them and the

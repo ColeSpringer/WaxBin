@@ -572,3 +572,53 @@ func TestAssignBookPartsRefusesAudioNamedTwice(t *testing.T) {
 		t.Errorf("a file that is no audio = %v, want refused", err)
 	}
 }
+
+// TestAssignBookPartsSharesTheBackMatter: the back-matter place holds every part a book
+// puts after its numbered ones, so a file assigned there joins the epilogue a scan put
+// there, and two files assigned there in one call both land, all of them read after the
+// numbered parts.
+func TestAssignBookPartsSharesTheBackMatter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib, root := partsLibrary(t, model.MediaMixed)
+	writeFile(t, filepath.Join(root, "Author", "Tome", "Epilogue.mp3"), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+		Title: "Epilogue", Artist: "Author", AlbumArtist: "Author", Album: "Tome", Audio: testaudio.AudioWithSeed(40)}))
+	titles := []string{"End Credits", "Afterword", "Notes"}
+	for i, title := range titles {
+		writeFile(t, filepath.Join(root, "Other", title+".mp3"), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+			Title: title, Artist: "Someone", Album: "Wrong", Track: i + 1, Audio: testaudio.AudioWithSeed(byte(41 + i))}))
+	}
+	scanLib(t, ctx, lib)
+	loose := make([]model.PID, len(titles))
+	for i, title := range titles {
+		loose[i] = fileAt(t, lib, filepath.Join(root, "Other", title+".mp3"))
+	}
+	tome := bookNamed(t, lib, "Tome")
+	epilogue := fileAt(t, lib, filepath.Join(root, "Author", "Tome", "Epilogue.mp3"))
+	if p := placeOf(tome, epilogue); p != model.BackMatterPlace {
+		t.Fatalf("the scanned epilogue sits at %d, want the back-matter place", p)
+	}
+	if _, err := lib.AssignBookParts(ctx, []waxbin.BookPartChange{{FilePID: loose[0], BookPID: tome.Item.PID, Part: model.BackMatterPlace}}); err != nil {
+		t.Fatalf("assign beside the epilogue: %v", err)
+	}
+	if _, err := lib.AssignBookParts(ctx, []waxbin.BookPartChange{
+		{FilePID: loose[1], BookPID: tome.Item.PID, Part: model.BackMatterPlace},
+		{FilePID: loose[2], BookPID: tome.Item.PID, Part: model.BackMatterPlace},
+	}); err != nil {
+		t.Fatalf("assign two in one call: %v", err)
+	}
+	d := bookNamed(t, lib, "Tome")
+	if len(d.Files) != 7 {
+		t.Fatalf("Tome holds %d parts, want 7", len(d.Files))
+	}
+	for _, f := range append([]model.PID{epilogue}, loose...) {
+		if p := placeOf(d, f); p != model.BackMatterPlace {
+			t.Errorf("part %s sits at %d, want the back-matter place", f, p)
+		}
+	}
+	for i, p := range d.Files[:3] {
+		if p.Position != i+1 {
+			t.Errorf("part %d sits at %d, want the numbered parts first", i+1, p.Position)
+		}
+	}
+}

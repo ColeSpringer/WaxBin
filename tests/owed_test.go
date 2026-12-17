@@ -7,12 +7,15 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/art"
+	"github.com/colespringer/waxbin/config"
 	"github.com/colespringer/waxbin/internal/testaudio"
 	"github.com/colespringer/waxbin/internal/testimage"
 	"github.com/colespringer/waxbin/meta"
@@ -984,5 +987,214 @@ func TestARipsClearOwesNoStrip(t *testing.T) {
 				t.Errorf("clear (write-back %t): %s owes %v, want nothing", writeBack, it.PID, got)
 			}
 		}
+	}
+}
+
+// enrichedAlbum scans two tracks of one album whose files name its release group and a
+// barcode, and has enrichment match the album's release id against a MusicBrainz stand-in
+// with its tag writes off, so the id is in the catalog alone. It returns the library, the
+// album, and the two items, "One" first.
+func enrichedAlbum(t *testing.T, ctx context.Context, release, group string) (*waxbin.Library, model.PID, model.PID, model.PID) {
+	t.Helper()
+	const barcode = "0075992739429"
+	root := t.TempDir()
+	for i, title := range []string{"One", "Two"} {
+		writeFile(t, filepath.Join(root, title+".mp3"), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+			Title: title, Artist: "Artist One", AlbumArtist: "Artist One", Album: "Album One", Track: i + 1,
+			Audio: testaudio.AudioWithSeed(byte(i + 1)),
+			TXXX: []testaudio.TXXXFrame{
+				{Desc: "MusicBrainz Release Group Id", Value: group},
+				{Desc: "BARCODE", Value: barcode},
+			},
+		}))
+	}
+	mb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/release-group/"+group:
+			_, _ = w.Write([]byte(`{"id":"` + group + `","title":"Album One","primary-type":"Album"}`))
+		case r.URL.Path == "/release" && r.URL.Query().Get("query") != "":
+			_, _ = w.Write([]byte(`{"releases":[{"id":"` + release + `","title":"Album One","score":100,
+				"barcode":"` + barcode + `","release-group":{"id":"` + group + `"}}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"artists":[],"release-groups":[],"releases":[]}`))
+		}
+	}))
+	t.Cleanup(mb.Close)
+	lib, err := openSeeded(t, ctx, waxbin.Options{
+		DBPath:     filepath.Join(t.TempDir(), "catalog.db"),
+		Roots:      []config.Root{{Path: root, Mode: model.ModeManaged, Profile: "waxbin-native"}},
+		Enrichment: enrichTestConfig(mb.URL),
+	})
+	if err != nil {
+		t.Fatalf("open library: %v", err)
+	}
+	t.Cleanup(func() { _ = lib.Close() })
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if _, err := lib.Enrich(ctx, waxbin.EnrichOptions{}); err != nil {
+		t.Fatalf("enrich: %v", err)
+	}
+	one, two := itemPIDByTitle(t, ctx, lib, "One"), itemPIDByTitle(t, ctx, lib, "Two")
+	v, err := lib.Get(ctx, one)
+	if err != nil || v.AlbumMBID != release {
+		t.Fatalf("item = %+v (err %v), want the matched release %s", v, err, release)
+	}
+	return lib, v.AlbumPID, one, two
+}
+
+// TestAClearOfAnIDNoFileNamesOwesNothing: a release id enrichment matched with its tag
+// writes off, or one a person set without write-back, reached no member file, so clearing
+// it owes no strip and leaves no owed row. Nothing is written back either, so a library
+// refusing writes has nothing to refuse.
+func TestAClearOfAnIDNoFileNamesOwesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release, group = "66676667-6667-6667-6667-666766676667", "68696869-6869-6869-6869-686968696869"
+	clear := func(t *testing.T, lib *waxbin.Library, album model.PID, writeBack bool, items ...model.PID) {
+		t.Helper()
+		rep, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""},
+			waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: true})
+		if err != nil {
+			t.Fatalf("clear (write-back %t): %v", writeBack, err)
+		}
+		if rep.StripsOwed != 0 {
+			t.Errorf("strips owed = %d, want none", rep.StripsOwed)
+		}
+		for _, pid := range items {
+			if got := owesAny(t, ctx, lib, pid, "album.mbid"); len(got) != 0 {
+				t.Errorf("%s owes %v, want nothing", pid, got)
+			}
+		}
+	}
+
+	t.Run("enrichment", func(t *testing.T) {
+		t.Parallel()
+		lib, album, one, two := enrichedAlbum(t, ctx, release, group)
+		clear(t, lib, album, false, one, two)
+	})
+	t.Run("enrichment, write-back in a read-only library", func(t *testing.T) {
+		t.Parallel()
+		lib, album, one, two := enrichedAlbum(t, ctx, release, group)
+		libs, err := lib.Libraries(ctx)
+		if err != nil {
+			t.Fatalf("libraries: %v", err)
+		}
+		if _, err := lib.SetLibraryReadOnly(ctx, libs[0].PID, true); err != nil {
+			t.Fatalf("read-only: %v", err)
+		}
+		clear(t, lib, album, true, one, two)
+	})
+	t.Run("set by hand", func(t *testing.T) {
+		t.Parallel()
+		lib, _, one, two := twoMemberAlbum(t, ctx, nil)
+		v, err := lib.Get(ctx, one)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		if _, err := lib.EditEntity(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"mbid": release},
+			waxbin.EntityEditOptions{}); err != nil {
+			t.Fatalf("set by hand: %v", err)
+		}
+		if got := owedOn(t, ctx, lib, one); !slices.Equal(got, []string{"album.mbid"}) {
+			t.Fatalf("owed after the set = %v, want [album.mbid]", got)
+		}
+		clear(t, lib, v.AlbumPID, false, one, two)
+	})
+}
+
+// TestADetachOwesWhatItsFileNames: a member leaving an album keyed on its release group's
+// id owes that id, which its file names, and not the release id enrichment matched with
+// its tag writes off, which no file names. Detaching it again with write-back strips the
+// group's tag and leaves nothing owed.
+func TestADetachOwesWhatItsFileNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release, group = "6a6b6a6b-6a6b-6a6b-6a6b-6a6b6a6b6a6b", "6c6d6c6d-6c6d-6c6d-6c6d-6c6d6c6d6c6d"
+	lib, _, one, _ := enrichedAlbum(t, ctx, release, group)
+	rep, err := lib.Detach(ctx, one, waxbin.DetachOptions{})
+	if err != nil {
+		t.Fatalf("detach: %v", err)
+	}
+	if rep.StripsOwed != 1 {
+		t.Errorf("strips owed = %d, want the one file", rep.StripsOwed)
+	}
+	if got := owedOn(t, ctx, lib, one); !slices.Equal(got, []string{"release_group.mbid"}) {
+		t.Errorf("owed = %v, want the group's id alone", got)
+	}
+	again, err := lib.Detach(ctx, one, waxbin.DetachOptions{WriteBack: true})
+	if err != nil {
+		t.Fatalf("detach again with write-back: %v", err)
+	}
+	if again.StripsOwed != 0 || again.OldAlbumPID != "" {
+		t.Errorf("report = %+v, want the strip paid and no album left", again)
+	}
+	if got := owedOn(t, ctx, lib, one); len(got) != 0 {
+		t.Errorf("owed after the write-back = %v, want none", got)
+	}
+}
+
+// TestAnIDAHostSetsAsEnrichmentOwesItsStripOnceWritten: an id a host sets for an album as
+// enrichment's, written back to every member file, names them all, so clearing it later
+// without write-back owes the strip on each.
+func TestAnIDAHostSetsAsEnrichmentOwesItsStripOnceWritten(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release = "696a696a-696a-696a-696a-696a696a696a"
+	lib, root, one, _ := twoMemberAlbum(t, ctx, nil)
+	v, err := lib.Get(ctx, one)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"mbid": release}, waxbin.EntityEditOptions{
+		Source: model.SourceEnrichment, Provider: "musicbrainz", WriteBack: true, Lock: model.LockOn}); err != nil {
+		t.Fatalf("set as enrichment with write-back: %v", err)
+	}
+	for _, name := range []string{"One.mp3", "Two.mp3"} {
+		if album, _ := fileIDs(t, filepath.Join(root, name)); album != release {
+			t.Fatalf("%s names %q, want the id written", name, album)
+		}
+	}
+	rep, err := lib.EditEntity(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"mbid": ""},
+		waxbin.EntityEditOptions{Lock: model.LockOn, Force: true})
+	if err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if rep.StripsOwed != 2 {
+		t.Errorf("strips owed = %d, want both member files", rep.StripsOwed)
+	}
+}
+
+// TestADetachPaysAGroupClearsStripOnAMemberItsTagsKeep: files naming their release group,
+// on an album enrichment matched a release id for, owe the group's strip after a
+// catalog-only clear of the group. A detach with write-back, as the clear's hint says, takes
+// that id off a member's file though the member stays on its album.
+func TestADetachPaysAGroupClearsStripOnAMemberItsTagsKeep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release, group = "6b6c6b6c-6b6c-6b6c-6b6c-6b6c6b6c6b6c", "6d6e6d6e-6d6e-6d6e-6d6e-6d6e6d6e6d6e"
+	lib, album, one, _ := enrichedAlbum(t, ctx, release, group)
+	v, err := lib.Get(ctx, one)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if _, err := lib.EditEntity(ctx, model.MergeReleaseGroup, v.ReleaseGroupPID, map[string]string{"mbid": ""},
+		waxbin.EntityEditOptions{Lock: model.LockOn}); err != nil {
+		t.Fatalf("catalog-only group clear: %v", err)
+	}
+	rep, err := lib.Detach(ctx, one, waxbin.DetachOptions{WriteBack: true})
+	if err != nil {
+		t.Fatalf("detach with write-back: %v", err)
+	}
+	if rep.OldAlbumPID != "" || rep.NewAlbumPID != album || rep.StripsOwed != 0 {
+		t.Errorf("report = %+v, want the member still on %s and nothing owed", rep, album)
+	}
+	files, err := lib.ItemFiles(ctx, one)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("files = %v (err %v), want one", files, err)
+	}
+	if _, g := fileIDs(t, string(files[0].Path)); g != "" {
+		t.Errorf("the file still names group %q, want it stripped", g)
 	}
 }

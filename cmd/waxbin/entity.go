@@ -128,10 +128,13 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 			"value it left owed reaches the files. A release group's sort and type, an artist's " +
 			"mbid, and an album's media stay catalog-only.\n\n" +
 			"Clearing an album's or release group's mbid with `--set mbid=` re-keys the chain, " +
-			"but the member files still name the id, so a catalog-only clear lasts until a scan " +
-			"re-resolves them: their next retag, move, or content change, and not every scan. " +
-			"With --write-back the clear also strips that one id from every member file, which " +
-			"is what makes it durable. An album clear strips MUSICBRAINZ_ALBUMID and a " +
+			"but the member files that name the id still name it, so a catalog-only clear lasts " +
+			"until a scan re-resolves them: their next retag, move, or content change, and not " +
+			"every scan. A file names the id its key was read from, and a column id once a write " +
+			"put it there; an id enrichment matched with its tag writes off, or one set without " +
+			"--write-back, is on no file and leaves nothing to strip. With --write-back the clear " +
+			"also strips that one id from the files that name it, which is what makes it " +
+			"durable. An album clear strips MUSICBRAINZ_ALBUMID and a " +
 			"release-group clear strips MUSICBRAINZ_RELEASEGROUPID; neither takes the other's, " +
 			"since the identity the clear left standing still has to resolve.\n\n" +
 			"A clear without --write-back, or one a file refused, leaves the strip owed " +

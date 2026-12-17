@@ -4357,9 +4357,11 @@ type AcquiredFile struct {
 	// whole book.
 	SourceURL, SourceID string
 	// Disc and Part are a book part's place in the book AcquiredMeta.Book names, its whole
-	// place being model.PartPosition(Disc, Part) with Part below model.DiscStride; both 0
-	// leave the place to the file's own tags and name, or for an encoding of a book's part
-	// (AcquiredBook.Encodings) name the book's only part.
+	// place being model.PartPosition(Disc, Part) with Part below model.DiscStride. A Part
+	// of model.BackMatterPlace on the book's last disc files it after every numbered part,
+	// as back matter, a place several parts may share and AcquiredBook.Parts does not
+	// bound. Both 0 leave the place to the file's own tags and name, or for an encoding of
+	// a book's part (AcquiredBook.Encodings) name the book's only part.
 	Disc, Part int
 }
 
@@ -4679,7 +4681,7 @@ func (l *Library) acquiredAssignment(ctx context.Context, op string, files []Acq
 			return nil, refuse(f.Path + " is given no part, which an encoding of a part of a book of several names (AcquiredFile.Part)")
 		case f.Part == 0:
 			p = own[0] // a book's only part, which may stand at no number
-		case b.Parts > 0 && f.Part > b.Parts:
+		case b.Parts > 0 && f.Part > b.Parts && f.Part != model.BackMatterPlace:
 			return nil, refuse(fmt.Sprintf("part %d is past the book's %d parts", f.Part, b.Parts))
 		}
 		path := f.Path
@@ -4687,7 +4689,7 @@ func (l *Library) acquiredAssignment(ctx context.Context, op string, files []Acq
 			path = abs
 		}
 		for other, q := range asg.Places {
-			if q == p && other != path {
+			if q == p && other != path && f.Part != model.BackMatterPlace {
 				return nil, refuse(fmt.Sprintf("two files are given disc %d part %d", f.Disc, f.Part))
 			}
 		}

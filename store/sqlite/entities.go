@@ -141,19 +141,23 @@ func dropLeftEntityOwedTx(ctx context.Context, tx *sql.Tx, itemID int64, entity 
 // (model.OwedAlbumMBID, model.OwedReleaseGroupMBID), owed as the edit owed the members
 // it found, and one enrichment matched, whose stamp drops back so the write-back writes
 // it again (enrichedIDsOwed). fileID and tr are a file a scan read and what its tags say,
-// and only an id they lack is owed. fileID 0 is a move made without a read, an edit or a
+// and only an id they lack is owed. A file stating an id enrichment set, as one retagged by
+// hand does, is stamped as a write of it would stamp it, which is how a clear knows the
+// file names it (idsNamedTx). fileID 0 is a move made without a read, an edit or a
 // merge, which owes each id in which to every file of the item: the caller names the ids
 // that moved, since the files still carry the ones that did not.
 func idsFollowTrackTx(ctx context.Context, tx *sql.Tx, itemID, fileID int64, tr *model.Track, which idSet) error {
-	var userAlbum, userGroup, album, group string
-	var albumAt, groupAt int64
+	var userAlbum, userGroup, album, group, colAlbum, colGroup string
+	var albumAt, groupAt, enrichedAlbumAt, enrichedGroupAt int64
 	err := tx.QueryRowContext(ctx, `SELECT
 		CASE WHEN `+userIDSetOn("album", "al")+` THEN COALESCE(al.mbid, '') ELSE '' END,
 		CASE WHEN `+userIDSetOn("release_group", "rg")+` THEN COALESCE(rg.mbid, '') ELSE '' END,
 		CASE WHEN aid.entity_id IS NULL THEN '' ELSE al.mbid END, COALESCE(aid.updated_at, 0),
-		CASE WHEN gid.entity_id IS NULL THEN '' ELSE rg.mbid END, COALESCE(gid.updated_at, 0)
+		CASE WHEN gid.entity_id IS NULL THEN '' ELSE rg.mbid END, COALESCE(gid.updated_at, 0),
+		COALESCE(al.mbid, ''), `+enrichedIDAt("album", "al")+`, COALESCE(rg.mbid, ''), `+enrichedIDAt("release_group", "rg")+`
 		FROM track t JOIN album al ON al.id = t.album_id `+enrichedIDJoins+`
-		WHERE t.item_id = ?`, itemID).Scan(&userAlbum, &userGroup, &album, &albumAt, &group, &groupAt)
+		WHERE t.item_id = ?`, itemID).Scan(&userAlbum, &userGroup, &album, &albumAt, &group, &groupAt,
+		&colAlbum, &enrichedAlbumAt, &colGroup, &enrichedGroupAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -179,7 +183,12 @@ func idsFollowTrackTx(ctx context.Context, tx *sql.Tx, itemID, fileID int64, tr 
 		keys = append(keys, model.OwedReleaseGroupMBID)
 	}
 	reopenAlbum, reopenGroup := lacks(album, release), lacks(group, releaseGroup)
-	if len(keys) == 0 && !reopenAlbum && !reopenGroup {
+	states := func(id string, at int64, on bool, tagged func(model.Track) string) bool {
+		return on && at > 0 && id != "" && tr != nil && strings.EqualFold(id, strings.TrimSpace(tagged(*tr)))
+	}
+	settleAlbum := states(colAlbum, enrichedAlbumAt, which.album, release)
+	settleGroup := states(colGroup, enrichedGroupAt, which.group, releaseGroup)
+	if len(keys) == 0 && !reopenAlbum && !reopenGroup && !settleAlbum && !settleGroup {
 		return nil
 	}
 	q, arg := "SELECT f.id FROM file f WHERE f.id = ? AND NOT "+fileSharedOrVirtualExpr, fileID
@@ -207,8 +216,27 @@ func idsFollowTrackTx(ctx context.Context, tx *sql.Tx, itemID, fileID int64, tr 
 				return err
 			}
 		}
+		if settleAlbum {
+			if _, err := tx.ExecContext(ctx, `UPDATE file SET enrich_album_id_settled_at = ?
+				WHERE id = ? AND enrich_album_id_settled_at < ?`, enrichedAlbumAt, id, enrichedAlbumAt); err != nil {
+				return err
+			}
+		}
+		if settleGroup {
+			if _, err := tx.ExecContext(ctx, `UPDATE file SET enrich_group_id_settled_at = ?
+				WHERE id = ? AND enrich_group_id_settled_at < ?`, enrichedGroupAt, id, enrichedGroupAt); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+// enrichedIDAt is, for the album or release group of type typ aliased alias, the time
+// enrichment set the id it holds, by any tier, and 0 when another hand set it.
+func enrichedIDAt(typ, alias string) string {
+	return `COALESCE((SELECT ec.updated_at FROM entity_curation ec WHERE ec.entity_type = '` + typ + `' AND ec.entity_id = ` + alias +
+		`.id AND ec.field = 'mbid' AND ec.source = 'enrichment' AND ec.value = ` + alias + `.mbid COLLATE NOCASE), 0)`
 }
 
 // idSet names the ids a follow reaches, the album's and the release group's.

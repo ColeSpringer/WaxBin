@@ -74,10 +74,12 @@ func (o EntityEditOptions) Attribution() model.Attribution {
 //
 // With opts.WriteBack the edited values that round-trip through a rescan are also fanned
 // out across the entity's member files' on-disk tags, and an album's or a release group's
-// mbid clear strips that id from them. The strip is what makes the clear durable: without
-// it the member files still name the id, so the linkage returns on the next scan that
-// re-resolves them, which is their next retag, move, or content change rather than every
-// scan. A clear without write-back, or one whose strip a file refused, leaves the strip
+// mbid clear strips that id from the member files that name it: every file for the id the
+// key was anchored on, which member tags gave, and for an id in the column, the files a
+// write put it on, enrichment's tag write or a set's write-back. The strip is what makes
+// the clear durable: without it those files still name the id, so the linkage returns on
+// the next scan that re-resolves them, which is their next retag, move, or content change
+// rather than every scan. A clear without write-back, or one whose strip a file refused, leaves the strip
 // owed on those files, and the next clear with write-back takes it off them too, so
 // repeating the clear (with opts.Force while the field is locked) is how it is paid; the
 // report's StripsOwed counts the member files still owing it once the call is done. A set
@@ -97,27 +99,37 @@ func (l *Library) EditEntity(ctx context.Context, entityType model.MergeEntity, 
 		wbErr = l.writeBackEntity(ctx, entityType, entityPID, edits, rep)
 	}
 	if key, clears := entityClearKey(entityType, edits); clears {
-		rep.StripsOwed = l.stripsOwed(ctx, key, rep.MemberPIDs)
+		files, err := l.store.MemberFiles(ctx, rep.MemberPIDs)
+		rep.StripsOwed = l.stripsOwed(ctx, files, err, key)
 	}
 	return rep, wbErr
 }
 
-// stripsOwed counts the files of members whose owed row for key still carries a strip. A
-// read that fails is logged and counts none, since the edit it reports on has committed.
-func (l *Library) stripsOwed(ctx context.Context, key string, members []model.PID) int {
-	files, err := l.store.MemberFiles(ctx, members)
+// stripsOwed counts the files whose owed row for one of keys still carries a strip. A read
+// that fails, the one of files included (err), is logged and counts none, since the edit
+// it reports on has committed.
+func (l *Library) stripsOwed(ctx context.Context, files []model.ItemFileRef, err error, keys ...string) int {
+	owing := map[model.PID]bool{}
 	if err == nil {
 		pids := make([]model.PID, len(files))
 		for i, ref := range files {
 			pids[i] = ref.FilePID
 		}
-		var strips map[model.PID]model.OwedStrip
-		if strips, err = l.store.OwedStrips(ctx, key, pids); err == nil {
-			return len(strips)
+		for _, key := range keys {
+			var strips map[model.PID]model.OwedStrip
+			if strips, err = l.store.OwedStrips(ctx, key, pids); err != nil {
+				break
+			}
+			for pid := range strips {
+				owing[pid] = true
+			}
 		}
 	}
-	l.log.Warn("owed strips after an id clear", "key", key, "err", err)
-	return 0
+	if err != nil {
+		l.log.Warn("owed strips after an id clear or a detach", "keys", keys, "err", err)
+		return 0
+	}
+	return len(owing)
 }
 
 // entityOwedKeys names the owed keys an entity write-back pays on the member files it
@@ -177,8 +189,11 @@ func (l *Library) writeBackEntity(ctx context.Context, entityType model.MergeEnt
 	}
 	wbErr := &WriteBackError{ItemPID: entityPID, Edits: edits}
 	owed := entityOwedKeys(entityType, edits)
-	if tagKey, ok := meta.EntityFieldTagKey(entityType, "mbid"); ok && strings.TrimSpace(edits["mbid"]) != "" {
+	tagKey, writesID := meta.EntityFieldTagKey(entityType, "mbid")
+	writesID = writesID && strings.TrimSpace(edits["mbid"]) != ""
+	if writesID {
 		if reason := l.entityIDHeld(ctx, files, tagEdits, tagKey); reason != "" {
+			writesID = false
 			reason = "the " + strings.ReplaceAll(string(entityType), "_", " ") + "'s id goes on every member file or none, and " + reason
 			tagEdits = slices.DeleteFunc(tagEdits, func(e meta.TagEdit) bool { return e.Key == tagKey })
 			owed = slices.DeleteFunc(owed, func(k string) bool { return k == string(entityType)+".mbid" })
@@ -189,10 +204,9 @@ func (l *Library) writeBackEntity(ctx context.Context, entityType model.MergeEnt
 	}
 	switch {
 	case clears:
-		// The ids this clear took back ride along for a file it could not owe them on, so
-		// a shared file is still refused and reported.
-		err = l.stripOwedIDs(ctx, "waxbin.EditEntity", files, []string{idKey},
-			map[string]model.OwedStrip{idKey: {IDs: rep.ClearedIDs}}, tagEdits, owed, wbErr)
+		// A file strips what its owed row holds: the ids this clear took back that it can
+		// name, and an earlier clear's.
+		err = l.stripOwedIDs(ctx, "waxbin.EditEntity", files, []string{idKey}, tagEdits, owed, wbErr)
 	case len(tagEdits) > 0:
 		err = l.writeBackFiles(ctx, "waxbin.EditEntity", model.OriginEdit, files, wbErr, nil, owed,
 			wholeFile(func(w *meta.Writer, path string) (*meta.WriteResult, error) {
@@ -201,6 +215,19 @@ func (l *Library) writeBackEntity(ctx context.Context, entityType model.MergeEnt
 	}
 	if err != nil {
 		return err
+	}
+	// A file that took the id names it, which a later clear reads from enrichment's stamp
+	// when the id is enrichment's.
+	if writesID {
+		var landed []model.PID
+		for _, ref := range files {
+			if wbErr.landed[ref.FilePID] {
+				landed = append(landed, ref.FilePID)
+			}
+		}
+		if err := l.store.SettleEntityIDWrite(ctx, entityType, entityPID, landed); err != nil {
+			l.log.Warn("id stamp after write-back", "entity", string(entityType), "pid", entityPID, "err", err)
+		}
 	}
 	// A track whose file took the artist's ARTISTSORT or the album's ALBUMSORT spells its
 	// artist or album that way now, as the next scan of the file would read it.
@@ -233,9 +260,9 @@ func (l *Library) writeBackEntity(ctx context.Context, entityType model.MergeEnt
 // the albums whose own key embeds the group segment and leaves an album keyed on its own
 // release id standing (dependentAlbumsTx), so a member that keeps its release id
 // re-resolves onto that same intact row. Stripping it as well would mint a heuristic twin
-// and drain the identified album of its art and curation. Detach strips both ids because
-// it pulls one member out of the identified chain entirely, which is a different gesture
-// with a different answer.
+// and drain the identified album of its art and curation. Detach strips the album's id,
+// and the release group's when the member left the group too, because it pulls one member
+// out of the identified chain, which is a different gesture with a different answer.
 func entityClearKey(entityType model.MergeEntity, edits map[string]string) (string, bool) {
 	if v, ok := edits["mbid"]; !ok || strings.TrimSpace(v) != "" {
 		return "", false
@@ -257,12 +284,13 @@ var releaseIDTags = map[string]string{
 
 // stripOwedIDs writes what files owe of the release ids keys names, with the value edits
 // riding along, and pays it once a write lands. Each file takes off, per key, what its
-// owed row records plus extra[key], the strip the calling edit just made. A strip of every
-// value clears the tag, and ids come off by value (meta.TagEdit.Drop), so a file naming an
-// id nobody took back, such as one a merge brought in, keeps it. Files taking the same
-// edits are written in one pass, and a file with nothing to write is left out.
+// owed row records, which a clear or a detach notes only where the file can name the id.
+// A strip of every value clears the tag, and ids come off by value (meta.TagEdit.Drop), so
+// a file naming an id nobody took back, such as one a merge brought in, keeps it. Files
+// taking the same edits are written in one pass, and a file with nothing to write is left
+// out.
 func (l *Library) stripOwedIDs(ctx context.Context, op string, files []model.ItemFileRef, keys []string,
-	extra map[string]model.OwedStrip, values []meta.TagEdit, settles []string, wbErr *WriteBackError) error {
+	values []meta.TagEdit, settles []string, wbErr *WriteBackError) error {
 	pids := make([]model.PID, len(files))
 	for i, ref := range files {
 		pids[i] = ref.FilePID
@@ -288,7 +316,7 @@ func (l *Library) stripOwedIDs(ctx context.Context, op string, files []model.Ite
 		var strips []string
 		var sig strings.Builder
 		for _, key := range keys {
-			strip := owed[key][ref.FilePID].Merge(extra[key])
+			strip := owed[key][ref.FilePID]
 			if strip.Empty() {
 				continue
 			}

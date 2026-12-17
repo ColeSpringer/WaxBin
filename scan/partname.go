@@ -10,10 +10,6 @@ import (
 	"github.com/colespringer/waxbin/model"
 )
 
-// backMatter is the place a back-matter part ("Epilogue", "Credits") takes, after any
-// chapter a three-digit number can name.
-const backMatter = 1000
-
 var (
 	// A bare number ("01", "7"), or one padded with a zero before the rest ("01 Intro").
 	bareNumberRe = regexp.MustCompile(`^(?:(\d{1,3})|(0\d{1,2})(?:\D.*)?)$`)
@@ -63,7 +59,7 @@ func partNumber(name string) (int, bool) {
 	}
 	if m := sectionRe.FindStringSubmatch(name); m != nil {
 		if backMatterWords[strings.ToLower(m[1])] {
-			return backMatter, true
+			return model.BackMatterPlace, true
 		}
 		return 0, true
 	}

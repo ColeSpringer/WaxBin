@@ -43,7 +43,9 @@ import (
 // lost, is an added field. Later on 26, set_art_placeholder, cancel_job and run_book_parts
 // are added methods, a detach with write-back of a member whose file still owes a strip,
 // which an older server refused, answers with an empty oldAlbumPid, and edit_entity's
-// result carries stripsOwed, an added field.
+// result carries stripsOwed, an added field. So does detach's, which an older server leaves
+// out (a client reads none owed); and a detach that would leave the member on its album,
+// which an older server answered as done, is refused.
 const ProtocolVersion = 26
 
 // ReasonUnknownMethod is a server's refusal of a method it does not have, which is how a
@@ -587,11 +589,13 @@ type DetachParams struct {
 // without write-back or after a clean one). The two new pids are empty when the member
 // grouped on nothing but the release id. OldAlbumPID is empty when the member was off the
 // id already and the call only stripped what its file still owed; the new pids then name
-// where it sits.
+// where it sits. StripsOwed counts the member's files still owing the strip of a release
+// id (model.DetachReport).
 type DetachResult struct {
 	OldAlbumPID        string             `json:"oldAlbumPid"`
 	NewAlbumPID        string             `json:"newAlbumPid,omitempty"`
 	NewReleaseGroupPID string             `json:"newReleaseGroupPid,omitempty"`
+	StripsOwed         int                `json:"stripsOwed,omitempty"`
 	WriteBackFailures  []WriteBackFailure `json:"writeBackFailures,omitempty"`
 }
 

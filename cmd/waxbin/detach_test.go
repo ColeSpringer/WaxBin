@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,32 +13,27 @@ import (
 	"github.com/colespringer/waxbin/query"
 )
 
-// TestDetachDurabilityWarning: the caveat tracks whether the file's tags actually lost
-// the release ids, not whether --write-back was asked for. A strip that reported
-// failures is surfaced as a warning and returns a nil error, which is exactly the case
-// where the linkage comes back and the user has to hear about it.
+// TestDetachDurabilityWarning: the caveat follows whether the member's files still owe a
+// strip once the call is done (DetachReport.StripsOwed), not whether --write-back was asked
+// for: a file naming no id of what the member left owes nothing, and a strip that failed
+// leaves its file owing it.
 func TestDetachDurabilityWarning(t *testing.T) {
 	t.Parallel()
-	stripFailed := &waxbin.WriteBackError{
-		ItemPID: "i1",
-		Failures: []waxbin.WriteBackFailure{{
-			Path:   "/lib/one/01.flac",
-			Reason: "on-disk tag write-back is unavailable for a file shared by multiple items",
-		}},
-	}
+	owed, none := &model.DetachReport{StripsOwed: 1}, &model.DetachReport{}
 	for _, tc := range []struct {
 		name      string
 		writeBack bool
-		err       error
+		rep       *model.DetachReport
 		want      string
 	}{
-		{"no write-back", false, nil, "detach it again with --write-back"},
-		{"clean strip", true, nil, ""},
-		{"failed strip", true, error(stripFailed), "retag, move, or content change"},
-		{"failed strip wrapped", true, errors.Join(errors.New("ctx"), stripFailed), "retag, move, or content change"},
+		{"no write-back", false, owed, "detach it again with --write-back"},
+		{"no write-back, nothing owed", false, none, ""},
+		{"clean strip", true, none, ""},
+		{"failed strip", true, owed, "retag, move, or content change"},
+		{"no report", false, nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := detachDurabilityWarning(tc.writeBack, tc.err)
+			got := detachDurabilityWarning(tc.writeBack, tc.rep)
 			if tc.want == "" {
 				if got != "" {
 					t.Fatalf("warning = %q, want none", got)
@@ -51,7 +45,7 @@ func TestDetachDurabilityWarning(t *testing.T) {
 			}
 			// A detach that only finished a strip detached nothing, so a failed strip
 			// cannot be said to revert one.
-			if tc.err != nil && strings.Contains(got, "detach reverts") {
+			if strings.Contains(got, "detach reverts") {
 				t.Fatalf("warning = %q, want no claim that the call's own detach reverts", got)
 			}
 		})

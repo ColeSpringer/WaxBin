@@ -77,15 +77,19 @@ func entityColumnForField(field string) string {
 // backfill marker, so the next pass asks again under the new id rather than keeping
 // pictures of what the entity no longer claims to be. A value edited to what the entity
 // already holds changes nothing beyond its curation row and the entity's delta, which is
-// what lets a caller pay an owed value by making the same edit again with write-back.
+// what lets a caller pay an owed value by making the same edit again with write-back. An
+// album's or a release group's id kept by such an edit keeps where it reached: taken over
+// from enrichment by another hand, it is owed on the member files enrichment's tag write
+// never reached, and kept as enrichment's, the files it reached are stamped as reached.
 //
 // The undo is only as durable as the tags on disk. The members still carry the release id,
 // so the next scan that re-resolves them, meaning a retag, move, or content change rather
 // than every scan, computes the mbid key again and forks a fresh identified chain while the
 // re-keyed row drains. Stripping those tags is the durable fix and this edit is DB-only:
 // the strip belongs to the facade, which fans it across the member files when EditEntity is
-// asked for write-back. The clear records the ids it took back on each member file's owed
-// row (noteOwedStripTx), so a write-back that comes later still knows what to strip.
+// asked for write-back. The clear records the ids it took back on the owed row of each
+// member file that can name them (idsNamedTx), so a write-back that comes later still knows
+// what to strip, and a file naming none owes nothing.
 //
 // A release-group clear also settles each dependent album onto the chain its own members
 // compute, which sends a differently-titled edition to a group of its own. The report
@@ -218,10 +222,12 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		v, edited := norm["mbid"]
 		cleared := edited && v == ""
 		strips := cleared && (entityType == model.MergeAlbum || entityType == model.MergeReleaseGroup)
+		var held heldIDs
 		if strips {
-			if rep.ClearedIDs, err = disownedIDsTx(ctx, tx, table, entityID); err != nil {
+			if held, err = heldIDsTx(ctx, tx, table, entityID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
+			rep.ClearedIDs = held.ids()
 		}
 		if strips || slices.ContainsFunc(fields, func(f string) bool { return model.EntityFieldWritable(entityType, f) }) {
 			if rep.MemberPIDs, err = entityMemberPIDsTx(ctx, tx, entityType, entityID, op); err != nil {
@@ -252,10 +258,23 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		if err := noteOwedMembersTx(ctx, tx, entityType, entityID, owed, attr); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
+		// An edit keeping the id keeps where it reached (keepIDReachTx).
+		var reached []int64
+		if edited && v != "" && !moved("mbid") && (entityType == model.MergeAlbum || entityType == model.MergeReleaseGroup) {
+			if reached, err = keepIDReachTx(ctx, tx, entityType, table, entityID, v, attr); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
+		// A file owes the strip of the ids it can name, read before the clear's own
+		// curation row replaces the one that says where the column's id came from.
 		if strips && moved("mbid") {
 			files, err := owableMemberFilesTx(ctx, tx, entityType, entityID)
+			var named map[int64][]string
 			if err == nil {
-				err = noteOwedStripTx(ctx, tx, files, string(entityType)+".mbid", model.OwedStrip{IDs: rep.ClearedIDs}, attr)
+				named, err = idsNamedTx(ctx, tx, entityType, entityID, held, files)
+			}
+			if err == nil {
+				err = noteNamedStripsTx(ctx, tx, files, named, string(entityType)+".mbid", false, attr)
 			}
 			if err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -274,6 +293,9 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 			if entityType == model.MergeAlbum && norm[f] != "" && slices.Contains(albumMatchEvidence, f) && moved(f) {
 				newEvidence = true
 			}
+		}
+		if err := stampIDTx(ctx, tx, entityType, reached, now); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		// Re-queues an album a past pass failed to match, as the scan top-up does; a
 		// matched marker is left alone. The art rung's marker goes with it, matched or
@@ -404,26 +426,36 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 // tags and folder. See identity.AlbumKey.
 const mbidKeyPrefix = "mbid:"
 
-// disownedIDsTx reads the MusicBrainz ids an mbid clear takes back from an album or a
-// release group, before it does: the column's, and the one the key is anchored on where
-// that is another. A set by hand moves the column alone, and the member files go on naming
-// the key's id, which is the one their strip has to take.
-func disownedIDsTx(ctx context.Context, tx *sql.Tx, table string, id int64) ([]string, error) {
+// heldIDs are the MusicBrainz ids an album or a release group holds: the one its key is
+// anchored on, which came from member tags, and its column's. A set by hand moves the
+// column alone, and the member files go on naming the key's id.
+type heldIDs struct{ key, col string }
+
+// heldIDsTx reads the ids the album or release group id names holds.
+func heldIDsTx(ctx context.Context, tx *sql.Tx, table string, id int64) (heldIDs, error) {
 	var col sql.NullString
 	var key string
 	if err := tx.QueryRowContext(ctx, "SELECT mbid, match_key FROM "+table+" WHERE id = ?", id).Scan(&col, &key); err != nil {
-		return nil, err
+		return heldIDs{}, err
 	}
-	var out []string
-	if c := normMBID(col.String); c != "" {
-		out = append(out, c)
-	}
+	held := heldIDs{col: normMBID(col.String)}
 	if k, ok := strings.CutPrefix(key, mbidKeyPrefix); ok {
-		if k = normMBID(k); k != "" && !slices.Contains(out, k) {
-			out = append(out, k)
-		}
+		held.key = normMBID(k)
 	}
-	return out, nil
+	return held, nil
+}
+
+// ids lists what an mbid clear takes back: the column's id, and the key's where that is
+// another.
+func (h heldIDs) ids() []string {
+	var out []string
+	if h.col != "" {
+		out = append(out, h.col)
+	}
+	if h.key != "" && h.key != h.col {
+		out = append(out, h.key)
+	}
+	return out
 }
 
 // rekeyAlbumHeuristicTx rewrites an album whose key is a release id onto the heuristic key

@@ -293,8 +293,9 @@ func (s *Service) catalogNumbers(ctx context.Context, view *model.ItemView, part
 	// that part that does not run as long. A place a part's tags or name give it is held where
 	// a part there plausibly is the file again, running as long or carrying its title; parts
 	// a downloader tags alike (each a track one) still land. A place a front or back matter
-	// part sorts to is no number, and holds nothing. An encoding given a place no part holds is
-	// a part there, unless a part of the book stands at no number, which no given place names.
+	// part sorts to is no number, and holds nothing, nor does the back matter when assigned,
+	// unless to an encoding of a part there. An encoding given a place no part holds is a part
+	// there, unless a part of the book stands at no number, which no given place names.
 	unnumbered := slices.IndexFunc(parts, func(p model.ItemFileRef) bool {
 		_, place := model.SplitPartPosition(p.Position)
 		return place == 0
@@ -305,7 +306,7 @@ func (s *Service) catalogNumbers(ctx context.Context, view *model.ItemView, part
 		}
 		i := slices.IndexFunc(parts, func(p model.ItemFileRef) bool { return p.Position == f.place })
 		switch at := organize.PartAt(f.place); {
-		case f.placeGiven && i >= 0:
+		case f.placeGiven && i >= 0 && (f.encodes() || at.Track != model.BackMatterPlace):
 			reason := "its assigned place is held by part " + part(i)
 			if f.encodes() {
 				reason += ", which does not run as long"
@@ -315,7 +316,7 @@ func (s *Service) catalogNumbers(ctx context.Context, view *model.ItemView, part
 			p := parts[unnumbered]
 			f.Refuse(OutcomeQuarantine, HoldNoPart, "no part of its book stands at its assigned place, and part "+part(unnumbered)+" stands at no number",
 				&Occupant{Path: p.DisplayPath, FilePID: p.FilePID, ItemPID: view.PID})
-		case !f.placeGiven && i >= 0 && at.Track > 0 && at.Track < 1000:
+		case !f.placeGiven && i >= 0 && model.PartNumbered(at.Track):
 			for j := range parts {
 				if parts[j].Position == f.place && (runsAsLong(f, j) || titled(f, j)) {
 					taken(f, j, "its place is held by part "+part(j))
