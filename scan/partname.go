@@ -156,10 +156,10 @@ func partDisc(tags *model.Tags, root, path string, managed bool) (int, bool) {
 	return 0, false
 }
 
-// discPartName reads the disc and place of a "Title - D-NN" part name.
+// discPartName reads the disc and place of a "Title - D-NN" part name, under the copy mark
+// organize gives the part's other files too ("Title - D-NN (2)").
 func discPartName(path string) (disc, n int, ok bool) {
-	base := filepath.Base(path)
-	m := partDiscRe.FindStringSubmatch(strings.TrimSuffix(base, filepath.Ext(base)))
+	m := partDiscRe.FindStringSubmatch(model.CopyStem(path))
 	if m == nil {
 		return 0, 0, false
 	}

@@ -156,6 +156,34 @@ func TestBookPartRelPath(t *testing.T) {
 	}
 }
 
+// TestCopyRelPathsAreCopyNamed: every name CopyRelPath gives a part's files is a copy name
+// (model.CopyNamed) of every other, the first one included, which carries no mark and may
+// carry another extension, a title too long for a name included, and fits a name; no name
+// of one part is a copy name of another part's.
+func TestCopyRelPathsAreCopyNamed(t *testing.T) {
+	t.Parallel()
+	p := func(disc, track int) organize.PartNumber { return organize.PartNumber{Disc: disc, Track: track} }
+	for _, title := range []string{"Book", strings.Repeat("Long Title ", 24)} {
+		rel := filepath.Join("Author", "Book", title+".mp3")
+		for _, part := range []organize.PartNumber{{}, p(0, 1), p(0, 12), p(2, 3)} {
+			last := p(2, 99)
+			for _, n := range []int{1, 2, 3, 12, 999} {
+				for _, ext := range []string{".mp3", ".M4B", ".flac"} {
+					first := organize.BookPartRelPath(rel, part, last, ".mp3")
+					nth := organize.CopyRelPath(rel, part, last, n, ext)
+					if !model.CopyNamed(first, nth) || !model.CopyNamed(organize.CopyRelPath(rel, part, last, 2, ".flac"), nth) || len(filepath.Base(nth)) > 255 {
+						t.Errorf("%q is no copy name of %q, or too long a name", nth, first)
+					}
+					other := organize.CopyRelPath(rel, organize.PartNumber{Disc: part.Disc, Track: part.Track + 1}, last, n, ext)
+					if model.CopyNamed(first, other) {
+						t.Errorf("%q is a copy name of %q, another part's", other, first)
+					}
+				}
+			}
+		}
+	}
+}
+
 // TestNumberParts: a book's parts keep the places their tags or names give them when
 // every part has one of its own, padded to the highest place or the tagged part total, and
 // are numbered in reading order otherwise.

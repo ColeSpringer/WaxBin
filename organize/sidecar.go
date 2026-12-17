@@ -28,12 +28,18 @@ var sidecarExts = []string{
 // same-basename companion to match the audio's new basename so players keep
 // associating them. It returns the number of sidecars moved. Failures and destination
 // collisions are logged and skipped, never fatal: the audio (the cataloged entity) has
-// already moved, and a sidecar is best-effort. The directory's own cover is not here;
-// applyCoverMoves carries that once the batch is done.
+// already moved, and a sidecar is best-effort. A sidecar no file left behind shares, whose
+// destination holds its bytes already (the copy a file of its name made leaving first),
+// is moved by dropping it. The directory's own cover is not here; applyCoverMoves carries
+// that once the batch is done.
 func (o *Organizer) moveSidecars(sp *fsx.Speller, srcAudio, dstAudio string, x *Siblings) int {
 	moved := 0
 	for _, m := range SidecarMoves(srcAudio, dstAudio, x) {
-		switch err := moveSidecar(sp, m.Src, m.Dst, m.Shared); {
+		err := moveSidecar(sp, m.Src, m.Dst, m.Shared)
+		if errors.Is(err, errSidecarExists) && !m.Shared && dropCopy(m.Dst, m.Src) == nil {
+			err = nil
+		}
+		switch {
 		case err == nil:
 			moved++
 		case errors.Is(err, errSidecarExists):

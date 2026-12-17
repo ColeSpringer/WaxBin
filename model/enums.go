@@ -264,8 +264,10 @@ func CompareQuality(a, b File) int {
 // rate or bit depth, each known on both sides. The parts of one rip share all of those,
 // which keeps a splitter's parts numbered alike, back matter that sorts last, or parts in
 // disc folders the scan does not read as discs from reading as one part; two encodings in
-// one codec at another bit rate read as two parts for the same reason, unless a host
-// assigned one of them as another encoding of the part (assigned, AssignedPlace.Encoding).
+// one codec at another bit rate read as two parts for the same reason, unless a word pairs
+// them (assigned): a host assigned one of them as another encoding of the part
+// (AssignedPlace.Encoding), or in a managed library their names are one part's copy names
+// (CopyNamed).
 func OtherEncoding(a, b File, assigned bool) bool {
 	if a.EssenceHash == "" || b.EssenceHash == "" || a.EssenceHash == b.EssenceHash ||
 		!EncodingLengthsMatch(a.DurationMS, b.DurationMS) {

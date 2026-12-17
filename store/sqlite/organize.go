@@ -174,13 +174,16 @@ func pathHeldByAnotherTx(ctx context.Context, tx *sql.Tx, path []byte, fileID in
 
 // OrganizeJournalByJob returns a job's committed moves and companion steps in the order it
 // took them, each move with its file as the catalog holds it now, or with none when the
-// file row is gone. The item is the one the file backs, its primary edge first.
+// file row is gone. The item is the one the file backs, its primary edge first, and
+// Alternate says that edge makes the file another file of a book's part.
 func (s *Store) OrganizeJournalByJob(ctx context.Context, jobPID model.PID) ([]model.OrganizeMove, error) {
 	const op = "store.OrganizeJournalByJob"
 	rows, err := s.rdb().QueryContext(ctx, `
 		SELECT jo.kind, jo.src, jo.dst, COALESCE(f.pid, ''), f.path, l.root,
 			COALESCE((SELECT pi.pid FROM item_file e JOIN playable_item pi ON pi.id = e.item_id
-				WHERE e.file_id = f.id ORDER BY e.role = 'primary' DESC, pi.id LIMIT 1), '')
+				WHERE e.file_id = f.id ORDER BY e.role = 'primary' DESC, pi.id LIMIT 1), ''),
+			COALESCE((SELECT e.role = 'alternate' AND pi.kind = 'book' FROM item_file e JOIN playable_item pi ON pi.id = e.item_id
+				WHERE e.file_id = f.id ORDER BY e.role = 'primary' DESC, pi.id LIMIT 1), 0)
 		FROM organize_journal jo
 		LEFT JOIN file f ON f.id = jo.file_id
 		LEFT JOIN library l ON l.id = f.library_id
@@ -194,7 +197,7 @@ func (s *Store) OrganizeJournalByJob(ctx context.Context, jobPID model.PID) ([]m
 	for rows.Next() {
 		var m model.OrganizeMove
 		var kind, filePID, itemPID string
-		if err := rows.Scan(&kind, &m.Src, &m.Dst, &filePID, &m.Path, &m.Root, &itemPID); err != nil {
+		if err := rows.Scan(&kind, &m.Src, &m.Dst, &filePID, &m.Path, &m.Root, &itemPID, &m.Alternate); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		m.Kind, m.FilePID, m.ItemPID = model.JournalKind(kind), model.PID(filePID), model.PID(itemPID)

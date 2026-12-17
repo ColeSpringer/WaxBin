@@ -921,9 +921,10 @@ func (e lostEdge) window() partSpan {
 // f's edge itf.
 const lostFileCols = `COALESCE(f.codec, ''), COALESCE(f.sample_rate, 0), COALESCE(f.bit_depth, 0), COALESCE(f.duration_ms, 0), ` + encodingCol
 
-// encodingCol reads whether a host assigned the audio of the file f to the item of its
-// edge itf as another encoding of a part (model.AssignedPlace.Encoding).
-const encodingCol = `EXISTS(SELECT 1 FROM assigned_part ap WHERE ap.essence_hash = f.essence_hash AND ap.item_id = itf.item_id AND ap.encoding = 1)`
+// encodingCol reads whether the audio of the file f holds the word that it is another
+// encoding of a part of the item of its edge itf: a host's (model.AssignedPlace.Encoding)
+// or its copy name's (namedEncoding).
+const encodingCol = `EXISTS(SELECT 1 FROM assigned_part ap WHERE ap.essence_hash = f.essence_hash AND ap.item_id = itf.item_id AND ap.encoding > 0)`
 
 func (e *lostEdge) fileFields() []any {
 	return []any{&e.file.Codec, &e.file.SampleRate, &e.file.BitDepth, &e.file.DurationMS, &e.encoding}

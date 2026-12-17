@@ -151,9 +151,10 @@ func TestImportReportNamesWhatEachFileDid(t *testing.T) {
 	}
 }
 
-// TestImportPlanNamesEachHold: a plan names each refusal's code beside its reason and the
-// destination a quarantine would have taken, and the JSON carries the code, destination,
-// occupant and the item an import restores.
+// TestImportPlanNamesEachHold: a plan names each refusal's code beside its reason, the
+// destination a quarantine would have taken and the standing book a part joins or is held
+// from, and the JSON carries the code, destination, occupant, the item an import restores
+// and that book.
 func TestImportPlanNamesEachHold(t *testing.T) {
 	t.Parallel()
 	plan := &inbox.Plan{Source: "/staging", Actions: []inbox.Action{
@@ -162,6 +163,8 @@ func TestImportPlanNamesEachHold(t *testing.T) {
 			Reason: "destination already claimed by another staged file", Occupant: &inbox.Occupant{Path: "/lib/a.mp3", StagedSrc: "/staging/a.mp3"}},
 		{Src: "/staging/c.mp3", Outcome: inbox.OutcomeDuplicate, Code: inbox.HoldDuplicateCatalog, Reason: "audio already in the catalog",
 			Occupant: &inbox.Occupant{Path: "/lib/c.mp3", FilePID: "FILEC", ItemPID: "ITEMC"}},
+		{Src: "/staging/d.mp3", Outcome: inbox.OutcomeQuarantine, Code: inbox.HoldPlaceTaken, Reason: "its place is held by part /lib/Dune - 01.mp3",
+			Occupant: &inbox.Occupant{Path: "/lib/Dune - 01.mp3", FilePID: "FILED", ItemPID: "BOOKD"}, BookPID: "BOOKD"},
 	}}
 	render := func(asJSON bool) string {
 		cmd := &cobra.Command{}
@@ -177,6 +180,7 @@ func TestImportPlanNamesEachHold(t *testing.T) {
 		"quarantine /staging/b.mp3 [claimed] (destination already claimed by another staged file)\n             -> /lib/a.mp3",
 		"duplicate  /staging/c.mp3 [duplicate] (audio already in the catalog)",
 		"restores item ITEMA",
+		"quarantine /staging/d.mp3 [place-taken] (its place is held by part /lib/Dune - 01.mp3)\n             book BOOKD",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("plan text lacks %q:\n%s", want, text)
@@ -189,26 +193,29 @@ func TestImportPlanNamesEachHold(t *testing.T) {
 				Code     string          `json:"code"`
 				Restores string          `json:"restores"`
 				Occupant *inbox.Occupant `json:"occupant"`
+				BookPID  *string         `json:"bookPid"`
 			} `json:"actions"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal([]byte(render(true)), &env); err != nil || len(env.Data.Actions) != 3 {
+	if err := json.Unmarshal([]byte(render(true)), &env); err != nil || len(env.Data.Actions) != 4 {
 		t.Fatalf("plan json = %+v (err %v)", env, err)
 	}
 	if a := env.Data.Actions; a[0].Restores != "ITEMA" || a[1].Code != "claimed" || a[1].Dst != "/lib/a.mp3" ||
-		a[1].Occupant == nil || a[1].Occupant.StagedSrc != "/staging/a.mp3" || a[2].Code != "duplicate" || a[2].Occupant == nil || a[2].Occupant.ItemPID != "ITEMC" {
+		a[1].Occupant == nil || a[1].Occupant.StagedSrc != "/staging/a.mp3" || a[2].Code != "duplicate" || a[2].Occupant == nil || a[2].Occupant.ItemPID != "ITEMC" ||
+		a[0].BookPID != nil || a[3].BookPID == nil || *a[3].BookPID != "BOOKD" || a[3].Occupant == nil || a[3].Occupant.ItemPID != "BOOKD" {
 		t.Errorf("plan json actions = %+v", a)
 	}
 }
 
 // TestImportReportNamesItsHolds: an applied import names each file it did not bring in,
-// with its code and reason, in both outputs.
+// with its code and reason, in both outputs, and the JSON the book a part was held from.
 func TestImportReportNamesItsHolds(t *testing.T) {
 	t.Parallel()
 	rep := &inbox.Report{Duplicates: 1, Quarantined: 1, Holds: []inbox.Held{
 		{Src: "/staging/a.mp3", Outcome: inbox.OutcomeDuplicate, Code: inbox.HoldLandedSince, Reason: "audio reached the catalog since the plan",
 			Occupant: &inbox.Occupant{Path: "/lib/a.mp3", ItemPID: "ITEMA"}},
-		{Src: "/staging/b.mp3", Dst: "/lib/b.mp3", Outcome: inbox.OutcomeQuarantine, Code: inbox.HoldExists, Reason: "destination already exists in the library"},
+		{Src: "/staging/b.mp3", Dst: "/lib/b.mp3", Outcome: inbox.OutcomeQuarantine, Code: inbox.HoldExists, Reason: "destination already exists in the library",
+			BookPID: "BOOKB"},
 	}}
 	render := func(asJSON bool) string {
 		cmd := &cobra.Command{}
@@ -234,7 +241,8 @@ func TestImportReportNamesItsHolds(t *testing.T) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal([]byte(render(true)), &env); err != nil || len(env.Data.Holds) != 2 ||
-		env.Data.Holds[0].Code != inbox.HoldLandedSince || env.Data.Holds[0].Occupant == nil || env.Data.Holds[1].Dst != "/lib/b.mp3" {
+		env.Data.Holds[0].Code != inbox.HoldLandedSince || env.Data.Holds[0].Occupant == nil || env.Data.Holds[1].Dst != "/lib/b.mp3" ||
+		env.Data.Holds[0].BookPID != "" || env.Data.Holds[1].BookPID != "BOOKB" {
 		t.Errorf("report json holds = %+v (err %v)", env.Data.Holds, err)
 	}
 }

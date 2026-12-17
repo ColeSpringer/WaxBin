@@ -70,7 +70,7 @@ func UndoPlan(moves []model.OrganizeMove) *Plan {
 		// out (pathx.CollisionKey), so a folder respelled since moved nothing.
 		src := moves[first[m.FilePID]].Src
 		a := Action{ItemPID: m.ItemPID, FilePID: m.FilePID, Src: string(m.Path), SrcBytes: m.Path,
-			Dst: string(src), RelDst: pathx.RelUnder(string(m.Root), string(src)), Root: string(m.Root)}
+			Dst: string(src), RelDst: pathx.RelUnder(string(m.Root), string(src)), Root: string(m.Root), Alternate: m.Alternate}
 		at := pathx.CollisionKey(string(m.Path))
 		switch {
 		case at == pathx.CollisionKey(string(src)):

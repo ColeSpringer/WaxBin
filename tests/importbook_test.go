@@ -1427,6 +1427,353 @@ func TestAnAcquiredPartTakesNoPlaceAnotherPartHolds(t *testing.T) {
 	acquiredBook(t, ctx, lib, 2)
 }
 
+// duneAt is part n of Dune (n 0 states no place) with the tags that make it the book, in
+// MP3 frames at kbps whose fill derives from seed, so the same seed at two rates is the part
+// in two encodings of one codec.
+func duneAt(n, kbps int, seed byte) testaudio.MP3Spec {
+	return testaudio.MP3Spec{Title: "Dune", Artist: "Frank Herbert", AlbumArtist: "Frank Herbert", Album: "Dune", Track: n,
+		TXXX: []testaudio.TXXXFrame{{Desc: "NARRATOR", Value: "Scott Brick"}}, Audio: testaudio.FramesAt(kbps, 20, seed)}
+}
+
+// planAcquired plans the specs as one acquired book that names no book of its own, its files
+// filed by their tags.
+func planAcquired(t *testing.T, ctx context.Context, lib *waxbin.Library, specs ...testaudio.MP3Spec) *waxbin.AcquiredUnitResult {
+	t.Helper()
+	dir := t.TempDir()
+	files := make([]waxbin.AcquiredFile, len(specs))
+	for i, spec := range specs {
+		files[i].Path = filepath.Join(dir, fmt.Sprintf("download-%03d.mp3", i))
+		writeFile(t, files[i].Path, testaudio.BuildMP3FromSpec(spec))
+	}
+	res, err := lib.ImportAcquiredUnit(ctx, files, model.KindBook, waxbin.AcquiredMeta{})
+	if err != nil {
+		t.Fatalf("ImportAcquiredUnit: %v", err)
+	}
+	return res
+}
+
+// TestABookDownloadedAgainInItsCodecIsHeldWithItsBookNamed: a book downloaded again in its
+// own codec at another bit rate, as one file stating no place, in parts whose tags state
+// theirs, or in fifty parts, is held whole rather than landing beside the parts that stand:
+// each file at the place a standing part holds, or the whole length of a book of one part,
+// is held place taken, naming that part and the book, which every file of the plan names, so
+// the host can plan it again as other encodings (AcquiredBook.Encodings).
+func TestABookDownloadedAgainInItsCodecIsHeldWithItsBookNamed(t *testing.T) {
+	t.Parallel()
+	for name, parts := range map[string]int{"one file": 0, "parts": 3, "fifty parts": 50} {
+		ctx := context.Background()
+		root := t.TempDir()
+		lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+		var again []testaudio.MP3Spec
+		for n := range max(parts, 1) {
+			file := "Dune.mp3"
+			if parts > 0 {
+				n++
+				file = fmt.Sprintf("Dune - %02d.mp3", n)
+			}
+			spec := duneAt(n, 64, byte(n))
+			spec.TrackTotal = parts
+			writeFile(t, filepath.Join(root, "Frank Herbert", "Dune", file), testaudio.BuildMP3FromSpec(spec))
+			spec.Audio = testaudio.FramesAt(128, 20, byte(n))
+			again = append(again, spec)
+		}
+		scanLib(t, ctx, lib)
+		book := oneBook(t, ctx, lib, max(parts, 1))
+		standing, err := lib.ItemFiles(ctx, book.PID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := planAcquired(t, ctx, lib, again...)
+		actions := map[string]inbox.Action{}
+		for _, a := range res.Plan.Actions {
+			actions[a.Src] = a
+		}
+		for i, f := range res.Files {
+			a := actions[f.Path]
+			if f.Outcome != inbox.OutcomeQuarantine || f.Code != inbox.HoldPlaceTaken || f.BookPID != book.PID || a.Dst != "" {
+				t.Errorf("%s: file %d %s %s book %s to %q, want it held place taken in %s", name, i+1, f.Outcome, f.Code, f.BookPID, a.Dst, book.PID)
+				continue
+			}
+			if o := a.Occupant; o == nil || o.FilePID != standing[i].FilePID || o.ItemPID != book.PID {
+				t.Errorf("%s: file %d held by %+v, want part %s of %s", name, i+1, o, standing[i].FilePID, book.PID)
+			}
+		}
+		rep, err := lib.ApplyImport(ctx, res.Plan)
+		if err != nil || rep.Imported != 0 || len(rep.Holds) != len(again) {
+			t.Fatalf("%s: apply = %+v (err %v), want every file held", name, rep, err)
+		}
+		for _, h := range rep.Holds {
+			if h.Code != inbox.HoldPlaceTaken || h.BookPID != book.PID {
+				t.Errorf("%s: %s held %s from book %s, want place taken in %s", name, filepath.Base(h.Src), h.Code, h.BookPID, book.PID)
+			}
+		}
+		oneBook(t, ctx, lib, max(parts, 1))
+	}
+}
+
+// TestAOneFileBookDownloadedAgainInAnotherCodecIsItsAlternate: the whole length of a book of
+// one part downloaded again in another codec, stating no place, is the part's other encoding:
+// it lands beside the part under the book's own name, the better of the two playing.
+func TestAOneFileBookDownloadedAgainInAnotherCodecIsItsAlternate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+	const rate = 22050
+	samples := testaudio.RichSignal(rate, 2, testaudio.MusicalPartials, 51)
+	encode := func(format string) string {
+		path := filepath.Join(t.TempDir(), "Dune."+format)
+		writeFile(t, path, testaudio.EncodeAs(t, format, "", rate, samples))
+		if _, err := meta.NewWriter().Apply(ctx, path, []meta.TagEdit{
+			{Key: "ALBUM", Values: []string{"Dune"}}, {Key: "ARTIST", Values: []string{"Frank Herbert"}},
+		}); err != nil {
+			t.Fatalf("tag %s: %v", path, err)
+		}
+		return path
+	}
+	first, err := lib.ImportAcquiredUnit(ctx, []waxbin.AcquiredFile{{Path: encode("mp3")}}, model.KindBook, waxbin.AcquiredMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := lib.ApplyImport(ctx, first.Plan); err != nil || rep.Imported != 1 {
+		t.Fatalf("apply = %+v (err %v), want the MP3 imported", rep, err)
+	}
+	book := acquiredBook(t, ctx, lib, 1).PID
+	res, err := lib.ImportAcquired(ctx, waxbin.AcquiredFile{Path: encode("flac")}, model.KindBook, waxbin.AcquiredMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := res.Plan.Actions[0]; a.Outcome != inbox.OutcomeImport || !a.Alternate || res.BookPID != book || filepath.Base(a.RelDst) != "Dune.flac" {
+		t.Fatalf("planned %s to %q alternate %v book %s, want the part's other encoding in %s", a.Outcome, a.RelDst, a.Alternate, res.BookPID, book)
+	}
+	if rep, err := lib.ApplyImport(ctx, res.Plan); err != nil || rep.Imported != 1 {
+		t.Fatalf("apply = %+v (err %v), want the FLAC imported", rep, err)
+	}
+	files, err := lib.ItemFiles(ctx, book)
+	if err != nil || len(files) != 2 || files[0].Codec != "flac" || files[0].Position != 0 || files[1].Role != "alternate" || files[1].Position != 0 {
+		t.Errorf("book files = %+v (err %v), want the FLAC playing and the MP3 its alternate", files, err)
+	}
+	verifyClean(t, ctx, lib)
+}
+
+// TestABookOfOneFileDownloadedAgainAsItsFirstPartIsHeld: a book of one file standing at no
+// number, downloaded again whole by a file whose tags call it the first of one part, runs as
+// long under its title and is held, naming the book, in its own codec and in another, where
+// a pair of the two places would not meet.
+func TestABookOfOneFileDownloadedAgainAsItsFirstPartIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	check := func(name string, book model.PID, res *waxbin.AcquiredResult) {
+		t.Helper()
+		a := res.Plan.Actions[0]
+		if a.Outcome != inbox.OutcomeQuarantine || a.Code != inbox.HoldPlaceTaken || res.BookPID != book || a.Occupant == nil || a.Occupant.ItemPID != book {
+			t.Errorf("%s: planned %s %s (%s) book %s occupant %+v, want it held place taken in %s", name, a.Outcome, a.Code, a.Reason, res.BookPID, a.Occupant, book)
+		}
+	}
+
+	root := t.TempDir()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+	writeFile(t, filepath.Join(root, "Frank Herbert", "Dune", "Dune.mp3"), testaudio.BuildMP3FromSpec(duneAt(0, 64, 1)))
+	scanLib(t, ctx, lib)
+	first := duneAt(1, 128, 1)
+	first.TrackTotal = 1
+	path := filepath.Join(t.TempDir(), "Dune.mp3")
+	writeFile(t, path, testaudio.BuildMP3FromSpec(first))
+	res, err := lib.ImportAcquired(ctx, waxbin.AcquiredFile{Path: path}, model.KindBook, waxbin.AcquiredMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("in its codec", oneBook(t, ctx, lib, 1).PID, res)
+
+	lib = openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+	const rate = 22050
+	samples := testaudio.RichSignal(rate, 2, testaudio.MusicalPartials, 61)
+	encode := func(format string, edits ...meta.TagEdit) string {
+		p := filepath.Join(t.TempDir(), "Dune."+format)
+		writeFile(t, p, testaudio.EncodeAs(t, format, "", rate, samples))
+		edits = append(edits, meta.TagEdit{Key: "ALBUM", Values: []string{"Dune"}}, meta.TagEdit{Key: "ARTIST", Values: []string{"Frank Herbert"}},
+			meta.TagEdit{Key: "TITLE", Values: []string{"Dune"}})
+		if _, err := meta.NewWriter().Apply(ctx, p, edits); err != nil {
+			t.Fatalf("tag %s: %v", p, err)
+		}
+		return p
+	}
+	mp3, err := lib.ImportAcquired(ctx, waxbin.AcquiredFile{Path: encode("mp3")}, model.KindBook, waxbin.AcquiredMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := lib.ApplyImport(ctx, mp3.Plan); err != nil || rep.Imported != 1 {
+		t.Fatalf("apply = %+v (err %v), want the MP3 imported", rep, err)
+	}
+	res, err = lib.ImportAcquired(ctx, waxbin.AcquiredFile{Path: encode("flac", meta.TagEdit{Key: "TRACKNUMBER", Values: []string{"1"}},
+		meta.TagEdit{Key: "TRACKTOTAL", Values: []string{"1"}})}, model.KindBook, waxbin.AcquiredMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("in another codec", acquiredBook(t, ctx, lib, 1).PID, res)
+}
+
+// TestAPartHeldByAGonePartSaysItsFileIsGone: a part downloaded again whose place a part
+// holds whose file is gone from disk is held, saying the file is gone.
+func TestAPartHeldByAGonePartSaysItsFileIsGone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+	var again []testaudio.MP3Spec
+	for n := 1; n <= 3; n++ {
+		spec := duneAt(n, 64, byte(n))
+		writeFile(t, filepath.Join(root, "Frank Herbert", "Dune", fmt.Sprintf("Dune - %02d.mp3", n)), testaudio.BuildMP3FromSpec(spec))
+		spec.Audio = testaudio.FramesAt(128, 20, byte(n))
+		again = append(again, spec)
+	}
+	scanLib(t, ctx, lib)
+	oneBook(t, ctx, lib, 3)
+	if err := os.Remove(filepath.Join(root, "Frank Herbert", "Dune", "Dune - 02.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	res := planAcquired(t, ctx, lib, again...)
+	for _, a := range res.Plan.Actions {
+		gone := strings.Contains(a.Reason, "its file is gone")
+		if a.Code != inbox.HoldPlaceTaken || gone != (a.Occupant != nil && strings.HasSuffix(a.Occupant.Path, "Dune - 02.mp3")) {
+			t.Errorf("%s held %s (%s), want place taken, saying so where the part's file is gone", filepath.Base(a.Src), a.Code, a.Reason)
+		}
+	}
+}
+
+// TestAnUntitledFileRunningAsLongAsABookOfOneFileLands: a file stating no place and no title
+// reads by its own file name, so one a host downloaded under a name of its own that runs as
+// long as an untitled book of one file, in its codec, says nothing that makes it that book
+// again (the next part of a book acquired part by part may run as long), and lands as the
+// next part.
+func TestAnUntitledFileRunningAsLongAsABookOfOneFileLands(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+	untitled := func(seed byte) testaudio.MP3Spec {
+		spec := duneAt(0, 64, seed)
+		spec.Title = ""
+		return spec
+	}
+	for i, spec := range []testaudio.MP3Spec{untitled(1), untitled(2)} {
+		res := planAcquired(t, ctx, lib, spec)
+		if f := res.Files[0]; f.Outcome != inbox.OutcomeImport {
+			t.Fatalf("file %d %s %s, want it imported", i+1, f.Outcome, f.Code)
+		}
+		if rep, err := lib.ApplyImport(ctx, res.Plan); err != nil || rep.Imported != 1 {
+			t.Fatalf("file %d: apply = %+v (err %v), want it imported", i+1, rep, err)
+		}
+	}
+	oneBook(t, ctx, lib, 2)
+}
+
+// TestChaptersAllTaggedFirstLandOneAtATime: a book acquired a chapter at a time whose files
+// all state track one, as a downloader tagging each file a single does, lands chapter by
+// chapter: a file at a place a part holds is held only where it plausibly is that part
+// again, running as long as it or carrying its title.
+func TestChaptersAllTaggedFirstLandOneAtATime(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+	chapter := func(title string, frames int, seed byte) testaudio.MP3Spec {
+		spec := duneAt(1, 64, seed)
+		spec.Title, spec.TrackTotal, spec.Audio = title, 1, testaudio.FramesAt(64, frames, seed)
+		return spec
+	}
+	for i, spec := range []testaudio.MP3Spec{chapter("Chapter One", 20, 1), chapter("Chapter Two", 60, 2), chapter("Chapter Three", 100, 3)} {
+		res := planAcquired(t, ctx, lib, spec)
+		if f := res.Files[0]; f.Outcome != inbox.OutcomeImport {
+			t.Fatalf("chapter %d %s %s, want it imported", i+1, f.Outcome, f.Code)
+		}
+		if rep, err := lib.ApplyImport(ctx, res.Plan); err != nil || rep.Imported != 1 {
+			t.Fatalf("chapter %d: apply = %+v (err %v), want it imported", i+1, rep, err)
+		}
+	}
+	book := oneBook(t, ctx, lib, 3)
+	if res := planAcquired(t, ctx, lib, chapter("Chapter Two", 140, 4)); res.Files[0].Code != inbox.HoldPlaceTaken || res.Files[0].BookPID != book.PID {
+		t.Errorf("a file at the shared place under a chapter's title = %s %s, want it held place taken", res.Files[0].Outcome, res.Files[0].Code)
+	}
+}
+
+// TestABookOfOneFileAtTheFirstPlaceHoldsAnUntaggedFile: a book of one file standing at the
+// first place, which its tags give it, takes no other encoding stating no place as its
+// pair, since a catalog made again would read the two at two places; under the part's title
+// the file is held, naming the book.
+func TestABookOfOneFileAtTheFirstPlaceHoldsAnUntaggedFile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+	const rate = 22050
+	samples := testaudio.RichSignal(rate, 2, testaudio.MusicalPartials, 71)
+	encode := func(format string, edits ...meta.TagEdit) string {
+		p := filepath.Join(t.TempDir(), "Dune."+format)
+		writeFile(t, p, testaudio.EncodeAs(t, format, "", rate, samples))
+		edits = append(edits, meta.TagEdit{Key: "ALBUM", Values: []string{"Dune"}}, meta.TagEdit{Key: "ARTIST", Values: []string{"Frank Herbert"}},
+			meta.TagEdit{Key: "TITLE", Values: []string{"Dune"}})
+		if _, err := meta.NewWriter().Apply(ctx, p, edits); err != nil {
+			t.Fatalf("tag %s: %v", p, err)
+		}
+		return p
+	}
+	first, err := lib.ImportAcquired(ctx, waxbin.AcquiredFile{Path: encode("mp3", meta.TagEdit{Key: "TRACKNUMBER", Values: []string{"1"}})},
+		model.KindBook, waxbin.AcquiredMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := lib.ApplyImport(ctx, first.Plan); err != nil || rep.Imported != 1 {
+		t.Fatalf("apply = %+v (err %v), want the MP3 imported", rep, err)
+	}
+	book := acquiredBook(t, ctx, lib, 1).PID
+	res, err := lib.ImportAcquired(ctx, waxbin.AcquiredFile{Path: encode("flac")}, model.KindBook, waxbin.AcquiredMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := res.Plan.Actions[0]; a.Code != inbox.HoldPlaceTaken || res.BookPID != book {
+		t.Errorf("planned %s %s (%s) alternate %v, want it held place taken in %s", a.Outcome, a.Code, a.Reason, a.Alternate, book)
+	}
+}
+
+// TestAFileCountingSeveralPartsIsNoBookOfOneFileAgain: a file stating no place that a host
+// files as a part of a book of several parts is no book of one file downloaded again,
+// however long it runs and whatever its title, so it lands beside the book's file.
+func TestAFileCountingSeveralPartsIsNoBookOfOneFileAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+	if rep, err := lib.ApplyImport(ctx, planAcquired(t, ctx, lib, duneAt(0, 64, 1)).Plan); err != nil || rep.Imported != 1 {
+		t.Fatalf("apply = %+v (err %v), want the book imported", rep, err)
+	}
+	path := filepath.Join(t.TempDir(), "next.mp3")
+	writeFile(t, path, testaudio.BuildMP3FromSpec(duneAt(0, 64, 2)))
+	res, err := lib.ImportAcquiredUnit(ctx, []waxbin.AcquiredFile{{Path: path}}, model.KindBook,
+		waxbin.AcquiredMeta{Book: &waxbin.AcquiredBook{Title: "Dune", Author: "Frank Herbert", Parts: 5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := res.Files[0]; f.Outcome != inbox.OutcomeImport {
+		t.Errorf("a part of a book of five = %s %s, want it imported", f.Outcome, f.Code)
+	}
+}
+
+// TestABookOfOneFileWhoseFileIsGoneHoldsItsWholeLengthAgain: a book of one file whose file is
+// gone from disk holds a file running as long in its codec, saying the file is gone, without
+// reading the file it cannot find.
+func TestABookOfOneFileWhoseFileIsGoneHoldsItsWholeLengthAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+	path := filepath.Join(root, "Frank Herbert", "Dune", "Dune.mp3")
+	writeFile(t, path, testaudio.BuildMP3FromSpec(duneAt(0, 64, 1)))
+	scanLib(t, ctx, lib)
+	oneBook(t, ctx, lib, 1)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if a := planAcquired(t, ctx, lib, duneAt(0, 128, 1)).Plan.Actions[0]; a.Code != inbox.HoldPlaceTaken || !strings.Contains(a.Reason, "its file is gone") {
+		t.Errorf("planned %s %s (%s), want it held place taken, saying the part's file is gone", a.Outcome, a.Code, a.Reason)
+	}
+}
+
 // TestAnAcquiredPartsCountIsTheHosts: the parts an acquisition gives its book stand over the
 // count a mis-tagged part's TRACKTOTAL states, on the import and when a retag reads the part
 // again.

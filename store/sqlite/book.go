@@ -187,10 +187,18 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		role := link.role
-		if in.Assigned != nil {
+		encoding = encoding || link.named
+		switch {
+		case in.Assigned != nil:
 			place := *in.Assigned
 			place.Encoding = encoding
 			if err := recordAssignedTx(ctx, tx, in.File.EssenceHash, priorEssence, itemID, &place); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		case link.named:
+			// The word a catalog made again over the library lost with the import's record,
+			// kept so later reads pair the two whatever the files come to be named.
+			if err := recordNamedTx(ctx, tx, in.File.EssenceHash, priorEssence, itemID, position); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
@@ -726,6 +734,9 @@ type bookLink struct {
 	orphans  []int64
 	twin     *bookTwin
 	encoding *bookTwin
+	// named says the file pairs with its part in one codec by its copy name alone
+	// (partEncodingTx).
+	named    bool
 	demoted  bool
 	replaced bool
 	promoted []model.PromotedFile
@@ -805,13 +816,14 @@ func linkBookFile(ctx context.Context, tx *sql.Tx, bookItemID, fileID int64, pos
 	}
 	switch role {
 	case "":
-		enc, encRole, err := partEncodingTx(ctx, tx, bookItemID, fileID, position, f, encoding)
+		enc, encRole, named, err := partEncodingTx(ctx, tx, bookItemID, fileID, position, f, encoding)
 		if err != nil {
 			return nil, err
 		}
 		if enc == nil {
 			break
 		}
+		link.named = named
 		take := bookMissing
 		if pathExists(enc.path) {
 			if take, err = outranksPrimaryTx(ctx, tx, libraryID, f, enc); err != nil {
@@ -878,16 +890,17 @@ func linkBookFile(ctx context.Context, tx *sql.Tx, bookItemID, fileID int64, pos
 	return link, nil
 }
 
-// encodingAssignedTx says whether a put's assignment holds the file as another encoding of
-// its part: by its own word, or by the word a host gave the audio in this book before (under
-// prior, for a file encoded again in place), which a later assignment here leaves standing.
+// encodingAssignedTx says whether a put holds the file as another encoding of its part: by
+// its assignment's own word, or by the word the audio took in this book before (under prior,
+// for a file encoded again in place), a host's or its copy name's, which a later assignment
+// here leaves standing.
 func encodingAssignedTx(ctx context.Context, tx *sql.Tx, place *model.AssignedPlace, itemID int64, essence, prior string) (bool, error) {
-	if place == nil || place.Encoding {
-		return place != nil, nil
+	if place != nil && place.Encoding {
+		return true, nil
 	}
 	var held bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM assigned_part
-		WHERE essence_hash IN (?, ?) AND item_id = ? AND encoding = 1)`, essence, prior, itemID).Scan(&held)
+		WHERE essence_hash IN (?, ?) AND item_id = ? AND encoding > 0)`, essence, prior, itemID).Scan(&held)
 	return held, err
 }
 
@@ -1033,33 +1046,41 @@ func demoteBookPartTx(ctx context.Context, tx *sql.Tx, bookItemID, fileID int64)
 
 // partEncodingTx returns the book's part at position that f is another encoding of
 // (model.OtherEncoding, by a host's word when it assigned either one so: encoding for f),
-// primary first, with its role, or nil.
-func partEncodingTx(ctx context.Context, tx *sql.Tx, bookItemID, fileID int64, position int, f model.File, encoding bool) (*standingPrimary, string, error) {
+// primary first, with its role, or nil. In a managed library a part whose name f carries
+// with a copy mark or another extension (model.CopyNamed) is taken first and holds the same
+// word, since the import names a part's other encodings so (organize.CopyRelPath); named
+// says the pair in one codec rests on that name.
+func partEncodingTx(ctx context.Context, tx *sql.Tx, bookItemID, fileID int64, position int, f model.File, encoding bool) (*standingPrimary, string, bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT f.id, f.path, f.display_path, COALESCE(f.essence_hash, ''), itf.role,
 			COALESCE(f.codec, ''), COALESCE(f.bitrate, 0), COALESCE(f.sample_rate, 0), COALESCE(f.bit_depth, 0),
-			COALESCE(f.duration_ms, 0), l.read_only, `+encodingCol+`
+			COALESCE(f.duration_ms, 0), l.read_only, l.mode = ?, `+encodingCol+`
 		FROM item_file itf JOIN file f ON f.id = itf.file_id JOIN library l ON l.id = f.library_id
 		WHERE itf.item_id = ? AND itf.file_id <> ? AND itf.position = ? AND itf.role IN ('primary', 'part')
-		ORDER BY itf.role = 'primary' DESC, f.id`, bookItemID, fileID, position)
+		ORDER BY itf.role = 'primary' DESC, f.id`, string(model.ModeManaged), bookItemID, fileID, position)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	defer rows.Close()
+	var byWord *standingPrimary
+	var wordRole string
 	for rows.Next() {
 		var sp standingPrimary
 		var role string
-		var assigned bool
+		var managed, assigned bool
 		q := &sp.quality
 		if err := rows.Scan(&sp.fileID, &sp.path, &sp.display, &sp.essence, &role,
-			&q.Codec, &q.Bitrate, &q.SampleRate, &q.BitDepth, &q.DurationMS, &sp.readOnly, &assigned); err != nil {
-			return nil, "", err
+			&q.Codec, &q.Bitrate, &q.SampleRate, &q.BitDepth, &q.DurationMS, &sp.readOnly, &managed, &assigned); err != nil {
+			return nil, "", false, err
 		}
 		q.EssenceHash = sp.essence
-		if model.OtherEncoding(f, *q, encoding || assigned) {
-			return &sp, role, nil
+		if managed && model.CopyNamed(string(f.Path), string(sp.path)) && model.OtherEncoding(f, *q, true) {
+			return &sp, role, !model.OtherEncoding(f, *q, false), nil
+		}
+		if byWord == nil && model.OtherEncoding(f, *q, encoding || assigned) {
+			byWord, wordRole = &sp, role
 		}
 	}
-	return nil, "", rows.Err()
+	return byWord, wordRole, false, rows.Err()
 }
 
 // attachBookCopyTx is PutScannedBook's copy branch: the file is an alternate of the part
@@ -1648,7 +1669,7 @@ func bookPartsQ(ctx context.Context, q queryer, bookItemID int64) ([]bookPart, e
 	rows, err := q.QueryContext(ctx,
 		`SELECT f.id, f.pid, f.path, f.display_path, itf.position, f.rel_path, itf.role,
 			(SELECT l.pid FROM library l WHERE l.id = f.library_id), itf.start_frames IS NOT NULL,
-			EXISTS(SELECT 1 FROM assigned_part ap WHERE ap.essence_hash = f.essence_hash AND ap.item_id = itf.item_id), `+fileFactCols+`
+			`+assignedCol+`, `+fileFactCols+`
 		 FROM item_file itf JOIN file f ON f.id = itf.file_id
 		 WHERE itf.item_id = ? AND itf.role IN ('primary', 'part')`, bookItemID)
 	if err != nil {
@@ -1914,7 +1935,7 @@ func (s *Store) ItemFiles(ctx context.Context, pid model.PID) ([]model.ItemFileR
 		out[i] = ref
 	}
 	rows, err := s.rdb().QueryContext(ctx, `SELECT f.pid, f.path, f.display_path, itf.position, l.pid, itf.start_frames IS NOT NULL,
-			EXISTS(SELECT 1 FROM assigned_part ap WHERE ap.essence_hash = f.essence_hash AND ap.item_id = itf.item_id), `+fileFactCols+`
+			`+assignedCol+`, `+fileFactCols+`
 		FROM item_file itf JOIN file f ON f.id = itf.file_id JOIN library l ON l.id = f.library_id
 		WHERE itf.item_id = ? AND itf.role = 'alternate' ORDER BY itf.position, f.id`, itemID)
 	if err != nil {

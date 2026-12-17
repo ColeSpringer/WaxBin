@@ -3,7 +3,10 @@ package tests
 import (
 	"context"
 	"fmt"
+	"maps"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -447,4 +450,148 @@ func TestAPairedEncodingStaysPairedWhenItsPartIsFiledAgain(t *testing.T) {
 		t.Errorf("after the trash: files %s, want the 64 kb/s files in every place", got)
 	}
 	verifyClean(t, ctx, lib)
+}
+
+// bookPaths maps each of a book's files to its path, by the file's pid.
+func bookPaths(t *testing.T, ctx context.Context, lib *waxbin.Library, book model.PID) map[model.PID]string {
+	t.Helper()
+	files, err := lib.ItemFiles(ctx, book)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[model.PID]string{}
+	for _, f := range files {
+		out[f.FilePID] = f.DisplayPath
+	}
+	return out
+}
+
+// TestAPairedEncodingFollowsItsPartIntoAFreshCatalog: a book's parts paired with their
+// encodings in one codec (a tagged book, a book of one file, and a disc rip whose places only
+// its folders and names gave) keep the pair through a rename organize carries out, each
+// other file following its part under the part's copy name; an undo takes both back; and a
+// catalog made again over the library from the files alone pairs each again, one part a
+// place, the better encoding playing.
+func TestAPairedEncodingFollowsItsPartIntoAFreshCatalog(t *testing.T) {
+	t.Parallel()
+	narrated := []testaudio.TXXXFrame{{Desc: "NARRATOR", Value: "Scott Brick"}}
+	tagged := func(track, kbps int, seed byte) testaudio.MP3Spec {
+		return testaudio.MP3Spec{Title: "Dune", Artist: "Frank Herbert", AlbumArtist: "Frank Herbert", Album: "Dune", Track: track,
+			TXXX: narrated, Audio: testaudio.FramesAt(kbps, 20, seed)}
+	}
+	for _, c := range []struct {
+		name   string
+		staged map[string]int // a part's staged path to its place, disc*100 + part
+		paired string
+	}{
+		{"tagged parts", map[string]int{"01.mp3": 1, "02.mp3": 2, "03.mp3": 3},
+			"part@1:128 part@2:128 part@3:128 alt@1:64 alt@2:64 alt@3:64"},
+		{"one file", map[string]int{"Dune.mp3": 0}, "part@0:128 alt@0:64"},
+		{"disc rip", map[string]int{"CD1/01.mp3": 101, "CD1/02.mp3": 102, "CD2/01.mp3": 201},
+			"part@100001:128 part@100002:128 part@200001:128 alt@100001:64 alt@100002:64 alt@200001:64"},
+	} {
+		ctx := context.Background()
+		root := t.TempDir()
+		lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+		staging := t.TempDir()
+		var again []acquirePart
+		for rel, place := range c.staged {
+			track := place
+			if c.name == "disc rip" {
+				track = 0
+			}
+			seed := byte(place % 251)
+			writeFile(t, filepath.Join(staging, "Dune", filepath.FromSlash(rel)), testaudio.BuildMP3FromSpec(tagged(track, 64, seed)))
+			again = append(again, acquirePart{spec: tagged(track, 128, seed), disc: place / 100, part: place % 100})
+		}
+		importAll(t, ctx, lib, staging, len(c.staged))
+		book := acquiredBook(t, ctx, lib, len(c.staged)).PID
+		res := reacquire(t, ctx, lib, book, again...)
+		if rep, err := lib.ApplyImport(ctx, res.Plan); err != nil || rep.Imported != len(again) {
+			t.Fatalf("%s: apply = %+v (err %v), want every encoding imported", c.name, rep, err)
+		}
+		if got := bookRates(t, ctx, lib, book); got != c.paired {
+			t.Fatalf("%s: imported: files %s, want %s", c.name, got, c.paired)
+		}
+
+		before := bookPaths(t, ctx, lib, book)
+		if err := lib.EditFields(ctx, book, map[string]string{"title": "Dune Messiah"}, waxbin.EditOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if rr, err := lib.Organize(ctx, query.New(query.EntityItems).Build(), waxbin.OrganizeOptions{}); err != nil || rr.Report.Moved != 2*len(again) {
+			t.Fatalf("%s: organize = %+v (err %v), want every part and its encoding moved", c.name, rr, err)
+		}
+		files, err := lib.ItemFiles(ctx, book)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, alt := range files {
+			if alt.Role != "alternate" {
+				continue
+			}
+			i := slices.IndexFunc(files, func(p model.ItemFileRef) bool { return p.Role != "alternate" && p.Position == alt.Position })
+			if i < 0 || !model.CopyNamed(files[i].DisplayPath, alt.DisplayPath) || !strings.Contains(alt.DisplayPath, "Dune Messiah") {
+				t.Errorf("%s: the encoding at %s, want it beside its part under the part's copy name", c.name, alt.DisplayPath)
+			}
+		}
+		if moves, held := organizeMoves(t, ctx, lib), organizeStill(t, ctx, lib); len(moves)+len(held) != 0 {
+			t.Errorf("%s: organize again would move %v and hold %v", c.name, moves, held)
+		}
+		if rep, err := lib.UndoOrganize(ctx, lastOrganizeJob(t, ctx, lib)); err != nil || rep.Moved != 2*len(again) {
+			t.Fatalf("%s: undo = %+v (err %v), want every file moved back", c.name, rep, err)
+		}
+		if after := bookPaths(t, ctx, lib, book); !maps.Equal(after, before) {
+			t.Errorf("%s: after the undo files stand at %v, want %v", c.name, after, before)
+		}
+		if _, err := lib.Organize(ctx, query.New(query.EntityItems).Build(), waxbin.OrganizeOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := lib.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		fresh := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+		scanLib(t, ctx, fresh)
+		again2 := acquiredBook(t, ctx, fresh, 2*len(c.staged)).PID
+		if got := bookRates(t, ctx, fresh, again2); got != c.paired {
+			t.Errorf("%s: a fresh catalog reads files %s, want %s", c.name, got, c.paired)
+		}
+		verifyClean(t, ctx, fresh)
+	}
+}
+
+// TestAnUndoTakesABookBackPastAMissingEncoding: an organize undone after the lesser encoding
+// of a part it carried was deleted by hand takes the book's other files back, the missing
+// file alone held.
+func TestAnUndoTakesABookBackPastAMissingEncoding(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+	acquireBook(t, ctx, lib, dune, acquirePart{spec: atRate("One", 64, 1), part: 1}, acquirePart{spec: atRate("Two", 64, 2), part: 2})
+	book := acquiredBook(t, ctx, lib, 2).PID
+	res := reacquire(t, ctx, lib, book, acquirePart{spec: atRate("One", 128, 1), part: 1}, acquirePart{spec: atRate("Two", 128, 2), part: 2})
+	if rep, err := lib.ApplyImport(ctx, res.Plan); err != nil || rep.Imported != 2 {
+		t.Fatalf("apply = %+v (err %v), want two imported", rep, err)
+	}
+	if err := lib.EditFields(ctx, book, map[string]string{"title": "Dune Messiah"}, waxbin.EditOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if rr, err := lib.Organize(ctx, query.New(query.EntityItems).Build(), waxbin.OrganizeOptions{}); err != nil || rr.Report.Moved != 4 {
+		t.Fatalf("organize = %+v (err %v), want both parts and their encodings moved", rr, err)
+	}
+	files, err := lib.ItemFiles(ctx, book)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if f.Role == "alternate" && f.Position == 1 {
+			if err := os.Remove(f.DisplayPath); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	rep, err := lib.UndoOrganize(ctx, lastOrganizeJob(t, ctx, lib))
+	if err != nil || rep.Moved != 3 || rep.Held != 1 || rep.Holds[0].Code != organize.HoldMissing {
+		t.Errorf("undo = %+v (err %v), want three files back and the missing one held", rep, err)
+	}
 }

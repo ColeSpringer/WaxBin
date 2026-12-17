@@ -329,8 +329,14 @@ func TestFoldIntoABookAsACopyLandsAtItsPart(t *testing.T) {
 // disk (a copy is told from a moved file by its original still being there).
 func diskLibrary(t *testing.T, st *Store) (*model.Library, func(rel, content string) string) {
 	t.Helper()
+	return diskLibraryIn(t, st, model.ModeInPlace)
+}
+
+// diskLibraryIn is diskLibrary in a library of the given mode.
+func diskLibraryIn(t *testing.T, st *Store, mode model.Mode) (*model.Library, func(rel, content string) string) {
+	t.Helper()
 	root := t.TempDir()
-	lib, err := st.EnsureLibrary(context.Background(), &model.Library{Root: []byte(root), DisplayRoot: root, Mode: model.ModeInPlace})
+	lib, err := st.EnsureLibrary(context.Background(), &model.Library{Root: []byte(root), DisplayRoot: root, Mode: mode})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -182,9 +182,9 @@ func TestLibraryRootNamedLikeADiscIsNoDiscFolder(t *testing.T) {
 
 // TestPartPosition: a book part's place is its disc and place as its file states them: the
 // tags, else a disc folder and the number its title or file name gives, and in a managed
-// library the "Title - D-NN" name organize gives a part on a disc. A plain "Title - NN" is
-// never read, being a reading-order index as often as a place, and nor is a staged file's
-// name.
+// library the "Title - D-NN" name organize gives a part on a disc, under the copy mark it
+// gives the part's other files too. A plain "Title - NN" is never read, being a
+// reading-order index as often as a place, and nor is a staged file's name.
 func TestPartPosition(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("/", "lib")
@@ -201,6 +201,8 @@ func TestPartPosition(t *testing.T) {
 		{"Author/Tome/Tome - 03.mp3", "Tome - 03", 0, 0, true, 0, false, false},
 		{"Author/Tome/Tome - 2-03.mp3", "Tome - 2-03", 0, 0, true, 2*model.DiscStride + 3, true, false},
 		{"Author/Tome/Tome - 2-03.mp3", "Tome - 2-03", 0, 0, false, 0, false, false},
+		{"Author/Tome/Tome - 2-03 (2).mp3", "Tome - 2-03 (2)", 0, 0, true, 2*model.DiscStride + 3, true, false},
+		{"Author/Tome/Tome - 2-03 (2).mp3", "Tome - 2-03 (2)", 0, 0, false, 0, false, false},
 		{"Author/Tome/Tome - 2-03.mp3", "Chapter", 3, 1, true, model.DiscStride + 3, true, false},
 		{"Author/Tome/Tome - 07.mp3", "Chapter 1", 0, 0, true, 1, true, false},
 		{"Author/Tome/CD2/01.mp3", "01", 0, 0, false, 2*model.DiscStride + 1, true, false},

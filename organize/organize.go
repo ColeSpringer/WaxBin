@@ -42,6 +42,12 @@ type Action struct {
 	Skip     bool   // not moving: in place already, or held for Code
 	Code     HoldCode
 	Reason   string
+	// Alternate marks the move of a book part's other file that follows the part. Its hold
+	// holds no other file of the book, while a part's hold holds it. CopyBase is the first of
+	// the part's copy names (CopyRelPath) the file takes the first free of, which Hold
+	// decides, once the root answers.
+	Alternate bool
+	CopyBase  string `json:",omitempty"`
 	// TagFields are the metadata fields to write into this file before the move
 	// (album artist, track/disc numbers), computed lock-respectingly at plan time.
 	// Empty unless the profile enables tag-write. Carried in the plan so a re-validated
@@ -318,12 +324,16 @@ func (o *Organizer) planItem(ctx context.Context, root string, p Profile, it *mo
 	return acts, nil
 }
 
-// itemMoves plans an item's move to its rendered path, or each part's for a book.
+// itemMoves plans an item's move to its rendered path, or each part's for a book, the
+// book's other files following their parts (alternateMoves).
 func (o *Organizer) itemMoves(ctx context.Context, root, rel string, p Profile, it *model.ItemView) ([]Action, error) {
 	// A book may be backed by several part files. The item view carries only the
 	// representative primary, so moving just that would strand the other parts;
 	// fetch them all and move every part into the rendered book folder. An
-	// alternate copy of a part is not one, and stays where it is.
+	// alternate copy of a part is not one, and follows its part (alternateMoves).
+	var lone, others []model.ItemFileRef
+	var book string
+	var part, last PartNumber
 	if it.Kind == model.KindBook {
 		files, err := o.cat.ItemFiles(ctx, it.PID)
 		if err != nil {
@@ -333,18 +343,19 @@ func (o *Organizer) itemMoves(ctx context.Context, root, rel string, p Profile, 
 		for _, f := range files {
 			if f.Role == "alternate" {
 				alts[pathx.CollisionKey(f.DisplayPath)] = true
+				others = append(others, f)
 			}
 		}
 		files = slices.DeleteFunc(files, func(f model.ItemFileRef) bool { return f.Role == "alternate" })
 		if len(files) > 1 {
-			return o.planBookParts(root, rel, it.PID, it.PartTotal, files, alts), nil
+			return o.planBookParts(root, rel, it.PID, it.PartTotal, files, others, alts), nil
 		}
 		// A lone part past the first is a part of a book whose other parts are not
 		// here yet, named as it will be beside them; a lone first part is a
 		// single-file book as often as not, and keeps the book's own name.
 		if len(files) == 1 {
-			book, ext := rel, filepath.Ext(it.DisplayPath)
-			var part, last PartNumber
+			lone, book = files, rel
+			ext := filepath.Ext(it.DisplayPath)
 			if p := PartAt(files[0].Position); p.Track > 0 {
 				if l, ok := LonePart(p, it.PartTotal); ok {
 					part, last = p, l
@@ -361,6 +372,10 @@ func (o *Organizer) itemMoves(ctx context.Context, root, rel string, p Profile, 
 	}
 	if filepath.Clean(a.Src) == filepath.Clean(dst) {
 		a.hold(HoldInPlace, "already in place")
+	}
+	if lone != nil {
+		acts := []Action{a}
+		return orderBookMoves(append(acts, alternateMoves(root, book, it.PID, lone, acts, []PartNumber{part}, last, others)...)), nil
 	}
 	// Tag write-back applies to music tracks (albumArtist / Various Artists /
 	// disc-track numbering); a book's tag model is different and is left alone.
@@ -500,31 +515,43 @@ func BookPartRelPath(rel string, part, last PartNumber, ext string) string {
 // a zero part is a book's only part under the book's own name.
 func CopyRelPath(rel string, part, last PartNumber, n int, ext string) string {
 	stem := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
-	suffix := ""
+	num := ""
 	if part.Track > 0 {
-		num := fmt.Sprintf("%0*d", max(2, len(strconv.Itoa(last.Track))), part.Track)
+		num = fmt.Sprintf("%0*d", max(2, len(strconv.Itoa(last.Track))), part.Track)
 		if part.Disc > 0 {
 			num = fmt.Sprintf("%0*d-%s", len(strconv.Itoa(max(last.Disc, part.Disc))), part.Disc, num)
 		}
-		suffix = " - " + num
+		num = " - " + num
 	}
-	if n > 1 {
-		suffix += " (" + strconv.Itoa(n) + ")"
-	}
-	suffix += strings.ToLower(ext)
-	if budget := maxSegmentBytes - len(suffix); len(stem) > budget {
+	if budget := maxSegmentBytes - len(num) - copyRoom; len(stem) > budget {
 		stem = strings.TrimRight(truncateUTF8(stem, budget), " .")
 	}
-	return filepath.Join(filepath.Dir(rel), sanitizeSegment(stem+suffix))
+	return nthCopy(filepath.Join(filepath.Dir(rel), sanitizeSegment(stem+num+strings.ToLower(ext))), n)
+}
+
+// copyRoom is the room every name of a book part's files leaves after the title for a copy
+// mark and the longest audio extension, so a title too long for a name is cut alike in all
+// of them and they differ in those alone (model.CopyNamed).
+const copyRoom = len(" (999)") + len(".flac")
+
+// nthCopy is the nth name of a book part's files whose first is first: first, or first with
+// " (n)" before its extension.
+func nthCopy(first string, n int) string {
+	if n <= 1 {
+		return first
+	}
+	ext := filepath.Ext(first)
+	return strings.TrimSuffix(first, ext) + " (" + strconv.Itoa(n) + ")" + ext
 }
 
 // planBookParts plans a move for every part of a multi-file book into the rendered
 // book folder (the directory of the template output), each part named by NumberParts
-// over the places its position gives it (files arrive in reading order). The numbers
+// over the places its position gives it (files arrive in reading order), and the moves
+// of the book's other files (others) that follow their parts. The numbers
 // are unique, so two source parts that happen to share a basename across folders no
 // longer render to the same destination and get silently dropped by collision
 // detection, the split this function exists to prevent.
-func (o *Organizer) planBookParts(root, rel string, itemPID model.PID, trackTotal int, files []model.ItemFileRef, alts map[string]bool) []Action {
+func (o *Organizer) planBookParts(root, rel string, itemPID model.PID, trackTotal int, files, others []model.ItemFileRef, alts map[string]bool) []Action {
 	// All-or-nothing: if any part cannot be placed (no path, or outside this managed
 	// root), the parts here are held where they are rather than moving some parts and
 	// stranding others, the split this function exists to prevent. Roots are
@@ -563,13 +590,89 @@ func (o *Organizer) planBookParts(root, rel string, itemPID model.PID, trackTota
 		}
 		acts = append(acts, a)
 	}
-	return orderBookMoves(acts)
+	return orderBookMoves(append(acts, alternateMoves(root, rel, itemPID, files, acts, numbers, last, others)...))
+}
+
+// alternateMoves plans the moves that carry a book's other files (alternates) along with
+// their parts, as the import names them: parts are the book's parts, acts their moves, and
+// numbers and last what they are numbered by. An alternate under root (in its part's folder,
+// or where an earlier organize left it) goes beside its part's destination, to the first of
+// the part's copy names, under its own extension, that no part's destination and no other
+// file of the book takes, unless it is named as a copy of the destination there already;
+// Hold steps it past a name another file takes (nameFollowers). An alternate outside root,
+// or one whose part its place and name do not tell, stays.
+func alternateMoves(root, book string, itemPID model.PID, parts []model.ItemFileRef, acts []Action, numbers []PartNumber, last PartNumber, others []model.ItemFileRef) []Action {
+	taken := map[string]bool{}
+	for _, a := range acts {
+		taken[pathx.CollisionKey(cmp.Or(a.Dst, a.Src))] = true
+	}
+	following := map[int]int{} // an alternate's index in others to its part's
+	for i, alt := range others {
+		part := partOf(root, alt, parts)
+		if part < 0 || acts[part].Dst == "" || model.CopyNamed(alt.DisplayPath, acts[part].Dst) {
+			taken[pathx.CollisionKey(alt.DisplayPath)] = true
+			continue
+		}
+		following[i] = part
+	}
+	var out []Action
+	for i, alt := range others {
+		part, ok := following[i]
+		if !ok {
+			continue
+		}
+		base := CopyRelPath(book, numbers[part], last, 1, filepath.Ext(alt.DisplayPath))
+		rel := base
+		for n := 2; taken[pathx.CollisionKey(filepath.Join(root, rel))]; n++ {
+			rel = nthCopy(base, n)
+		}
+		dst := filepath.Join(root, rel)
+		taken[pathx.CollisionKey(dst)] = true
+		a := Action{ItemPID: itemPID, FilePID: alt.FilePID, Src: alt.DisplayPath, SrcBytes: alt.Path, Dst: dst, RelDst: rel,
+			Root: root, Alternate: true, CopyBase: base}
+		if filepath.Clean(a.Src) == filepath.Clean(dst) {
+			a.hold(HoldInPlace, "already in place")
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// partOf is the index among parts of the part a book's alternate is the other file of, of
+// the parts at its place: the one in its folder it carries a copy name of, else the only one
+// in its folder, else the only one under root (a file an earlier organize left behind); -1
+// when none is, or the alternate stands outside root.
+func partOf(root string, alt model.ItemFileRef, parts []model.ItemFileRef) int {
+	if !pathx.UnderRoot(root, alt.DisplayPath) {
+		return -1
+	}
+	folder := pathx.CollisionKey(filepath.Dir(alt.DisplayPath))
+	var here, at []int
+	for i, p := range parts {
+		if p.Position != alt.Position {
+			continue
+		}
+		at = append(at, i)
+		if pathx.CollisionKey(filepath.Dir(p.DisplayPath)) == folder {
+			if model.CopyNamed(p.DisplayPath, alt.DisplayPath) {
+				return i
+			}
+			here = append(here, i)
+		}
+	}
+	switch {
+	case len(here) == 1:
+		return here[0]
+	case len(here) == 0 && len(at) == 1:
+		return at[0]
+	}
+	return -1
 }
 
 // partName is the name a book's part takes in root: its own, rel, unless an alternate of
-// the book holds that (alts, by collision key), which organize never moves; then the first
-// copy name of the part beside book, the book's rendered path, that none holds, as an import
-// names one.
+// the book holds that (alts, by collision key), which may stay there as the part's copy;
+// then the first copy name of the part beside book, the book's rendered path, that none
+// holds, as an import names one.
 func partName(root, book, rel string, part, last PartNumber, ext string, alts map[string]bool) string {
 	for n := 2; alts[pathx.CollisionKey(filepath.Join(root, rel))]; n++ {
 		rel = CopyRelPath(book, part, last, n, ext)
@@ -640,17 +743,10 @@ func (o *Organizer) hold(ctx context.Context, plan *Plan, disk bool) error {
 			return err
 		}
 	}
-	var dsts [][]byte
 	linked := map[string]string{} // a destination folder's link below its root, or ""
 	for i := range plan.Actions {
 		a := &plan.Actions[i]
-		if a.Skip && a.Code != HoldInPlace {
-			continue
-		}
-		if !disk {
-			if !a.Skip {
-				dsts = append(dsts, []byte(a.Dst))
-			}
+		if !disk || a.Skip && a.Code != HoldInPlace {
 			continue
 		}
 		if _, err := os.Lstat(pathx.Long(a.Src)); errors.Is(err, fs.ErrNotExist) {
@@ -659,7 +755,15 @@ func (o *Organizer) hold(ctx context.Context, plan *Plan, disk bool) error {
 			a.hold(HoldMissing, "file cannot be looked at: "+err.Error())
 		} else if link := linkedFolder(linked, cmp.Or(a.Root, plan.Root), filepath.Dir(a.Dst)); link != "" && !a.Skip {
 			a.hold(HoldLinkedFolder, "destination folder is reached through a link below the library root, which a scan does not follow: "+link)
-		} else if !a.Skip {
+		}
+	}
+	ls := fsx.NewLister()
+	if err := o.nameFollowers(ctx, plan, ls, disk); err != nil {
+		return err
+	}
+	var dsts [][]byte
+	for _, a := range plan.Actions {
+		if !a.Skip {
 			dsts = append(dsts, []byte(a.Dst))
 		}
 	}
@@ -667,7 +771,6 @@ func (o *Organizer) hold(ctx context.Context, plan *Plan, disk bool) error {
 	if err != nil {
 		return err
 	}
-	ls := fsx.NewLister()
 	found := make([]*occupant, len(plan.Actions))
 	collided := make([]bool, len(plan.Actions))
 	for {
@@ -712,6 +815,72 @@ func (o *Organizer) hold(ctx context.Context, plan *Plan, disk bool) error {
 			return nil
 		}
 	}
+}
+
+// nameFollowers gives each move of a file following its part (Action.CopyBase) the first of
+// the part's copy names that no other move of the plan takes, no file the plan leaves in
+// place holds, the catalog holds for no other file, and with disk nothing stands at (ls),
+// a file of the plan moving away aside. It runs once the roots answered, so a held move is
+// never looked up.
+func (o *Organizer) nameFollowers(ctx context.Context, plan *Plan, ls *fsx.Lister, disk bool) error {
+	claimed := map[string]int{}
+	moving := map[string][]string{}
+	for i, a := range plan.Actions {
+		switch {
+		case !a.Skip:
+			claimed[pathx.CollisionKey(a.Dst)] = i
+			k := pathx.CollisionKey(a.Src)
+			moving[k] = append(moving[k], a.Src)
+		case !a.unseated:
+			claimed[pathx.CollisionKey(a.Src)] = i
+		}
+	}
+	free := func(i int, a *Action, dst string) (bool, error) {
+		if j, ok := claimed[pathx.CollisionKey(dst)]; ok && j != i {
+			return false, nil
+		}
+		if vacated(moving, dst) {
+			return true, nil
+		}
+		if disk {
+			// A name that cannot be looked at ends the search; the hold looks again.
+			if p, _, err := ls.Occupant(a.Src, dst); err == nil && p != "" && !vacated(moving, p) {
+				return false, nil
+			}
+		}
+		known, err := o.cat.FilePIDsByPath(ctx, [][]byte{[]byte(dst)})
+		if err != nil {
+			return false, err
+		}
+		pid, ok := known[dst]
+		return !ok || pid == a.FilePID, nil
+	}
+	for i := range plan.Actions {
+		a := &plan.Actions[i]
+		if a.Skip || a.CopyBase == "" {
+			continue
+		}
+		for n := 1; n <= 999; n++ {
+			rel := nthCopy(a.CopyBase, n)
+			dst := filepath.Join(cmp.Or(a.Root, plan.Root), rel)
+			ok, err := free(i, a, dst)
+			if err != nil {
+				return err
+			}
+			if ok {
+				if claimed[pathx.CollisionKey(a.Dst)] == i {
+					delete(claimed, pathx.CollisionKey(a.Dst))
+				}
+				a.Dst, a.RelDst = dst, rel
+				claimed[pathx.CollisionKey(dst)] = i
+				if filepath.Clean(a.Src) == filepath.Clean(dst) {
+					a.hold(HoldInPlace, "already in place")
+				}
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // Reopen clears the holds that follow from how disk and catalog stood when the plan was
@@ -886,11 +1055,12 @@ func markCollisions(plan *Plan, held []bool) {
 }
 
 // holdBooks holds every move of an item one of whose actions is held, since a book's parts
-// move together or not at all, reporting whether it held any.
+// move together or not at all, reporting whether it held any. A part's other file held
+// (Alternate) holds nothing else.
 func holdBooks(plan *Plan) bool {
 	held := map[model.PID]string{}
 	for _, a := range plan.Actions {
-		if _, ok := held[a.ItemPID]; !ok && a.ItemPID != "" && a.held() {
+		if _, ok := held[a.ItemPID]; !ok && a.ItemPID != "" && a.held() && !a.Alternate {
 			held[a.ItemPID] = a.Src
 		}
 	}

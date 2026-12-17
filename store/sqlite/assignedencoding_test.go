@@ -2,7 +2,10 @@ package sqlite
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/colespringer/waxbin/model"
@@ -96,6 +99,86 @@ func TestAnAssignedEncodingInOneCodecPairsWithItsPart(t *testing.T) {
 		mp3Part(lib.ID, file("Dune/02 (2).mp3", "2b"), "au-2b", 2, 128, 2004, false))
 	if d, err := st.BookByPID(context.Background(), book); err != nil || len(d.Files) != 2 {
 		t.Errorf("unassigned: book = %+v (err %v), want two parts", d, err)
+	}
+}
+
+// TestACopyNamedEncodingPairsWithItsPart: in a managed library a file in one codec named as
+// the copy of a part at its place (model.CopyNamed) is that part's other encoding when the
+// two run as long, as a host's word makes it, whichever is read first: the better plays and
+// the arriving file keeps the word for later reads, as the import recorded it before the
+// catalog was made again, so the lesser stands in when the better leaves. The word holds
+// nothing else: no assignment a scan applies, and no identity held. Names that are no
+// copies, another length or an in-place library leave two parts.
+func TestACopyNamedEncodingPairsWithItsPart(t *testing.T) {
+	t.Parallel()
+	type file struct {
+		rel, codec string
+		kbps       int
+		ms         int64
+	}
+	for _, c := range []struct {
+		name  string
+		mode  model.Mode
+		files []file
+		want  string // the files' roles in put order, "part" the better playing
+	}{
+		{"marked, read last", model.ModeManaged, []file{{"Dune - 01.mp3", "mp3", 64, 1000}, {"Dune - 01 (2).mp3", "mp3", 128, 1004}}, "alternate part"},
+		{"marked, read first", model.ModeManaged, []file{{"Dune - 01 (2).mp3", "mp3", 128, 1004}, {"Dune - 01.mp3", "mp3", 64, 1000}}, "part alternate"},
+		{"three", model.ModeManaged, []file{{"Dune - 01.mp3", "mp3", 64, 1000}, {"Dune - 01 (2).mp3", "mp3", 128, 1004},
+			{"Dune - 01 (3).mp3", "mp3", 32, 998}}, "alternate part alternate"},
+		{"another extension", model.ModeManaged, []file{{"Dune.m4a", "aac", 64, 1000}, {"Dune.m4b", "aac", 128, 1004}}, "alternate part"},
+		{"no copy name", model.ModeManaged, []file{{"Dune - 01.mp3", "mp3", 64, 1000}, {"Dune - 01 (1).mp3", "mp3", 128, 1004}}, "part part"},
+		{"another length", model.ModeManaged, []file{{"Dune - 01.mp3", "mp3", 64, 1000}, {"Dune - 01 (2).mp3", "mp3", 128, 60000}}, "part part"},
+		{"in place", model.ModeInPlace, []file{{"Dune - 01.mp3", "mp3", 64, 1000}, {"Dune - 01 (2).mp3", "mp3", 128, 1004}}, "part part"},
+	} {
+		st, _ := entityFixture(t)
+		ctx := context.Background()
+		lib, write := diskLibraryIn(t, st, c.mode)
+		ins := make([]model.PutScannedBookInput, len(c.files))
+		for i, f := range c.files {
+			essence := fmt.Sprintf("cn-%d", i)
+			ins[i] = encodedPart(lib.ID, write(filepath.Join("Dune", f.rel), essence), essence, f.codec, 1, f.ms)
+			ins[i].File.Bitrate = f.kbps
+		}
+		book, files := putParts(t, st, ins...)
+		edges := edgesOf(t, st, book)
+		paired := strings.Contains(c.want, "alternate")
+		var roles []string
+		for i, f := range files {
+			role := edges[f].Role
+			if role == "primary" {
+				role = "part"
+			}
+			roles = append(roles, role)
+			word := scalarInt(t, st, "SELECT COALESCE((SELECT encoding FROM assigned_part WHERE essence_hash = ?), 0)", ins[i].File.EssenceHash)
+			if (word == namedEncoding) != (paired && i > 0) {
+				t.Errorf("%s: %s holds word %d, want it on each file that arrived to pair", c.name, c.files[i].rel, word)
+			}
+			ap, err := st.AssignedPart(ctx, ins[i].File.Path, ins[i].File.EssenceHash, "")
+			if err != nil || ap != nil || edges[f].Assigned {
+				t.Errorf("%s: %s assigned %+v (edge %v, err %v), want no assignment a scan applies", c.name, c.files[i].rel, ap, edges[f].Assigned, err)
+			}
+		}
+		if got := strings.Join(roles, " "); got != c.want {
+			t.Errorf("%s: roles %s, want %s", c.name, got, c.want)
+		}
+		if d, err := st.BookByPID(ctx, book); err != nil || d.IdentityHeld {
+			t.Errorf("%s: book identity held %v (err %v), want it free", c.name, d.IdentityHeld, err)
+		}
+		assertVerifyClean(t, st)
+		if !paired {
+			continue
+		}
+		for i, f := range files {
+			if edges[f].Role == "primary" {
+				if _, err := st.DetachFile(ctx, f, model.DeletePermanent); err != nil {
+					t.Fatal(err)
+				}
+				if refs, err := st.ItemFiles(ctx, book); err != nil || len(refs) == 0 || refs[0].Role != "primary" || refs[0].Position != 1 {
+					t.Errorf("%s: after %s left, files = %+v (err %v), want another encoding standing in", c.name, c.files[i].rel, refs, err)
+				}
+			}
+		}
 	}
 }
 

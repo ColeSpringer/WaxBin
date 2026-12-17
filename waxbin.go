@@ -4377,10 +4377,21 @@ type AcquiredFile struct {
 // (AcquiredFile.Part, which a file of a book of several parts needs; a file given none
 // encodes the book's only part). A file and its part pair as one part when they run as
 // long (model.EncodingLengthsMatch), in one codec too, the better encoding playing and the
-// other kept as its alternate, and later scans keep the pair. A file given a place no part
-// holds becomes the part there, unless a part of the book stands at no number
+// other kept as its alternate, and later scans keep the pair (in a managed library, a
+// catalog made again over it too, by the names the import gives the two). A file given a
+// place no part holds becomes the part there, unless a part of the book stands at no number
 // (inbox.HoldNoPart); one given the place of a part that does not run as long is held
 // (inbox.HoldPlaceTaken). A file held holds the book's other files with it.
+//
+// Without Encodings, a file the plan can tell is a standing part downloaded again is held
+// (inbox.HoldPlaceTaken) rather than landing beside it as another part: one whose own tags
+// or name place it where a part stands and that runs as long as that part or carries its
+// title, and one stating no place, or only the first of one part, that runs as long as a
+// book of one file under its title. A copy of the part, and an encoding of it in another
+// codec, sample rate or bit depth that meets it at its place, is its alternate instead. The
+// hold names the part and the book (the occupant's ItemPID, and AcquiredFileResult.BookPID
+// on each file of the book the plan lays out), for the host to plan the files again as that
+// book's encodings.
 type AcquiredBook struct {
 	PID       model.PID
 	Title     string
@@ -4453,8 +4464,10 @@ type AcquiredResult struct {
 	// back (inbox.Action.Restores); AlreadyPresent is false then, no file of it being on
 	// disk.
 	Restores model.PID
-	// Assigned says the file is filed by AcquiredMeta.Book (AcquiredFileResult.Assigned).
+	// Assigned says the file is filed by AcquiredMeta.Book (AcquiredFileResult.Assigned),
+	// and BookPID names the standing book a book's file joins or is held from.
 	Assigned bool
+	BookPID  model.PID
 }
 
 // ImportAcquired routes an acquired or manual file by kind. Tracks and books go through
@@ -4475,7 +4488,7 @@ func (l *Library) ImportAcquired(ctx context.Context, file AcquiredFile, kind mo
 		}
 		f := unit.Files[0]
 		return &AcquiredResult{Kind: kind, Plan: unit.Plan, AlreadyPresent: f.AlreadyPresentPID != "",
-			AlreadyPresentPID: f.AlreadyPresentPID, AttachedTo: f.AttachedTo, Restores: f.Restores, Assigned: f.Assigned}, nil
+			AlreadyPresentPID: f.AlreadyPresentPID, AttachedTo: f.AttachedTo, Restores: f.Restores, Assigned: f.Assigned, BookPID: f.BookPID}, nil
 	case model.KindEpisode:
 		return l.importAcquiredEpisode(ctx, file, meta)
 	default:
@@ -4493,6 +4506,8 @@ type AcquiredUnitResult struct {
 
 // AcquiredFileResult is what a unit's plan would do with one of its files: its outcome and
 // hold code, the item it restores, and AcquiredResult's already-present and attach answers.
+// BookPID names the standing book a book's file joins or is held from
+// (inbox.Action.BookPID).
 type AcquiredFileResult struct {
 	Path              string
 	Outcome           inbox.Outcome
@@ -4500,6 +4515,7 @@ type AcquiredFileResult struct {
 	Restores          model.PID
 	AlreadyPresentPID model.PID
 	AttachedTo        model.PID
+	BookPID           model.PID
 	// Assigned says the file is filed by the book AcquiredMeta.Book names rather than by its
 	// own tags, which do not give that book and place, or is another encoding of a part
 	// (AcquiredBook.Encodings).
@@ -4574,7 +4590,7 @@ func (l *Library) importAcquiredUnit(ctx context.Context, op string, files []Acq
 		}
 		if a := bySrc[src]; a != nil {
 			a.PlaceholderCover, a.Acquisition = f.PlaceholderCover, acquiredOrigin(meta, f, a.Multipart)
-			r.Outcome, r.Code, r.Restores, r.Assigned = a.Outcome, a.Code, a.Restores, a.Assign != nil
+			r.Outcome, r.Code, r.Restores, r.Assigned, r.BookPID = a.Outcome, a.Code, a.Restores, a.Assign != nil, a.BookPID
 			// Already-present is reported whatever the policy, from the cataloged files the
 			// plan's duplicate gate read, so a DupAllow import of a genuine duplicate still
 			// says so and a duplicate never reads as absent; audio whose only file is gone is

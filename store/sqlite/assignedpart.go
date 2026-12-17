@@ -14,20 +14,31 @@ const folderBookCols = `pi.pid, COALESCE(pi.identity_key, ''), pi.title,
 	(SELECT COUNT(*) FROM item_file e WHERE e.item_id = pi.id AND e.role IN ('primary', 'part')),
 	(SELECT pf.path FROM item_file pe JOIN file pf ON pf.id = pe.file_id WHERE pe.item_id = pi.id AND pe.role = 'primary' LIMIT 1)`
 
+// namedEncoding is the assigned_part encoding that records a pair the files' copy names
+// made in a managed library (partEncodingTx), beside 0 for a host's assignment alone and 1
+// for a host's word that the audio is another encoding of its part. Like a host's word it
+// pairs the two on later reads (encodingCol), but it is no assignment: it holds no book,
+// place or identity the file's own tags do not give.
+const namedEncoding = 2
+
+// assignedCol reads whether a host assigned the audio of the file f to the item of its
+// edge itf (AssignedPart), a pair copy names made (namedEncoding) being no assignment.
+const assignedCol = `EXISTS(SELECT 1 FROM assigned_part ap WHERE ap.essence_hash = f.essence_hash AND ap.item_id = itf.item_id AND ap.encoding <> 2)`
+
 // AssignedPart returns the book part a host assigned the audio of the file at path to: the
 // assignment of essence, else of the audio the file's row held (a file re-encoded in place),
 // else of the audio a row holding the same bytes, content, held (a file moved before its
 // first read under an extent a tag library bump renamed), with its book as the folder rule
-// sees one. It is nil when none is assigned.
+// sees one. It is nil when none is assigned; a pair copy names made is none.
 func (s *Store) AssignedPart(ctx context.Context, path []byte, essence, content string) (*model.AssignedPart, error) {
 	const op = "store.AssignedPart"
 	var ap model.AssignedPart
 	var position sql.NullInt64
 	err := s.rdb().QueryRowContext(ctx, `SELECT `+folderBookCols+`, ap.position, ap.encoding
 		FROM assigned_part ap JOIN playable_item pi ON pi.id = ap.item_id AND pi.kind = 'book'
-		WHERE ap.essence_hash IN (?, (SELECT essence_hash FROM file WHERE path = ?))
-		   OR ap.essence_hash IN (SELECT essence_hash FROM file WHERE content_hash = ? AND ? <> '')
-		ORDER BY ap.essence_hash = ? DESC LIMIT 1`, essence, path, content, content, essence).Scan(
+		WHERE ap.encoding <> ? AND (ap.essence_hash IN (?, (SELECT essence_hash FROM file WHERE path = ?))
+		   OR ap.essence_hash IN (SELECT essence_hash FROM file WHERE content_hash = ? AND ? <> ''))
+		ORDER BY ap.essence_hash = ? DESC LIMIT 1`, namedEncoding, essence, path, content, content, essence).Scan(
 		&ap.Book.ItemPID, &ap.Book.Key, &ap.Book.Title, &ap.Book.Files, &ap.Book.Primary, &position, &ap.Encoding)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -69,12 +80,30 @@ func recordAssignedTx(ctx context.Context, tx *sql.Tx, essence, prior string, it
 		essence, itemID, pos, place.Encoding); err != nil {
 		return err
 	}
+	return dropPriorAssignedTx(ctx, tx, essence, prior)
+}
+
+// dropPriorAssignedTx drops the row of the audio a file held before (prior) once no file
+// holds that audio.
+func dropPriorAssignedTx(ctx context.Context, tx *sql.Tx, essence, prior string) error {
 	if prior == "" || prior == essence {
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM assigned_part WHERE essence_hash = ?
 		AND NOT EXISTS (SELECT 1 FROM file WHERE essence_hash = ?)`, prior, prior)
 	return err
+}
+
+// recordNamedTx records that the file's audio pairs with its part at position by its copy
+// name (namedEncoding), unless a host's assignment holds the audio, and drops the prior
+// essence's row as recordAssignedTx does.
+func recordNamedTx(ctx context.Context, tx *sql.Tx, essence, prior string, itemID int64, position int) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO assigned_part(essence_hash, item_id, position, encoding) VALUES (?, ?, ?, ?)
+		ON CONFLICT(essence_hash) DO UPDATE SET item_id = excluded.item_id, position = excluded.position
+		WHERE assigned_part.encoding = excluded.encoding`, essence, itemID, position, namedEncoding); err != nil {
+		return err
+	}
+	return dropPriorAssignedTx(ctx, tx, essence, prior)
 }
 
 // dropAssignedTx withdraws the assignment of the audio of the file at path from book, for a

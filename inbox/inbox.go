@@ -155,6 +155,10 @@ type Action struct {
 	// one of a book's parts.
 	Unit              string
 	Joined, Alternate bool
+	// BookPID names the book the catalog holds under the key a book's file is grouped by,
+	// which the file joins or is held from; empty when the import would make the book, and
+	// for a file refused before its book is looked up (a duplicate, an unreadable file).
+	BookPID model.PID
 	// Multipart marks a file of a book that has other parts: parts the catalog holds of
 	// it, other files of the plan (every file of an assigned import is a part of its
 	// book), or a count of parts above one, as its assignment or the file's tags give it.
@@ -285,7 +289,8 @@ type Report struct {
 	Files []FileOutcome
 }
 
-// Held is a file an applied import did not bring in, with why and what held it.
+// Held is a file an applied import did not bring in, with why and what held it, and for
+// a book's file the standing book it was held from (Action.BookPID).
 type Held struct {
 	Src      string    `json:"src"`
 	Dst      string    `json:"dst,omitempty"`
@@ -293,6 +298,7 @@ type Held struct {
 	Code     HoldCode  `json:"code"`
 	Reason   string    `json:"reason"`
 	Occupant *Occupant `json:"occupant,omitempty"`
+	BookPID  model.PID `json:"bookPid,omitempty"`
 }
 
 // FileOutcome is what importing one file did: the item it backs (empty for a cue rip, whose
@@ -462,13 +468,7 @@ func (s *Service) PlanPaths(ctx context.Context, req Request, paths []string, ki
 // its title alone takes for all of them, so files that disagree still key one book.
 func (s *Service) unitAuthor(ctx context.Context, paths []string) string {
 	for _, path := range paths {
-		var fm *meta.FileMeta
-		var err error
-		if in, ok := s.reader.(meta.Inspector); ok {
-			fm, err = in.Inspect(ctx, path)
-		} else {
-			fm, err = s.reader.Read(ctx, path)
-		}
+		fm, err := s.inspect(ctx, path)
 		if err != nil {
 			continue
 		}
@@ -477,6 +477,14 @@ func (s *Service) unitAuthor(ctx context.Context, paths []string) string {
 		}
 	}
 	return ""
+}
+
+// inspect reads a file's tags, leaving its essence unread where the reader can.
+func (s *Service) inspect(ctx context.Context, path string) (*meta.FileMeta, error) {
+	if in, ok := s.reader.(meta.Inspector); ok {
+		return in.Inspect(ctx, path)
+	}
+	return s.reader.Read(ctx, path)
 }
 
 // resolveLibrary picks the managed library a file targets. When a Route is set it is
@@ -863,7 +871,8 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Report, error) {
 			} else {
 				rep.Quarantined++
 			}
-			rep.Holds = append(rep.Holds, Held{Src: a.Src, Dst: a.Dst, Outcome: a.Outcome, Code: a.Code, Reason: a.Reason, Occupant: a.Occupant})
+			rep.Holds = append(rep.Holds, Held{Src: a.Src, Dst: a.Dst, Outcome: a.Outcome, Code: a.Code, Reason: a.Reason, Occupant: a.Occupant,
+				BookPID: a.BookPID})
 		case OutcomeImport:
 			lib := a.Library
 			if lib == nil {

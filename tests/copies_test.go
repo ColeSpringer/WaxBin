@@ -227,8 +227,9 @@ func TestCopyRescanPromotesWhenThePrimaryVanishes(t *testing.T) {
 	}
 }
 
-// TestCopyOfABookPartIsNotOrganizedAsAPart: organize lays out a book's parts only, so a
-// copy of one of them is neither renumbered into the book folder nor moved at all.
+// TestCopyOfABookPartIsNotOrganizedAsAPart: organize numbers a book's parts only, so a copy
+// of one of them in another folder of the library is never renumbered as a part; it follows
+// its part under the part's copy name.
 func TestCopyOfABookPartIsNotOrganizedAsAPart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -251,12 +252,12 @@ func TestCopyOfABookPartIsNotOrganizedAsAPart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	if plan.Pending() != 2 {
-		t.Fatalf("planned moves = %+v, want the two parts only", plan.Actions)
+	if plan.Pending() != 3 {
+		t.Fatalf("planned moves = %+v, want the two parts and the copy following part 2", plan.Actions)
 	}
 	for _, a := range plan.Actions {
-		if strings.Contains(a.Src, "spare") {
-			t.Errorf("the copy is planned: %+v", a)
+		if strings.Contains(a.Src, "spare") && (!a.Alternate || !strings.HasSuffix(a.RelDst, "Mistborn - 02 (2).m4b")) {
+			t.Errorf("the copy is planned as %+v, want it following part 2 under its copy name", a)
 		}
 	}
 }

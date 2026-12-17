@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/internal/pathx"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/organize"
@@ -96,6 +97,9 @@ func (s *Service) numberBook(ctx context.Context, key string, files []*staged, s
 	for _, f := range files {
 		f.Unit, f.Alternate = "book\x00"+key, partOf[f] != nil
 		multipart = multipart || f.partCount() > 1
+		if view != nil {
+			f.BookPID = view.PID
+		}
 	}
 	for _, f := range files {
 		f.Multipart = multipart
@@ -197,9 +201,10 @@ func (s *Service) catalogBook(ctx context.Context, f *staged) (*model.ItemView, 
 // place its tags and name do not state taking the next place after the last. A staged
 // copy of a cataloged part, or another encoding of one at its place, is that part's
 // other file once scanned, so it is an alternate numbered by the part, unless it is the
-// part's own audio while the part's file is gone, which restores the part in its place. The names the
-// cataloged parts take are marked used. It returns the layout the book's files sit under
-// and the last number.
+// part's own audio while the part's file is gone, which restores the part in its place. A
+// staged part held from the place it would take (HoldPlaceTaken, HoldNoPart) is numbered
+// with none. The names the cataloged parts take are marked used. It returns the layout the
+// book's files sit under and the last number.
 func (s *Service) catalogNumbers(ctx context.Context, view *model.ItemView, parts []model.ItemFileRef, lead []*staged, number map[*staged]organize.PartNumber, used map[string]bool) (string, organize.PartNumber) {
 	layout, err := organize.RenderRelPath(lead[0].prof, view)
 	if err != nil {
@@ -224,29 +229,99 @@ func (s *Service) catalogNumbers(ctx context.Context, view *model.ItemView, part
 			}
 		}
 	}
+	gone := func(i int) bool { return audio[i] != nil && !pathExists(string(audio[i].Path)) }
+	// part names cataloged part i as a hold's reason does, saying so when its file is gone.
+	part := func(i int) string {
+		if gone(i) {
+			return parts[i].DisplayPath + " (its file is gone)"
+		}
+		return parts[i].DisplayPath
+	}
+	// titled says whether a staged file carries the title cataloged part i's file states,
+	// each read once; a part whose file is gone or will not read carries none.
+	titles := map[int]*string{}
+	titled := func(f *staged, i int) bool {
+		t, ok := titles[i]
+		if !ok {
+			if audio[i] != nil && !gone(i) {
+				fm, err := s.inspect(ctx, string(audio[i].Path))
+				if err != nil {
+					s.log.Warn("import: reading the title of a part of the book a staged file joins", "part", parts[i].DisplayPath, "err", err)
+				} else {
+					t = &fm.Tags.Title
+				}
+			}
+			titles[i] = t
+		}
+		return t != nil && identity.MatchKey(f.raw.Title) == identity.MatchKey(*t)
+	}
+	runsAsLong := func(f *staged, i int) bool {
+		return audio[i] != nil && model.EncodingLengthsMatch(f.tags.DurationMS, audio[i].DurationMS)
+	}
+	taken := func(f *staged, i int, reason string) {
+		f.Refuse(OutcomeQuarantine, HoldPlaceTaken, reason, &Occupant{Path: parts[i].DisplayPath, FilePID: parts[i].FilePID, ItemPID: view.PID})
+	}
+	// A book of one file, as organize names it by the book alone, downloaded again whole is a
+	// file that runs as long as the book's part and states no place, or only the first of one
+	// part where the part stands at no number. Where it meets the part's place on any read
+	// (its own, stating none), it is that part's other file in another codec, rate or depth.
+	// Otherwise it is held when it carries the part's own title too (or the part's file is
+	// gone), since only a host's word pairs the two (Assignment.Encodings) and the next part
+	// of a book acquired part by part may run as long. A file counting several parts is a
+	// part of a book of several.
+	if len(parts) == 1 && audio[0] != nil {
+		if _, numbered := organize.LonePart(organize.PartAt(parts[0].Position), view.PartTotal); !numbered {
+			for _, f := range lead {
+				_, ownNumber := organize.LonePart(organize.PartAt(f.place), f.raw.TrackTotal)
+				whole := !f.placeGiven && f.partCount() <= 1 && (!f.placeStated || !ownNumber && f.place != parts[0].Position)
+				if _, ok := twin[f]; ok || !whole || !runsAsLong(f, 0) {
+					continue
+				}
+				switch {
+				case !f.placeStated && f.place == parts[0].Position && model.OtherEncoding(f.file(), *audio[0], false):
+					twin[f] = 0
+				case gone(0):
+					taken(f, 0, "it runs as long as its book's only part "+part(0))
+				case titled(f, 0):
+					taken(f, 0, "it runs as long as its book's only part "+part(0)+", under its title")
+				}
+			}
+		}
+	}
 	// A place an assignment gives a part is held by no other: one a part of the book holds
 	// keeps the staged part out, and with it the rest of the book, as it does an encoding of
-	// that part that does not run as long. An encoding given a place no part holds is a part
-	// there, unless a part of the book stands at no number, which no given place names.
+	// that part that does not run as long. A place a part's tags or name give it is held where
+	// a part there plausibly is the file again, running as long or carrying its title; parts
+	// a downloader tags alike (each a track one) still land. A place a front or back matter
+	// part sorts to is no number, and holds nothing. An encoding given a place no part holds is
+	// a part there, unless a part of the book stands at no number, which no given place names.
 	unnumbered := slices.IndexFunc(parts, func(p model.ItemFileRef) bool {
 		_, place := model.SplitPartPosition(p.Position)
 		return place == 0
 	})
 	for _, f := range lead {
-		if _, ok := twin[f]; ok || !f.placeGiven {
+		if _, ok := twin[f]; ok || !f.placeStated || f.Outcome != OutcomeImport {
 			continue
 		}
-		switch i := slices.IndexFunc(parts, func(p model.ItemFileRef) bool { return p.Position == f.place }); {
-		case i >= 0:
-			reason := "its assigned place is held by part " + parts[i].DisplayPath
+		i := slices.IndexFunc(parts, func(p model.ItemFileRef) bool { return p.Position == f.place })
+		switch at := organize.PartAt(f.place); {
+		case f.placeGiven && i >= 0:
+			reason := "its assigned place is held by part " + part(i)
 			if f.encodes() {
 				reason += ", which does not run as long"
 			}
-			f.Refuse(OutcomeQuarantine, HoldPlaceTaken, reason, &Occupant{Path: parts[i].DisplayPath, FilePID: parts[i].FilePID})
-		case f.encodes() && unnumbered >= 0:
+			taken(f, i, reason)
+		case f.placeGiven && f.encodes() && unnumbered >= 0:
 			p := parts[unnumbered]
-			f.Refuse(OutcomeQuarantine, HoldNoPart, "no part of its book stands at its assigned place, and part "+p.DisplayPath+" stands at no number",
-				&Occupant{Path: p.DisplayPath, FilePID: p.FilePID})
+			f.Refuse(OutcomeQuarantine, HoldNoPart, "no part of its book stands at its assigned place, and part "+part(unnumbered)+" stands at no number",
+				&Occupant{Path: p.DisplayPath, FilePID: p.FilePID, ItemPID: view.PID})
+		case !f.placeGiven && i >= 0 && at.Track > 0 && at.Track < 1000:
+			for j := range parts {
+				if parts[j].Position == f.place && (runsAsLong(f, j) || titled(f, j)) {
+					taken(f, j, "its place is held by part "+part(j))
+					break
+				}
+			}
 		}
 	}
 	type entry struct {
@@ -261,12 +336,12 @@ func (s *Service) catalogNumbers(ctx context.Context, view *model.ItemView, part
 		next = max(next, p.Position)
 	}
 	for _, f := range lead {
-		if _, ok := twin[f]; !ok && f.placeStated {
+		if _, ok := twin[f]; !ok && f.placeStated && f.Outcome == OutcomeImport {
 			next = max(next, f.place)
 		}
 	}
 	for _, f := range lead {
-		if _, ok := twin[f]; ok {
+		if _, ok := twin[f]; ok || f.Outcome != OutcomeImport {
 			continue
 		}
 		if !f.placeStated {

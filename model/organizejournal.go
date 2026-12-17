@@ -12,6 +12,9 @@ type OrganizeMove struct {
 	Dst     []byte // where the job put it
 	Path    []byte // where the catalog has the file now
 	Root    []byte // the root of the library holding it
+	// Alternate says the file is now another file of a part of ItemPID's book, not a part
+	// (organize.Action.Alternate).
+	Alternate bool
 }
 
 // JournalKind is what an organize journal row records: a file the job moved, or a step it

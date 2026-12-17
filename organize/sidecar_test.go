@@ -471,3 +471,32 @@ func TestFolderDisposal(t *testing.T) {
 		t.Fatalf("undo: err %v; want the cover back", err)
 	}
 }
+
+// TestMoveSidecarsCompletesASidecarTwoFilesShared: a sidecar two files of one name shared is
+// copied with the first to leave and moved with the second, when both go to one name, rather
+// than left behind beside the copy.
+func TestMoveSidecarsCompletesASidecarTwoFilesShared(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	srcDir, dstDir := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
+	mustMkdir(t, srcDir)
+	for _, name := range []string{"Dune.mp3", "Dune.m4b", "Dune.cue"} {
+		mustWrite(t, filepath.Join(srcDir, name))
+	}
+	mustMkdir(t, dstDir)
+	o, sp, x := New(nil, nil, nil), fsx.NewSpeller(dir, nil), NewSiblings()
+	for _, ext := range []string{".mp3", ".m4b"} {
+		src, dst := filepath.Join(srcDir, "Dune"+ext), filepath.Join(dstDir, "Dune Messiah"+ext)
+		if err := os.Rename(src, dst); err != nil {
+			t.Fatal(err)
+		}
+		x.Left(src)
+		x.Arrived(dst)
+		if n := o.moveSidecars(sp, src, dst, x); n != 1 {
+			t.Fatalf("%s carried %d sidecars, want 1", ext, n)
+		}
+	}
+	if exists(filepath.Join(srcDir, "Dune.cue")) || !exists(filepath.Join(dstDir, "Dune Messiah.cue")) {
+		t.Error("want the cue sheet moved beside both files, none left behind")
+	}
+}
