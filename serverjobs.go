@@ -177,9 +177,13 @@ func (l *Library) scanLibraries(ctx context.Context, libs []*model.Library, req 
 		if err != nil {
 			return err
 		}
+		if req.SubPath == "" && !r.RootUnreachable {
+			l.stampScanned(lib.PID)
+		}
 	}
 	if len(libs) == 1 {
-		out.Total.LibraryPID, out.Total.LibraryName, out.Total.RootReason = out.Runs[0].LibraryPID, out.Runs[0].LibraryName, out.Runs[0].RootReason
+		run := out.Runs[0]
+		out.Total.LibraryPID, out.Total.LibraryName, out.Total.RootReason, out.Total.RootErr = run.LibraryPID, run.LibraryName, run.RootReason, run.RootErr
 	}
 	if len(libs) > 1 {
 		if err := beat(1, "scanned "+strconv.Itoa(out.Total.FilesSeen)+" files in "+strconv.Itoa(len(libs))+" libraries"); err != nil {
@@ -187,6 +191,26 @@ func (l *Library) scanLibraries(ctx context.Context, libs []*model.Library, req 
 		}
 	}
 	return nil
+}
+
+// Scanned returns when the last whole scan of the library with pid that reached its root
+// ended, whoever ran it through this Library, zero when none has since it was opened. A
+// host running its own watch.Engine answers Engine.Scanned with it.
+func (l *Library) Scanned(pid model.PID) time.Time {
+	l.scannedMu.Lock()
+	defer l.scannedMu.Unlock()
+	return l.scanned[pid]
+}
+
+// stampScanned notes that a whole scan of the library with pid reached its root and ended
+// now.
+func (l *Library) stampScanned(pid model.PID) {
+	l.scannedMu.Lock()
+	defer l.scannedMu.Unlock()
+	if l.scanned == nil {
+		l.scanned = map[model.PID]time.Time{}
+	}
+	l.scanned[pid] = time.Now()
 }
 
 // libraryBeat maps library i of n's own progress onto its share of the whole run, so a

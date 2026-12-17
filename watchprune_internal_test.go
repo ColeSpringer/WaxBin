@@ -12,6 +12,7 @@ import (
 	"github.com/colespringer/waxbin/internal/testaudio"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/query"
+	"github.com/colespringer/waxbin/watch"
 )
 
 // warnings records the warnings a library logs.
@@ -92,12 +93,12 @@ func TestWatchRescanOfARemovedFolderIsQuiet(t *testing.T) {
 	}
 	logged.take()
 	engine := &watchEngine{lib: lib}
-	if _, err := engine.Rescan(ctx, libs[0].PID, pruned, false); err != nil {
+	if _, err := engine.Rescan(ctx, watch.Request{LibraryPID: libs[0].PID, SubPath: pruned}); err != nil {
 		t.Fatalf("rescan of the pruned folder: %v", err)
 	}
-	changed, err := engine.Rescan(ctx, libs[0].PID, removed, false)
-	if err != nil || !changed {
-		t.Fatalf("rescan of the removed folder: changed %v (err %v), want its item reconciled", changed, err)
+	out, err := engine.Rescan(ctx, watch.Request{LibraryPID: libs[0].PID, SubPath: removed})
+	if err != nil || !out.Changed {
+		t.Fatalf("rescan of the removed folder: changed %v (err %v), want its item reconciled", out.Changed, err)
 	}
 	if got := logged.take(); len(got) != 0 {
 		t.Errorf("rescans of removed folders warned: %q", got)

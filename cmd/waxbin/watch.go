@@ -18,6 +18,7 @@ func newWatchCmd(g *globals) *cobra.Command {
 		libraryPID   string
 		interval     time.Duration
 		fullInterval time.Duration
+		syncInterval time.Duration
 		live         bool
 		writeSettle  time.Duration
 		maxWatchDirs int
@@ -38,7 +39,8 @@ refused (read-only queries still work). Stop watch (Ctrl-C) to do manual work.
 Scheduled rescans are the primary mechanism because filesystem events are
 unreliable on WSL2, NFS, SMB, and bind mounts; --live is an optimization layered
 on top, and a periodic full-content rescan (--full-interval) catches changes the
-fast-path's size+mtime check misses.`,
+fast-path's size+mtime check misses. A root that is out of reach (a drive that is
+not mounted, or a mount point standing empty) is rescanned once it is back.`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			lib, _, err := g.open(cmd)
@@ -70,10 +72,14 @@ fast-path's size+mtime check misses.`,
 						Event   string `json:"event"`
 						Trigger string `json:"trigger"`
 						Changed bool   `json:"changed"`
-					}{"heartbeat", a.Trigger, a.Changed})
+					}{"heartbeat", string(a.Trigger), a.Changed})
 				}
 			} else {
-				fmt.Fprintf(out(cmd), "watching (interval %s, live=%v); Ctrl-C to stop\n", interval, live)
+				every := interval.String()
+				if interval <= 0 {
+					every = "off"
+				}
+				fmt.Fprintf(out(cmd), "watching (interval %s, live=%v); Ctrl-C to stop\n", every, live)
 			}
 
 			err = lib.Watch(runCtx, waxbin.WatchOptions{
@@ -85,7 +91,9 @@ fast-path's size+mtime check misses.`,
 				MaxWatchDirs:       maxWatchDirs,
 				Analyze:            doAnalyze,
 				SyncSources:        syncSources,
+				SyncInterval:       syncInterval,
 				OnActivity:         onActivity,
+				OnReach:            reachPrinter(cmd, g.jsonOut),
 			})
 			// A canceled watch is the normal Ctrl-C shutdown path: report it as canceled
 			// (exit code 8) but without a usage dump.
@@ -96,12 +104,45 @@ fast-path's size+mtime check misses.`,
 		},
 	}
 	cmd.Flags().StringVar(&libraryPID, "library", "", "watch only the library with this pid")
-	cmd.Flags().DurationVar(&interval, "interval", 30*time.Second, "scheduled rescan cadence")
+	cmd.Flags().DurationVar(&interval, "interval", 30*time.Second, "time from a root's last whole scan to its scheduled rescan (0 disables)")
 	cmd.Flags().DurationVar(&fullInterval, "full-interval", 6*time.Hour, "full-content rescan cadence (0 disables)")
-	cmd.Flags().BoolVar(&live, "live", false, "also react to filesystem events (best-effort; falls back to scheduled)")
+	cmd.Flags().BoolVar(&live, "live", false, "also react to filesystem events (best-effort; scheduled rescans, when on, cover what they miss)")
 	cmd.Flags().DurationVar(&writeSettle, "write-settle", 2*time.Second, "quiet window before a live rescan fires")
-	cmd.Flags().IntVar(&maxWatchDirs, "max-watch-dirs", 0, "cap live folder watches (0 = unlimited, though macOS and the BSDs stop at three quarters of the open-file limit; excess covered by scheduled rescans; unused on Windows, where one watch covers a root)")
+	cmd.Flags().IntVar(&maxWatchDirs, "max-watch-dirs", 0, "cap live folder watches (0 = unlimited, though macOS and the BSDs stop at three quarters of the open-file limit; excess left to scheduled rescans when --interval is on; unused on Windows, where one watch covers a root)")
 	cmd.Flags().BoolVar(&doAnalyze, "analyze", false, "run the analyze pass after a rescan that changed something")
-	cmd.Flags().BoolVar(&syncSources, "sync-sources", false, "sync podcast feeds and apply retention each scheduled cycle")
+	cmd.Flags().BoolVar(&syncSources, "sync-sources", false, "sync podcast feeds and apply retention once the roots are caught up, then every --sync-interval")
+	cmd.Flags().DurationVar(&syncInterval, "sync-interval", 0, "source sync cadence (0 takes --interval, or 30s when that is off)")
 	return cmd
+}
+
+// reachPrinter says each change in a watched root's reach: every word as a reach event
+// under --json, and otherwise a line when a root goes out of reach and when it is back.
+func reachPrinter(cmd *cobra.Command, jsonOut bool) func(waxbin.WatchReach) {
+	if jsonOut {
+		return func(r waxbin.WatchReach) {
+			ev := struct {
+				Event      string `json:"event"`
+				LibraryPID string `json:"libraryPid"`
+				Root       string `json:"root"`
+				Reachable  bool   `json:"reachable"`
+				Error      string `json:"error,omitempty"`
+			}{Event: "reach", LibraryPID: string(r.LibraryPID), Root: r.Root, Reachable: r.Reachable}
+			if r.Err != nil {
+				ev.Error = r.Err.Error()
+			}
+			_ = printJSON(cmd, ev)
+		}
+	}
+	// The watch tells one word at a time, so the set needs no lock.
+	away := map[string]bool{}
+	return func(r waxbin.WatchReach) {
+		switch {
+		case !r.Reachable:
+			away[r.Root] = true
+			fmt.Fprintf(out(cmd), "root %s is not reachable: %v\n", r.Root, r.Err)
+		case away[r.Root]:
+			delete(away, r.Root)
+			fmt.Fprintf(out(cmd), "root %s is reachable again\n", r.Root)
+		}
+	}
 }

@@ -45,7 +45,13 @@ func TestFollowWaitsForALostRootToComeBack(t *testing.T) {
 	mkdirs(t, root)
 	var logs lockedBuffer
 	src := newFakeSource()
-	lw := &liveWatch{root: root, src: src, log: slog.New(slog.NewTextHandler(&logs, nil))}
+	r := Root{LibraryPID: "L1", Path: root}
+	w := newWatcher(&mockEngine{}, []Root{r}, Options{})
+	w.log = slog.New(slog.NewTextHandler(&logs, nil))
+	lw := &liveWatch{root: root, src: src, log: w.log, look: func(ctx context.Context) error {
+		_, err := w.look(ctx, r)
+		return err
+	}}
 	ctx := context.Background()
 	lw.armRoot(ctx)
 	src.lose(root)

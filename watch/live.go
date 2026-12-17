@@ -159,7 +159,7 @@ func (l *liveLayer) follow(set []Root) {
 		ctx, cancel := context.WithCancel(l.ctx)
 		u := l.newUnit(r, cancel)
 		if !l.started {
-			u.first = triggerInitial
+			u.first = TriggerInitial
 		}
 		l.units[r] = u
 		l.w.spawn("live root", func() { u.run(ctx) })
@@ -168,7 +168,15 @@ func (l *liveLayer) follow(set []Root) {
 }
 
 func (l *liveLayer) newUnit(r Root, cancel context.CancelFunc) *liveRoot {
-	return &liveRoot{l: l, root: r, path: filepath.Clean(r.Path), first: triggerFollow, cancel: cancel, tick: make(chan struct{}, 1)}
+	return &liveRoot{l: l, root: r, path: filepath.Clean(r.Path), first: TriggerFollow, cancel: cancel, tick: make(chan struct{}, 1)}
+}
+
+// serving reports whether a session serves r, whose ticks look at its reach.
+func (l *liveLayer) serving(r Root) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	u := l.units[r]
+	return u != nil && u.session.Load() != nil
 }
 
 // degraded reports whether some unit does not cover its root whole.
@@ -192,7 +200,7 @@ type liveRoot struct {
 	cancel context.CancelFunc
 	tick   chan struct{}
 	// first is what the root's catch-up rescan is owed for, and caughtUp that it was owed.
-	first    string
+	first    Trigger
 	caughtUp atomic.Bool
 	// session is the watch serving the root now, nil while none does; begun says the
 	// root's first arm ended, and partial that the session's watches do not cover the
@@ -235,9 +243,9 @@ const maxTops = 64
 func (u *liveRoot) armedAgain(deb *debouncer, got rearms) {
 	switch {
 	case got.root || slices.Contains(got.tops, u.path):
-		u.l.w.owe(u.root, triggerFollow)
+		u.l.w.owe(u.root, TriggerFollow)
 	case len(got.tops) > maxTops:
-		u.l.w.owe(u.root, triggerLive)
+		u.l.w.owe(u.root, TriggerLive)
 	default:
 		for _, top := range got.tops {
 			deb.schedule(top)
@@ -270,7 +278,7 @@ const (
 // process to its limit again.
 func (u *liveRoot) run(ctx context.Context) {
 	w := u.l.w
-	trigger := "" // what the next session owes the root once it arms it
+	var trigger Trigger // what the next session owes the root once it arms it
 	spent, restarts, opens := 0, 0, 0
 	unopened := false
 	for {
@@ -284,8 +292,8 @@ func (u *liveRoot) run(ctx context.Context) {
 				if trigger != "" {
 					w.owe(u.root, trigger)
 				}
-				trigger = triggerFollow
-				w.log.Warn("watch: live events unavailable, scheduled rescans only until they open", hint("root", u.path, "err", err)...)
+				trigger = TriggerFollow
+				w.log.Warn("watch: live events unavailable; they are tried again later", hint("root", u.path, "err", err)...)
 				unopened = true
 			}
 			if !pause(ctx, w.retryDelay(opens)) {
@@ -346,7 +354,7 @@ var errCoverageLost = errors.New("watch: live coverage lost")
 // first arm owes the root its catch-up, and a later session's arm what trigger says. The
 // worker arms the tree while the read loop runs, so a long arm does not leave the events
 // that arrive meanwhile to back the source up until the kernel drops them.
-func (u *liveRoot) serve(ctx context.Context, src source, trigger string) (ending, string) {
+func (u *liveRoot) serve(ctx context.Context, src source, trigger Trigger) (ending, Trigger) {
 	w := u.l.w
 	unit := ctx
 	// The session's own context ends with it, so a walk its worker is in then arms
@@ -354,6 +362,14 @@ func (u *liveRoot) serve(ctx context.Context, src source, trigger string) (endin
 	ctx, cancel := context.WithCancel(ctx)
 	lw := &liveWatch{src: src, log: w.log, root: u.path, ctx: ctx, share: u.l.budget.share(),
 		check: w.rootCheck, byFolder: folderWrites, ignore: w.opts.Ignore}
+	lw.look = func(ctx context.Context) error {
+		// A root back whose watch held is owed its catch-up here, one armed again after its arm.
+		back, err := w.look(ctx, u.root)
+		if back && lw.watched(u.path) {
+			w.owe(u.root, TriggerFollow)
+		}
+		return err
+	}
 	u.partial.Store(false)
 	u.session.Store(lw)
 	defer func() {
@@ -364,7 +380,7 @@ func (u *liveRoot) serve(ctx context.Context, src source, trigger string) (endin
 
 	deb := newDebouncer(w.opts.WriteSettle, func(dir string) {
 		select {
-		case w.reqs <- rescanReq{libPID: u.root.LibraryPID, subPath: dir}:
+		case w.reqs <- rescanReq{root: u.root, subPath: dir}:
 		case <-unit.Done():
 		}
 	})
@@ -379,7 +395,7 @@ func (u *liveRoot) serve(ctx context.Context, src source, trigger string) (endin
 	// tree is the same walk. When it backs up, the read loop takes an event with no look
 	// at the disk (spill), so reading from the source always stays fast.
 	events := make(chan fsnotify.Event, liveEventBuffer)
-	restart := make(chan string, 1)
+	restart := make(chan Trigger, 1)
 	worked := make(chan struct{})
 	w.spawn("live worker", func() {
 		defer close(worked)
@@ -388,7 +404,7 @@ func (u *liveRoot) serve(ctx context.Context, src source, trigger string) (endin
 		}
 	})
 
-	end, next := endStopped, ""
+	end, next := endStopped, Trigger("")
 	var quiet <-chan time.Time // fires once the overflows have stopped for RootInterval
 loop:
 	for {
@@ -401,12 +417,12 @@ loop:
 		case <-quiet:
 			quiet = nil
 			if w.restartOnOverflow {
-				end, next = endOverflow, triggerLive
+				end, next = endOverflow, TriggerLive
 				break loop
 			}
 			lw.setStale(false)
 			u.mark(lw)
-			w.owe(u.root, triggerLive)
+			w.owe(u.root, TriggerLive)
 		case ev, ok := <-src.Events():
 			if !ok {
 				end, next = u.closed(lw)
@@ -435,7 +451,7 @@ loop:
 			case descriptorsSpent(ferr):
 				// A source reports here a shortage it met on its own, as a listing does.
 				lw.stop("err", ferr)
-				end, next = endSpent, triggerFollow
+				end, next = endSpent, TriggerFollow
 				break loop
 			case errors.Is(ferr, fsnotify.ErrEventOverflow):
 				// What was lost can hide a folder removed and made again, whose watch stays on
@@ -452,7 +468,7 @@ loop:
 				continue
 			case errors.Is(ferr, errCoverageLost):
 				w.log.Warn("watch: live coverage of the root was lost; its watch is opened again", "root", u.path, "err", ferr)
-				end, next = endRestart, triggerFollow
+				end, next = endRestart, TriggerFollow
 				break loop
 			}
 			w.log.Warn("watch: filesystem events error", "root", u.path, "err", ferr)
@@ -486,18 +502,18 @@ loop:
 // closed is how a session ends whose source closed its streams: for want of descriptors
 // when the session stopped it for that, and otherwise on its own, which a new session
 // makes good.
-func (u *liveRoot) closed(lw *liveWatch) (ending, string) {
+func (u *liveRoot) closed(lw *liveWatch) (ending, Trigger) {
 	if lw.stopped() {
-		return endSpent, triggerFollow
+		return endSpent, TriggerFollow
 	}
 	u.l.w.log.Warn("watch: live events ended; opening them again", "root", u.path)
-	return endRestart, triggerFollow
+	return endRestart, TriggerFollow
 }
 
 // arm arms the session's root, owes the rescan that follows the arm, so nothing changed
 // before the watches were up goes unseen, and says how the arm went. It reports false
 // when the session ended first.
-func (u *liveRoot) arm(ctx context.Context, lw *liveWatch, trigger string) bool {
+func (u *liveRoot) arm(ctx context.Context, lw *liveWatch, trigger Trigger) bool {
 	w := u.l.w
 	// Read before the arm, so a volume mounted while it runs is still news to the first tick.
 	lw.mounted = lw.readMounts()
@@ -517,9 +533,9 @@ func (u *liveRoot) arm(ctx context.Context, lw *liveWatch, trigger string) bool 
 	case lw.outOfReach():
 		// The root is out of reach, so no watch failed: it is armed when a tick finds it back.
 	case lw.total() == 0:
-		w.log.Warn("watch: no filesystem watches could be armed; scheduled rescans cover the root until a retry arms it", hint("root", u.path)...)
+		w.log.Warn("watch: no filesystem watches could be armed; a retry arms them later", hint("root", u.path)...)
 	case !lw.whole():
-		w.log.Warn("watch: filesystem watch capacity reached; some directories are live-unwatched, relying on scheduled rescans for them until a retry arms them",
+		w.log.Warn("watch: filesystem watch capacity reached; some directories are live-unwatched until a retry arms them",
 			hint("root", u.path, "armed", lw.total())...)
 	default:
 		w.log.Info("watch: live filesystem events armed", "root", u.path, "dirs", lw.total())
@@ -542,7 +558,7 @@ func (u *liveRoot) mark(lw *liveWatch) (whole, current bool) {
 // work is the session's worker: it handles the events, the ticks and the retries of what
 // a ceiling left unwatched, keeps the unit's coverage mark current, and asks the read
 // loop for a new session once the root reaches another folder.
-func (u *liveRoot) work(ctx context.Context, lw *liveWatch, deb *debouncer, events <-chan fsnotify.Event, restart chan<- string) {
+func (u *liveRoot) work(ctx context.Context, lw *liveWatch, deb *debouncer, events <-chan fsnotify.Event, restart chan<- Trigger) {
 	w := u.l.w
 	var retry <-chan time.Time
 	tries := 0
@@ -578,7 +594,7 @@ func (u *liveRoot) work(ctx context.Context, lw *liveWatch, deb *debouncer, even
 			if lw.retargeted(ctx) {
 				w.log.Info("watch: library root reaches another folder now; watching it there", "root", u.path)
 				select {
-				case restart <- triggerFollow:
+				case restart <- TriggerFollow:
 				default:
 				}
 				continue
@@ -608,6 +624,9 @@ func (lw *liveWatch) handle(deb *debouncer, ev fsnotify.Event) {
 			lw.recheckLater(ev.Name, recheckArm|recheckVolume)
 		}
 		return
+	}
+	if lw.isRoot(ev.Name) {
+		return // the root's own rename or change: its parent lies outside the library
 	}
 	if ev.Has(fsnotify.Create) {
 		if info, err := os.Lstat(ev.Name); err == nil && info.IsDir() {
@@ -658,6 +677,9 @@ func (lw *liveWatch) spill(deb *debouncer, ev fsnotify.Event) bool {
 	if lw.settle(deb, ev) {
 		return ev.Has(fsnotify.Remove) && lw.recheckLater(ev.Name, recheckArm|recheckVolume)
 	}
+	if lw.isRoot(ev.Name) {
+		return false
+	}
 	deb.schedule(filepath.Dir(ev.Name))
 	return ev.Has(fsnotify.Create) && lw.recheckLater(filepath.Dir(ev.Name), recheckKids)
 }
@@ -701,12 +723,14 @@ type liveWatch struct {
 	// below holds the watched folders directly under each, so forgetting a folder
 	// takes the folders below it without a walk over the whole set.
 	below map[string]map[string]bool
-	// unreachable says the root was not there when last tried, and reaches is the folder
-	// it reached when armed ("" before), so a root that is a link pointed elsewhere since
-	// is armed again.
+	// unreachable says the root was out of reach when last tried, and reaches is the
+	// folder it reached when armed ("" before), so a root that is a link pointed elsewhere
+	// since is armed again. look checks the root through the watcher, which notes its
+	// reach; without one check is asked alone.
 	unreachable bool
 	reaches     string
 	check       fsx.RootChecker
+	look        func(ctx context.Context) error
 	// byFolder says the source reports a folder written in place of its files' events.
 	byFolder bool
 	// rearmed holds the folders armed again as they stood after their watch went, with
@@ -740,32 +764,24 @@ type liveWatch struct {
 // armRoot arms the root's tree unless the root is armed. It reports how many folders it
 // armed and whether it hit a ceiling, as addTree does. A root that is a link to a folder
 // is armed as that folder, each watch spelled under the root, as the scan files its
-// paths. A root that is not there, or is not a folder, or does not answer a stat in time,
-// is a library out of reach (a drive not mounted, say), said once until it is back
-// rather than taken for a failed watch.
+// paths. A root that is not there, is not a folder, does not answer a stat in time, or
+// that a scan found standing empty, is a library out of reach (a drive not mounted, say),
+// not a failed watch, and is armed once a tick finds it back.
 func (lw *liveWatch) armRoot(ctx context.Context) (int, bool) {
 	root := lw.root
 	if lw.watched(root) {
 		return 0, false
 	}
-	err := lw.check.Check(ctx, root)
+	err := lw.reach(ctx)
 	if ctx.Err() != nil {
 		// A check cut off by the watch stopping says nothing of the root.
 		return 0, false
 	}
-	reachable := err == nil
 	lw.mu.Lock()
-	was := lw.unreachable
-	lw.unreachable = !reachable
+	lw.unreachable = err != nil
 	lw.mu.Unlock()
-	switch {
-	case !reachable && !was:
-		lw.log.Warn("watch: library root is not reachable; it is watched once it is back", "root", root, "err", err)
+	if err != nil {
 		return 0, false
-	case !reachable:
-		return 0, false
-	case was:
-		lw.log.Info("watch: library root is reachable again", "root", root)
 	}
 	added, _, exhausted := lw.addTree(root, true)
 	if reached, err := lw.check.Resolve(ctx, root); err == nil {
@@ -788,6 +804,14 @@ func (lw *liveWatch) retargeted(ctx context.Context) bool {
 	now, err := lw.check.Resolve(ctx, lw.root)
 	// Exact, not folded: a case-sensitive folder (NTFS allows them) holds both spellings.
 	return err == nil && now != was
+}
+
+// reach checks the root, through the watcher when the session has one.
+func (lw *liveWatch) reach(ctx context.Context) error {
+	if lw.look != nil {
+		return lw.look(ctx)
+	}
+	return lw.check.Check(ctx, lw.root)
 }
 
 // outOfReach reports whether the root was out of reach when last tried.
@@ -822,9 +846,12 @@ func (lw *liveWatch) tick(ctx context.Context) rearms {
 	return got
 }
 
-// rootAgain arms the root unless it is armed, reporting whether it did.
+// rootAgain arms the root unless it is armed, reporting whether it did. An armed root is
+// checked all the same, since one that stops answering can keep its watch (a network
+// mount's does).
 func (lw *liveWatch) rootAgain(ctx context.Context) rearms {
 	if lw.watched(lw.root) {
+		_ = lw.reach(ctx)
 		return rearms{}
 	}
 	lw.armRoot(ctx)
@@ -1306,7 +1333,7 @@ func (lw *liveWatch) stop(where ...any) {
 	if already {
 		return
 	}
-	lw.log.Warn("watch: open-file limit reached; live events stop and scheduled rescans cover the library",
+	lw.log.Warn("watch: open-file limit reached; live events stop",
 		hint(append([]any{"root", lw.root}, where...)...)...)
 	_ = lw.src.Close()
 }

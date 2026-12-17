@@ -154,6 +154,11 @@ type Library struct {
 	// fpcalcErr why a configured one is not usable, which the analyze pass refuses on.
 	fpcalc    string
 	fpcalcErr error
+
+	// scanned holds when each library's last whole scan that reached its root ended
+	// (Scanned).
+	scannedMu sync.Mutex
+	scanned   map[model.PID]time.Time
 }
 
 // Open opens (creating if needed) the catalog and wires the subsystems. A
@@ -1435,15 +1440,26 @@ func (l *Library) fpcalcUsable(op string) error {
 
 // WatchActivity summarizes one watch cycle for a heartbeat consumer.
 type WatchActivity struct {
-	Trigger string // initial | follow | scheduled | full | live (see watch.Activity)
+	Trigger watch.Trigger // what the cycle was for (see watch.Trigger)
 	Changed bool
+}
+
+// WatchReach is a watched root's reach as the watch found it (see watch.Reach).
+type WatchReach struct {
+	LibraryPID model.PID
+	Root       string
+	Reachable  bool
+	Err        error // why the root is out of reach; nil when Reachable
 }
 
 // WatchOptions configures a foreground watch (see watch.Options).
 type WatchOptions struct {
-	LibraryPID         model.PID // empty watches every user library root
+	LibraryPID model.PID // empty watches every user library root
+	// Interval is how long after a root's last whole scan its scheduled rescan is due;
+	// zero or negative turns the scheduled rescans off.
 	Interval           time.Duration
 	FullRescanInterval time.Duration
+	SyncInterval       time.Duration // 0 takes Interval, or 30s when that is off
 	Live               bool
 	WriteSettle        time.Duration
 	MaxWatchDirs       int // 0 = unlimited; caps live folder watches (see watch.Options)
@@ -1451,6 +1467,9 @@ type WatchOptions struct {
 	SyncSources        bool
 	// OnActivity, when set, is called after each cycle for a CLI heartbeat.
 	OnActivity func(WatchActivity)
+	// OnReach, when set, is told a root's reach when it is first known and each time it
+	// changes, one word at a time; it must not block.
+	OnReach func(WatchReach)
 }
 
 // Watch runs a foreground watcher that keeps the catalog in sync with the filesystem
@@ -1463,12 +1482,12 @@ type WatchOptions struct {
 // Stop the watcher to mutate manually, or run waxbin serve, which proxies mutations
 // over a local control socket. Idle lock release is deliberately post-1.0.
 //
-// The watched roots are read again from the catalog within the root refresh (every
-// Interval, at most 30s), so a root registered through AddRoot, moved by RelocateRoot or
-// dropped by RemoveRoot is followed without a restart, and with Live its tree is armed or
-// released then too. A watch of every library starts with none registered and waits for
-// one. A watch of one library refuses a pid that names none, and stops once that library
-// is removed, returning CodeNotFound.
+// The watched roots are read again from the catalog within the root refresh (every 30s,
+// or Interval when that is shorter), so a root registered through AddRoot, moved by
+// RelocateRoot or dropped by RemoveRoot is followed without a restart, and with Live its
+// tree is armed or released then too. A watch of every library starts with none
+// registered and waits for one. A watch of one library refuses a pid that names none, and
+// stops once that library is removed, returning CodeNotFound.
 func (l *Library) Watch(ctx context.Context, opts WatchOptions) error {
 	if l.ReadOnly() {
 		return waxerr.New(waxerr.CodeUnsupported, "Library.Watch", "watch requires a read-write library")
@@ -1482,15 +1501,23 @@ func (l *Library) Watch(ctx context.Context, opts WatchOptions) error {
 	if opts.OnActivity != nil {
 		notify = func(a watch.Activity) { opts.OnActivity(WatchActivity{Trigger: a.Trigger, Changed: a.Changed}) }
 	}
+	var reach func(watch.Reach)
+	if opts.OnReach != nil {
+		reach = func(r watch.Reach) {
+			opts.OnReach(WatchReach{LibraryPID: r.Root.LibraryPID, Root: r.Root.Path, Reachable: r.Reachable, Err: r.Err})
+		}
+	}
 	w := watch.New(&watchEngine{lib: l, libPID: opts.LibraryPID}, watch.Options{
 		Interval:           opts.Interval,
 		FullRescanInterval: opts.FullRescanInterval,
+		SyncInterval:       opts.SyncInterval,
 		Live:               opts.Live,
 		WriteSettle:        opts.WriteSettle,
 		MaxWatchDirs:       opts.MaxWatchDirs,
 		Analyze:            opts.Analyze,
 		SyncSources:        opts.SyncSources,
 		Notify:             notify,
+		Reach:              reach,
 	}, l.log)
 	return w.Run(ctx)
 }
@@ -1533,14 +1560,19 @@ func watchRoots(libs []*model.Library) []watch.Root {
 	return roots
 }
 
-func (e *watchEngine) Rescan(ctx context.Context, libPID model.PID, subPath string, force bool) (bool, error) {
-	res, err := e.lib.Scan(ctx, ScanRequest{LibraryPID: libPID, SubPath: subPath, Force: force})
+func (e *watchEngine) Rescan(ctx context.Context, req watch.Request) (watch.Outcome, error) {
+	res, err := e.lib.Scan(ctx, ScanRequest{LibraryPID: req.LibraryPID, SubPath: req.SubPath, Force: req.Force})
+	if res == nil {
+		return watch.Outcome{}, err
+	}
 	// A live .lrc/.cue edit mutates the catalog without touching the audio bytes, so it
 	// counts as a sidecar update, not an item update; Changed includes it, or a sidecar-only
 	// change would skip every downstream scheduler. A scan that stopped early says what it
 	// changed before it stopped.
-	return res != nil && res.Total.Changed(), err
+	return watch.Outcome{Changed: res.Total.Changed(), OutOfReach: res.Total.OutOfReach()}, err
 }
+
+func (e *watchEngine) Scanned(libPID model.PID) time.Time { return e.lib.Scanned(libPID) }
 
 func (e *watchEngine) Analyze(ctx context.Context) error {
 	_, err := e.lib.Analyze(ctx, AnalyzeOptions{})

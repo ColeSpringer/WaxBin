@@ -39,10 +39,10 @@ func TestCatchUpWithoutLiveIsAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := &mockEngine{}
 		var acts activityLog
-		w := newWatcher(eng, []Root{{LibraryPID: "A", Path: "/a"}, {LibraryPID: "B", Path: "/b"}}, quiet(false, &acts))
+		w := newWatcher(eng, []Root{{LibraryPID: "A", Path: t.TempDir()}, {LibraryPID: "B", Path: t.TempDir()}}, quiet(false, &acts))
 		running(t, w)
 		settled(t, eng, 2)
-		if got := eng.rescanList(); !slices.Equal(got, []rescanCall{{libPID: "A"}, {libPID: "B"}}) {
+		if got := eng.rescanList(); !slices.Equal(got, []rescanCall{{libPID: "A", trigger: TriggerInitial}, {libPID: "B", trigger: TriggerInitial}}) {
 			t.Errorf("rescans %+v, want each root once", got)
 		}
 		if got := acts.list(); !slices.Equal(got, []Activity{{Trigger: "initial"}, {Trigger: "initial"}}) {
@@ -129,17 +129,6 @@ func TestCatchUpAfterAnArmThatHitTheCap(t *testing.T) {
 	})
 }
 
-// TestCatchUpOfARootOutOfReach: a root not there when armed is caught up once, which the
-// scan reads as a root out of reach.
-func TestCatchUpOfARootOutOfReach(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		if steps := catchUpOnce(t, filepath.Join(t.TempDir(), "mount"), 0, fakeOpen(newFakeSource())); len(steps) != 1 {
-			t.Errorf("trail %q, want no add for a root out of reach", steps)
-		}
-	})
-}
-
 // TestCatchUpWhenNoSourceOpens: a root no source serves, its open refused for want of
 // descriptors, is caught up once at once.
 func TestCatchUpWhenNoSourceOpens(t *testing.T) {
@@ -169,8 +158,8 @@ func TestCatchUpAfterASessionThatEndedMidArm(t *testing.T) {
 }
 
 // TestARootBackFromAnOutageIsCaughtUpForFollow: a root out of reach as the watcher starts
-// is caught up then, and again once a tick finds it back and arms it, for follow, which
-// tells the engine the root came back.
+// is asked nothing then, and is caught up once a tick finds it back and arms it, for
+// follow, which tells the engine the root came back.
 func TestARootBackFromAnOutageIsCaughtUpForFollow(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -183,15 +172,15 @@ func TestARootBackFromAnOutageIsCaughtUpForFollow(t *testing.T) {
 		w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: root}}, quiet(true, &acts))
 		w.openSource = func(sourceConfig) (source, error) { return src, nil }
 		running(t, w)
-		settled(t, eng, 1)
+		settled(t, eng, 0)
 		mkdirs(t, root)
 		w.Refresh()
-		settled(t, eng, 2)
-		if got, want := tr.list(), []string{"rescan L1 ", "add " + root, "rescan L1 "}; !slices.Equal(got, want) {
+		settled(t, eng, 1)
+		if got, want := tr.list(), []string{"add " + root, "rescan L1 "}; !slices.Equal(got, want) {
 			t.Errorf("trail %q, want %q", got, want)
 		}
-		if got := acts.list(); !slices.Equal(got, []Activity{{Trigger: "initial"}, {Trigger: "follow"}}) {
-			t.Errorf("heartbeats %+v, want initial then follow", got)
+		if got := acts.list(); !slices.Equal(got, []Activity{{Trigger: "follow"}}) {
+			t.Errorf("heartbeats %+v, want one follow", got)
 		}
 	})
 }
@@ -215,7 +204,7 @@ func TestAFolderArmedAgainIsRescanned(t *testing.T) {
 		src.lose(vault)
 		w.Refresh()
 		settled(t, eng, 2)
-		if got := eng.rescanList(); !slices.Equal(got, []rescanCall{{libPID: "L1"}, {libPID: "L1", subPath: vault}}) {
+		if got := eng.rescanList(); !slices.Equal(got, []rescanCall{{libPID: "L1", trigger: TriggerInitial}, {libPID: "L1", subPath: vault, trigger: TriggerLive}}) {
 			t.Errorf("rescans %+v, want the catch-up, then the folder armed again", got)
 		}
 		if got := acts.list(); !slices.Equal(got, []Activity{{Trigger: "initial"}, {Trigger: "live"}}) {
@@ -245,7 +234,7 @@ func TestManyFoldersArmedAgainRescanTheRoot(t *testing.T) {
 		src.lose(lost...)
 		w.Refresh()
 		settled(t, eng, 2)
-		if got := eng.rescanList(); !slices.Equal(got, []rescanCall{{libPID: "L1"}, {libPID: "L1"}}) {
+		if got := eng.rescanList(); !slices.Equal(got, []rescanCall{{libPID: "L1", trigger: TriggerInitial}, {libPID: "L1", trigger: TriggerLive}}) {
 			t.Errorf("rescans %+v, want the root again in place of 65 folders", got)
 		}
 		if got := acts.list(); !slices.Equal(got, []Activity{{Trigger: "initial"}, {Trigger: "live"}}) {
@@ -260,16 +249,15 @@ func TestARootOwedTwiceIsRescannedOnce(t *testing.T) {
 	t.Parallel()
 	eng := &mockEngine{}
 	var acts activityLog
-	w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: "/lib"}}, quiet(false, &acts))
-	w.setRoots([]Root{{LibraryPID: "L1", Path: "/lib"}})
-	root := Root{LibraryPID: "L1", Path: "/lib"}
-	w.owe(root, triggerLive)
-	w.owe(root, triggerFollow)
-	w.owe(root, triggerLive)
+	root := Root{LibraryPID: "L1", Path: t.TempDir()}
+	w := newWatcher(eng, []Root{root}, quiet(false, &acts))
+	w.owe(root, TriggerLive)
+	w.owe(root, TriggerFollow)
+	w.owe(root, TriggerLive)
 	if !w.rescanOwed(context.Background()) {
 		t.Error("a root was still owed after its rescan")
 	}
-	if got := eng.rescanList(); !slices.Equal(got, []rescanCall{{libPID: "L1"}}) {
+	if got := eng.rescanList(); !slices.Equal(got, []rescanCall{{libPID: "L1", trigger: TriggerFollow}}) {
 		t.Errorf("rescans %+v, want one", got)
 	}
 	if got := acts.list(); !slices.Equal(got, []Activity{{Trigger: "follow"}}) {
@@ -325,7 +313,7 @@ func TestTheCatchUpAnalyzesOnceForRootsCaughtUpTogether(t *testing.T) {
 		eng := &mockEngine{changed: true, trail: tr}
 		opts := quiet(false, nil)
 		opts.Analyze = true
-		w := newWatcher(eng, []Root{{LibraryPID: "A", Path: "/a"}, {LibraryPID: "B", Path: "/b"}}, opts)
+		w := newWatcher(eng, []Root{{LibraryPID: "A", Path: t.TempDir()}, {LibraryPID: "B", Path: t.TempDir()}}, opts)
 		running(t, w)
 		settled(t, eng, 2)
 		waitFor(t, "the catch-up never analyzed", func() bool { return slices.Contains(tr.list(), "analyze") })

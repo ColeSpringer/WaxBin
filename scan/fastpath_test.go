@@ -3,6 +3,7 @@ package scan
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -266,8 +267,13 @@ func TestSurvivalGateEmptyRoot(t *testing.T) {
 	if r.Missing != 0 || !r.RootUnreachable || r.RootReason != RootEmpty || r.MissingHeld != 2 {
 		t.Fatalf("empty-root rescan = %+v, want nothing marked, the root out of reach as empty, 2 held", r)
 	}
-	if hint := "--library " + string(lib.PID) + " --reconcile-deletions"; !strings.Contains(buf.String(), hint) {
+	hint := "--library " + string(lib.PID) + " --reconcile-deletions"
+	if !strings.Contains(buf.String(), hint) {
 		t.Errorf("the empty root's word does not name %q:\n%s", hint, buf.String())
+	}
+	if err := r.OutOfReach(); !errors.Is(err, fsx.ErrEmpty) || !strings.Contains(err.Error(), "2 files") || !strings.Contains(err.Error(), hint) ||
+		!strings.Contains(err.Error(), "no `waxbin watch` running") {
+		t.Errorf("OutOfReach = %v, want it empty, with the count and %q, run with no watch holding the catalog", err, hint)
 	}
 	if s := itemStateByPID(t, st, aPID); s != string(model.StatePresent) {
 		t.Errorf("empty-root rescan changed state to %q, want present (rows intact)", s)
@@ -478,14 +484,17 @@ func TestSurvivalGateSaysWhyTheRootIsOutOfReach(t *testing.T) {
 		name string
 		do   func(t *testing.T, sc *Scanner, root string)
 		want RootReason
+		is   func(error) bool // what OutOfReach's error says
 	}{
-		{"gone", func(t *testing.T, _ *Scanner, root string) { mustRename(t, root, root+".away") }, RootGone},
+		{"gone", func(t *testing.T, _ *Scanner, root string) { mustRename(t, root, root+".away") }, RootGone,
+			func(err error) bool { return errors.Is(err, fs.ErrNotExist) }},
 		{"no answer", func(t *testing.T, sc *Scanner, _ string) {
 			release := make(chan struct{})
 			t.Cleanup(func() { close(release) })
 			sc.roots = fsx.RootChecker{Stat: func(string) error { <-release; return nil }, Timeout: 10 * time.Millisecond}
-		}, RootNoAnswer},
-		{"unreadable by the walk", func(_ *testing.T, sc *Scanner, root string) { unreadableAt(sc, root) }, RootUnreadable},
+		}, RootNoAnswer, func(err error) bool { return errors.Is(err, fsx.ErrUnverified) }},
+		{"unreadable by the walk", func(_ *testing.T, sc *Scanner, root string) { unreadableAt(sc, root) }, RootUnreadable,
+			func(err error) bool { return err != nil && strings.Contains(err.Error(), "permission denied") }},
 		{"gone by the end", func(t *testing.T, sc *Scanner, root string) {
 			if err := os.Remove(filepath.Join(root, "c.mp3")); err != nil {
 				t.Fatal(err)
@@ -495,7 +504,7 @@ func TestSurvivalGateSaysWhyTheRootIsOutOfReach(t *testing.T) {
 				mustRename(t, root, root+".away")
 				return err
 			}
-		}, RootGone},
+		}, RootGone, func(err error) bool { return errors.Is(err, fs.ErrNotExist) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -511,6 +520,9 @@ func TestSurvivalGateSaysWhyTheRootIsOutOfReach(t *testing.T) {
 			}
 			if !r.RootUnreachable || r.RootReason != tc.want || r.Missing != 0 || r.MissingHeld != 0 {
 				t.Errorf("scan = %+v, want the root out of reach as %q, nothing marked or held", r, tc.want)
+			}
+			if err := r.OutOfReach(); !tc.is(err) {
+				t.Errorf("OutOfReach = %v, want it to say why", err)
 			}
 		})
 	}

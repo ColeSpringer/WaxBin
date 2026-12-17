@@ -115,7 +115,7 @@ func (s *Scanner) noteReach(root string, err error) {
 
 // outOfReach marks res's root out of reach for err's reason and notes it.
 func (s *Scanner) outOfReach(root string, err error, reason RootReason, res *Result) {
-	res.RootUnreachable, res.RootReason = true, reason
+	res.RootUnreachable, res.RootReason, res.RootErr = true, reason, err
 	s.noteReach(root, err)
 }
 
@@ -123,7 +123,7 @@ func (s *Scanner) outOfReach(root string, err error, reason RootReason, res *Res
 // files res.MissingHeld counts.
 func (s *Scanner) emptyRoot(root string, res *Result) {
 	s.outOfReach(root, fmt.Errorf("%w where the catalog knows %d files (a volume that is not mounted leaves it so); "+
-		"run `%s` if the library was emptied on purpose", fsx.ErrEmpty, res.MissingHeld, reconcileCmd(res.LibraryPID)), RootEmpty, res)
+		"if the library was emptied on purpose, run `%s` with no `waxbin watch` running", fsx.ErrEmpty, res.MissingHeld, reconcileCmd(res.LibraryPID)), RootEmpty, res)
 }
 
 // reasonOf names why a root check or a read of the root failed.
@@ -156,7 +156,7 @@ func (s *Scanner) gateHeld(folder string, lib model.PID, c gateCount) {
 		level = slog.LevelDebug
 	}
 	s.log.Log(context.Background(), level, "scan: skipping deletion reconciliation (survival gate): fewer than half of known files were read; "+
-		"rows kept in case the root is only transiently unavailable; run `"+reconcileCmd(lib)+"` to force",
+		"rows kept in case the root is only transiently unavailable; to force it, run `"+reconcileCmd(lib)+"` with no `waxbin watch` running",
 		"root", folder, "read", c.read, "known", c.known, "would_mark_missing", c.held)
 }
 
@@ -300,9 +300,11 @@ type Result struct {
 	// RootUnreachable says the library root was not there, not a folder, not readable, or
 	// a folder with nothing in it where the catalog knows files, any of which may only be
 	// a drive that is not mounted, so nothing under it was marked missing; RootReason says
-	// which. An absent root is one walk error and is not walked at all.
+	// which, and RootErr says it as the scan found it (a job's stored result leaves it
+	// out). An absent root is one walk error and is not walked at all.
 	RootUnreachable bool
 	RootReason      RootReason
+	RootErr         error `json:"-"`
 	// MissingHeld is the known files the scan did not find that the survival gate kept as
 	// they are, fewer than half of the known files having been read or the root standing
 	// empty (RootEmpty), and that a forced reconcile (Request.ForceReconcile) marks. A root
@@ -310,7 +312,8 @@ type Result struct {
 	MissingHeld int
 
 	// LibraryPID and LibraryName name the library a scan walked, its pid and display
-	// root; a total over several libraries leaves them empty, and RootReason too.
+	// root; a total over several libraries leaves them empty, and RootReason and RootErr
+	// too.
 	LibraryPID  model.PID
 	LibraryName string
 
@@ -341,6 +344,38 @@ const (
 	// a mount point looks without its drive.
 	RootEmpty RootReason = "empty"
 )
+
+// OutOfReach returns why the scan found its library root out of reach, nil when it
+// reached it, as a watch.Engine reports it: a root that is gone matches fs.ErrNotExist,
+// one that did not answer fsx.ErrUnverified, and one standing empty fsx.ErrEmpty, as a
+// check of the root would.
+func (r *Result) OutOfReach() error {
+	switch {
+	case !r.RootUnreachable:
+		return nil
+	case r.RootErr != nil:
+		return r.RootErr
+	}
+	switch r.RootReason {
+	case RootGone:
+		return &rootError{"the library root is not there", fs.ErrNotExist}
+	case RootNoAnswer:
+		return &rootError{"the library root did not answer in time", fsx.ErrUnverified}
+	case RootEmpty:
+		return &rootError{"the library root is empty where the catalog knows files", fsx.ErrEmpty}
+	}
+	return &rootError{"the library root could not be read", nil}
+}
+
+// rootError is a root out of reach as a scan's result tells it, matching the error a
+// check of the root gives for the same reason.
+type rootError struct {
+	msg string
+	is  error
+}
+
+func (e *rootError) Error() string { return e.msg }
+func (e *rootError) Unwrap() error { return e.is }
 
 // Heartbeat is the progress callback invoked periodically during a scan. progress is the
 // fraction of the audio files to visit that the scan has visited, below 1 until the

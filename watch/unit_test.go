@@ -120,7 +120,7 @@ func TestARootWhoseAddHangsHoldsUpNoOtherRoot(t *testing.T) {
 
 	srcs.fakeOf(other).events <- fsnotify.Event{Name: filepath.Join(other, "a.mp3"), Op: fsnotify.Create}
 	waitFor(t, "the other root's event was never rescanned", func() bool {
-		return slices.Contains(eng.rescanList(), rescanCall{libPID: "O", subPath: other})
+		return slices.Contains(eng.rescanList(), rescanCall{libPID: "O", subPath: other, trigger: TriggerLive})
 	})
 
 	eng.setRoots(Root{LibraryPID: "H", Path: held}, Root{LibraryPID: "O", Path: other}, Root{LibraryPID: "T", Path: third})

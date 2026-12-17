@@ -13,6 +13,7 @@ import (
 	"github.com/colespringer/waxbin/internal/testaudio"
 	"github.com/colespringer/waxbin/jobs"
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/watch"
 	"github.com/colespringer/waxbin/waxerr"
 )
 
@@ -42,9 +43,9 @@ func TestWatchRescanCountsAPromotionAsAChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed, err := (&watchEngine{lib: lib}).Rescan(ctx, libs[0].PID, "", false)
-	if err != nil || !changed {
-		t.Errorf("rescan changed = %v (err %v), want a change", changed, err)
+	out, err := (&watchEngine{lib: lib}).Rescan(ctx, watch.Request{LibraryPID: libs[0].PID})
+	if err != nil || !out.Changed {
+		t.Errorf("rescan changed = %v (err %v), want a change", out.Changed, err)
 	}
 }
 
@@ -97,9 +98,9 @@ func TestWatchRescanCountsARevivalAsAChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeRaw(t, path, data)
-	changed, err := (&watchEngine{lib: lib}).Rescan(ctx, libs[0].PID, "", false)
-	if err != nil || !changed {
-		t.Errorf("rescan changed = %v (err %v), want a change", changed, err)
+	out, err := (&watchEngine{lib: lib}).Rescan(ctx, watch.Request{LibraryPID: libs[0].PID})
+	if err != nil || !out.Changed {
+		t.Errorf("rescan changed = %v (err %v), want a change", out.Changed, err)
 	}
 }
 
@@ -114,8 +115,8 @@ func TestWatchRescanReportsWhatACanceledScanChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed, err := (&watchEngine{lib: lib}).Rescan(ctx, libs[0].PID, "", false)
-	if !changed || waxerr.ReasonOf(err) != jobs.ReasonCancelRequested {
-		t.Errorf("rescan changed = %v (err %v), want the change beside the cancel", changed, err)
+	out, err := (&watchEngine{lib: lib}).Rescan(ctx, watch.Request{LibraryPID: libs[0].PID})
+	if !out.Changed || waxerr.ReasonOf(err) != jobs.ReasonCancelRequested {
+		t.Errorf("rescan changed = %v (err %v), want the change beside the cancel", out.Changed, err)
 	}
 }

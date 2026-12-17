@@ -171,7 +171,7 @@ func TestServeLiveKeepsTheRescansOfASpentSession(t *testing.T) {
 	}
 	select {
 	case r := <-w.reqs:
-		if r.subPath != arrived || r.libPID != "L1" {
+		if r.subPath != arrived || r.root.LibraryPID != "L1" {
 			t.Errorf("rescan asked for %+v, want the folder that arrived", r)
 		}
 	case <-time.After(10 * time.Second):
