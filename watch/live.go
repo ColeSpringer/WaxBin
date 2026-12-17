@@ -90,9 +90,10 @@ type sourceConfig struct {
 }
 
 // passOver reports whether the entry named name at path is one the live events pass over:
-// the library trash, the litter a system leaves (fsx.IsJunk), or what ignore names.
+// the library trash, the litter a system leaves or a folder it keeps (fsx.PassedOver), or
+// what ignore names.
 func passOver(name, path string, ignore func(string) bool) bool {
-	return model.IsTrashName(name) || fsx.IsJunk(name) || (ignore != nil && ignore(path))
+	return model.IsTrashName(name) || fsx.PassedOver(name) || (ignore != nil && ignore(path))
 }
 
 // ignored reports whether path, at or below root, is passed over or lies below what is.
@@ -103,7 +104,7 @@ func ignored(root, path string, ignore func(string) bool) bool {
 		return false
 	}
 	at := root
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
 		at = filepath.Join(at, part)
 		if passOver(part, at, ignore) {
 			return true

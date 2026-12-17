@@ -21,7 +21,7 @@ func TestARipTrashedTwiceStaysRestorableUntilItsLastEntry(t *testing.T) {
 	var entries []model.PID
 	for i, r := range rips {
 		res, err := st.TrashFile(ctx, model.TrashFileInput{FilePID: r.FilePID,
-			TrashPath: []byte(fmt.Sprintf("%s/t%d/album.flac", root, i)), TrashDisplay: fmt.Sprintf("%s/t%d/album.flac", root, i)})
+			TrashPath: fmt.Appendf(nil, "%s/t%d/album.flac", root, i), TrashDisplay: fmt.Sprintf("%s/t%d/album.flac", root, i)})
 		if err != nil {
 			t.Fatal(err)
 		}

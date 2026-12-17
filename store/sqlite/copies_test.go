@@ -924,6 +924,29 @@ func TestMarkFilesMissingPromotesACopy(t *testing.T) {
 	}
 }
 
+// TestMarkFilesMissingPromotesNoFileOfTheSameCall: a file the call takes away is no
+// stand-in for the primary it goes with, even on disk (a scan's rows under a snapshot it
+// no longer walks): the copy that stays is promoted and the other leaves.
+func TestMarkFilesMissingPromotesNoFileOfTheSameCall(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib, root := openCopyStore(t)
+	p1, p2, p3 := filepath.Join(root, "a", "1.mp3"), filepath.Join(root, "b", "1.mp3"), filepath.Join(root, "c", "1.mp3")
+	r1, r2 := putCopyPair(t, st, lib, p1, p2)
+	touch(t, p3)
+	r3 := mustPut(t, st, input(lib.ID, p3, "sha256:SAME", "sha256:C3", "Third"))
+	res, err := st.MarkFilesMissing(ctx, []model.PID{r1.FilePID, r2.FilePID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Marked != 0 || len(res.Promoted) != 1 || res.Promoted[0].FilePID != r3.FilePID {
+		t.Fatalf("reconcile = %+v, want the copy that stays promoted", res)
+	}
+	if got := rolesOf(t, st, r1.ItemPID); len(got) != 1 || got[r3.FilePID] != "primary" {
+		t.Errorf("edges = %v, want the copy that stays alone, as the primary", got)
+	}
+}
+
 // TestCopyPromotionPrefersACopyOnDisk: a copy under an absent library root (an unplugged
 // drive) loses to one on disk, whichever attached first, both when the primary is
 // trashed and when reconciliation finds it gone.

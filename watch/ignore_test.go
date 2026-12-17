@@ -35,9 +35,10 @@ func (a *askLog) list() []string {
 }
 
 // TestIgnoredEventsScheduleNothing: an event at or below a folder the host ignores, or
-// below the litter a system leaves (Synology's @eaDir, netatalk's .AppleDouble), or for
-// such a file (a resource fork, Finder's view file), schedules nothing, so a host's own
-// probe file or a NAS indexer does not rescan the library; an event beside them does.
+// below the litter a system leaves (Synology's @eaDir, netatalk's .AppleDouble) or its
+// recycle bin, or for such a file (a resource fork, Finder's view file), schedules
+// nothing, so a host's own probe file, a NAS indexer or a deletion into the bin does not
+// rescan the library; an event beside them does.
 func TestIgnoredEventsScheduleNothing(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -57,6 +58,7 @@ func TestIgnoredEventsScheduleNothing(t *testing.T) {
 		filepath.Join(root, "Album", "._01.flac"),
 		filepath.Join(root, "Album", ".AppleDouble", "01.flac"),
 		filepath.Join(root, "Album", ".DS_Store"),
+		filepath.Join(root, "$RECYCLE.BIN", "S-1-5-21-1004", "$RA1B2C3.flac"),
 		filepath.Join(root, "Album", "01.flac"),
 	} {
 		src.events <- fsnotify.Event{Name: p, Op: fsnotify.Create}
@@ -79,13 +81,15 @@ func TestIgnoredEventsScheduleNothing(t *testing.T) {
 	}
 }
 
-// TestAnIgnoredFolderIsNotArmed: a folder the host ignores, or one a system leaves, takes
-// no watch, nor does anything below it, where @eaDir took one in every album folder.
+// TestAnIgnoredFolderIsNotArmed: a folder the host ignores, or one a system leaves or
+// keeps, takes no watch, nor does anything below it, where @eaDir took one in every album
+// folder and a bin one in each folder it holds.
 func TestAnIgnoredFolderIsNotArmed(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	album := filepath.Join(root, "Album")
-	mkdirs(t, filepath.Join(album, "@eaDir", "01.flac"), filepath.Join(album, ".AppleDouble"), filepath.Join(root, "Incoming", "New"))
+	mkdirs(t, filepath.Join(album, "@eaDir", "01.flac"), filepath.Join(album, ".AppleDouble"), filepath.Join(root, "Incoming", "New"),
+		filepath.Join(root, "$RECYCLE.BIN", "S-1-5-21-1004"), filepath.Join(root, "#recycle", "Album"))
 	asks := &askLog{names: []string{"Incoming"}}
 	src := newFakeSource()
 	lw := &liveWatch{src: src, log: quietLog, root: root, ignore: asks.ignore}

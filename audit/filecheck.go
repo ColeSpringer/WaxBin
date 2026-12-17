@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/colespringer/waxbin/identity"
+	"github.com/colespringer/waxbin/internal/fsx"
 	"github.com/colespringer/waxbin/internal/netsafe"
 	"github.com/colespringer/waxbin/internal/pathx"
 	"github.com/colespringer/waxbin/model"
@@ -22,11 +23,12 @@ import (
 // checkOrphanFolders reports each folder below a library root that holds companion files
 // (covers, booklets, logs and the like) and nothing else but junk: no audio, no subfolder,
 // no file the companion set does not name. An album's own artwork folder (Scans/ beside
-// its audio or its disc folders) is no orphan, and neither is a system's junk folder,
-// which is not walked; nor is the trash. It reads folder listings only, so it runs with
-// the other disk checks. Such a folder is what a delete or a move leaves where companions
-// keep a folder, as they do in an in-place library; in a managed library the trash or
-// organize that empties a folder takes its companions along and removes it.
+// its audio or its disc folders) is no orphan, and neither is a folder a system leaves or
+// keeps (fsx.PassedOver: its junk, a recycle bin), which is not walked; nor is the trash.
+// It reads folder listings only, so it runs with the other disk checks. Such a folder is
+// what a delete or a move leaves where companions keep a folder, as they do in an in-place
+// library; in a managed library the trash or organize that empties a folder takes its
+// companions along and removes it.
 func (a *Auditor) checkOrphanFolders(ctx context.Context, sample int, add func(model.AuditFinding)) error {
 	libs, err := a.store.Libraries(ctx)
 	if err != nil {
@@ -55,7 +57,7 @@ func (a *Auditor) checkOrphanFolders(ctx context.Context, sample int, add func(m
 			var orphans []string
 			for _, e := range entries {
 				p := filepath.Join(dir, e.Name())
-				if !e.IsDir() || model.IsTrashName(e.Name()) || o.Junk(p) {
+				if !e.IsDir() || model.IsTrashName(e.Name()) || fsx.PassedOver(p) {
 					continue
 				}
 				childAudio, childOrphan := walk(p)

@@ -5311,6 +5311,7 @@ func addResult(dst *scan.Result, src *scan.Result) {
 	dst.Unchanged += src.Unchanged
 	dst.SidecarsUpdated += src.SidecarsUpdated
 	dst.Missing += src.Missing
+	dst.MissingHeld += src.MissingHeld
 	dst.Skipped += src.Skipped
 	dst.Errored += src.Errored
 	dst.Copies += src.Copies

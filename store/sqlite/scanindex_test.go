@@ -2,8 +2,10 @@ package sqlite
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/colespringer/waxbin/model"
@@ -125,6 +127,54 @@ func TestMarkFilesMissingMultiFileBook(t *testing.T) {
 	}
 	if s := itemState(t, st, p1.ItemPID); s != string(model.StateMissing) {
 		t.Errorf("book state = %q, want missing", s)
+	}
+}
+
+// TestMarkFilesMissingLetsALeftPartGo: a book part that left the library with its bytes
+// still on disk (deleted into a NAS's recycle bin, which no scan reads) loses its place
+// even with nothing to stand in, where a part gone from disk keeps it for a rescan to
+// restore. The book plays on from its other parts, the next taking a leaving primary's
+// place.
+func TestMarkFilesMissingLetsALeftPartGo(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	var parts []*model.ScanItemResult
+	for i := range 3 {
+		path := realFile(t, filepath.Join(dir, fmt.Sprintf("p%d.m4b", i+1)))
+		parts = append(parts, putBookPart(t, st, lib.ID, path, "bk", fmt.Sprintf("e%d", i+1), i))
+	}
+	book := parts[0].ItemPID
+	for _, tc := range []struct {
+		left     *model.ScanItemResult
+		promoted []model.PID
+		keep     []model.PID
+	}{
+		{parts[2], nil, []model.PID{parts[0].FilePID, parts[1].FilePID}},
+		{parts[0], []model.PID{parts[1].FilePID}, []model.PID{parts[1].FilePID}},
+	} {
+		res, err := st.MarkFilesMissing(ctx, nil, tc.left.FilePID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := st.ItemFiles(ctx, book)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept, promoted []model.PID
+		for _, f := range files {
+			kept = append(kept, f.FilePID)
+		}
+		for _, p := range res.Promoted {
+			promoted = append(promoted, p.FilePID)
+		}
+		if res.Marked != 0 || !slices.Equal(promoted, tc.promoted) || !slices.Equal(kept, tc.keep) || files[0].Role != "primary" {
+			t.Errorf("letting %s go = %+v, book on %+v; want it present on %v, %v promoted", tc.left.FilePID, res, files, tc.keep, tc.promoted)
+		}
+		if s := itemState(t, st, book); s != string(model.StatePresent) {
+			t.Errorf("book state = %q, want present", s)
+		}
 	}
 }
 

@@ -11,8 +11,6 @@ import (
 	"github.com/colespringer/waxbin/store/sqlite"
 )
 
-func posAt(n int) *int { return &n }
-
 // bookTitled returns the book of a title, failing unless there is exactly one.
 func bookTitled(t *testing.T, st *sqlite.Store, title string) *model.ItemView {
 	t.Helper()
@@ -60,7 +58,7 @@ func TestAnAssignmentFilesAFileOnEveryRead(t *testing.T) {
 	writeUnder(t, root, "Other/stray.mp3", stated)
 	scanAll(t, sc, lib, false)
 	tome := bookTitled(t, st, "Tome")
-	if _, _, err := sc.ScanFileWith(ctx, lib, stray, FileOptions{Assign: &Assignment{BookPID: tome.PID, Position: posAt(4)}}); err != nil {
+	if _, _, err := sc.ScanFileWith(ctx, lib, stray, FileOptions{Assign: &Assignment{BookPID: tome.PID, Position: new(4)}}); err != nil {
 		t.Fatal(err)
 	}
 	check := func(when, path string) {
@@ -108,7 +106,7 @@ func TestTheFolderRuleLeavesAnAssignedFileAlone(t *testing.T) {
 		t.Fatalf("Tome has %d parts before the assignment, want 4", n)
 	}
 	four := filepath.Join(root, "Author", "Tome", "04.mp3")
-	if _, _, err := sc.ScanFileWith(ctx, lib, four, FileOptions{Assign: &Assignment{BookPID: elseBook.PID, Position: posAt(2)}}); err != nil {
+	if _, _, err := sc.ScanFileWith(ctx, lib, four, FileOptions{Assign: &Assignment{BookPID: elseBook.PID, Position: new(2)}}); err != nil {
 		t.Fatal(err)
 	}
 	counts := func(when string) {
@@ -128,7 +126,7 @@ func TestTheFolderRuleLeavesAnAssignedFileAlone(t *testing.T) {
 
 	loose := filepath.Join(root, "Loose", "01.mp3")
 	writeUnder(t, root, "Loose/01.mp3", testaudio.MP3Spec{Title: "Loose One", Track: 1, Audio: testaudio.AudioWithSeed(42)})
-	if _, _, err := sc.ScanFileWith(ctx, lib, loose, FileOptions{Assign: &Assignment{BookPID: elseBook.PID, Position: posAt(3)}}); err != nil {
+	if _, _, err := sc.ScanFileWith(ctx, lib, loose, FileOptions{Assign: &Assignment{BookPID: elseBook.PID, Position: new(3)}}); err != nil {
 		t.Fatal(err)
 	}
 	writeUnder(t, root, "Loose/02.mp3", testaudio.MP3Spec{Title: "Loose Two", Track: 2, Audio: testaudio.AudioWithSeed(43)})
@@ -150,7 +148,7 @@ func TestAForcedTrackReadWithdrawsTheAssignment(t *testing.T) {
 	scanAll(t, sc, lib, false)
 	tome := bookTitled(t, st, "Tome")
 	stray := filepath.Join(root, "Other", "stray.mp3")
-	if _, _, err := sc.ScanFileWith(ctx, lib, stray, FileOptions{Assign: &Assignment{BookPID: tome.PID, Position: posAt(4)}}); err != nil {
+	if _, _, err := sc.ScanFileWith(ctx, lib, stray, FileOptions{Assign: &Assignment{BookPID: tome.PID, Position: new(4)}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := sc.ScanFileAs(ctx, lib, stray, model.KindTrack); err != nil {
@@ -181,7 +179,7 @@ func TestAnAssignmentByTitleKeysOneBook(t *testing.T) {
 			TXXX: []testaudio.TXXXFrame{{Desc: "ASIN", Value: "B00000000" + string(rune('1'+i))}}, Audio: testaudio.AudioWithSeed(byte(60 + i))})
 		path := filepath.Join(root, "Drop", string(rune('a'+i))+".mp3")
 		if _, _, err := sc.ScanFileWith(ctx, lib, path, FileOptions{Assign: &Assignment{Title: "Dune", Author: "Frank Herbert",
-			Total: 3, Position: posAt(3 - i)}}); err != nil {
+			Total: 3, Position: new(3 - i)}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -213,7 +211,7 @@ func TestThePodcastLibraryReadsNoAssignment(t *testing.T) {
 	scanAll(t, sc, lib, false)
 	tome := bookTitled(t, st, "Tome")
 	stray := filepath.Join(root, "Other", "stray.mp3")
-	if _, _, err := sc.ScanFileWith(ctx, lib, stray, FileOptions{Assign: &Assignment{BookPID: tome.PID, Position: posAt(4)}}); err != nil {
+	if _, _, err := sc.ScanFileWith(ctx, lib, stray, FileOptions{Assign: &Assignment{BookPID: tome.PID, Position: new(4)}}); err != nil {
 		t.Fatal(err)
 	}
 	podcasts := *lib

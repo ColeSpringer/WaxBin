@@ -23,7 +23,7 @@ func touch(t *testing.T, p string) {
 // TestAuditOrphanSidecarFindsCompanionOnlyFolders: a folder under a library root holding
 // companions and nothing but junk besides is reported, as info, by folder. A folder with
 // audio, a file it does not know or a subfolder is not, and neither is the root, a folder
-// with no companion, or anything in the trash.
+// with no companion, or anything in the trash or a system's bin.
 func TestAuditOrphanSidecarFindsCompanionOnlyFolders(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -38,6 +38,7 @@ func TestAuditOrphanSidecarFindsCompanionOnlyFolders(t *testing.T) {
 		"Notes/cover.jpg", "Notes/notes.md",
 		"Artist/artist.jpg", "Artist/Album/01.mp3",
 		"Junk/Thumbs.db",
+		"#recycle/Deleted/cover.jpg", ".Trash-1000/files/Deleted/folder.jpg",
 		"cover.jpg",
 		".waxbin-trash/01ENTRY/Artist/cover.jpg",
 	} {
@@ -62,7 +63,7 @@ func TestAuditOrphanSidecarFindsCompanionOnlyFolders(t *testing.T) {
 	}
 	slices.Sort(paths)
 	if want := []string{filepath.Join(root, "Artist", "Gone"), filepath.Join(root, "Leftover"), filepath.Join(root, "Mac")}; !slices.Equal(paths, want) {
-		t.Fatalf("findings for %v, want %v: an album's scans folder, a NAS's thumbnails and junk are no orphans", paths, want)
+		t.Fatalf("findings for %v, want %v: an album's scans folder, a NAS's thumbnails, its bin and junk are no orphans", paths, want)
 	}
 }
 

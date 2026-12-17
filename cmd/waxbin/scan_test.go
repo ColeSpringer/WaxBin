@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -90,33 +91,83 @@ func TestScanResultCountsLinks(t *testing.T) {
 	}
 }
 
+// TestScanResultSaysNothingWasReconciledUnderAnEmptyRoot: a sub-path gone with its root,
+// as from a mount point whose drive was unplugged, is not said to be reconciled, since the
+// scan marked nothing under the root.
+func TestScanResultSaysNothingWasReconciledUnderAnEmptyRoot(t *testing.T) {
+	t.Parallel()
+	cmd := &cobra.Command{}
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	run := scan.Result{LibraryPID: "L1", LibraryName: "/mnt/usb", SubPathGone: true, RootUnreachable: true, RootReason: scan.RootEmpty, MissingHeld: 3}
+	if err := renderScanResult(cmd, &globals{}, "J1", run, []scan.Result{run}); err != nil {
+		t.Fatal(err)
+	}
+	if text := buf.String(); strings.Contains(text, "reconciled") || !strings.Contains(text, "sub-path:     not found") {
+		t.Errorf("scan text claims a reconcile or hides the missing sub-path:\n%s", text)
+	}
+}
+
 // TestScanResultSaysTheRootWasUnreachable: a scan of a root that was not there names it
-// in both outputs, so an unmounted drive does not read as an empty library, and one
-// root of several is told apart from the others.
+// in both outputs with the reason, so an unmounted drive does not read as an empty
+// library, and one root of several is told apart from the others. A root that stands
+// empty says how many files the catalog knows there and how to reconcile a library
+// emptied on purpose.
 func TestScanResultSaysTheRootWasUnreachable(t *testing.T) {
 	t.Parallel()
-	runs := []scan.Result{{LibraryName: "/mnt/music", RootUnreachable: true, WalkErrors: 1}, {LibraryName: "/srv/books"}}
+	runs := []scan.Result{
+		{LibraryName: "/mnt/music", RootUnreachable: true, RootReason: scan.RootGone, WalkErrors: 1},
+		{LibraryPID: "L2", LibraryName: "/mnt/usb", RootUnreachable: true, RootReason: scan.RootEmpty, MissingHeld: 120},
+		{LibraryName: "/srv/books"},
+	}
 	render := func(asJSON bool) string {
 		cmd := &cobra.Command{}
 		var buf bytes.Buffer
 		cmd.SetOut(&buf)
-		if err := renderScanResult(cmd, &globals{jsonOut: asJSON}, "J1", scan.Result{RootUnreachable: true, WalkErrors: 1}, runs); err != nil {
+		total := scan.Result{RootUnreachable: true, WalkErrors: 1, MissingHeld: 120}
+		if err := renderScanResult(cmd, &globals{jsonOut: asJSON}, "J1", total, runs); err != nil {
 			t.Fatal(err)
 		}
 		return buf.String()
 	}
-	if out := render(false); !strings.Contains(out, "/mnt/music is not reachable") || strings.Contains(out, "/srv/books") {
-		t.Errorf("scan text does not name the unreachable root alone:\n%s", out)
+	text := render(false)
+	for _, want := range []string{"/mnt/music is not reachable: it is not there", "/mnt/usb is not reachable: its folder is empty where the catalog knows 120 files",
+		"waxbin scan --library L2 --reconcile-deletions"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("scan text lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "/srv/books") {
+		t.Errorf("scan text names the root it reached:\n%s", text)
 	}
 	var env struct {
 		Data struct {
-			RootUnreachable  bool     `json:"rootUnreachable"`
-			UnreachableRoots []string `json:"unreachableRoots"`
+			RootUnreachable  bool              `json:"rootUnreachable"`
+			MissingHeld      int               `json:"missingHeld"`
+			UnreachableRoots []unreachableRoot `json:"unreachableRoots"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal([]byte(render(true)), &env); err != nil || !env.Data.RootUnreachable ||
-		len(env.Data.UnreachableRoots) != 1 || env.Data.UnreachableRoots[0] != "/mnt/music" {
-		t.Errorf("scan json = %+v (err %v), want the unreachable root named", env, err)
+	want := []unreachableRoot{{"/mnt/music", "gone"}, {"/mnt/usb", "empty"}}
+	if err := json.Unmarshal([]byte(render(true)), &env); err != nil || !env.Data.RootUnreachable || env.Data.MissingHeld != 120 ||
+		!slices.Equal(env.Data.UnreachableRoots, want) {
+		t.Errorf("scan json = %+v (err %v), want %v named with their reasons and 120 held", env, err, want)
+	}
+}
+
+// TestScanResultCountsWhatTheGateHeld: a scan the survival gate held says how many files
+// it kept under which root, and how to mark them missing when they were deleted.
+func TestScanResultCountsWhatTheGateHeld(t *testing.T) {
+	t.Parallel()
+	cmd := &cobra.Command{}
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	runs := []scan.Result{{LibraryPID: "L1", LibraryName: "/srv/music", MissingHeld: 7}, {LibraryName: "/srv/books"}}
+	if err := renderScanResult(cmd, &globals{}, "J1", scan.Result{MissingHeld: 7}, runs); err != nil {
+		t.Fatal(err)
+	}
+	text := buf.String()
+	if !strings.Contains(text, "7 files under /srv/music") || !strings.Contains(text, "waxbin scan --library L1 --reconcile-deletions") || strings.Contains(text, "/srv/books") {
+		t.Errorf("scan text does not count the held files under their root alone:\n%s", text)
 	}
 }
 

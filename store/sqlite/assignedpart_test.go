@@ -34,8 +34,6 @@ func putAssigned(t *testing.T, st *Store, libID int64, s bookSpec, position *int
 	return res
 }
 
-func at(n int) *int { return &n }
-
 // assignedRow reads the assignment of an audio straight from its table.
 func assignedRow(t *testing.T, st *Store, essence string) (itemPID model.PID, position sql.NullInt64, ok bool) {
 	t.Helper()
@@ -59,7 +57,7 @@ func TestAnAssignedPutRecordsItsPlace(t *testing.T) {
 	st, lib := entityFixture(t)
 	dir := t.TempDir()
 	one := putAssigned(t, st, lib.ID, bookSpec{path: touchFile(t, filepath.Join(dir, "a.mp3")), essence: "e1", content: "c1",
-		title: "Dune", author: "Frank Herbert", position: 7}, at(1))
+		title: "Dune", author: "Frank Herbert", position: 7}, new(1))
 	two := putAssigned(t, st, lib.ID, bookSpec{path: touchFile(t, filepath.Join(dir, "b.mp3")), essence: "e2", content: "c2",
 		title: "Dune", author: "Frank Herbert", position: 3}, nil)
 	if two.ItemPID != one.ItemPID {
@@ -95,7 +93,7 @@ func TestAnAssignedPrimaryKeepsTheBooksIdentity(t *testing.T) {
 	ctx := context.Background()
 	st, lib := entityFixture(t)
 	path := touchFile(t, filepath.Join(t.TempDir(), "a.mp3"))
-	first := putAssigned(t, st, lib.ID, bookSpec{path: path, essence: "e1", content: "c1", title: "Dune", author: "Frank Herbert"}, at(1))
+	first := putAssigned(t, st, lib.ID, bookSpec{path: path, essence: "e1", content: "c1", title: "Dune", author: "Frank Herbert"}, new(1))
 	if err := st.EditItemFields(ctx, first.ItemPID, map[string]string{"title": "Dune Messiah"}, model.Attribution{}, model.LockOff, false); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +101,7 @@ func TestAnAssignedPrimaryKeepsTheBooksIdentity(t *testing.T) {
 		asin: "B000WRONG", isbn: "9780000000002", edition: "Abridged", mbid: "00000000-0000-0000-0000-000000000001",
 		narrators: []string{"Scott Brick"}})
 	in.Item.IdentityKey = mustItemKey(t, st, first.ItemPID)
-	in.Assigned = &model.AssignedPlace{Position: at(1)}
+	in.Assigned = &model.AssignedPlace{Position: new(1)}
 	again, err := st.PutScannedBook(ctx, in)
 	if err != nil || again.ItemPID != first.ItemPID {
 		t.Fatalf("re-put = %+v (err %v), want the same book", again, err)
@@ -140,7 +138,7 @@ func TestAReencodedAssignedPartCarriesItsRow(t *testing.T) {
 	st, lib := entityFixture(t)
 	dir := t.TempDir()
 	path := touchFile(t, filepath.Join(dir, "a.mp3"))
-	first := putAssigned(t, st, lib.ID, bookSpec{path: path, essence: "e1", content: "c1", title: "Dune", author: "Frank Herbert"}, at(2))
+	first := putAssigned(t, st, lib.ID, bookSpec{path: path, essence: "e1", content: "c1", title: "Dune", author: "Frank Herbert"}, new(2))
 	got, err := st.AssignedPart(ctx, []byte(path), "e9", "")
 	if err != nil || got == nil || got.Book.ItemPID != first.ItemPID {
 		t.Fatalf("AssignedPart of new audio at the path = %+v (err %v), want the row the path's audio held", got, err)
@@ -155,8 +153,8 @@ func TestAReencodedAssignedPartCarriesItsRow(t *testing.T) {
 
 	// A copy keeps the audio held, so its row stays when the original is re-encoded.
 	copyPath := touchFile(t, filepath.Join(dir, "copy", "a.mp3"))
-	putAssigned(t, st, lib.ID, bookSpec{path: copyPath, essence: "e9", content: "c9", title: "Dune", author: "Frank Herbert"}, at(2))
-	putAssigned(t, st, lib.ID, bookSpec{path: path, essence: "e10", content: "c10", title: "Dune", author: "Frank Herbert"}, at(2))
+	putAssigned(t, st, lib.ID, bookSpec{path: copyPath, essence: "e9", content: "c9", title: "Dune", author: "Frank Herbert"}, new(2))
+	putAssigned(t, st, lib.ID, bookSpec{path: path, essence: "e10", content: "c10", title: "Dune", author: "Frank Herbert"}, new(2))
 	if _, _, ok := assignedRow(t, st, "e9"); !ok {
 		t.Error("the copy's audio lost its row")
 	}
@@ -170,11 +168,11 @@ func TestAForcedTrackReadDropsOnlyAPartsAssignment(t *testing.T) {
 	st, lib := entityFixture(t)
 	dir := t.TempDir()
 	part := touchFile(t, filepath.Join(dir, "a.mp3"))
-	book := putAssigned(t, st, lib.ID, bookSpec{path: part, essence: "e1", content: "c1", title: "Dune", author: "Frank Herbert"}, at(1))
+	book := putAssigned(t, st, lib.ID, bookSpec{path: part, essence: "e1", content: "c1", title: "Dune", author: "Frank Herbert"}, new(1))
 	putAssigned(t, st, lib.ID, bookSpec{path: touchFile(t, filepath.Join(dir, "b.mp3")), essence: "e2", content: "c2",
-		title: "Dune", author: "Frank Herbert"}, at(2))
+		title: "Dune", author: "Frank Herbert"}, new(2))
 	cp := touchFile(t, filepath.Join(dir, "copy", "a.mp3"))
-	putAssigned(t, st, lib.ID, bookSpec{path: cp, essence: "e1", content: "c1", title: "Dune", author: "Frank Herbert"}, at(1))
+	putAssigned(t, st, lib.ID, bookSpec{path: cp, essence: "e1", content: "c1", title: "Dune", author: "Frank Herbert"}, new(1))
 
 	asTrack := func(path string) {
 		t.Helper()
@@ -206,7 +204,7 @@ func TestAnAssignmentFollowsItsBookIntoAnother(t *testing.T) {
 	st, lib := entityFixture(t)
 	dir := t.TempDir()
 	a := touchFile(t, filepath.Join(dir, "a.mp3"))
-	lone := putAssigned(t, st, lib.ID, bookSpec{path: a, essence: "e1", content: "c1", title: "Lone", author: "Someone"}, at(1))
+	lone := putAssigned(t, st, lib.ID, bookSpec{path: a, essence: "e1", content: "c1", title: "Lone", author: "Someone"}, new(1))
 	other := putBook(t, st, lib.ID, bookSpec{path: touchFile(t, filepath.Join(dir, "b.mp3")), essence: "e2", content: "c2",
 		title: "Dune", author: "Frank Herbert", position: 2})
 	moved := putBook(t, st, lib.ID, bookSpec{path: a, essence: "e1", content: "c1", title: "Dune", author: "Frank Herbert", position: 1})
@@ -236,7 +234,7 @@ func TestVerifyCountsAndReclaimsStrandedAssignments(t *testing.T) {
 	st, lib := entityFixture(t)
 	dir := t.TempDir()
 	putAssigned(t, st, lib.ID, bookSpec{path: touchFile(t, filepath.Join(dir, "a.mp3")), essence: "e1", content: "c1",
-		title: "Dune", author: "Frank Herbert"}, at(1))
+		title: "Dune", author: "Frank Herbert"}, new(1))
 	track := putTrack(t, st, lib.ID, trackSpec{path: touchFile(t, filepath.Join(dir, "t.mp3")), essence: "t1", content: "tc1", title: "Song", artist: "Band"})
 	if err := st.writeTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO assigned_part(essence_hash, item_id, position)
@@ -269,7 +267,7 @@ func TestAnAssignmentGoesWithItsItem(t *testing.T) {
 	dir := t.TempDir()
 	putTrack(t, st, lib.ID, trackSpec{path: touchFile(t, filepath.Join(dir, "t.mp3")), essence: "e1", content: "c1", title: "Song", artist: "Band"})
 	a := touchFile(t, filepath.Join(dir, "a.mp3"))
-	putAssigned(t, st, lib.ID, bookSpec{path: a, essence: "e1", content: "c1b", title: "Lone", author: "Someone"}, at(1))
+	putAssigned(t, st, lib.ID, bookSpec{path: a, essence: "e1", content: "c1b", title: "Lone", author: "Someone"}, new(1))
 	if _, _, ok := assignedRow(t, st, "e1"); !ok {
 		t.Fatal("no assignment to start from")
 	}
@@ -279,7 +277,7 @@ func TestAnAssignmentGoesWithItsItem(t *testing.T) {
 	}
 
 	book := putAssigned(t, st, lib.ID, bookSpec{path: touchFile(t, filepath.Join(dir, "b.mp3")), essence: "e2", content: "c2",
-		title: "Gone", author: "Someone"}, at(1))
+		title: "Gone", author: "Someone"}, new(1))
 	if err := st.writeTx(ctx, func(tx *sql.Tx) error {
 		var id int64
 		if err := tx.QueryRowContext(ctx, "SELECT id FROM playable_item WHERE pid = ?", string(book.ItemPID)).Scan(&id); err != nil {

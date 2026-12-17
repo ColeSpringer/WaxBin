@@ -14,7 +14,7 @@ func mp3Part(libID int64, path, essence string, pos, kbps int, durationMS int64,
 	in := encodedPart(libID, path, essence, "mp3", pos, durationMS)
 	in.File.Bitrate = kbps
 	if encoding {
-		in.Assigned = &model.AssignedPlace{Position: at(pos), Encoding: true}
+		in.Assigned = &model.AssignedPlace{Position: new(pos), Encoding: true}
 	}
 	return in
 }
@@ -200,7 +200,7 @@ func TestAnAssignedEncodingIsRecorded(t *testing.T) {
 		title: "Children of Dune", author: "Frank Herbert", position: 1, durationMS: 3000})
 	putParts(t, st, other)
 	in.Item.Title, in.Item.IdentityKey = other.Item.Title, other.Item.IdentityKey
-	in.Assigned.Position = at(2)
+	in.Assigned.Position = new(2)
 	putParts(t, st, in)
 	ap, err := st.AssignedPart(ctx, in.File.Path, "ar-1", "")
 	if err != nil || ap == nil || ap.Book.Title != "Children of Dune" || ap.Encoding {

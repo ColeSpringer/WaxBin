@@ -320,7 +320,7 @@ func countAudio(folder string) int {
 			return nil
 		}
 		if d.IsDir() {
-			if path != folder && fsx.IsJunk(path) {
+			if path != folder && fsx.PassedOver(path) {
 				return fs.SkipDir
 			}
 			return nil

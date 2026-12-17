@@ -72,7 +72,7 @@ func TestPlanHoldsADestinationBehindALink(t *testing.T) {
 	if err != nil || len(plan.Actions) != 1 || plan.Actions[0].Outcome != inbox.OutcomeImport {
 		t.Fatalf("plan = %+v (err %v), want the file importable", plan, err)
 	}
-	first := strings.SplitN(filepath.ToSlash(plan.Actions[0].RelDst), "/", 2)[0]
+	first, _, _ := strings.Cut(filepath.ToSlash(plan.Actions[0].RelDst), "/")
 	link := filepath.Join(req.Library.RootPath(), first)
 	testpath.Symlink(t, t.TempDir(), link)
 	plan, err = svc.Plan(ctx, req)

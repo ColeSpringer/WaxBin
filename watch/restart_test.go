@@ -59,39 +59,41 @@ func restartRig(t *testing.T, root, other string, rootInterval ...time.Duration)
 // rescanned after that arm, not before it, and the other root's session is untouched.
 func TestAnOverflowRestartsTheRootsSession(t *testing.T) {
 	t.Parallel()
-	root, other := t.TempDir(), t.TempDir()
-	album := filepath.Join(root, "Album")
-	mkdirs(t, album)
-	w, srcs, eng, acts, tr := restartRig(t, root, other, 20*time.Millisecond)
-	first := srcs.fakeOf(root)
-	if err := os.RemoveAll(album); err != nil {
-		t.Fatal(err)
-	}
-	disc := filepath.Join(album, "Disc 1")
-	mkdirs(t, disc)
-	first.errs <- fsnotify.ErrEventOverflow
-	waitFor(t, "the overflowed session was never closed", first.closed)
-	waitFor(t, "a new session never armed the folder made again", func() bool {
-		f := srcs.fakeOf(root)
-		return f != first && f.told(disc, false) == 1
+	synctest.Test(t, func(t *testing.T) {
+		root, other := t.TempDir(), t.TempDir()
+		album := filepath.Join(root, "Album")
+		mkdirs(t, album)
+		w, srcs, eng, acts, tr := restartRig(t, root, other, 20*time.Millisecond)
+		first := srcs.fakeOf(root)
+		if err := os.RemoveAll(album); err != nil {
+			t.Fatal(err)
+		}
+		disc := filepath.Join(album, "Disc 1")
+		mkdirs(t, disc)
+		first.errs <- fsnotify.ErrEventOverflow
+		waitFor(t, "the overflowed session was never closed", first.closed)
+		waitFor(t, "a new session never armed the folder made again", func() bool {
+			f := srcs.fakeOf(root)
+			return f != first && f.told(disc, false) == 1
+		})
+		settled(t, eng, 3)
+		if n := eng.rescanCount(); n != 3 {
+			t.Errorf("%d rescans, want the two catch-ups and one after the new arm", n)
+		}
+		steps := tr.list()
+		if last := len(steps) - 1; steps[last] != "rescan L1 " || !slices.Contains(steps[:last], "add "+disc) {
+			t.Errorf("trail %q, want the root rescanned after the new arm", steps)
+		}
+		if got := acts.list(); len(got) != 3 || got[2].Trigger != "live" {
+			t.Errorf("heartbeats %+v, want the third for live", got)
+		}
+		if f := srcs.fakeOf(other); f.closed() || srcs.opened(other) != 1 {
+			t.Error("the other root's session went with the overflowed one")
+		}
+		if w.Degraded() {
+			t.Error("degraded after the session was opened again")
+		}
 	})
-	settled(t, eng, 3)
-	if n := eng.rescanCount(); n != 3 {
-		t.Errorf("%d rescans, want the two catch-ups and one after the new arm", n)
-	}
-	steps := tr.list()
-	if last := len(steps) - 1; steps[last] != "rescan L1 " || !slices.Contains(steps[:last], "add "+disc) {
-		t.Errorf("trail %q, want the root rescanned after the new arm", steps)
-	}
-	if got := acts.list(); len(got) != 3 || got[2].Trigger != "live" {
-		t.Errorf("heartbeats %+v, want the third for live", got)
-	}
-	if f := srcs.fakeOf(other); f.closed() || srcs.opened(other) != 1 {
-		t.Error("the other root's session went with the overflowed one")
-	}
-	if w.Degraded() {
-		t.Error("degraded after the session was opened again")
-	}
 }
 
 // TestLostCoverageRestartsTheRootsSession: a source whose watch on the root ended, as a
@@ -99,39 +101,43 @@ func TestAnOverflowRestartsTheRootsSession(t *testing.T) {
 // root again, where the root used to stay unwatched until a restart.
 func TestLostCoverageRestartsTheRootsSession(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	w, srcs, eng, acts, _ := restartRig(t, root, "")
-	first := srcs.fakeOf(root)
-	first.errs <- fmt.Errorf("%w: %s", errCoverageLost, root)
-	waitFor(t, "the root was never armed again", func() bool {
-		f := srcs.fakeOf(root)
-		return f != first && f.told(root, false) == 1
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		w, srcs, eng, acts, _ := restartRig(t, root, "")
+		first := srcs.fakeOf(root)
+		first.errs <- fmt.Errorf("%w: %s", errCoverageLost, root)
+		waitFor(t, "the root was never armed again", func() bool {
+			f := srcs.fakeOf(root)
+			return f != first && f.told(root, false) == 1
+		})
+		settled(t, eng, 2)
+		if got := acts.list(); !slices.Equal(got, []Activity{{Trigger: "initial"}, {Trigger: "follow"}}) {
+			t.Errorf("heartbeats %+v, want initial then follow", got)
+		}
+		if !first.closed() || w.Degraded() {
+			t.Errorf("first source closed %v, degraded %v; want it closed and the root whole again", first.closed(), w.Degraded())
+		}
 	})
-	settled(t, eng, 2)
-	if got := acts.list(); !slices.Equal(got, []Activity{{Trigger: "initial"}, {Trigger: "follow"}}) {
-		t.Errorf("heartbeats %+v, want initial then follow", got)
-	}
-	if !first.closed() || w.Degraded() {
-		t.Errorf("first source closed %v, degraded %v; want it closed and the root whole again", first.closed(), w.Degraded())
-	}
 }
 
 // TestASourceThatEndsIsOpenedAgain: a source whose streams end on their own leaves the
 // root unwatched, so a new one is opened and arms it.
 func TestASourceThatEndsIsOpenedAgain(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	w, srcs, eng, _, _ := restartRig(t, root, "")
-	first := srcs.fakeOf(root)
-	first.Close()
-	waitFor(t, "the root was never armed again", func() bool {
-		f := srcs.fakeOf(root)
-		return f != first && f.told(root, false) == 1
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		w, srcs, eng, _, _ := restartRig(t, root, "")
+		first := srcs.fakeOf(root)
+		first.Close()
+		waitFor(t, "the root was never armed again", func() bool {
+			f := srcs.fakeOf(root)
+			return f != first && f.told(root, false) == 1
+		})
+		settled(t, eng, 2)
+		if w.Degraded() {
+			t.Error("degraded after the source was opened again")
+		}
 	})
-	settled(t, eng, 2)
-	if w.Degraded() {
-		t.Error("degraded after the source was opened again")
-	}
 }
 
 // TestARetargetedLinkRootRestartsItsSession: a root that is a link, pointed at another
@@ -139,33 +145,35 @@ func TestASourceThatEndsIsOpenedAgain(t *testing.T) {
 // reaches now, spelled under the link; one pointing where it did is left alone.
 func TestARetargetedLinkRootRestartsItsSession(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	first, second, link := filepath.Join(dir, "first"), filepath.Join(dir, "second"), filepath.Join(dir, "link")
-	mkdirs(t, filepath.Join(first, "a"), filepath.Join(second, "b"))
-	testpath.Symlink(t, first, link)
-	w, srcs, eng, acts, _ := restartRig(t, link, "")
-	old := srcs.fakeOf(link)
-	w.Refresh()
-	time.Sleep(50 * time.Millisecond)
-	if srcs.opened(link) != 1 || old.closed() {
-		t.Fatal("a tick with the link where it was restarted its session")
-	}
-	if err := os.Remove(link); err != nil {
-		t.Fatal(err)
-	}
-	testpath.Symlink(t, second, link)
-	w.Refresh()
-	waitFor(t, "the folder the link reaches now was never armed", func() bool {
-		f := srcs.fakeOf(link)
-		return f != old && f.told(filepath.Join(link, "b"), false) == 1
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		first, second, link := filepath.Join(dir, "first"), filepath.Join(dir, "second"), filepath.Join(dir, "link")
+		mkdirs(t, filepath.Join(first, "a"), filepath.Join(second, "b"))
+		testpath.Symlink(t, first, link)
+		w, srcs, eng, acts, _ := restartRig(t, link, "")
+		old := srcs.fakeOf(link)
+		w.Refresh()
+		time.Sleep(50 * time.Millisecond)
+		if srcs.opened(link) != 1 || old.closed() {
+			t.Fatal("a tick with the link where it was restarted its session")
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		testpath.Symlink(t, second, link)
+		w.Refresh()
+		waitFor(t, "the folder the link reaches now was never armed", func() bool {
+			f := srcs.fakeOf(link)
+			return f != old && f.told(filepath.Join(link, "b"), false) == 1
+		})
+		settled(t, eng, 2)
+		if !old.closed() {
+			t.Error("the session on the folder the link left was not closed")
+		}
+		if got := acts.list(); !slices.Equal(got, []Activity{{Trigger: "initial"}, {Trigger: "follow"}}) {
+			t.Errorf("heartbeats %+v, want initial then follow", got)
+		}
 	})
-	settled(t, eng, 2)
-	if !old.closed() {
-		t.Error("the session on the folder the link left was not closed")
-	}
-	if got := acts.list(); !slices.Equal(got, []Activity{{Trigger: "initial"}, {Trigger: "follow"}}) {
-		t.Errorf("heartbeats %+v, want initial then follow", got)
-	}
 }
 
 // bubbleRun starts Run inside a synctest bubble and returns the stop that ends it and

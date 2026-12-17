@@ -663,7 +663,7 @@ func TestArtWalkPlans(t *testing.T) {
 		"audit": {"SELECT COUNT(*) " + itemsMissingArtWhere, nil, "LIST SUBQUERY"},
 	} {
 		plan := explainPlan(t, st, tc.stmt, tc.args...)
-		for _, line := range strings.Split(plan, "\n") {
+		for line := range strings.SplitSeq(plan, "\n") {
 			if strings.Contains(line, "SCAN") && !strings.Contains(line, "VIRTUAL TABLE") && !subqueryScan(line) {
 				t.Errorf("%s scans a table:\n%s", name, plan)
 			}

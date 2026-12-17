@@ -63,8 +63,9 @@ type Options struct {
 	// them, and whose folders take no watch: a host's own files in a root, say. It is asked
 	// with full paths, never a root's own, from several goroutines at once, and must not
 	// touch the disk. The litter a system leaves (Finder's .DS_Store, AppleDouble "._"
-	// files, Synology's @eaDir, netatalk's .AppleDouble, Thumbs.db) is passed over without
-	// it. Scheduled rescans do not ask it.
+	// files, Synology's @eaDir, netatalk's .AppleDouble, Thumbs.db) and the folders it keeps
+	// (recycle bins such as #recycle and $RECYCLE.BIN, snapshots, lost+found) are passed
+	// over without it. Scheduled rescans do not ask it.
 	Ignore func(path string) bool
 	// Analyze runs the analyze pass after a rescan that changed something, once for the
 	// roots caught up together.

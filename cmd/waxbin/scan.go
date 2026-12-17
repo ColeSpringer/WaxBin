@@ -104,6 +104,7 @@ func renderScanResult(cmd *cobra.Command, g *globals, jobPID model.PID, t scan.R
 			Unchanged        int               `json:"unchanged"`
 			SidecarsUpdated  int               `json:"sidecarsUpdated"`
 			Missing          int               `json:"missing"`
+			MissingHeld      int               `json:"missingHeld"`
 			Skipped          int               `json:"skipped"`
 			Errored          int               `json:"errored"`
 			Copies           int               `json:"copies"`
@@ -115,13 +116,13 @@ func renderScanResult(cmd *cobra.Command, g *globals, jobPID model.PID, t scan.R
 			SubPathGone      bool              `json:"subPathGone,omitempty"`
 			SubPathLinked    bool              `json:"subPathLinked,omitempty"`
 			RootUnreachable  bool              `json:"rootUnreachable,omitempty"`
-			UnreachableRoots []string          `json:"unreachableRoots,omitempty"`
+			UnreachableRoots []unreachableRoot `json:"unreachableRoots,omitempty"`
 			Converted        []string          `json:"converted"`
 			Absorbed         map[string]string `json:"absorbed"`
 			Created          map[string]string `json:"created"`
 		}{
 			string(jobPID), t.FilesSeen, t.AudioFiles, t.ItemsCreated, t.ItemsUpdated,
-			t.Relinked, t.Unchanged, t.SidecarsUpdated, t.Missing, t.Skipped, t.Errored,
+			t.Relinked, t.Unchanged, t.SidecarsUpdated, t.Missing, t.MissingHeld, t.Skipped, t.Errored,
 			t.Copies, t.Reread, t.Promoted, t.Dropped, t.WalkErrors, t.Links, t.SubPathGone, t.SubPathLinked, t.RootUnreachable, unreachable,
 			nonNil(pidStrings(t.Converted)), nonNilMap(pidMapStrings(t.Absorbed)), nonNilMap(pidMapStrings(t.Created)),
 		})
@@ -166,27 +167,78 @@ func renderScanResult(cmd *cobra.Command, g *globals, jobPID model.PID, t scan.R
 	if t.Links > 0 {
 		fmt.Fprintf(out(cmd), "  links:        %d (not followed)\n", t.Links)
 	}
-	if t.SubPathGone {
+	switch {
+	case t.SubPathGone && t.RootUnreachable:
+		fmt.Fprintln(out(cmd), "  sub-path:     not found")
+	case t.SubPathGone:
 		fmt.Fprintln(out(cmd), "  sub-path:     not found (what the catalog held there is reconciled)")
 	}
 	if t.SubPathLinked {
 		fmt.Fprintln(out(cmd), "  sub-path:     behind a link, not followed (what the catalog held there is reconciled)")
 	}
-	for _, root := range unreachable {
-		fmt.Fprintf(out(cmd), "  root:         %s is not reachable (nothing under it was marked missing)\n", root)
-	}
+	runLines(cmd, runs, "marked missing")
 	if t.RootUnreachable && len(unreachable) == 0 {
 		fmt.Fprintln(out(cmd), "  root:         not reachable (nothing under it was marked missing)")
 	}
 	return nil
 }
 
+// runLines prints each library's root a scan could not reach, why, and how to reconcile
+// one emptied on purpose, or the files the survival gate held there; undone says what was
+// left undone under a root out of reach.
+func runLines(cmd *cobra.Command, runs []scan.Result, undone string) {
+	for _, r := range runs {
+		switch {
+		case r.RootUnreachable:
+			hint := ""
+			if r.RootReason == scan.RootEmpty {
+				hint = "; run `" + reconcileCmd(r) + "` if the library was emptied on purpose"
+			}
+			fmt.Fprintf(out(cmd), "  root:         %s is not reachable%s (nothing under it was %s%s)\n", r.LibraryName, reachText(r), undone, hint)
+		case r.MissingHeld > 0:
+			fmt.Fprintf(out(cmd), "  held:         %d files under %s were not found and are kept, since the scan read fewer than half "+
+				"of the files it knows there (run `%s` if they were deleted)\n", r.MissingHeld, r.LibraryName, reconcileCmd(r))
+		}
+	}
+}
+
+// reconcileCmd is the scan that marks what the survival gate held under r's library alone,
+// since one run over every library would mark another's unplugged drive empty too.
+func reconcileCmd(r scan.Result) string {
+	if r.LibraryPID == "" {
+		return "waxbin scan --reconcile-deletions"
+	}
+	return "waxbin scan --library " + string(r.LibraryPID) + " --reconcile-deletions"
+}
+
+// reachText says why a scan found a root out of reach, after a colon, or nothing for a
+// result that does not say.
+func reachText(r scan.Result) string {
+	switch r.RootReason {
+	case scan.RootGone:
+		return ": it is not there"
+	case scan.RootNoAnswer:
+		return ": it did not answer in time"
+	case scan.RootUnreadable:
+		return ": it cannot be read as a folder"
+	case scan.RootEmpty:
+		return fmt.Sprintf(": its folder is empty where the catalog knows %d files, as a volume that is not mounted leaves it", r.MissingHeld)
+	}
+	return ""
+}
+
+// unreachableRoot is a root a scan could not reach, and why (scan.RootReason).
+type unreachableRoot struct {
+	Root   string `json:"root"`
+	Reason string `json:"reason"`
+}
+
 // unreachableRoots names the roots a scan's per-library results say it could not reach.
-func unreachableRoots(runs []scan.Result) []string {
-	var out []string
+func unreachableRoots(runs []scan.Result) []unreachableRoot {
+	var out []unreachableRoot
 	for _, r := range runs {
 		if r.RootUnreachable {
-			out = append(out, r.LibraryName)
+			out = append(out, unreachableRoot{r.LibraryName, string(r.RootReason)})
 		}
 	}
 	return out

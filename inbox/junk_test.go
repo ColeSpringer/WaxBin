@@ -38,3 +38,21 @@ func TestPlanPassesOverAppleDoubleFiles(t *testing.T) {
 		t.Errorf("plan = %+v, want the song alone", plan.Actions)
 	}
 }
+
+// TestPlanPassesOverABin: a staging folder on a NAS share holds the share's #recycle bin
+// and Syncthing's .stversions, where deleted and replaced downloads go, and an import of
+// it takes the songs alone.
+func TestPlanPassesOverABin(t *testing.T) {
+	t.Parallel()
+	staging := t.TempDir()
+	for i, p := range []string{"one.mp3", filepath.Join("#recycle", "old.mp3"), filepath.Join(".stversions", "one~20261201-101500.mp3")} {
+		stage(t, filepath.Join(staging, p), testaudio.MP3Spec{Title: "Song " + string(rune('A'+i)), Artist: "A", Album: "L", Track: i + 1, Audio: testaudio.AudioWithSeed(byte(i + 1))})
+	}
+	plan, err := inbox.New(emptyStore{}, nil, nil, nil).Plan(context.Background(), importRequest(t, staging))
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	if len(plan.Actions) != 1 || plan.Actions[0].Src != filepath.Join(staging, "one.mp3") {
+		t.Errorf("plan = %+v, want the song alone", plan.Actions)
+	}
+}

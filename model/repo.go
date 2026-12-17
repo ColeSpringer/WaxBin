@@ -757,8 +757,10 @@ type Catalog interface {
 	// part stays present). Rows are preserved, so a rescan restores present state. An
 	// item that keeps a file on disk instead promotes an alternate in place of a gone
 	// primary or part and drops a gone alternate's row; the promoted files are for the
-	// caller to re-read.
-	MarkFilesMissing(ctx context.Context, filePIDs []PID) (*MissingResult, error)
+	// caller to re-read. left are further files gone from the library whose bytes stay
+	// on disk where no scan reads them, which give up a primary or part place even with
+	// nothing to stand in.
+	MarkFilesMissing(ctx context.Context, filePIDs []PID, left ...PID) (*MissingResult, error)
 	// MarkItemMissing marks one item missing by pid, whatever its files say, for a
 	// caller that already knows the bytes are gone. It shares MarkFilesMissing's
 	// idempotence and preserved rows, and owns the state rule: present flips and

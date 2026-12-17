@@ -159,7 +159,7 @@ func TestAMovedFileUnderANewExtentKeepsItsStanding(t *testing.T) {
 	lib, file := diskLibrary(t, st)
 	from := file("Tome/01.mp3", "c1")
 	res := putAssigned(t, st, lib.ID, bookSpec{path: from, essence: "sha256/mp3-frames-v1:aa", content: "c1",
-		title: "Tome", author: "Author"}, at(4))
+		title: "Tome", author: "Author"}, new(4))
 	if err := st.LockField(ctx, res.ItemPID, model.KindLockField); err != nil {
 		t.Fatal(err)
 	}

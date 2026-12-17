@@ -1,15 +1,20 @@
 package scan
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/colespringer/waxbin/internal/fsx"
 	"github.com/colespringer/waxbin/internal/testaudio"
 	"github.com/colespringer/waxbin/internal/testcatalog"
 	"github.com/colespringer/waxbin/meta"
@@ -238,10 +243,13 @@ func TestFastPathReconcilesDelete(t *testing.T) {
 }
 
 // TestSurvivalGateEmptyRoot: a root that exists but has no files leaves every row
-// intact (the transient-mount-loss guard).
+// intact (the transient-mount-loss guard), and the scan reads it as out of reach because
+// its folder is empty, holding every file the catalog knows there.
 func TestSurvivalGateEmptyRoot(t *testing.T) {
 	t.Parallel()
 	st, lib, sc, _, root := fastPathFixture(t)
+	var buf bytes.Buffer
+	sc.log = slog.New(slog.NewTextHandler(&buf, nil))
 	writeMP3(t, filepath.Join(root, "a.mp3"), "A", 1)
 	writeMP3(t, filepath.Join(root, "b.mp3"), "B", 2)
 	scanAll(t, sc, lib, false)
@@ -255,8 +263,11 @@ func TestSurvivalGateEmptyRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := scanAll(t, sc, lib, false)
-	if r.Missing != 0 {
-		t.Fatalf("empty-root rescan Missing = %d, want 0 (survival gate)", r.Missing)
+	if r.Missing != 0 || !r.RootUnreachable || r.RootReason != RootEmpty || r.MissingHeld != 2 {
+		t.Fatalf("empty-root rescan = %+v, want nothing marked, the root out of reach as empty, 2 held", r)
+	}
+	if hint := "--library " + string(lib.PID) + " --reconcile-deletions"; !strings.Contains(buf.String(), hint) {
+		t.Errorf("the empty root's word does not name %q:\n%s", hint, buf.String())
 	}
 	if s := itemStateByPID(t, st, aPID); s != string(model.StatePresent) {
 		t.Errorf("empty-root rescan changed state to %q, want present (rows intact)", s)
@@ -282,8 +293,8 @@ func TestSurvivalGateBelowFloor(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := scanAll(t, sc, lib, false)
-	if r.Missing != 0 {
-		t.Fatalf("below-floor rescan Missing = %d, want 0 (survival gate)", r.Missing)
+	if r.Missing != 0 || r.MissingHeld != 2 || r.RootUnreachable || r.RootReason != "" {
+		t.Fatalf("below-floor rescan = %+v, want nothing marked, 2 held, the root in reach", r)
 	}
 	if s := itemStateByPID(t, st, bPID); s != string(model.StatePresent) {
 		t.Errorf("below-floor rescan changed state to %q, want present", s)
@@ -454,6 +465,242 @@ func TestForceReconcileRecoversLargeDeletion(t *testing.T) {
 	}
 	if s := itemStateByPID(t, st, bPID); s != string(model.StateMissing) {
 		t.Errorf("B state after ForceReconcile = %q, want missing", s)
+	}
+}
+
+// TestSurvivalGateSaysWhyTheRootIsOutOfReach: a root out of reach says why, so a host
+// tells a drive that is gone from one that does not answer or cannot be read, wherever the
+// scan finds it so: at the start, in the walk, or gone by the end. The gate held nothing
+// there, the scan not having looked.
+func TestSurvivalGateSaysWhyTheRootIsOutOfReach(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		do   func(t *testing.T, sc *Scanner, root string)
+		want RootReason
+	}{
+		{"gone", func(t *testing.T, _ *Scanner, root string) { mustRename(t, root, root+".away") }, RootGone},
+		{"no answer", func(t *testing.T, sc *Scanner, _ string) {
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			sc.roots = fsx.RootChecker{Stat: func(string) error { <-release; return nil }, Timeout: 10 * time.Millisecond}
+		}, RootNoAnswer},
+		{"unreadable by the walk", func(_ *testing.T, sc *Scanner, root string) { unreadableAt(sc, root) }, RootUnreadable},
+		{"gone by the end", func(t *testing.T, sc *Scanner, root string) {
+			if err := os.Remove(filepath.Join(root, "c.mp3")); err != nil {
+				t.Fatal(err)
+			}
+			sc.walk = func(dir string, fn fs.WalkDirFunc) error {
+				err := fsx.WalkRoot(dir, fn)
+				mustRename(t, root, root+".away")
+				return err
+			}
+		}, RootGone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, lib, sc, _, root := fastPathFixture(t)
+			for i, name := range []string{"a", "b", "c"} {
+				writeMP3(t, filepath.Join(root, name+".mp3"), name, byte(i+1))
+			}
+			scanAll(t, sc, lib, false)
+			tc.do(t, sc, root)
+			r, err := sc.Scan(context.Background(), Request{Library: lib}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !r.RootUnreachable || r.RootReason != tc.want || r.Missing != 0 || r.MissingHeld != 0 {
+				t.Errorf("scan = %+v, want the root out of reach as %q, nothing marked or held", r, tc.want)
+			}
+		})
+	}
+}
+
+// TestForceReconcileEmptiedRoot: a library emptied on purpose is reconciled by the forced
+// scan the empty root's warning names, as any large deletion is.
+func TestForceReconcileEmptiedRoot(t *testing.T) {
+	t.Parallel()
+	_, lib, sc, _, root := fastPathFixture(t)
+	writeMP3(t, filepath.Join(root, "a.mp3"), "A", 1)
+	writeMP3(t, filepath.Join(root, "b.mp3"), "B", 2)
+	scanAll(t, sc, lib, false)
+	for _, name := range []string{"a.mp3", "b.mp3"} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := sc.Scan(context.Background(), Request{Library: lib, ForceReconcile: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Missing != 2 || r.MissingHeld != 0 || r.RootUnreachable {
+		t.Errorf("forced scan = %+v, want both marked missing and the root in reach", r)
+	}
+}
+
+// TestSurvivalGateSubPathReportsACount: a sub-path scan the gate holds reports what it
+// held, and never the root as out of reach, even when the folder it walked stands empty.
+func TestSurvivalGateSubPathReportsACount(t *testing.T) {
+	t.Parallel()
+	_, lib, sc, _, root := fastPathFixture(t)
+	album := filepath.Join(root, "Album")
+	for i, name := range []string{"a", "b", "c"} {
+		writeMP3(t, filepath.Join(album, name+".mp3"), name, byte(i+1))
+	}
+	writeMP3(t, filepath.Join(root, "Other", "d.mp3"), "d", 4)
+	scanAll(t, sc, lib, false)
+	for _, gone := range []struct {
+		names []string
+		held  int
+	}{{[]string{"b", "c"}, 2}, {[]string{"a"}, 3}} {
+		for _, name := range gone.names {
+			if err := os.Remove(filepath.Join(album, name+".mp3")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r, err := sc.Scan(context.Background(), Request{Library: lib, SubPath: "Album"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Missing != 0 || r.MissingHeld != gone.held || r.RootUnreachable || r.RootReason != "" {
+			t.Errorf("sub-path scan = %+v, want %d held and the root in reach", r, gone.held)
+		}
+	}
+}
+
+// TestARootThatStopsAnsweringAsTheWalkEndsHoldsItsRows: a root whose server restarts as
+// the walk ends, as an NFS mount's does, is out of reach for want of an answer, and the
+// scan ends rather than waiting on the mount.
+func TestARootThatStopsAnsweringAsTheWalkEndsHoldsItsRows(t *testing.T) {
+	t.Parallel()
+	_, lib, sc, _, root := fastPathFixture(t)
+	for i, name := range []string{"a", "b", "c"} {
+		writeMP3(t, filepath.Join(root, name+".mp3"), name, byte(i+1))
+	}
+	scanAll(t, sc, lib, false)
+	if err := os.Remove(filepath.Join(root, "c.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	var checks atomic.Int32
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	sc.roots = fsx.RootChecker{Timeout: 50 * time.Millisecond, Stat: func(p string) error {
+		if checks.Add(1) > 1 {
+			<-release
+		}
+		return fsx.RootUnreachable(p)
+	}}
+	r, err := sc.Scan(context.Background(), Request{Library: lib}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.RootUnreachable || r.RootReason != RootNoAnswer || r.Missing != 0 {
+		t.Errorf("scan = %+v, want the root out of reach for no answer and nothing marked", r)
+	}
+}
+
+// TestASubPathScanOfAnEmptyRootMarksNothing: a sub-path scan, as the watcher makes for a
+// folder, of a library whose drive was unplugged from its mount point finds the folder
+// gone and the root standing empty. The root is out of reach and nothing under the folder
+// is marked missing, unless the scan is told to reconcile.
+func TestASubPathScanOfAnEmptyRootMarksNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib, sc, _, root := fastPathFixture(t)
+	for i, name := range []string{"a", "b", "c"} {
+		writeMP3(t, filepath.Join(root, "Artist", "Album", name+".mp3"), name, byte(i+1))
+	}
+	scanAll(t, sc, lib, false)
+	aPID := currentItemPID(t, st, "a")
+	mustRename(t, filepath.Join(root, "Artist"), filepath.Join(t.TempDir(), "Artist"))
+	r, err := sc.Scan(ctx, Request{Library: lib, SubPath: filepath.Join("Artist", "Album")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Missing != 0 || !r.RootUnreachable || r.RootReason != RootEmpty || r.MissingHeld != 3 {
+		t.Errorf("sub-path scan = %+v, want the root out of reach as empty, 3 held, nothing marked", r)
+	}
+	if s := itemStateByPID(t, st, aPID); s != string(model.StatePresent) {
+		t.Errorf("a is %s, want present", s)
+	}
+	r, err = sc.Scan(ctx, Request{Library: lib, SubPath: filepath.Join("Artist", "Album"), ForceReconcile: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Missing != 3 || r.RootUnreachable {
+		t.Errorf("forced sub-path scan = %+v, want all 3 marked missing", r)
+	}
+}
+
+// TestSurvivalGateWarnsOncePerFolder: a gate that holds the same files scan after scan
+// warns once and says the rest at debug, a sub-path of the root warning for its own
+// folder, and a gate that let go in between, over the folder or the whole root, warns
+// again. The warning names the library a forced reconcile is to cover alone.
+func TestSurvivalGateWarnsOncePerFolder(t *testing.T) {
+	t.Parallel()
+	_, lib, sc, _, root := fastPathFixture(t)
+	var buf bytes.Buffer
+	sc.log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	gateLines := func() (warns, debugs int) {
+		for line := range strings.Lines(buf.String()) {
+			if strings.Contains(line, "survival gate") {
+				if !strings.Contains(line, "--library "+string(lib.PID)+" --reconcile-deletions") {
+					t.Errorf("the gate's word does not name the library to reconcile: %s", line)
+				}
+				if strings.Contains(line, "level=WARN") {
+					warns++
+				} else if strings.Contains(line, "level=DEBUG") {
+					debugs++
+				}
+			}
+		}
+		buf.Reset()
+		return warns, debugs
+	}
+	var files []string
+	for i, dir := range []string{"Album", "Other"} {
+		for j, name := range []string{"a", "b", "c"} {
+			files = append(files, filepath.Join(root, dir, name+".mp3"))
+			writeMP3(t, files[len(files)-1], dir+name, byte(i*3+j+1))
+		}
+	}
+	scanAll(t, sc, lib, false)
+	stash := t.TempDir()
+	hide := func(back bool) {
+		for _, i := range []int{1, 2, 4, 5} {
+			from, to := files[i], filepath.Join(stash, strconv.Itoa(i))
+			if back {
+				from, to = to, from
+			}
+			mustRename(t, from, to)
+		}
+	}
+	scan := func(sub string) {
+		if _, err := sc.Scan(context.Background(), Request{Library: lib, SubPath: sub}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hide(false)
+	for _, sub := range []string{"", "", "Album", "Album"} {
+		scan(sub)
+	}
+	if w, d := gateLines(); w != 2 || d != 2 {
+		t.Errorf("held twice each over the root and a sub-path: %d warnings, %d at debug; want 2 and 2", w, d)
+	}
+	hide(true)
+	scan("")
+	hide(false)
+	scan("")
+	scan("Album")
+	if w, _ := gateLines(); w != 2 {
+		t.Errorf("held again after the gate let go over the root: %d warnings, want 2", w)
+	}
+}
+
+func mustRename(t *testing.T, from, to string) {
+	t.Helper()
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
 	}
 }
 

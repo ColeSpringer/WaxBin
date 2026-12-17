@@ -179,7 +179,7 @@ func (l *Library) scanLibraries(ctx context.Context, libs []*model.Library, req 
 		}
 	}
 	if len(libs) == 1 {
-		out.Total.LibraryPID, out.Total.LibraryName = out.Runs[0].LibraryPID, out.Runs[0].LibraryName
+		out.Total.LibraryPID, out.Total.LibraryName, out.Total.RootReason = out.Runs[0].LibraryPID, out.Runs[0].LibraryName, out.Runs[0].RootReason
 	}
 	if len(libs) > 1 {
 		if err := beat(1, "scanned "+strconv.Itoa(out.Total.FilesSeen)+" files in "+strconv.Itoa(len(libs))+" libraries"); err != nil {

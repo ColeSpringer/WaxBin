@@ -217,3 +217,41 @@ func TestResolveAllAnswersWhatResolved(t *testing.T) {
 		t.Errorf("resolved = %v, want the path that is not there resolved as far as its folder", got)
 	}
 }
+
+// TestRootCheckerHoldsReadsTheFolder: a folder with an entry holds something, a volume's
+// lost+found among them, and an empty one (a mount point without its drive) answers
+// ErrEmpty, as does one holding only the litter a Mac or a NAS leaves in a folder it shows;
+// one not there answers the stat's own error, and a stat the kernel holds ErrUnverified
+// once the timeout passes.
+func TestRootCheckerHoldsReadsTheFolder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	full, empty, littered := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(full, "lost+found"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(littered, ".DS_Store"), "x")
+	if err := os.Mkdir(filepath.Join(littered, "@eaDir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (RootChecker{}).Holds(ctx, full); err != nil {
+		t.Errorf("a folder with an entry: %v", err)
+	}
+	for _, dir := range []string{empty, littered} {
+		if err := (RootChecker{}).Holds(ctx, dir); !errors.Is(err, ErrEmpty) {
+			t.Errorf("%s: err = %v, want ErrEmpty", dir, err)
+		}
+	}
+	if err := (RootChecker{}).Holds(ctx, filepath.Join(empty, "gone")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a folder not there: err = %v, want not-exist", err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		c := RootChecker{Stat: func(string) error { <-release; return nil }}
+		if err := c.Holds(context.Background(), "/held/"+t.Name()); !errors.Is(err, ErrUnverified) {
+			t.Errorf("held stat: err = %v, want ErrUnverified", err)
+		}
+		close(release)
+		synctest.Wait()
+	})
+}

@@ -25,7 +25,6 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -391,10 +390,7 @@ func libraryDown(ctx context.Context, root string) error {
 		return nil
 	}
 	// The scan's own root test, bounded: a dead network mount can hold a stat for minutes.
-	err := fsx.RootUnreachableCtx(ctx, root, fsx.RootCheckTimeout)
-	if err == nil {
-		err = emptyFolder(root)
-	}
+	err := fsx.RootChecker{}.Holds(ctx, root)
 	switch {
 	case err == nil:
 		return nil
@@ -402,22 +398,6 @@ func libraryDown(ctx context.Context, root string) error {
 		return waxerr.FromContext(op, ctx.Err(), waxerr.CodeIO)
 	}
 	return waxerr.Wrapf(waxerr.CodeIO, op, fmt.Errorf("%w: %w", ErrLibraryDown, err), "library root %s", root)
-}
-
-// emptyFolder returns an error for a folder with no entry in it.
-func emptyFolder(root string) error {
-	d, err := os.Open(pathx.Long(root))
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	if _, err := d.Readdirnames(1); err != nil {
-		if errors.Is(err, io.EOF) {
-			return errors.New("the folder is empty")
-		}
-		return err
-	}
-	return nil
 }
 
 // lookup queries the catalog and caches the result.

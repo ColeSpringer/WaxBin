@@ -47,3 +47,22 @@ func TestInboxCountPassesOverAppleDoubleFiles(t *testing.T) {
 		t.Errorf("countAudio = %d, want the song alone", n)
 	}
 }
+
+// TestInboxCountPassesOverABin: the pending count leaves out what a share's recycle bin
+// and Windows' bin hold, which an import passes over too.
+func TestInboxCountPassesOverABin(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, name := range []string{"a.mp3", filepath.Join("#recycle", "b.mp3"), filepath.Join("$RECYCLE.BIN", "S-1-5-21", "$RC1.mp3")} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := countAudio(dir); n != 1 {
+		t.Errorf("countAudio = %d, want the song alone", n)
+	}
+}

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,6 +22,10 @@ const RootCheckTimeout = 5 * time.Second
 // ErrUnverified is a bounded root check's answer when the stat did not answer in time. The
 // root may be there, so it is neither reachable nor shown to be gone.
 var ErrUnverified = errors.New("root check timed out")
+
+// ErrEmpty is Holds's answer for a folder with nothing in it but litter, which is how a
+// mount point looks without its drive.
+var ErrEmpty = errors.New("the folder is empty")
 
 // RootChecker runs RootUnreachable bounded in time. Its zero value stats with
 // RootUnreachable and waits RootCheckTimeout; Stat and Timeout replace either, and Eval
@@ -35,12 +41,17 @@ func RootUnreachableCtx(ctx context.Context, root string, timeout time.Duration)
 	return RootChecker{Timeout: timeout}.Check(ctx, root)
 }
 
-// inflight holds the probes running now, by root, so every check or resolution of a
-// root shares one.
+// inflight holds the probes running now, by root and kind, so every check or resolution
+// of a root shares one, and every Holds another.
 var inflight = struct {
 	sync.Mutex
-	stats map[string]*rootStat
-}{stats: map[string]*rootStat{}}
+	stats map[probeKey]*rootStat
+}{stats: map[probeKey]*rootStat{}}
+
+type probeKey struct {
+	root string
+	held bool
+}
 
 // rootStat is one probe's answers: the stat's (reach) and the resolution's.
 type rootStat struct {
@@ -56,7 +67,18 @@ type rootStat struct {
 // kernel answers, so a mount that never answers holds one thread however often it is
 // asked.
 func (c RootChecker) Check(ctx context.Context, root string) error {
-	st, err := c.probe(ctx, root)
+	st, err := c.probe(ctx, root, false)
+	if err != nil {
+		return err
+	}
+	return st.reach
+}
+
+// Holds is Check that reads the folder too: nil for a folder with something in it and
+// ErrEmpty for one with nothing but litter (IsJunk). Its stat and read share a probe of
+// their own, bounded as Check's is.
+func (c RootChecker) Holds(ctx context.Context, root string) error {
+	st, err := c.probe(ctx, root, true)
 	if err != nil {
 		return err
 	}
@@ -67,7 +89,7 @@ func (c RootChecker) Check(ctx context.Context, root string) error {
 // bounded as Check is: ctx's error when ctx ends first, ErrUnverified when the timeout
 // does, and otherwise the resolution's own answer.
 func (c RootChecker) Resolve(ctx context.Context, root string) (string, error) {
-	st, err := c.probe(ctx, root)
+	st, err := c.probe(ctx, root, false)
 	if err != nil {
 		return "", err
 	}
@@ -98,9 +120,10 @@ func (c RootChecker) ResolveAll(ctx context.Context, paths []string) map[string]
 }
 
 // probe stats and resolves root on one goroutine, shared by every check or resolution of
-// root that comes while it runs, and answers ctx's error when ctx ends first or
-// ErrUnverified when the timeout does; the goroutine goes on until the kernel answers.
-func (c RootChecker) probe(ctx context.Context, root string) (*rootStat, error) {
+// root that comes while it runs, or with held stats it and reads whether it holds
+// anything, and answers ctx's error when ctx ends first or ErrUnverified when the timeout
+// does; the goroutine goes on until the kernel answers.
+func (c RootChecker) probe(ctx context.Context, root string, held bool) (*rootStat, error) {
 	stat, eval, timeout := c.Stat, c.Eval, c.Timeout
 	if stat == nil {
 		stat = RootUnreachable
@@ -111,7 +134,7 @@ func (c RootChecker) probe(ctx context.Context, root string) (*rootStat, error) 
 	if timeout <= 0 {
 		timeout = RootCheckTimeout
 	}
-	key := filepath.Clean(root)
+	key := probeKey{filepath.Clean(root), held}
 	inflight.Lock()
 	st := inflight.stats[key]
 	if st == nil {
@@ -119,7 +142,12 @@ func (c RootChecker) probe(ctx context.Context, root string) (*rootStat, error) 
 		inflight.stats[key] = st
 		go func() {
 			st.reach = stat(root)
-			st.path, st.err = eval(root)
+			switch {
+			case !held:
+				st.path, st.err = eval(root)
+			case st.reach == nil:
+				st.reach = emptyFolder(root)
+			}
 			inflight.Lock()
 			delete(inflight.stats, key)
 			inflight.Unlock()
@@ -136,6 +164,29 @@ func (c RootChecker) probe(ctx context.Context, root string) (*rootStat, error) 
 		return nil, ctx.Err()
 	case <-timer.C:
 		return nil, ErrUnverified
+	}
+}
+
+// emptyFolder returns ErrEmpty for a folder with no entry in it but litter (IsJunk), which
+// a Mac or a NAS leaves in a bare mount point it shows, and the error of one it cannot
+// read.
+func emptyFolder(root string) error {
+	d, err := os.Open(pathx.Long(root))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	for {
+		names, err := d.Readdirnames(8)
+		if slices.ContainsFunc(names, func(name string) bool { return !IsJunk(name) }) {
+			return nil
+		}
+		switch {
+		case errors.Is(err, io.EOF):
+			return ErrEmpty
+		case err != nil:
+			return err
+		}
 	}
 }
 

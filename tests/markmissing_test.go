@@ -242,8 +242,8 @@ func TestAnAbsentRootIsUnreachableToScanAndMarkMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := lib.Scan(ctx, waxbin.ScanRequest{})
-	if err != nil || !res.Total.RootUnreachable || res.Total.Missing != 0 {
-		t.Fatalf("scan with the root away = %+v (err %v), want it unreachable and nothing missing", res, err)
+	if err != nil || !res.Total.RootUnreachable || res.Total.RootReason != scan.RootGone || res.Total.Missing != 0 {
+		t.Fatalf("scan with the root away = %+v (err %v), want it unreachable as gone and nothing missing", res, err)
 	}
 	if _, err := lib.MarkMissing(ctx, pid, waxbin.MarkMissingOptions{}); !waxerr.Is(err, waxerr.CodeIO) {
 		t.Errorf("mark-missing with the root away = %v, want CodeIO", err)
@@ -256,6 +256,52 @@ func TestAnAbsentRootIsUnreachableToScanAndMarkMissing(t *testing.T) {
 	}
 	if st := stateOf(t, ctx, lib, pid); st != model.StatePresent {
 		t.Errorf("state = %q, want present throughout", st)
+	}
+}
+
+// TestAScanSaysWhatTheGateHeldUnderEachRoot: a scan over two libraries names the root that
+// stands empty, as a mount point does without its drive, and totals what the survival gate
+// held under both: every file the catalog knows under the empty root, and the files the
+// other's scan did not find among too few it read.
+func TestAScanSaysWhatTheGateHeldUnderEachRoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mount := filepath.Join(t.TempDir(), "mount")
+	writeFile(t, filepath.Join(mount, "album", "one.mp3"), testaudio.BuildMP3WithAudio("One", "Artist", "Album", 1, testaudio.AudioWithSeed(1)))
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), mount)
+	other := t.TempDir()
+	for i, title := range []string{"A", "B", "C"} {
+		writeFile(t, filepath.Join(other, title+".mp3"), testaudio.BuildMP3WithAudio(title, "Band", "Record", i+1, testaudio.AudioWithSeed(byte(10+i))))
+	}
+	if _, err := lib.AddRoot(ctx, config.Root{Path: other, Mode: model.ModeInPlace}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(mount, mount+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(mount, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, title := range []string{"B", "C"} {
+		if err := os.Remove(filepath.Join(other, title+".mp3")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := lib.Scan(ctx, waxbin.ScanRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Total.RootUnreachable || res.Total.Missing != 0 || res.Total.MissingHeld != 3 || res.Total.RootReason != "" {
+		t.Errorf("total = %+v, want a root out of reach, nothing marked, 3 held, and no one reason over two roots", res.Total)
+	}
+	for _, r := range res.Runs {
+		empty := r.LibraryName == mount
+		if r.RootUnreachable != empty || empty != (r.RootReason == scan.RootEmpty) {
+			t.Errorf("%s: %+v, want only the mount point out of reach, as empty", r.LibraryName, r)
+		}
 	}
 }
 

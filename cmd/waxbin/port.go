@@ -273,34 +273,38 @@ func newRebuildCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if g.jsonOut {
-				return printJSON(cmd, scanResultJSON(res))
-			}
-			fmt.Fprintf(out(cmd), "Rebuilt catalog: %d audio files, %d items created, %d updated, %d copies\n",
-				res.Total.AudioFiles, res.Total.ItemsCreated, res.Total.ItemsUpdated, res.Total.Copies)
-			for _, root := range unreachableRoots(res.Runs) {
-				fmt.Fprintf(out(cmd), "  %s is not reachable, so nothing under it was rebuilt\n", root)
-			}
-			return nil
+			return renderRebuildResult(cmd, g, res)
 		},
 	}
+}
+
+// renderRebuildResult prints a rebuild's tally.
+func renderRebuildResult(cmd *cobra.Command, g *globals, res *waxbin.ScanResult) error {
+	if g.jsonOut {
+		return printJSON(cmd, scanResultJSON(res))
+	}
+	fmt.Fprintf(out(cmd), "Rebuilt catalog: %d audio files, %d items created, %d updated, %d copies\n",
+		res.Total.AudioFiles, res.Total.ItemsCreated, res.Total.ItemsUpdated, res.Total.Copies)
+	runLines(cmd, res.Runs, "rebuilt")
+	return nil
 }
 
 // scanResultJSON renders a scan/rebuild tally; mirrors the scan command's shape.
 func scanResultJSON(res *waxbin.ScanResult) any {
 	return struct {
-		JobPID           string   `json:"jobPid"`
-		AudioFiles       int      `json:"audioFiles"`
-		ItemsCreated     int      `json:"itemsCreated"`
-		ItemsUpdated     int      `json:"itemsUpdated"`
-		Copies           int      `json:"copies"`
-		Relinked         int      `json:"relinked"`
-		Errored          int      `json:"errored"`
-		WalkErrors       int      `json:"walkErrors"`
-		Links            int      `json:"links"`
-		RootUnreachable  bool     `json:"rootUnreachable,omitempty"`
-		UnreachableRoots []string `json:"unreachableRoots,omitempty"`
+		JobPID           string            `json:"jobPid"`
+		AudioFiles       int               `json:"audioFiles"`
+		ItemsCreated     int               `json:"itemsCreated"`
+		ItemsUpdated     int               `json:"itemsUpdated"`
+		Copies           int               `json:"copies"`
+		Relinked         int               `json:"relinked"`
+		Errored          int               `json:"errored"`
+		WalkErrors       int               `json:"walkErrors"`
+		Links            int               `json:"links"`
+		MissingHeld      int               `json:"missingHeld"`
+		RootUnreachable  bool              `json:"rootUnreachable,omitempty"`
+		UnreachableRoots []unreachableRoot `json:"unreachableRoots,omitempty"`
 	}{string(res.JobPID), res.Total.AudioFiles, res.Total.ItemsCreated,
 		res.Total.ItemsUpdated, res.Total.Copies, res.Total.Relinked, res.Total.Errored, res.Total.WalkErrors,
-		res.Total.Links, res.Total.RootUnreachable, unreachableRoots(res.Runs)}
+		res.Total.Links, res.Total.MissingHeld, res.Total.RootUnreachable, unreachableRoots(res.Runs)}
 }

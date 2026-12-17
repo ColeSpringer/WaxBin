@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
@@ -143,11 +144,14 @@ func prefixUpperBound(prefix []byte) []byte {
 // rows are preserved, so a later rescan that re-walks the files restores it to present.
 // An item that keeps a file on disk instead settles what it lost (settleMissingTx): an
 // alternate takes the place of a gone primary or part, and a gone alternate's edge goes.
-// A gone file left with no edge loses its row, its analysis rows going with it. An
-// already-missing item emits no delta.
-func (s *Store) MarkFilesMissing(ctx context.Context, filePIDs []model.PID) (*model.MissingResult, error) {
+// left are further files gone from the library whose bytes stay on disk, where no scan
+// reads them (a recycle bin): one that held a primary or part loses it even with nothing
+// to stand in. A gone file left with no edge loses its row, its analysis rows going with
+// it. An already-missing item emits no delta.
+func (s *Store) MarkFilesMissing(ctx context.Context, filePIDs []model.PID, left ...model.PID) (*model.MissingResult, error) {
 	const op = "store.MarkFilesMissing"
 	res := &model.MissingResult{}
+	filePIDs = append(slices.Clip(filePIDs), left...)
 	if len(filePIDs) == 0 {
 		return res, nil
 	}
@@ -158,6 +162,10 @@ func (s *Store) MarkFilesMissing(ctx context.Context, filePIDs []model.PID) (*mo
 		}
 		if len(missing) == 0 {
 			return nil
+		}
+		leftIDs, err := fileIDSet(ctx, tx, left)
+		if err != nil {
+			return err
 		}
 		items, err := itemsBackingFiles(ctx, tx, missing)
 		if err != nil {
@@ -193,7 +201,7 @@ func (s *Store) MarkFilesMissing(ctx context.Context, filePIDs []model.PID) (*mo
 			}
 			res.Marked++
 		}
-		if err := settleMissingTx(ctx, tx, missing, keeping, res); err != nil {
+		if err := settleMissingTx(ctx, tx, missing, leftIDs, keeping, res); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		return nil
@@ -220,7 +228,7 @@ func (s *Store) MarkItemFilesMissing(ctx context.Context, itemPID model.PID, fil
 		if err != nil {
 			return err
 		}
-		if err := settleMissingTx(ctx, tx, missing, []int64{itemID}, res); err != nil {
+		if err := settleMissingTx(ctx, tx, missing, nil, []int64{itemID}, res); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		return nil
@@ -234,11 +242,12 @@ func (s *Store) MarkItemFilesMissing(ctx context.Context, itemPID model.PID, fil
 // settleMissingTx settles what items that keep a file outside the missing set lost to it.
 // A gone alternate's edge goes. A gone primary or part edge goes once an alternate on
 // disk took its place (promoteLostTx); without one it stays, as a book keeps a gone part
-// for a rescan to restore, and an item left with no file on disk (its other files under
-// an absent root, say) is marked missing. Then every missing file left with no edge is
-// dropped; Dropped counts those no promotion replaced, a gone alternate or a row no item
-// claimed.
-func settleMissingTx(ctx context.Context, tx *sql.Tx, missing map[int64]bool, items []int64, res *model.MissingResult) error {
+// for a rescan to restore, unless its file left the library (left), which no rescan
+// restores, a part taking a primary's place (ensurePrimary). An item left with no file on
+// disk (its other files under an absent root, say) is marked missing. Then every missing
+// file left with no edge is dropped; Dropped counts those no promotion replaced, a gone
+// alternate or a row no item claimed.
+func settleMissingTx(ctx context.Context, tx *sql.Tx, missing, left map[int64]bool, items []int64, res *model.MissingResult) error {
 	affected := newAffectedRollups()
 	replaced := map[int64]bool{}
 	for _, itemID := range items {
@@ -256,7 +265,7 @@ func settleMissingTx(ctx context.Context, tx *sql.Tx, missing map[int64]bool, it
 			fileID int64
 			lost   lostEdge
 		}
-		var gone []goneEdge
+		var gone, goneHeld []goneEdge
 		for rows.Next() {
 			var g goneEdge
 			if err := rows.Scan(append([]any{&g.fileID, &g.lost.role, &g.lost.position, &g.lost.start, &g.lost.end,
@@ -264,32 +273,55 @@ func settleMissingTx(ctx context.Context, tx *sql.Tx, missing map[int64]bool, it
 				rows.Close()
 				return err
 			}
-			if missing[g.fileID] {
+			switch {
+			case !missing[g.fileID]:
+			case g.lost.role == alternateRole:
 				gone = append(gone, g)
+			default:
+				goneHeld = append(goneHeld, g)
 			}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		// Gone alternates leave first, so none is promoted in place of a primary or part
+		// that goes with it: a file can leave the library and stay on disk (a scan's rows
+		// under a snapshot it passes over).
+		gone = append(gone, goneHeld...)
 		changed := false
+		var leftPrimary int64
 		for _, g := range gone {
 			if g.lost.role != alternateRole {
 				p, err := promoteLostTx(ctx, tx, itemID, kind == string(model.KindBook), g.lost)
 				if err != nil {
 					return err
 				}
-				if p == nil {
+				switch {
+				case p != nil:
+					res.Promoted = append(res.Promoted, *p)
+					replaced[g.fileID] = true
+				case !left[g.fileID]:
 					continue
+				case g.lost.role == primaryRole:
+					leftPrimary = g.fileID
 				}
-				res.Promoted = append(res.Promoted, *p)
-				replaced[g.fileID] = true
 			}
 			if _, err := tx.ExecContext(ctx, "DELETE FROM item_file WHERE item_id = ? AND file_id = ? AND role = ?",
 				itemID, g.fileID, g.lost.role); err != nil {
 				return err
 			}
 			changed = true
+		}
+		if leftPrimary != 0 {
+			p, err := ensurePrimary(ctx, tx, itemID)
+			if err != nil {
+				return err
+			}
+			if p != nil {
+				res.Promoted = append(res.Promoted, *p)
+				replaced[leftPrimary] = true
+			}
 		}
 		marked, err := markUnreachableMissingTx(ctx, tx, itemID, missing)
 		if err != nil {
