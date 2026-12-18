@@ -180,7 +180,7 @@ func TestSetFieldProvenanceRejectsNonScalar(t *testing.T) {
 
 // TestSetCreditsArtistRenamesSingleRefArtistInPlace: setting an item's single-reference
 // performing credit to a new name runs the rename pre-pass as a batch of one, so the
-// artist entity is renamed in place (pid, curation, star, alias) rather than split off
+// artist entity is renamed in place (pid, curation, star) rather than split off
 // into a fresh row, mirroring what a whole-set EditItemFields artist edit does.
 func TestSetCreditsArtistRenamesSingleRefArtistInPlace(t *testing.T) {
 	t.Parallel()
@@ -221,8 +221,8 @@ func TestSetCreditsArtistRenamesSingleRefArtistInPlace(t *testing.T) {
 		t.Fatalf("artist = %q/%q/%s, want Beta with kept pid %s", name, matchKey, gotPID, artPID)
 	}
 	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Alpha' AND is_primary=0", artistID); n != 1 {
-		t.Errorf("alias rows = %d, want the old spelling recorded", n)
+		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Alpha' AND is_primary=0", artistID); n != 0 {
+		t.Errorf("alias rows = %d, want none: an edit of the items keeps no alias of the name they left", n)
 	}
 	if n := scalarInt(t, st,
 		"SELECT COUNT(*) FROM entity_play_state WHERE entity_type='artist' AND entity_id=? AND starred_at IS NOT NULL", artistID); n != 1 {
@@ -288,8 +288,8 @@ func TestSetCreditsAuthorRenamesInPlace(t *testing.T) {
 		t.Fatalf("artist = %q/%q/%s, want Janet Author with kept pid %s", name, matchKey, gotPID, artPID)
 	}
 	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Jane Author' AND is_primary=0", artistID); n != 1 {
-		t.Errorf("alias rows = %d, want the old spelling recorded", n)
+		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Jane Author' AND is_primary=0", artistID); n != 0 {
+		t.Errorf("alias rows = %d, want none: an edit of the items keeps no alias of the name they left", n)
 	}
 	if n := scalarInt(t, st,
 		"SELECT COUNT(*) FROM entity_play_state WHERE entity_type='artist' AND entity_id=? AND starred_at IS NOT NULL", artistID); n != 1 {
@@ -357,8 +357,8 @@ func TestSetCreditsMultiRefArtistStillSplits(t *testing.T) {
 }
 
 // TestSetCreditsTwoAuthorsRenamesOntoFirst: a credit set naming two people renames the
-// old author onto the FIRST of them, so the pid, curation, and star carry and the old
-// spelling survives as an alias, while the remaining names get rows of their own. The
+// old author onto the FIRST of them, so the pid, curation, and star carry, while the
+// remaining names get rows of their own. The
 // joined display is never an entity name: the pre-pass reads the caller's list, which no
 // splitter could recover from it.
 func TestSetCreditsTwoAuthorsRenamesOntoFirst(t *testing.T) {
@@ -385,8 +385,8 @@ func TestSetCreditsTwoAuthorsRenamesOntoFirst(t *testing.T) {
 		t.Errorf("rows still named Jane Author = %d, want 0", c)
 	}
 	if c := scalarInt(t, st,
-		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Jane Author' AND is_primary=0", janeID); c != 1 {
-		t.Errorf("alias rows = %d, want the old spelling recorded", c)
+		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Jane Author' AND is_primary=0", janeID); c != 0 {
+		t.Errorf("alias rows = %d, want none: an edit of the items keeps no alias of the name they left", c)
 	}
 	for _, n := range []string{"Neil Gaiman", "Terry Pratchett"} {
 		if c := scalarInt(t, st, "SELECT COUNT(*) FROM artist WHERE name=?", n); c != 1 {
@@ -572,8 +572,8 @@ func TestSetItemCreditsBatchCoveredRenameLandsInPlace(t *testing.T) {
 		t.Fatalf("artist = %q/%q/%s, want Beta with kept pid %s", name, matchKey, gotPID, alphaPID)
 	}
 	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Alpha' AND is_primary=0", alphaID); n != 1 {
-		t.Errorf("alias rows = %d, want the old spelling recorded", n)
+		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Alpha' AND is_primary=0", alphaID); n != 0 {
+		t.Errorf("alias rows = %d, want none: an edit of the items keeps no alias of the name they left", n)
 	}
 	for _, pid := range []model.PID{pid1, pid2} {
 		if id := scalarInt(t, st, `SELECT t.artist_id FROM track t

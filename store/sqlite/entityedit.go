@@ -75,7 +75,13 @@ func entityColumnForField(field string) string {
 // An mbid edit that moves the id, a set to another one or a clear that takes one back,
 // drops the art enrichment fetched for the entity in every role no lock holds, and its art
 // backfill marker, so the next pass asks again under the new id rather than keeping
-// pictures of what the entity no longer claims to be. A value edited to what the entity
+// pictures of what the entity no longer claims to be. A release group's or an artist's
+// identity marker goes too, so the group's type and genres, or the artist's names and
+// relations, are decided again under the id it holds; enrichment's alternate names and the
+// relations naming the artist go with its id, while a spelling a merge or rename kept
+// stays. A clear the lock holds empty is still asked by name, and that match lands nothing
+// (ApplyArtistEnrichment), nor does the artist-art walk ask by its name
+// (artistArtNeededPredicate). A value edited to what the entity
 // already holds changes nothing beyond its curation row and the entity's delta, which is
 // what lets a caller pay an owed value by making the same edit again with write-back. An
 // album's or a release group's id kept by such an edit keeps where it reached: taken over
@@ -309,43 +315,49 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
-		// Two things go on every mbid edit that moves the id, not just a clear: an art
-		// backfill's marker and the art enrichment fetched. Those queues walk by name, but the
-		// id rides the request when there is one, so a corrected or newly-supplied id is an
-		// answer no provider has been asked with and a marker naming the old state would
-		// suppress it for good. The art was fetched for the entity this one no longer claims
-		// to be, and leaving it would close the vacancies the marker delete just opened, so the
-		// re-ask would find nothing to do and the wrong pictures would stand. Only
-		// enrichment's own rows go (clearEnrichmentArtTx), so a hand-set picture and the
-		// member tracks' embedded covers are untouched.
+		// Every mbid edit that moves the id, not just a clear, takes back an art backfill's
+		// marker and the art enrichment fetched. Those queues walk by name, but the id rides
+		// the request when there is one, so a corrected or newly-supplied id is an answer no
+		// provider has been asked with and a marker naming the old state would suppress it for
+		// good. The art was fetched for the entity this one no longer claims to be, and leaving
+		// it would close the vacancies the marker delete just opened. Only enrichment's own
+		// rows go (clearEnrichmentArtTx), so a hand-set picture and the member tracks'
+		// embedded covers are untouched. A release group's or an artist's identity marker goes
+		// too, matched or not, so the next pass decides the entity under the id it holds now:
+		// the group's type and genres, the artist's names and relations (artistIDMovedTx). An
+		// album's release match walks only albums with no id, so a clear alone drops its
+		// marker, below.
 		// Before the re-key, so the in-place and guard-skip paths are covered too; a merge
 		// deletes it again for nothing.
 		if edited && moved("mbid") {
-			var (
-				artType model.ArtEntity
-				err     error
-			)
+			var err error
 			switch entityType {
 			case model.MergeReleaseGroup:
-				artType, err = model.ArtReleaseGroup, deleteArtBackfillMarkerTx(ctx, tx, model.ArtReleaseGroup, entityID)
+				err = deleteArtBackfillMarkerTx(ctx, tx, model.ArtReleaseGroup, entityID)
+				if err == nil {
+					err = clearEnrichmentArtTx(ctx, tx, model.ArtReleaseGroup, entityID)
+				}
+				if err == nil {
+					err = clearEntityMarkerTx(ctx, tx, model.EnrichReleaseGroupType, entityID)
+				}
 			case model.MergeArtist:
-				artType, err = model.ArtArtist, artistMBIDLandedTx(ctx, tx, entityID)
+				err = artistIDMovedTx(ctx, tx, entityID)
 			case model.MergeAlbum:
-				artType, err = model.ArtAlbum, deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, entityID)
-			}
-			if err == nil && artType != "" {
-				err = clearEnrichmentArtTx(ctx, tx, artType, entityID)
+				err = deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, entityID)
+				if err == nil {
+					err = clearEnrichmentArtTx(ctx, tx, model.ArtAlbum, entityID)
+				}
 			}
 			if err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
 		// Clearing the id is how a wrong match is undone, which the weak edition tier's own
-		// marker exists to make possible. Two more things go with an album's or a release
-		// group's id then. The identity marker must, matched or not, because the queue skips
-		// a marked entity and leaving it would mean the undo silently prevented the entity
-		// from ever being re-decided. And the match key goes back to its heuristic form, so
-		// the members follow the row rather than staying pinned to the id.
+		// marker exists to make possible. An album's identity marker goes then, matched or
+		// not, because the queue skips a marked entity and leaving it would mean the undo
+		// silently prevented the album from ever being re-decided. And an album's or a
+		// release group's match key goes back to its heuristic form, so the members follow
+		// the row rather than staying pinned to the id.
 		var survivor model.PID
 		if cleared && moved("mbid") {
 			switch entityType {
@@ -358,9 +370,6 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 			case model.MergeReleaseGroup:
-				if err := clearEntityMarkerTx(ctx, tx, model.EnrichReleaseGroupType, entityID); err != nil {
-					return waxerr.Wrap(waxerr.CodeIO, op, err)
-				}
 				var (
 					moved []model.PID
 					err   error
@@ -774,7 +783,7 @@ func rewriteOrMergeEntityKeyTx(ctx context.Context, tx *sql.Tx, et model.MergeEn
 		return "", err
 	}
 	if incPID != "" {
-		if _, err := mergeEntityTx(ctx, tx, et, table, incPID, pid, false); err != nil {
+		if _, err := mergeEntityTx(ctx, tx, et, table, incPID, pid, mergeByEntity); err != nil {
 			return "", err
 		}
 		return incPID, nil

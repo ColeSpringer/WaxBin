@@ -39,12 +39,15 @@ import (
 // (the CLI default); an unlocked forced rescan re-derives from tags and re-forks, the
 // same contract as any DB edit. Tag write-back closes that gap.
 //
-// Stale identifiers: an enrichment-filled album.mbid or release_group.mbid column
-// survives the rename untouched, which is right for the typo-fix premise. A genuine
-// re-identification clears the entity mbid through `waxbin entity`, which is a
-// different gesture with a different reach: it takes back the enrichment marker as
-// well and re-keys the chain to the heuristic form a scan computes, so the members
-// follow the row instead of staying pinned to the disowned id (entityedit.go).
+// Identifiers: an enrichment-filled album.mbid or release_group.mbid column survives the
+// rename untouched, which is right for the typo-fix premise. An artist is the exception
+// when an item or credit edit moves it (mergeByItems): enrichment matched its id on the
+// name the items left, so the id goes unless a hand set it, and a merge onto an artist that
+// stands carries none of the loser's identity (renameArtistTx, mergeEntityTx). A genuine
+// re-identification clears the entity mbid through `waxbin entity`, which is a different
+// gesture with a different reach: it takes back the enrichment marker as well and re-keys
+// the chain to the heuristic form a scan computes, so the members follow the row instead
+// of staying pinned to the disowned id (entityedit.go).
 //
 // Swaps: when A renames onto B's key while B renames away in the same batch, A's
 // group merges into B first and B's group then fails the all-members check (its count
@@ -249,13 +252,15 @@ func withCreditRiders(e editEntry, byItemRole map[int64]map[string]string) editE
 // its own: without it the fold-back guard reads a narrator list the batch is about to
 // replace, still spelling the old name, and refuses a rename that is in fact covered.
 //
-// fold has each rename fold the key it leaves, so a file arriving later under the old
-// spelling joins the renamed entity. Only an entity rename that locks asks for it: it says
-// the entity is now called otherwise. An item or credit edit that happens to cover all of
-// an entity's members renames it in place to keep its pid and curation, but it said what
-// those items are, not that the old name is an alias, so it folds nothing.
+// basis is what the caller stated (mergeBasis). With mergeAsAlias, an entity rename that
+// locks, each rename folds the key it leaves, so a file arriving later under the old
+// spelling joins the renamed entity: it says the entity is now called otherwise. An item or
+// credit edit (mergeByItems) that happens to cover all of an entity's members renames it in
+// place to keep its pid and curation, but it said what those items are, not that the old
+// name is an alias, so it folds nothing and an artist leaves its identity behind
+// (renameArtistTx).
 func renameEntitiesForEditsTx(ctx context.Context, tx *sql.Tx, log logger, entries []editEntry,
-	credits []creditEntry, fold bool, affected *affectedRollups, op string) error {
+	credits []creditEntry, basis mergeBasis, affected *affectedRollups, op string) error {
 	byItemRole := creditOverlayByItem(credits)
 	var members []*renameMember
 	var books []*bookRenameMember
@@ -303,13 +308,13 @@ func renameEntitiesForEditsTx(ctx context.Context, tx *sql.Tx, log logger, entri
 	// the album groups and executes first, then the release-group stage (batch-level,
 	// since one group can back several of the batch's albums), then the album groups.
 	// The series stage follows the artist stage, the book chain's own second rung.
-	if err := renameArtistsForEditsTx(ctx, tx, members, books, creditMembers, groups, fold, affected, op); err != nil {
+	if err := renameArtistsForEditsTx(ctx, tx, members, books, creditMembers, groups, basis, affected, op); err != nil {
 		return err
 	}
-	if err := renameSeriesForEditsTx(ctx, tx, books, fold, op); err != nil {
+	if err := renameSeriesForEditsTx(ctx, tx, books, basis, op); err != nil {
 		return err
 	}
-	if err := renameReleaseGroupsForEditsTx(ctx, tx, groups, fold, op); err != nil {
+	if err := renameReleaseGroupsForEditsTx(ctx, tx, groups, basis, op); err != nil {
 		return err
 	}
 	ids := make([]int64, 0, len(groups))
@@ -318,7 +323,7 @@ func renameEntitiesForEditsTx(ctx context.Context, tx *sql.Tx, log logger, entri
 	}
 	slices.Sort(ids)
 	for _, id := range ids {
-		if err := renameAlbumChainTx(ctx, tx, log, id, groups[id], fold, affected, op); err != nil {
+		if err := renameAlbumChainTx(ctx, tx, log, id, groups[id], basis, affected, op); err != nil {
 			return err
 		}
 	}
@@ -421,7 +426,7 @@ func renameArtistsForCreditsTx(ctx context.Context, tx *sql.Tx, entries []credit
 			groups[m.curAlbumID] = append(groups[m.curAlbumID], m)
 		}
 	}
-	return renameArtistsForEditsTx(ctx, tx, members, books, credits, groups, false, affected, op)
+	return renameArtistsForEditsTx(ctx, tx, members, books, credits, groups, mergeByItems, affected, op)
 }
 
 // renameReleaseGroupsForEditsTx is the release-group stage of the pre-pass, planned
@@ -437,7 +442,7 @@ func renameArtistsForCreditsTx(ctx context.Context, tx *sql.Tx, entries []credit
 // MusicBrainz search text. Partial coverage falls through to renameAlbumChainTx's per-album
 // fallback, which moves the covered album under a found-or-created group and leaves
 // the old one with its remaining albums.
-func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[int64][]*renameMember, fold bool, op string) error {
+func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[int64][]*renameMember, basis mergeBasis, op string) error {
 	// Qualify each album group for RG purposes: the batch covers every track of the
 	// album and every member computes one non-empty new RG key. Album-key uniformity
 	// is deliberately not required: the folder is an album-key segment but not an RG
@@ -551,7 +556,7 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 			// Taken, or folded into another group: auto-merge into the incumbent, which
 			// repoints every album.
 			if _, err := mergeEntityTx(ctx, tx, model.MergeReleaseGroup, "release_group",
-				incPID, model.PID(pid), fold); err != nil {
+				incPID, model.PID(pid), basis); err != nil {
 				return err
 			}
 		default:
@@ -570,7 +575,7 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 				"UPDATE release_group SET title=?, match_key=? WHERE id=?", rgTitle, newKey, rgID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if err := renameFoldsTx(ctx, tx, model.MergeReleaseGroup, curKey, newKey, model.PID(pid), fold, foldSpelling{name: curTitle}); err != nil {
+			if err := renameFoldsTx(ctx, tx, model.MergeReleaseGroup, curKey, newKey, model.PID(pid), basis == mergeAsAlias, foldSpelling{name: curTitle}); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			if err := refreshEntitySortKeyTx(ctx, tx, model.MergeReleaseGroup, rgID); err != nil {
@@ -601,7 +606,7 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 // the role credits now), and the coverage checks below require every reference the
 // catalog holds to be part of the move. Any failure falls back to today's
 // split-and-ghost behavior for that artist.
-func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameMember, books []*bookRenameMember, credits []*creditRenameMember, groups map[int64][]*renameMember, fold bool, affected *affectedRollups, op string) error {
+func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameMember, books []*bookRenameMember, credits []*creditRenameMember, groups map[int64][]*renameMember, basis mergeBasis, affected *affectedRollups, op string) error {
 	type artistRow struct {
 		name, matchKey, pid string
 	}
@@ -750,7 +755,7 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 		if !ok {
 			continue
 		}
-		if err := renameArtistTx(ctx, tx, id, r.name, r.matchKey, r.pid, n, fold, affected, op); err != nil {
+		if err := renameArtistTx(ctx, tx, id, r.name, r.matchKey, r.pid, n, basis, affected, op); err != nil {
 			return err
 		}
 	}
@@ -915,16 +920,19 @@ func contributorRefsTx(ctx context.Context, tx *sql.Tx, artistID int64) ([]contr
 }
 
 // renameArtistTx rewrites one covered artist onto its target name: a same-key
-// respelling refreshes the display, a free key renames in place with the old spelling
-// preserved as an alias (mirroring repointArtist), and a taken key auto-merges into
-// the incumbent, which keeps its own spelling (consistent with resolveArtist's on-hit
-// behavior; merge already aliases the loser's name and repoints every reference). The
-// mbid column stays untouched on an in-place rename; preserving identity is the
-// point. Only the key-move branch deletes the artist's unmatched enrichment marker,
-// the same rule as the RG step: artist resolution text-searches by name, and MatchKey
-// folds exactly what that search is insensitive to, so a same-key respelling is by
-// construction not new evidence and must not re-queue a rate-limited lookup.
-func renameArtistTx(ctx context.Context, tx *sql.Tx, id int64, curName, curKey, pid, n string, fold bool, affected *affectedRollups, op string) error {
+// respelling refreshes the display, a free key renames in place, and a taken key
+// auto-merges into the incumbent, which keeps its own spelling (consistent with
+// resolveArtist's on-hit behavior). A respelling keeps everything. A rename of the entity
+// itself keeps its id and the old spelling as an alias on either branch, preserving
+// identity being the point. An item or credit edit (mergeByItems) said who those items are
+// credited to instead, so the artist keeps no alias of the name they left and gives up
+// what was matched on it unless a hand set its id (giveUpUnheldIdentityTx); the pid, stars
+// and hand curation stay.
+// Only the key-move branch deletes the artist's unmatched enrichment marker, the same rule
+// as the RG step: artist resolution text-searches by name, and MatchKey folds exactly what
+// that search is insensitive to, so a same-key respelling is by construction not new
+// evidence and must not re-queue a rate-limited lookup.
+func renameArtistTx(ctx context.Context, tx *sql.Tx, id int64, curName, curKey, pid, n string, basis mergeBasis, affected *affectedRollups, op string) error {
 	newKey := identity.MatchKey(n)
 	if newKey == curKey {
 		if n == curName {
@@ -940,22 +948,54 @@ func renameArtistTx(ctx context.Context, tx *sql.Tx, id int64, curName, curKey, 
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	if incPID != "" {
-		_, err := mergeEntityTx(ctx, tx, model.MergeArtist, "artist", incPID, model.PID(pid), fold)
+		_, err := mergeEntityTx(ctx, tx, model.MergeArtist, "artist", incPID, model.PID(pid), basis)
 		return err
 	}
-	if _, err := tx.ExecContext(ctx,
-		"INSERT OR IGNORE INTO artist_alias(artist_id, name, sort_key, is_primary) VALUES (?,?,?,0)",
-		id, curName, model.SortKey(curName)); err != nil {
+	if basis == mergeByItems {
+		err = giveUpUnheldIdentityTx(ctx, tx, id)
+	} else {
+		err = keepArtistSpellingTx(ctx, tx, id, curName)
+	}
+	if err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		"UPDATE artist SET name=?, name_key=?, match_key=? WHERE id=?", n, model.SortKey(n), newKey, id); err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	if err := renameFoldsTx(ctx, tx, model.MergeArtist, curKey, newKey, model.PID(pid), fold, foldSpelling{name: curName}); err != nil {
+	if err := renameFoldsTx(ctx, tx, model.MergeArtist, curKey, newKey, model.PID(pid), basis == mergeAsAlias, foldSpelling{name: curName}); err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	return finishArtistRenameTx(ctx, tx, id, pid, true, affected, op)
+}
+
+// giveUpUnheldIdentityTx takes back from an artist an item edit renames in place what was
+// matched on it (artistIDMovedTx), and clears its id with the id's curation row, unless a
+// hand holds the id: a user's row naming the id the artist holds, or a lock on the field.
+// An artist with no id gives up what a provider found by its old name, and a lock holding
+// its id empty stays.
+func giveUpUnheldIdentityTx(ctx context.Context, tx *sql.Tx, id int64) error {
+	var mbid string
+	var held bool
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(a.mbid, ''), `+userIDSetOn("artist", "a")+` OR EXISTS (
+			SELECT 1 FROM entity_curation ec WHERE ec.entity_type = 'artist' AND ec.entity_id = a.id
+			AND ec.field = 'mbid' AND ec.locked = 1)
+		FROM artist a WHERE a.id = ?`, id).Scan(&mbid, &held); err != nil {
+		return err
+	}
+	if mbid != "" && held {
+		return nil
+	}
+	if mbid != "" {
+		if _, err := tx.ExecContext(ctx, "UPDATE artist SET mbid = NULL WHERE id = ?", id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			"DELETE FROM entity_curation WHERE entity_type = 'artist' AND entity_id = ? AND field = 'mbid'", id); err != nil {
+			return err
+		}
+	}
+	return artistIDMovedTx(ctx, tx, id)
 }
 
 // finishArtistRenameTx is the shared tail of the two name-writing branches: sort
@@ -988,7 +1028,7 @@ func finishArtistRenameTx(ctx context.Context, tx *sql.Tx, id int64, pid string,
 // but the pid and the deltas that reference it: a series row holds no art, curation,
 // play state, or enrichment marker. A taken key folds the old row into the incumbent
 // through the series merge primitive.
-func renameSeriesForEditsTx(ctx context.Context, tx *sql.Tx, books []*bookRenameMember, fold bool, op string) error {
+func renameSeriesForEditsTx(ctx context.Context, tx *sql.Tx, books []*bookRenameMember, basis mergeBasis, op string) error {
 	// One uniform target name per old series; a conflicting pair blocks it.
 	targets := map[int64]string{}
 	blocked := map[int64]bool{}
@@ -1043,7 +1083,7 @@ func renameSeriesForEditsTx(ctx context.Context, tx *sql.Tx, books []*bookRename
 		if kept {
 			continue
 		}
-		if err := renameSeriesTx(ctx, tx, id, n, fold, op); err != nil {
+		if err := renameSeriesTx(ctx, tx, id, n, basis, op); err != nil {
 			return err
 		}
 	}
@@ -1079,7 +1119,7 @@ func seriesNameKeptByBatchTx(ctx context.Context, tx *sql.Tx, id int64, n string
 // auto-merges into the incumbent, the same three branches renameArtistTx has. Either
 // write emits one series OpUpdate; the merge branch emits its own deltas instead, the
 // loser's being a delete.
-func renameSeriesTx(ctx context.Context, tx *sql.Tx, id int64, n string, fold bool, op string) error {
+func renameSeriesTx(ctx context.Context, tx *sql.Tx, id int64, n string, basis mergeBasis, op string) error {
 	var curName, curKey, pid string
 	err := tx.QueryRowContext(ctx,
 		"SELECT name, match_key, pid FROM series WHERE id=?", id).Scan(&curName, &curKey, &pid)
@@ -1108,7 +1148,7 @@ func renameSeriesTx(ctx context.Context, tx *sql.Tx, id int64, n string, fold bo
 			// which re-points every book and emits the loser's delete. Returning here
 			// rather than falling through is what keeps the tail from also emitting an
 			// update for a deleted pid.
-			_, err := mergeEntityTx(ctx, tx, model.MergeSeries, "series", incPID, model.PID(pid), fold)
+			_, err := mergeEntityTx(ctx, tx, model.MergeSeries, "series", incPID, model.PID(pid), basis)
 			return err
 		}
 		if _, err := tx.ExecContext(ctx,
@@ -1116,7 +1156,7 @@ func renameSeriesTx(ctx context.Context, tx *sql.Tx, id int64, n string, fold bo
 			n, model.SortKey(n), newKey, id); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		if err := renameFoldsTx(ctx, tx, model.MergeSeries, curKey, newKey, model.PID(pid), fold, foldSpelling{name: curName}); err != nil {
+		if err := renameFoldsTx(ctx, tx, model.MergeSeries, curKey, newKey, model.PID(pid), basis == mergeAsAlias, foldSpelling{name: curName}); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
@@ -1162,7 +1202,7 @@ func uniformValue[T comparable](group []*renameMember, proj func(*renameMember) 
 // returns nil, and the per-item apply loop afterwards splits the members off exactly
 // as it does today; on success that loop is transparent, since it computes the same
 // keys through the same helpers and hits the renamed or merged rows.
-func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int64, group []*renameMember, fold bool, affected *affectedRollups, op string) error {
+func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int64, group []*renameMember, basis mergeBasis, affected *affectedRollups, op string) error {
 	// All-members: the batch must cover every track the album has.
 	var total int
 	if err := tx.QueryRowContext(ctx,
@@ -1297,7 +1337,7 @@ func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 			// an mbid-keyed album's new key is its own unchanged key under the loader's
 			// mbid carryover.
 			if _, err := mergeEntityTx(ctx, tx, model.MergeAlbum, "album",
-				incPID, model.PID(curPID), fold); err != nil {
+				incPID, model.PID(curPID), basis); err != nil {
 				return err
 			}
 		default:
@@ -1308,6 +1348,7 @@ func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 				title = newTitle
 			}
 			left := foldSpelling{name: curTitle}
+			fold := basis == mergeAsAlias
 			if fold {
 				if left, err = albumFoldFolderTx(ctx, tx, albumID, left); err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)

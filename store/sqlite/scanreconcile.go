@@ -192,7 +192,7 @@ func reconcileAlbumRekeyTx(ctx context.Context, tx *sql.Tx, priorAlbumID, newAlb
 		// folder that already holds a release: without it the old row's curation would
 		// be dropped on the floor rather than merged.
 		if _, err := mergeEntityTx(ctx, tx, model.MergeAlbum, "album",
-			model.PID(dest.pid), model.PID(prior.pid), false); err != nil {
+			model.PID(dest.pid), model.PID(prior.pid), mergeByEntity); err != nil {
 			return err
 		}
 		return foldDrainedReleaseGroupTx(ctx, tx, prior, dest, affected)
@@ -206,7 +206,7 @@ func reconcileAlbumRekeyTx(ctx context.Context, tx *sql.Tx, priorAlbumID, newAlb
 	// included) onto the survivor and deletes the other row, which frees the key for the
 	// rewrite below.
 	if _, err := mergeEntityTx(ctx, tx, model.MergeAlbum, "album",
-		model.PID(prior.pid), model.PID(dest.pid), false); err != nil {
+		model.PID(prior.pid), model.PID(dest.pid), mergeByEntity); err != nil {
 		return err
 	}
 	// The release group goes with the key. Nothing else moves it (an album merge repoints
@@ -332,13 +332,13 @@ func foldDrainedReleaseGroupTx(ctx context.Context, tx *sql.Tx, prior, dest *rek
 	}
 	if !fresh {
 		_, err := mergeEntityTx(ctx, tx, model.MergeReleaseGroup, "release_group",
-			model.PID(destGroup.pid), model.PID(priorGroup.pid), false)
+			model.PID(destGroup.pid), model.PID(priorGroup.pid), mergeByEntity)
 		return err
 	}
 	// The merge repoints the carried album back onto the old group and frees the fresh
 	// row's unique match_key, which the rewrite below then takes.
 	if _, err := mergeEntityTx(ctx, tx, model.MergeReleaseGroup, "release_group",
-		model.PID(priorGroup.pid), model.PID(destGroup.pid), false); err != nil {
+		model.PID(priorGroup.pid), model.PID(destGroup.pid), mergeByEntity); err != nil {
 		return err
 	}
 	// The rewrite below flips the survivor's primary artist after the merge already

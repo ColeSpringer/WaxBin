@@ -25,13 +25,16 @@ CREATE INDEX artist_name_key ON artist(name_key);
 -- Search finds an artist by its match key with the spaces dropped, so "jayz" is Jay-Z.
 CREATE INDEX artist_joined_key ON artist(replace(match_key, ' ', ''));
 
--- Alternate names for an artist (is_primary marks the canonical display name).
+-- Alternate names for an artist (is_primary marks the canonical display name). source is
+-- 'enrichment' for a name the identity lookup wrote, which goes when the artist's id
+-- moves, and '' for a spelling a merge or a rename kept.
 CREATE TABLE artist_alias (
   id         INTEGER PRIMARY KEY,
   artist_id  INTEGER NOT NULL REFERENCES artist(id) ON DELETE CASCADE,
   name       TEXT    NOT NULL,
   sort_key   TEXT    NOT NULL,
-  is_primary INTEGER NOT NULL DEFAULT 0
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  source     TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX artist_alias_artist ON artist_alias(artist_id);
 CREATE UNIQUE INDEX artist_alias_unique ON artist_alias(artist_id, name);

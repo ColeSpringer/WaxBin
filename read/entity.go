@@ -120,8 +120,8 @@ type EntityInfo struct {
 	// item filtered out.
 	PrimaryLibraryPIDs []model.PID
 
-	// Aliases are an artist's other names, by name: a merged loser's, a name a locked
-	// rename left, those enrichment found. Empty for every other kind.
+	// Aliases are an artist's other names, by name: one a merge or a rename of the artist
+	// kept, and those enrichment found under its id. Empty for every other kind.
 	Aliases []string
 
 	// ArtHash is the content hash of the front cover the entity resolves to, walking the

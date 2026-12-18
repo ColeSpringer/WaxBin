@@ -1546,6 +1546,13 @@ func (o *Organizer) buildEdits(plan *Plan, a *Action) []meta.TagEdit {
 				e.Values = []string{tf.Value}
 			}
 			edits = append(edits, e)
+			// The album artist written may name other people than the file does, whose ids
+			// would then land on it when the file is read again.
+			if tf.Field == "album_artist" && tf.Value != "" {
+				if c, ok := meta.CreditIDsClear(tf.Field, identity.SplitPerformerCredit(tf.Value)); ok {
+					edits = append(edits, c)
+				}
+			}
 		}
 	}
 	if plan.StampPID && a.ItemPID != "" {

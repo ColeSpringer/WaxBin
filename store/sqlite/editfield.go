@@ -187,7 +187,7 @@ func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []e
 		}
 	}
 	affected := newAffectedRollups()
-	if err := renameEntitiesForEditsTx(ctx, tx, log, entries, nil, false, affected, op); err != nil {
+	if err := renameEntitiesForEditsTx(ctx, tx, log, entries, nil, mergeByItems, affected, op); err != nil {
 		return nil, err
 	}
 	edited := make([]model.PID, 0, len(entries))

@@ -119,6 +119,92 @@ func TestApplyArtistEnrichmentRelationDirection(t *testing.T) {
 	}
 }
 
+// seedBandAndMember scans Pink Floyd, carrying bandMBID when it is not empty, and David
+// Gilmour with his id, and returns Pink Floyd's queued target.
+func seedBandAndMember(t *testing.T, st *sqlite.Store, libID int64, bandMBID string) model.EnrichTarget {
+	t.Helper()
+	ctx := context.Background()
+	for _, in := range []model.PutScannedTrackInput{
+		trackWithArtist(libID, "/lib/a.mp3", "ess-a", "Pink Floyd", bandMBID),
+		trackWithArtist(libID, "/lib/b.mp3", "ess-b", "David Gilmour", "gilmour-mbid"),
+	} {
+		if _, err := st.PutScannedTrack(ctx, in); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	targets, err := st.ArtistsNeedingEnrichment(ctx, model.EnrichQueueOptions{}, 0, 100, nil)
+	if err != nil {
+		t.Fatalf("artist queue: %v", err)
+	}
+	for _, tg := range targets {
+		if tg.Name == "Pink Floyd" {
+			return tg
+		}
+	}
+	t.Fatal("Pink Floyd is not queued")
+	return model.EnrichTarget{}
+}
+
+// TestANameMatchTheLockRefusedLandsNoNames: a search by name matches an artist whose id a
+// user cleared and locked, so the id is refused, and the names and relations of whoever the
+// search found stay off the artist with it. The lookup is still recorded.
+func TestANameMatchTheLockRefusedLandsNoNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, db, lib := openStoreAt(t)
+	band := seedBandAndMember(t, st, lib.ID, "")
+	if _, err := st.EditEntityFields(ctx, model.MergeArtist, band.PID, map[string]string{"mbid": ""},
+		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		t.Fatalf("lock the empty id: %v", err)
+	}
+	if err := st.ApplyArtistEnrichment(ctx, model.ArtistEnrichment{
+		ArtistID: band.ID, PID: band.PID, Matched: true, MBID: "pf-mbid", ByName: true,
+		SortName: "Floyd, Pink", Aliases: []string{"The Pink Floyd Sound"},
+		Relations: []model.ArtistRelationInput{{TargetMBID: "gilmour-mbid", Kind: model.RelationMemberOf, Inbound: true}},
+	}); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	id := strconv.FormatInt(band.ID, 10)
+	if n := countRows(t, db, "SELECT COUNT(*) FROM artist_alias WHERE artist_id = "+id); n != 0 {
+		t.Errorf("aliases = %d, want none", n)
+	}
+	if n := countRows(t, db, "SELECT COUNT(*) FROM artist_relation WHERE src_id = "+id+" OR dst_id = "+id); n != 0 {
+		t.Errorf("relations = %d, want none", n)
+	}
+	if n := countRows(t, db, "SELECT COUNT(*) FROM artist WHERE id = "+id+" AND COALESCE(mbid, '') = ''"); n != 1 {
+		t.Error("the locked empty id was filled")
+	}
+	if n := countRows(t, db, "SELECT COUNT(*) FROM entity_enrichment WHERE entity_type = 'artist' AND entity_id = "+id); n != 1 {
+		t.Errorf("identity markers = %d, want the lookup recorded", n)
+	}
+}
+
+// TestALookupByIDAnsweredUnderAnotherIDLandsItsNames: an artist looked up by the id its
+// files carry is answered under another one, as MusicBrainz answers an id it has since
+// merged. The artist keeps its own id, and the names and relations land.
+func TestALookupByIDAnsweredUnderAnotherIDLandsItsNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, db, lib := openStoreAt(t)
+	band := seedBandAndMember(t, st, lib.ID, "pf-merged-mbid")
+	if err := st.ApplyArtistEnrichment(ctx, model.ArtistEnrichment{
+		ArtistID: band.ID, PID: band.PID, Matched: true, MBID: "pf-mbid", Aliases: []string{"The Pink Floyd Sound"},
+		Relations: []model.ArtistRelationInput{{TargetMBID: "gilmour-mbid", Kind: model.RelationMemberOf, Inbound: true}},
+	}); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	id := strconv.FormatInt(band.ID, 10)
+	if n := countRows(t, db, "SELECT COUNT(*) FROM artist_alias WHERE artist_id = "+id+" AND name = 'The Pink Floyd Sound'"); n != 1 {
+		t.Errorf("the lookup's alias rows = %d, want 1", n)
+	}
+	if n := countRows(t, db, "SELECT COUNT(*) FROM artist_relation WHERE dst_id = "+id); n != 1 {
+		t.Errorf("relations = %d, want the lookup's one", n)
+	}
+	if n := countRows(t, db, "SELECT COUNT(*) FROM artist WHERE id = "+id+" AND mbid = 'pf-merged-mbid'"); n != 1 {
+		t.Error("the artist lost its own id")
+	}
+}
+
 // TestEntityEnrichmentClearedOnItemDelete checks that deleting an item (here by
 // re-keying its file onto a new track item, which orphans the old book item) drops
 // the book's polymorphic entity_enrichment marker, so a reused rowid cannot inherit

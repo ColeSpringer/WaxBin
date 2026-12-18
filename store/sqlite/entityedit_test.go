@@ -2009,3 +2009,175 @@ func TestEntityEditUnchangedValueAnnouncesOnlyTheEntity(t *testing.T) {
 		}
 	}
 }
+
+// matchedArtistFixture scans Alpha, Beta and Alfa, has enrichment match Beta and then
+// Alpha on its id with a sort name, two alternate names and a relation each way with Beta,
+// and merges Alfa into Alpha, which keeps that spelling although enrichment listed it
+// first. It returns the store and Alpha's pid and row id.
+func matchedArtistFixture(t *testing.T, alphaMBID string) (*Store, model.PID, int64) {
+	t.Helper()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	for _, a := range []string{"Alpha", "Beta", "Alfa"} {
+		putTrack(t, st, lib.ID, trackSpec{path: "/lib/" + a + "/01.flac", essence: "e" + a, content: "c" + a,
+			title: "T" + a, artist: a, albumArt: a, album: "One " + a, durationMS: 100})
+	}
+	alpha, alphaID := entityPIDByCol(t, st, "artist", "name", "Alpha"), entityIDByCol(t, st, "artist", "name", "Alpha")
+	beta, betaID := entityPIDByCol(t, st, "artist", "name", "Beta"), entityIDByCol(t, st, "artist", "name", "Beta")
+	const betaMBID = "b0b0b0b0-b0b0-b0b0-b0b0-b0b0b0b0b0b0"
+	for _, e := range []model.ArtistEnrichment{
+		{ArtistID: betaID, PID: beta, Matched: true, MBID: betaMBID},
+		{ArtistID: alphaID, PID: alpha, Matched: true, MBID: alphaMBID, SortName: "Alpha, The",
+			Aliases:   []string{"Alpha Band", "Alfa"},
+			Relations: []model.ArtistRelationInput{{TargetMBID: betaMBID, Kind: model.RelationMemberOf}}},
+		{ArtistID: betaID, PID: beta, Matched: true, MBID: betaMBID,
+			Relations: []model.ArtistRelationInput{{TargetMBID: alphaMBID, Kind: model.RelationSimilar}}},
+	} {
+		if err := st.ApplyArtistEnrichment(ctx, e); err != nil {
+			t.Fatalf("enrich %s: %v", e.PID, err)
+		}
+	}
+	if _, err := st.MergeEntity(ctx, model.MergeArtist, alpha, entityPIDByCol(t, st, "artist", "name", "Alfa")); err != nil {
+		t.Fatalf("merge Alfa: %v", err)
+	}
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM artist_relation WHERE src_id = ? OR dst_id = ?", alphaID, alphaID); n != 2 {
+		t.Fatalf("fixture: %d relations name Alpha, want 2", n)
+	}
+	return st, alpha, alphaID
+}
+
+// artistAliasNames lists an artist's alternate names in name order.
+func artistAliasNames(t *testing.T, st *Store, artistID int64) []string {
+	t.Helper()
+	rows, err := st.rdb().QueryContext(context.Background(),
+		"SELECT name FROM artist_alias WHERE artist_id = ? AND is_primary = 0 ORDER BY name", artistID)
+	if err != nil {
+		t.Fatalf("aliases: %v", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// queuedArtist returns the target the artist walk pages out for an artist, nil when it is
+// not queued.
+func queuedArtist(t *testing.T, st *Store, artistID int64) *model.EnrichTarget {
+	t.Helper()
+	targets, err := st.ArtistsNeedingEnrichment(context.Background(), model.EnrichQueueOptions{}, 0, 100, nil)
+	if err != nil {
+		t.Fatalf("artist queue: %v", err)
+	}
+	for i := range targets {
+		if targets[i].ID == artistID {
+			return &targets[i]
+		}
+	}
+	return nil
+}
+
+// TestArtistIDClearTakesBackWhatWasMatchedOnIt: clearing an artist's id, lock and all as
+// the CLI does, drops the identity marker, enrichment's alternate names and the relations
+// naming the artist, keeps a spelling a merge kept, and queues the artist again.
+func TestArtistIDClearTakesBackWhatWasMatchedOnIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, alpha, id := matchedArtistFixture(t, "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1")
+	if _, err := st.EditEntityFields(ctx, model.MergeArtist, alpha, map[string]string{"mbid": ""},
+		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_enrichment WHERE entity_type = 'artist' AND entity_id = ?", id); n != 0 {
+		t.Errorf("identity markers after the clear = %d, want 0", n)
+	}
+	if got := artistAliasNames(t, st, id); !slices.Equal(got, []string{"Alfa"}) {
+		t.Errorf("aliases after the clear = %q, want only the kept Alfa", got)
+	}
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM artist_relation WHERE src_id = ? OR dst_id = ?", id, id); n != 0 {
+		t.Errorf("relations naming the artist after the clear = %d, want 0", n)
+	}
+	if queuedArtist(t, st, id) == nil {
+		t.Error("the cleared artist is not queued for enrichment")
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestArtistIDCorrectionAsksAgainUnderTheNewID: correcting an artist's id takes back what
+// the old one was matched on, as a clear does, queues the artist with the new id, and the
+// lookup of that id lands its names.
+func TestArtistIDCorrectionAsksAgainUnderTheNewID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const fixed = "a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2"
+	st, alpha, id := matchedArtistFixture(t, "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1")
+	if _, err := st.EditEntityFields(ctx, model.MergeArtist, alpha, map[string]string{"mbid": fixed},
+		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		t.Fatalf("correct: %v", err)
+	}
+	if got := artistAliasNames(t, st, id); !slices.Equal(got, []string{"Alfa"}) {
+		t.Errorf("aliases after the correction = %q, want only the kept Alfa", got)
+	}
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM artist_relation WHERE src_id = ? OR dst_id = ?", id, id); n != 0 {
+		t.Errorf("relations naming the artist after the correction = %d, want 0", n)
+	}
+	target := queuedArtist(t, st, id)
+	if target == nil || target.MBID != fixed {
+		t.Fatalf("queued target after the correction = %+v, want the artist with the new id", target)
+	}
+	if err := st.ApplyArtistEnrichment(ctx, model.ArtistEnrichment{
+		ArtistID: id, PID: alpha, Matched: true, MBID: fixed, Aliases: []string{"Alpha Ensemble"},
+	}); err != nil {
+		t.Fatalf("enrich under the new id: %v", err)
+	}
+	if got := artistAliasNames(t, st, id); !slices.Equal(got, []string{"Alfa", "Alpha Ensemble"}) {
+		t.Errorf("aliases after the new lookup = %q, want the kept Alfa and the new id's name", got)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestReleaseGroupIDCorrectionAsksAgain: a corrected release-group id drops the identity
+// marker as a clear does, so the group's type and genres are asked under the new id.
+func TestReleaseGroupIDCorrectionAsksAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const rgMBID = "c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1"
+	const fixed = "c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c2c2"
+	st, group, id := rgArtFixture(t, rgMBID)
+	if err := st.ApplyReleaseGroupEnrichment(ctx, model.ReleaseGroupEnrichment{
+		ReleaseGroupID: id, PID: group, Matched: true, MBID: rgMBID, Type: "album",
+	}); err != nil {
+		t.Fatalf("enrich group: %v", err)
+	}
+	queued := func() *model.EnrichTarget {
+		targets, err := st.ReleaseGroupsNeedingEnrichment(ctx, model.EnrichQueueOptions{}, 0, 100, false, nil)
+		if err != nil {
+			t.Fatalf("group queue: %v", err)
+		}
+		for i := range targets {
+			if targets[i].ID == id {
+				return &targets[i]
+			}
+		}
+		return nil
+	}
+	if queued() != nil {
+		t.Fatal("fixture: the matched group is still queued")
+	}
+	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": fixed},
+		model.Attribution{Source: model.SourceUser}, model.LockOff, false); err != nil {
+		t.Fatalf("correct: %v", err)
+	}
+	if target := queued(); target == nil || target.MBID != fixed {
+		t.Errorf("queued target after the correction = %+v, want the group with the new id", target)
+	}
+	assertVerifyClean(t, st)
+}

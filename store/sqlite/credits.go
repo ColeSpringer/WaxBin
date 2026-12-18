@@ -91,12 +91,15 @@ func (s *Store) SetItemCredits(ctx context.Context, itemPID model.PID, role mode
 // CodeLocked unless force is set, or is skipped and reported when skipLocked is set.
 //
 // The batch runs the entity rename pre-pass ahead of the rewrites, so an artist whose
-// every reference the batch moves is renamed in place (keeping its pid, curation, star,
-// and art, with the old spelling aliased) instead of being left behind while a fresh row
-// takes its credits. An entry naming several people renames onto the first of them and
+// every reference the batch moves is renamed in place (keeping its pid, hand curation,
+// star, and the art a hand set) instead of being left behind while a fresh row takes its
+// credits. The batch says who the items are credited to, not that the old name is another
+// name of the new one, so the artist keeps no alias of the old name and gives up an id
+// nobody set by hand. An entry naming several people renames onto the first of them and
 // forks the rest, the same rule the scalar edit path follows; when that first name's key
 // is already taken the old entity merges into the incumbent instead, the same taken-key
-// rule a rename follows everywhere. Only the artist stage of the pre-pass runs,
+// rule a rename follows everywhere, and leaves its identity behind (mergeEntityTx). Only
+// the artist stage of the pre-pass runs,
 // deliberately: the release-group and album stages derive their keys
 // from the overlaid names, nothing re-resolves the chain behind this call, and duplicate
 // members per track would inflate a group's apparent size and could fake whole-album

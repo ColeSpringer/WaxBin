@@ -127,6 +127,11 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 			"changes nothing in the catalog, so repeating an edit with --write-back is how a " +
 			"value it left owed reaches the files. A release group's sort and type, an artist's " +
 			"mbid, and an album's media stay catalog-only.\n\n" +
+			"Moving an artist's or a release group's mbid, a clear or a correction, takes back " +
+			"what enrichment matched on the old id (an artist's alternate names, relations and " +
+			"fetched pictures) and queues the entity to be looked up again. An artist cleared " +
+			"with the lock on, the default, is asked again by name, and a match lands nothing on it, " +
+			"nor is a portrait fetched for it by name.\n\n" +
 			"Clearing an album's or release group's mbid with `--set mbid=` re-keys the chain, " +
 			"but the member files that name the id still name it, so a catalog-only clear lasts " +
 			"until a scan re-resolves them: their next retag, move, or content change, and not " +

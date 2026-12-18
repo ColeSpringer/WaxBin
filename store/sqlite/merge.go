@@ -75,7 +75,7 @@ func (s *Store) MergeEntities(ctx context.Context, et model.MergeEntity, survivo
 	reports := make([]*model.MergeReport, 0, len(loserPIDs))
 	err := s.writeTx(ctx, func(tx *sql.Tx) error {
 		for _, loserPID := range loserPIDs {
-			rep, err := mergeEntityTx(ctx, tx, et, table, survivorPID, loserPID, true)
+			rep, err := mergeEntityTx(ctx, tx, et, table, survivorPID, loserPID, mergeAsAlias)
 			if err != nil {
 				return err
 			}
@@ -89,15 +89,36 @@ func (s *Store) MergeEntities(ctx context.Context, et model.MergeEntity, survivo
 	return reports, nil
 }
 
+// mergeBasis is what the caller of a merge or a rename stated, which decides what of the
+// loser goes to the survivor.
+type mergeBasis int
+
+const (
+	// mergeByItems is an item or credit edit, which said what those items are: no key
+	// folds, and an artist's identity stays behind with the name the items left.
+	mergeByItems mergeBasis = iota
+	// mergeByEntity is the entity itself moving (an unlocked RenameEntity, a scan's
+	// reconcile, an id clear's re-key): its identity carries and no key folds.
+	mergeByEntity
+	// mergeAsAlias says the two are one (MergeEntities, a locking RenameEntity): the
+	// identity carries and the loser's key folds into the survivor.
+	mergeAsAlias
+)
+
 // mergeEntityTx performs one merge inside the caller's transaction. The loser's folds go
-// to the survivor either way; fold also folds the loser's own key into it, which a merge
-// someone asked for wants, and so does an entity rename that locks when it lands on a
-// taken key (it says the entity is now called that). The other merges do not: an item or
-// credit edit landing on a taken key said what those items are, not that the old name is
-// an alias, a scan carrying a moved album's drained row onto its new one leaves a key
-// naming a folder the files left, and an mbid clear leaves a key naming the id the files
-// are losing.
-func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table string, survivorPID, loserPID model.PID, fold bool) (*model.MergeReport, error) {
+// to the survivor whatever the basis. Only mergeAsAlias folds the loser's own key into it:
+// an item or credit edit landing on a taken key said what those items are, not that the old
+// name is an alias, a scan carrying a moved album's drained row onto its new one leaves a
+// key naming a folder the files left, and an mbid clear leaves a key naming the id the
+// files are losing.
+//
+// An artist merged by its items (mergeByItems) leaves its identity behind: the survivor
+// takes the loser's references, stars, kept spellings and hand curation, but not its id or
+// the id's curation row, its identity marker, an alias of its name, or what enrichment
+// matched on the id, so only a picture a hand set or a lock holds moves. The items were
+// credited to an artist that stands, which the loser's id does not name. The other types
+// merge under an item edit as under the entity's own move.
+func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table string, survivorPID, loserPID model.PID, basis mergeBasis) (*model.MergeReport, error) {
 	const op = "store.MergeEntities"
 	rep := &model.MergeReport{EntityType: et, Survivor: survivorPID, Loser: loserPID}
 	sid, err := entityIDByPID(ctx, tx, table, survivorPID, op)
@@ -107,6 +128,17 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 	lid, err := entityIDByPID(ctx, tx, table, loserPID, op)
 	if err != nil {
 		return nil, err
+	}
+	fold := basis == mergeAsAlias
+	leaveIdentity := et == model.MergeArtist && basis == mergeByItems
+	if leaveIdentity {
+		if err := artistIDMovedTx(ctx, tx, lid); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			"DELETE FROM entity_curation WHERE entity_type = 'artist' AND entity_id = ? AND field = 'mbid'", lid); err != nil {
+			return nil, err
+		}
 	}
 	// The spelling the loser's key folds with, read while its members are still its own.
 	var spelling foldSpelling
@@ -147,7 +179,7 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 	var children int
 	switch et {
 	case model.MergeArtist:
-		children, err = repointArtist(ctx, tx, sid, lid, aff)
+		children, err = repointArtist(ctx, tx, sid, lid, !leaveIdentity, aff)
 	case model.MergeReleaseGroup:
 		children, err = repointReleaseGroup(ctx, tx, sid, lid, aff)
 	case model.MergeAlbum:
@@ -197,7 +229,7 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 	// Union the MBID: a merge driven by enrichment (two heuristic rows sharing an
 	// MBID) should leave the survivor carrying that MBID.
 	var gainedMBID bool
-	if et.HasMBID() {
+	if et.HasMBID() && !leaveIdentity {
 		g, err := unionMBID(ctx, tx, table, sid, lid)
 		if err != nil {
 			return nil, err
@@ -213,8 +245,9 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 	}
 	// Union the enrichment marker so a post-enrichment merge doesn't strand the
 	// survivor as never-looked-up (or force a redundant re-lookup). Genre and series
-	// have no marker of their own; album carries the release-match one.
-	if et == model.MergeArtist || et == model.MergeReleaseGroup || et == model.MergeAlbum {
+	// have no marker of their own; album carries the release-match one. An artist that
+	// leaves its identity behind lost its marker above.
+	if (et == model.MergeArtist && !leaveIdentity) || et == model.MergeReleaseGroup || et == model.MergeAlbum {
 		if err := unionEnrichmentMarker(ctx, tx, table, sid, lid); err != nil {
 			return nil, err
 		}
@@ -481,21 +514,21 @@ func entityIDByPID(ctx context.Context, q queryer, table string, pid model.PID, 
 // repointArtist re-points every reference to the loser artist onto the survivor.
 // The survivor's rollup is refreshed (its track/release-group counts change); the
 // loser's rollup, aliases, relations, and any collided contributor/alias rows
-// cascade away on the loser DELETE. It returns the count of distinct items re-parented.
-func repointArtist(ctx context.Context, tx *sql.Tx, sid, lid int64, aff *affectedRollups) (int, error) {
+// cascade away on the loser DELETE. keepName keeps the loser's name as one of the
+// survivor's spellings. It returns the count of distinct items re-parented.
+func repointArtist(ctx context.Context, tx *sql.Tx, sid, lid int64, keepName bool, aff *affectedRollups) (int, error) {
 	aff.artists[sid] = true
 
-	// Preserve the loser's display name as an alias so the old spelling still
-	// resolves. Done before the FK re-points; the alias's own artist_id is the
-	// survivor from the start.
-	var loserName string
-	if err := tx.QueryRowContext(ctx, "SELECT name FROM artist WHERE id = ?", lid).Scan(&loserName); err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		"INSERT OR IGNORE INTO artist_alias(artist_id, name, sort_key, is_primary) VALUES (?,?,?,0)",
-		sid, loserName, model.SortKey(loserName)); err != nil {
-		return 0, err
+	// Done before the FK re-points; the alias's own artist_id is the survivor from the
+	// start.
+	if keepName {
+		var loserName string
+		if err := tx.QueryRowContext(ctx, "SELECT name FROM artist WHERE id = ?", lid).Scan(&loserName); err != nil {
+			return 0, err
+		}
+		if err := keepArtistSpellingTx(ctx, tx, sid, loserName); err != nil {
+			return 0, err
+		}
 	}
 
 	// Count the distinct first-class items the loser backs (as artist, album-artist,
@@ -524,6 +557,12 @@ func repointArtist(ctx context.Context, tx *sql.Tx, sid, lid int64, aff *affecte
 		}
 	}
 
+	// A spelling the loser kept stays kept where the survivor holds it as enrichment's,
+	// since the alias re-point below keeps the survivor's row.
+	if _, err := tx.ExecContext(ctx, `UPDATE artist_alias SET source = '' WHERE artist_id = ? AND source = 'enrichment'
+		AND name IN (SELECT name FROM artist_alias WHERE artist_id = ? AND source = '')`, sid, lid); err != nil {
+		return 0, err
+	}
 	// Dedup-sensitive re-points: OR IGNORE keeps the survivor's existing row when a
 	// (item,role,artist)/(artist,name)/(src,dst,kind) collision occurs; the loser's
 	// leftover collided rows cascade away on the loser DELETE.
@@ -545,6 +584,16 @@ func repointArtist(ctx context.Context, tx *sql.Tx, sid, lid int64, aff *affecte
 		return 0, err
 	}
 	return children, nil
+}
+
+// keepArtistSpellingTx keeps name as one of an artist's spellings. It takes over a row
+// enrichment wrote for the same name, so taking back what enrichment matched on the
+// artist's id leaves the spelling standing.
+func keepArtistSpellingTx(ctx context.Context, tx *sql.Tx, artistID int64, name string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO artist_alias(artist_id, name, sort_key, is_primary, source)
+		VALUES (?,?,?,0,'') ON CONFLICT(artist_id, name) DO UPDATE SET source = ''`,
+		artistID, name, model.SortKey(name))
+	return err
 }
 
 // repointReleaseGroup re-points the loser's albums onto the survivor. The

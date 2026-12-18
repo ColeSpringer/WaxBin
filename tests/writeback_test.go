@@ -3146,3 +3146,78 @@ func TestAStripLandingUnderAHandSetIDLeavesItOwed(t *testing.T) {
 		t.Errorf("owed rows = %+v (err %v), want the set's own sentence", diags, err)
 	}
 }
+
+// TestARecreditWriteBackStripsTheFilesArtistIDs: an edit with write-back that credits a
+// file's artist to other people clears the artist ids the file lists beside the names it
+// writes, since the file pairs them with its names by position, and a rescan reading it
+// again lands no id on whoever the credit names now. That holds for a catalog-only edit paid
+// later by the same edit with write-back, when the catalog already names the new people. A
+// respelling names the same people and keeps them.
+func TestARecreditWriteBackStripsTheFilesArtistIDs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const alphaID = "f1f1f1f1-f1f1-f1f1-f1f1-f1f1f1f1f1f1"
+	for _, c := range []struct {
+		name, to string
+		credit   bool // a credit edit, on a file that names no album artist
+		later    bool // a catalog-only edit first, paid by the same edit with write-back
+		kept     bool
+	}{
+		{"an edit naming other people", "Gamma", false, false, false},
+		{"a credit edit naming other people", "Gamma", true, false, false},
+		{"a catalog-only edit paid later", "Gamma", false, true, false},
+		{"a respelling", "ALPHA", false, false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			db := filepath.Join(t.TempDir(), "catalog.db")
+			src := filepath.Join(root, "song.mp3")
+			spec := testaudio.MP3Spec{Title: "Song", Artist: "Alpha", AlbumArtist: "Alpha", Album: "One", Track: 1,
+				TXXX: []testaudio.TXXXFrame{{Desc: "MusicBrainz Artist Id", Value: alphaID}, {Desc: "MusicBrainz Album Artist Id", Value: alphaID}}}
+			if c.credit {
+				spec.AlbumArtist, spec.TXXX = "", spec.TXXX[:1]
+			}
+			writeFile(t, src, testaudio.BuildMP3FromSpec(spec))
+			lib := openManaged(t, ctx, db, root)
+			scanLib(t, ctx, lib)
+			pid := itemPIDByTitle(t, ctx, lib, "Song")
+			edit := map[string]string{"artist": c.to, "album_artist": c.to}
+			if c.later {
+				if err := lib.EditFields(ctx, pid, edit, waxbin.EditOptions{Lock: model.LockOn}); err != nil {
+					t.Fatalf("catalog-only edit: %v", err)
+				}
+			}
+			if c.credit {
+				if _, _, err := lib.SetCredits(ctx, pid, model.RoleArtist, []string{c.to},
+					waxbin.CreditEditOptions{Lock: model.LockOn, WriteBack: true}); err != nil {
+					t.Fatalf("credit edit with write-back: %v", err)
+				}
+			} else if err := lib.EditFields(ctx, pid, edit,
+				waxbin.EditOptions{Lock: model.LockOn, Force: c.later, WriteBack: true}); err != nil {
+				t.Fatalf("edit with write-back: %v", err)
+			}
+			fm, err := meta.NewReader().Read(ctx, src)
+			if err != nil {
+				t.Fatalf("read tags: %v", err)
+			}
+			ids := append(slices.Clone(fm.Tags.MBArtistIDs), fm.Tags.MBAlbumArtistIDs...)
+			if c.kept != (len(ids) > 0) {
+				t.Errorf("artist ids on disk = %q, want kept %v", ids, c.kept)
+			}
+			// The write-back's own re-read moves the file's state, so only a re-resolving scan
+			// reads its ids again.
+			if _, err := lib.Scan(ctx, waxbin.ScanRequest{Force: true, ReResolve: true}); err != nil {
+				t.Fatalf("re-resolving rescan: %v", err)
+			}
+			want := ""
+			if c.kept {
+				want = alphaID
+			}
+			if got := catalogScalar[string](t, ctx, db, `SELECT COALESCE(a.mbid, '') FROM track t
+				JOIN artist a ON a.id = t.artist_id JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?`, string(pid)); got != want {
+				t.Errorf("artist id after the rescan = %q, want %q", got, want)
+			}
+		})
+	}
+}

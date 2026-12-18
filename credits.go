@@ -73,13 +73,16 @@ func (l *Library) SetCredits(ctx context.Context, itemPID model.PID, role model.
 // failing it.
 //
 // Gathering the entries lets the rename pre-pass see every reference before the first
-// write, so an artist the whole batch moves is renamed in place (keeping its pid,
-// curation, star, and art) instead of being left behind while a fresh row takes its
-// credits. An entry naming several people renames onto the first of them and forks the
-// rest.
+// write, so an artist the whole batch moves is renamed in place (keeping its pid, hand
+// curation, star, and the art a hand set) instead of being left behind while a fresh row
+// takes its credits. An entry naming several people renames onto the first of them and
+// forks the rest. The batch says who the items are credited to, so the artist gives up an
+// id nobody set by hand and keeps no alias of the name they left, and one merged into an
+// artist that holds the new name leaves its identity behind (see EditItemsFields).
 //
 // Write-back is per entry and best-effort, mirroring each stored credit into the backing
-// files' tags exactly as SetCredits does: a failure lands in the result's
+// files' tags exactly as SetCredits does, and clearing the MusicBrainz artist ids a file
+// lists beside a performing credit that now names other people: a failure lands in the result's
 // WriteBackErrors rather than failing the batch. A book translator or editor credit has
 // no round-trippable tag, so it is refused there and stays DB-only, which also means an
 // in-place rename on those roles is durable through the credit lock alone.
@@ -127,7 +130,7 @@ type creditRoleEdit struct {
 // tag, so that role is refused and stays DB-only while the roles beside it still write.
 // The catalog edit stands regardless.
 func (l *Library) writeBackCredit(ctx context.Context, itemPID model.PID, roles []creditRoleEdit) error {
-	return l.writeBackItemEdits(ctx, "waxbin.SetCredits", itemPID, nil, roles, nil)
+	return l.writeBackItemEdits(ctx, "waxbin.SetCredits", itemPID, nil, roles, nil, true)
 }
 
 // bookRoleField maps a book contributor role to the book metadata field whose on-disk

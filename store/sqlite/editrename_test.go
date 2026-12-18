@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/colespringer/waxbin/identity"
@@ -582,9 +583,9 @@ func TestEditMBIDAlbumDisplayRefresh(t *testing.T) {
 }
 
 // TestEditArtistWholeSetRenamesInPlace: when every reference to an artist moves at
-// once to one new primary name, the artist row is rewritten in place with the old
-// spelling preserved as an alias, and its curation, star, and RG primary pointer all
-// survive.
+// once to one new primary name, the artist row is rewritten in place, and its curation,
+// a hand-set id, star, and RG primary pointer all survive. The edit keeps no alias of
+// the name the items left.
 func TestEditArtistWholeSetRenamesInPlace(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
@@ -629,8 +630,8 @@ func TestEditArtistWholeSetRenamesInPlace(t *testing.T) {
 		t.Fatalf("artist = %q/%q/%s, want Beta with kept pid %s", name, matchKey, gotPID, artPID)
 	}
 	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Alpha' AND is_primary=0", artistID); n != 1 {
-		t.Errorf("alias rows = %d, want the old spelling recorded", n)
+		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Alpha' AND is_primary=0", artistID); n != 0 {
+		t.Errorf("alias rows = %d, want none: an edit of the items keeps no alias of the name they left", n)
 	}
 	if n := scalarInt(t, st,
 		"SELECT COUNT(*) FROM entity_play_state WHERE entity_type='artist' AND entity_id=? AND starred_at IS NOT NULL", artistID); n != 1 {
@@ -705,10 +706,11 @@ func TestEditArtistEmptyAlbumArtistMovesWholeChain(t *testing.T) {
 	if id := scalarInt(t, st, "SELECT id FROM album"); id != albumID {
 		t.Fatalf("album id changed")
 	}
-	// A matched marker records a real write and survives the rename.
+	// The artist holds no id, so the match it holds was made on the name the edit left,
+	// and it goes with that name: the new one is asked again.
 	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM entity_enrichment WHERE entity_type='artist' AND entity_id=? AND matched=1", artistID); n != 1 {
-		t.Errorf("matched artist marker rows = %d, want 1", n)
+		"SELECT COUNT(*) FROM entity_enrichment WHERE entity_type='artist' AND entity_id=?", artistID); n != 0 {
+		t.Errorf("artist marker rows = %d, want the old name's match given up", n)
 	}
 	assertVerifyClean(t, st)
 }
@@ -889,8 +891,8 @@ func TestEditBatchSecondaryCreditMovesWithItsField(t *testing.T) {
 		t.Fatalf("Guest2 id = %d, want the renamed row %d rather than a fresh one", id, guestID)
 	}
 	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Guest' AND is_primary=0", guestID); n != 1 {
-		t.Errorf("alias rows = %d, want the old spelling recorded", n)
+		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Guest' AND is_primary=0", guestID); n != 0 {
+		t.Errorf("alias rows = %d, want none: an edit of the items keeps no alias of the name they left", n)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM artist WHERE name='Guest'"); n != 0 {
 		t.Errorf("rows still named Guest = %d, want none left behind", n)
@@ -1269,6 +1271,291 @@ func TestEditRenamesAGroupPastAMemberlessAlbum(t *testing.T) {
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM release_group"); n != 1 {
 		t.Errorf("release groups = %d, want the one, not a new row beside it", n)
+	}
+	assertVerifyClean(t, st)
+}
+
+// identifiedArtist gives an artist what a match leaves on it, an id with its identity
+// marker, a sort name and an alias from the lookup and a fetched front, and what a user
+// leaves, a star and a spelling an earlier merge kept. It returns the artist's row id.
+func identifiedArtist(t *testing.T, st *Store, name, mbid string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	pid, id := entityPIDByCol(t, st, "artist", "name", name), entityIDByCol(t, st, "artist", "name", name)
+	if err := st.ApplyArtistEnrichment(ctx, model.ArtistEnrichment{ArtistID: id, PID: pid, Matched: true, MBID: mbid,
+		SortName: name + ", The", Aliases: []string{name + " Band"}}); err != nil {
+		t.Fatalf("enrich %s: %v", name, err)
+	}
+	if err := st.ApplyArtistArtBackfill(ctx, model.ArtistArtBackfill{ArtistID: id, PID: pid,
+		Art: rgEnrichArt(name + "-front"), Front: model.ArtHalf{Asked: true, Provider: "fanart"}}); err != nil {
+		t.Fatalf("fetch %s's front: %v", name, err)
+	}
+	if _, err := st.SetEntityStar(ctx, "", model.MergeArtist, pid, true, nil); err != nil {
+		t.Fatalf("star %s: %v", name, err)
+	}
+	if _, err := st.wdb().ExecContext(ctx, `INSERT INTO artist_alias(artist_id, name, sort_key, is_primary, source)
+		VALUES (?, ?, ?, 0, '')`, id, name+" Kept", model.SortKey(name+" Kept")); err != nil {
+		t.Fatalf("keep a spelling: %v", err)
+	}
+	if n := artRows(t, st, model.ArtArtist, id); n != 1 {
+		t.Fatalf("fixture: %s holds %d pictures, want the fetched front", name, n)
+	}
+	return id
+}
+
+// artistStarred reports whether an artist row holds a star.
+func artistStarred(t *testing.T, st *Store, id int64) bool {
+	t.Helper()
+	return scalarInt(t, st, `SELECT COUNT(*) FROM entity_play_state
+		WHERE entity_type = 'artist' AND entity_id = ? AND starred_at IS NOT NULL`, id) == 1
+}
+
+// TestARecreditOntoAStandingArtistLeavesTheIdentityBehind: re-crediting every reference
+// of a matched artist to an artist that stands merges the two, and the survivor takes the
+// star and the kept spelling but not the id, hand-set as it was, the marker, the fetched
+// picture or an alias of the name the items left, whichever surface said it.
+func TestARecreditOntoAStandingArtistLeavesTheIdentityBehind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	user := model.Attribution{Source: model.SourceUser}
+	const alphaMBID = "d1d1d1d1-d1d1-d1d1-d1d1-d1d1d1d1d1d1"
+	for _, c := range []struct {
+		name     string
+		book     bool
+		recredit func(t *testing.T, st *Store, item model.PID)
+	}{
+		{"item edit", false, func(t *testing.T, st *Store, item model.PID) {
+			if err := st.EditItemFields(ctx, item, map[string]string{"artist": "Beta", "album_artist": "Beta"},
+				user, model.LockOn, false); err != nil {
+				t.Fatalf("edit: %v", err)
+			}
+		}},
+		{"credit batch", false, func(t *testing.T, st *Store, item model.PID) {
+			if _, err := st.SetItemCreditsBatch(ctx, []model.ItemCreditEdit{{ItemPID: item, Role: model.RoleArtist, Names: []string{"Beta"}}},
+				user, model.LockOn, false, false); err != nil {
+				t.Fatalf("credit batch: %v", err)
+			}
+		}},
+		{"book author", true, func(t *testing.T, st *Store, item model.PID) {
+			if err := st.EditItemFields(ctx, item, map[string]string{"author": "Beta"}, user, model.LockOn, false); err != nil {
+				t.Fatalf("edit author: %v", err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			if c.book {
+				putBook(t, st, lib.ID, bookSpec{path: "/lib/Alpha/Book/book.m4b", essence: "be1", content: "bc1",
+					title: "The Book", author: "Alpha"})
+			} else {
+				// No album artist on Alpha's track, so a credit edit moves the anchor with it.
+				putTrack(t, st, lib.ID, trackSpec{path: "/lib/Alpha/One/01.flac", essence: "e1", content: "c1",
+					title: "S1", artist: "Alpha", album: "One", year: 2001})
+			}
+			putTrack(t, st, lib.ID, trackSpec{path: "/lib/Beta/Other/01.flac", essence: "e2", content: "c2",
+				title: "S2", artist: "Beta", albumArt: "Beta", album: "Other", year: 2002})
+			alpha := identifiedArtist(t, st, "Alpha", alphaMBID)
+			if _, err := st.EditEntityFields(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE id = ?", alpha)),
+				map[string]string{"mbid": alphaMBID}, user, model.LockOn, false); err != nil {
+				t.Fatalf("set the id by hand: %v", err)
+			}
+			item := model.PID(scalarStr(t, st, "SELECT pi.pid FROM playable_item pi WHERE pi.title IN ('S1', 'The Book')"))
+			c.recredit(t, st, item)
+
+			if n := scalarInt(t, st, "SELECT COUNT(*) FROM artist WHERE id = ?", alpha); n != 0 {
+				t.Fatal("Alpha still stands; the re-credit did not merge it")
+			}
+			beta := entityIDByCol(t, st, "artist", "name", "Beta")
+			if mbid := scalarStr(t, st, "SELECT COALESCE(mbid, '') FROM artist WHERE id = ?", beta); mbid != "" {
+				t.Errorf("Beta's mbid = %q, want none", mbid)
+			}
+			if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_curation WHERE entity_type = 'artist' AND entity_id = ? AND field = 'mbid'", beta); n != 0 {
+				t.Errorf("Beta's mbid curation rows = %d, want none", n)
+			}
+			if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_enrichment WHERE entity_type = 'artist' AND entity_id = ?", beta); n != 0 {
+				t.Errorf("Beta's identity markers = %d, want none", n)
+			}
+			if n := artRows(t, st, model.ArtArtist, beta); n != 0 {
+				t.Errorf("Beta's pictures = %d, want none", n)
+			}
+			if got := artistAliasNames(t, st, beta); !slices.Equal(got, []string{"Alpha Kept"}) {
+				t.Errorf("Beta's aliases = %q, want only the kept spelling", got)
+			}
+			if !artistStarred(t, st, beta) {
+				t.Error("Beta did not take Alpha's star")
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestARecreditOntoAFreeNameGivesUpAMatchedID: re-crediting every reference of a matched
+// artist to a name no artist holds renames it in place, keeping its pid, star and kept
+// spelling, but gives up the id enrichment matched and what came with it, keeps no alias
+// of the name the items left, and queues the artist to be decided again.
+func TestARecreditOntoAFreeNameGivesUpAMatchedID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	putTrack(t, st, lib.ID, trackSpec{path: "/lib/Alpha/One/01.flac", essence: "e1", content: "c1",
+		title: "S1", artist: "Alpha", albumArt: "Alpha", album: "One", year: 2001})
+	alpha := identifiedArtist(t, st, "Alpha", "d2d2d2d2-d2d2-d2d2-d2d2-d2d2d2d2d2d2")
+	pid := model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE id = ?", alpha))
+	item := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'S1'"))
+	if err := st.EditItemFields(ctx, item, map[string]string{"artist": "Gamma", "album_artist": "Gamma"},
+		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	if got := scalarStr(t, st, "SELECT pid || '/' || name FROM artist WHERE id = ?", alpha); got != string(pid)+"/Gamma" {
+		t.Fatalf("artist = %s, want Gamma under the kept pid %s", got, pid)
+	}
+	if mbid := scalarStr(t, st, "SELECT COALESCE(mbid, '') FROM artist WHERE id = ?", alpha); mbid != "" {
+		t.Errorf("mbid = %q, want the matched id given up", mbid)
+	}
+	if n := artRows(t, st, model.ArtArtist, alpha); n != 0 {
+		t.Errorf("pictures = %d, want the fetched front taken back", n)
+	}
+	if got := artistAliasNames(t, st, alpha); !slices.Equal(got, []string{"Alpha Kept"}) {
+		t.Errorf("aliases = %q, want only the kept spelling", got)
+	}
+	if !artistStarred(t, st, alpha) {
+		t.Error("the star did not stay")
+	}
+	if target := queuedArtist(t, st, alpha); target == nil || target.MBID != "" {
+		t.Errorf("queued target = %+v, want the artist with no id", target)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestARecreditKeepsAnIDSetByHand: an id a user set, or one a lock holds, stays on an
+// artist a re-credit renames in place; a user's row naming another id than the one the
+// artist holds does not count, and that id goes with its row.
+func TestARecreditKeepsAnIDSetByHand(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const id = "d3d3d3d3-d3d3-d3d3-d3d3-d3d3d3d3d3d3"
+	for _, c := range []struct {
+		name  string
+		attr  model.Attribution
+		lock  model.LockChange
+		moved bool // the artist's id is moved off what the row names
+		kept  bool
+	}{
+		{"set by hand", model.Attribution{Source: model.SourceUser}, model.LockOff, false, true},
+		{"locked", model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockOn, false, true},
+		{"a row naming another id", model.Attribution{Source: model.SourceUser}, model.LockOff, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			putTrack(t, st, lib.ID, trackSpec{path: "/lib/Alpha/One/01.flac", essence: "e1", content: "c1",
+				title: "S1", artist: "Alpha", albumArt: "Alpha", album: "One", year: 2001})
+			alpha := entityPIDByCol(t, st, "artist", "name", "Alpha")
+			if _, err := st.EditEntityFields(ctx, model.MergeArtist, alpha, map[string]string{"mbid": id}, c.attr, c.lock, false); err != nil {
+				t.Fatalf("set the id: %v", err)
+			}
+			want := id
+			if c.moved {
+				want = "d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4"
+				if _, err := st.wdb().ExecContext(ctx, "UPDATE artist SET mbid = ? WHERE pid = ?", want, string(alpha)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			item := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'S1'"))
+			if err := st.EditItemFields(ctx, item, map[string]string{"artist": "Gamma", "album_artist": "Gamma"},
+				model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+				t.Fatalf("edit: %v", err)
+			}
+			mbid := scalarStr(t, st, "SELECT COALESCE(mbid, '') FROM artist WHERE pid = ?", string(alpha))
+			rows := scalarInt(t, st, `SELECT COUNT(*) FROM entity_curation ec JOIN artist a ON a.id = ec.entity_id
+				WHERE ec.entity_type = 'artist' AND a.pid = ? AND ec.field = 'mbid'`, string(alpha))
+			switch {
+			case c.kept && (mbid != want || rows != 1):
+				t.Errorf("mbid %q with %d curation rows, want %s kept with its row", mbid, rows, want)
+			case !c.kept && (mbid != "" || rows != 0):
+				t.Errorf("mbid %q with %d curation rows, want the id given up with its row", mbid, rows)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestRenameEntityCarriesTheArtistsIdentity: renaming the artist itself says it is called
+// otherwise, so its id goes with it onto a name another artist holds, and in place it
+// keeps its id and an alias of the name it left.
+func TestRenameEntityCarriesTheArtistsIdentity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	user := model.Attribution{Source: model.SourceUser}
+	const alphaMBID = "d5d5d5d5-d5d5-d5d5-d5d5-d5d5d5d5d5d5"
+
+	t.Run("onto a taken name", func(t *testing.T) {
+		t.Parallel()
+		st, lib := entityFixture(t)
+		putTrack(t, st, lib.ID, trackSpec{path: "/lib/Alpha/One/01.flac", essence: "e1", content: "c1",
+			title: "S1", artist: "Alpha", albumArt: "Alpha", album: "One", year: 2001})
+		putTrack(t, st, lib.ID, trackSpec{path: "/lib/Beta/Other/01.flac", essence: "e2", content: "c2",
+			title: "S2", artist: "Beta", albumArt: "Beta", album: "Other", year: 2002})
+		alpha := identifiedArtist(t, st, "Alpha", alphaMBID)
+		if _, err := st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE id = ?", alpha)),
+			map[string]string{"name": "Beta"}, user, model.LockOff, false); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		beta := entityIDByCol(t, st, "artist", "name", "Beta")
+		if mbid := scalarStr(t, st, "SELECT COALESCE(mbid, '') FROM artist WHERE id = ?", beta); mbid != alphaMBID {
+			t.Errorf("Beta's mbid = %q, want Alpha's carried", mbid)
+		}
+		if !slices.Contains(artistAliasNames(t, st, beta), "Alpha") {
+			t.Errorf("Beta's aliases = %q, want Alpha's name kept", artistAliasNames(t, st, beta))
+		}
+		assertVerifyClean(t, st)
+	})
+
+	t.Run("in place", func(t *testing.T) {
+		t.Parallel()
+		st, lib := entityFixture(t)
+		putTrack(t, st, lib.ID, trackSpec{path: "/lib/Alpha/One/01.flac", essence: "e1", content: "c1",
+			title: "S1", artist: "Alpha", albumArt: "Alpha", album: "One", year: 2001})
+		alpha := identifiedArtist(t, st, "Alpha", alphaMBID)
+		if _, err := st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE id = ?", alpha)),
+			map[string]string{"name": "Gamma"}, user, model.LockOff, false); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		if mbid := scalarStr(t, st, "SELECT COALESCE(mbid, '') FROM artist WHERE id = ?", alpha); mbid != alphaMBID {
+			t.Errorf("mbid = %q, want it kept", mbid)
+		}
+		if got := artistAliasNames(t, st, alpha); !slices.Contains(got, "Alpha") || !slices.Contains(got, "Alpha Band") {
+			t.Errorf("aliases = %q, want the old name and the lookup's kept", got)
+		}
+		assertVerifyClean(t, st)
+	})
+}
+
+// TestARecreditOntoAFreeNameTakesBackArtFetchedByName: an artist MusicBrainz never matched
+// holds a portrait a provider found by its name. A re-credit to a free name renames it in
+// place, and the portrait of the old name goes with what else was matched on it.
+func TestARecreditOntoAFreeNameTakesBackArtFetchedByName(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	putTrack(t, st, lib.ID, trackSpec{path: "/lib/Alpha/One/01.flac", essence: "e1", content: "c1",
+		title: "S1", artist: "Alpha", albumArt: "Alpha", album: "One", year: 2001})
+	alpha, id := entityPIDByCol(t, st, "artist", "name", "Alpha"), entityIDByCol(t, st, "artist", "name", "Alpha")
+	if err := st.ApplyArtistArtBackfill(ctx, model.ArtistArtBackfill{ArtistID: id, PID: alpha,
+		Art: rgEnrichArt("alpha-front"), Front: model.ArtHalf{Asked: true, Provider: "byname"}}); err != nil {
+		t.Fatalf("fetch by name: %v", err)
+	}
+	item := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'S1'"))
+	if err := st.EditItemFields(ctx, item, map[string]string{"artist": "Gamma", "album_artist": "Gamma"},
+		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	if got := scalarStr(t, st, "SELECT name FROM artist WHERE id = ?", id); got != "Gamma" {
+		t.Fatalf("artist = %q, want Gamma renamed in place", got)
+	}
+	if n := artRows(t, st, model.ArtArtist, id); n != 0 {
+		t.Errorf("pictures = %d, want the old name's portrait taken back", n)
 	}
 	assertVerifyClean(t, st)
 }

@@ -1473,3 +1473,43 @@ func TestEnrichmentLyricsSurviveASilentRescan(t *testing.T) {
 		t.Errorf("lyrics = %+v (err %v), want the file's own", ly, err)
 	}
 }
+
+// TestALockedRecreditTakesNoIDFromTheFile: a file whose tags carry its artist's
+// MusicBrainz id is re-credited under a lock to someone else. A forced rescan keeps the
+// locked credit and hands the file's ids to nobody, since the file pairs them with its own
+// names. A respelling names the same people and keeps them.
+func TestALockedRecreditTakesNoIDFromTheFile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const alphaID = "e1e1e1e1-e1e1-e1e1-e1e1-e1e1e1e1e1e1"
+	for _, c := range []struct {
+		name, to, want string
+	}{
+		{"other people", "Gamma", ""},
+		{"a respelling", "ALPHA", alphaID},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			file := trackSpec{path: "/lib/Alpha/One/01.flac", essence: "e1", content: "c1", title: "S1",
+				artist: "Alpha", albumArt: "Alpha", album: "One", year: 2001,
+				mbArtists: []string{alphaID}, mbAlbumArtists: []string{alphaID}, preserveLocks: true}
+			putTrack(t, st, lib.ID, file)
+			item := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item"))
+			if err := st.EditItemFields(ctx, item, map[string]string{"artist": c.to, "album_artist": c.to},
+				model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+				t.Fatalf("re-credit: %v", err)
+			}
+			file.content = "c1b"
+			putTrack(t, st, lib.ID, file)
+			got := scalarStr(t, st, `SELECT a.name || '/' || COALESCE(a.mbid, '') FROM track t JOIN artist a ON a.id = t.artist_id`)
+			if want := c.to + "/" + c.want; got != want {
+				t.Errorf("artist after the rescan = %s, want %s", got, want)
+			}
+			if n := scalarInt(t, st, "SELECT COUNT(*) FROM artist"); n != 1 {
+				t.Errorf("artists = %d, want the re-credited one alone", n)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}

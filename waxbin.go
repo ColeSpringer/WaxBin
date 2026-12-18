@@ -2197,10 +2197,11 @@ func (l *Library) EditField(ctx context.Context, itemPID model.PID, field, value
 // the kind, and a field that does not apply to the item's kind is rejected.
 //
 // With opts.WriteBack set, the values are also written into the backing files' on-disk
-// tags. A track writes every edited scalar to its file; a book writes the audiobook
-// tags a scan reads back (title to ALBUM, author to ALBUMARTIST, narrator to NARRATOR
-// and COMPOSER, series and sequence to GROUPING, the rest under the keys
-// meta.BookFieldTagKeys names) across all its parts.
+// tags. A track writes every edited scalar to its file, and clears the MusicBrainz ids the
+// file lists beside an artist or album artist the edit credits to other people than the
+// file names; a book writes the audiobook tags a scan reads back (title to ALBUM, author
+// to ALBUMARTIST, narrator to NARRATOR and COMPOSER, series and sequence to GROUPING, the
+// rest under the keys meta.BookFieldTagKeys names) across all its parts.
 //
 // Write-back runs after the catalog edit has committed, so a file that cannot be
 // written (a read-only mount, a permission error, an unrepresentable value, a file
@@ -2257,6 +2258,15 @@ func (l *Library) EditManyFields(ctx context.Context, itemPIDs []model.PID, edit
 // or rolls back together; a duplicate pid or any invalid entry rejects it. Write-back
 // then mirrors each item's own map into its tags, best-effort, as EditManyFields does;
 // see there for the error contract.
+//
+// An artist the batch moves whole, every reference to it, is renamed in place and keeps its
+// pid and star, or is merged into the artist that holds the new name, which takes its star
+// while its pid goes. The edit says who the items are credited to, so the artist leaves
+// behind the id enrichment matched on the name the items left, with what came with it, and
+// keeps no alias of that name; an id a hand set stays on an artist renamed in place. With
+// write-back, an artist or album artist credited to other people also clears the
+// MusicBrainz ids the files list for it, which a file pairs with its names by position.
+// RenameEntity renames the artist itself instead, and keeps its identity.
 func (l *Library) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit, opts EditOptions) (*BatchEditResult, error) {
 	prior, err := l.priorTitles(ctx, opts.WriteBack, edits)
 	if err != nil {
@@ -2697,7 +2707,7 @@ func (l *Library) writeBackFields(ctx context.Context, itemPID model.PID, edits 
 			kept = append(kept, "title")
 		}
 	}
-	return l.writeBackItemEdits(ctx, "waxbin.EditFields", itemPID, edits, nil, kept)
+	return l.writeBackItemEdits(ctx, "waxbin.EditFields", itemPID, edits, nil, kept, true)
 }
 
 // writeBackItemEdits mirrors one item's committed field edits and credit edits into its
@@ -2705,9 +2715,13 @@ func (l *Library) writeBackFields(ctx context.Context, itemPID model.PID, edits 
 // rename can produce both on one item (its performing credit and its producer credit), and
 // writing them separately would rewrite every file twice, doubling the mtime churn and the
 // next scan's work. Either half may be empty; op names the verb for the drift diagnostics.
-// kept names display fields the caller found unchanged, whose sort tags stay.
+// kept names display fields the caller found unchanged, whose sort tags stay. itemEdit is an
+// item or credit edit, which says who the items are credited to: a track's write then clears
+// the MusicBrainz ids its file lists beside an artist or album artist it credits to other
+// people than the file names (creditIDClears). A rename of the entity keeps the artist and
+// its ids.
 func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID model.PID,
-	edits map[string]string, roles []creditRoleEdit, kept []string) error {
+	edits map[string]string, roles []creditRoleEdit, kept []string, itemEdit bool) error {
 	// The reported edit map is both halves: a caller reading it back has to see every
 	// value the pass meant to write, whichever surface produced it.
 	all := make(map[string]string, len(edits)+len(roles))
@@ -2769,6 +2783,9 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 			}
 			tagEdits = append(tagEdits, te)
 			settles = append(settles, model.CreditField(r.role))
+		}
+		if itemEdit {
+			tagEdits = append(tagEdits, creditIDClears(edits, roles)...)
 		}
 	case model.KindBook:
 		if len(edits) > 0 {
@@ -2868,6 +2885,32 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 		}
 	}
 	return wbErr.result()
+}
+
+// creditIDClears clears the MusicBrainz ids a track's file lists beside the artist or album
+// artist an item or credit edit names, where the file's own credit names other people
+// (meta.CreditIDsClear). The file is the one to ask, not the catalog: an edit made
+// catalog-only and paid later by the same edit with write-back finds the catalog naming the
+// new people already.
+func creditIDClears(edits map[string]string, roles []creditRoleEdit) []meta.TagEdit {
+	var out []meta.TagEdit
+	add := func(field string, names []string) {
+		if e, ok := meta.CreditIDsClear(field, names); ok {
+			out = append(out, e)
+		}
+	}
+	if v, ok := edits["artist"]; ok {
+		add("artist", identity.SplitPerformerCredit(v))
+	}
+	for _, r := range roles {
+		if r.role == model.RoleArtist {
+			add("artist", r.names)
+		}
+	}
+	if v, ok := edits["album_artist"]; ok {
+		add("album_artist", identity.SplitPerformerCredit(v))
+	}
+	return out
 }
 
 // hasAuthorCredit reports whether a credit pass writes the book author, which is the one

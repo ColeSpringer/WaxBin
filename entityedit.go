@@ -70,7 +70,11 @@ func (o EntityEditOptions) Attribution() model.Attribution {
 // the survivor to edit instead, since the merge deletes the row those other values were
 // written to. The report's Merges names every entity the clear merged into another, each
 // with the one it went into: the entity itself when it merged into its twin, and every
-// album the re-key carried onto a key another album held.
+// album the re-key carried onto a key another album held. Moving an artist's or a release
+// group's id, a clear or a correction, takes back what enrichment matched on the old one
+// and queues the entity to be decided again under the id it holds; an artist cleared with
+// the lock on is still asked by name, and that match lands nothing on it, nor is a portrait
+// fetched for it by name.
 //
 // With opts.WriteBack the edited values that round-trip through a rescan are also fanned
 // out across the entity's member files' on-disk tags, and an album's or a release group's

@@ -1380,12 +1380,12 @@ func (s *Service) stall(st *runState, p phase, res *Result, beat func(string) er
 // rider and always settles.
 func (s *Service) enrichArtist(ctx context.Context, st *runState, t model.EnrichTarget) (outcome, error) {
 	enr := model.ArtistEnrichment{ArtistID: t.ID, PID: t.PID}
-	a, err := s.resolveArtist(ctx, st, t)
+	a, byName, err := s.resolveArtist(ctx, st, t)
 	if err != nil {
 		return outcome{}, err
 	}
 	if a != nil {
-		enr.Matched = true
+		enr.Matched, enr.ByName = true, byName
 		enr.MBID = a.ID
 		// Store the sort-name as an alias only when it differs from the display name
 		// (e.g. "Beatles, The" for "The Beatles"); an identical sort-name adds nothing.
@@ -1401,20 +1401,22 @@ func (s *Service) enrichArtist(ctx context.Context, st *runState, t model.Enrich
 	return outcome{matched: enr.Matched}, nil
 }
 
-// resolveArtist looks up an artist by MBID, or searches by name when it has none.
-// A CodeNotFound on an MBID lookup (a stale/wrong id) degrades to a name search
-// (searchArtist itself returns no match for an empty/symbol-only name).
-func (s *Service) resolveArtist(ctx context.Context, st *runState, t model.EnrichTarget) (*mbArtist, error) {
+// resolveArtist looks up an artist by MBID, or searches by name when it has none, and
+// reports whether the answer came from the search. A CodeNotFound on an MBID lookup (a
+// stale/wrong id) degrades to a name search (searchArtist itself returns no match for an
+// empty/symbol-only name).
+func (s *Service) resolveArtist(ctx context.Context, st *runState, t model.EnrichTarget) (*mbArtist, bool, error) {
 	if t.MBID != "" {
 		a, err := s.mb.lookupArtist(ctx, st.forced(), t.MBID)
 		if err == nil {
-			return a, nil
+			return a, false, nil
 		}
 		if !waxerr.Is(err, waxerr.CodeNotFound) {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	return s.mb.searchArtist(ctx, st.forced(), t.Name)
+	a, err := s.mb.searchArtist(ctx, st.forced(), t.Name)
+	return a, true, err
 }
 
 // enrichReleaseGroup resolves one release group (MBID lookup, else text search, else

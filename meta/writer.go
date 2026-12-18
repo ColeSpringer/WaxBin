@@ -40,6 +40,28 @@ type TagEdit struct {
 	// surrounding space as identifiers are written: the file keeps any other value the key
 	// holds, and one naming none of them is left as it was. Apply honors it.
 	Drop []string
+	// credit, set by CreditIDsClear, holds a clear back from a file whose credit already
+	// names these people.
+	credit *creditNames
+}
+
+// creditNames is the people a credit names, under its catalog field.
+type creditNames struct {
+	field string
+	names []string
+}
+
+// CreditIDsClear is the edit clearing the MusicBrainz ids a file lists beside its artist
+// credit (field "artist") or album artist credit ("album_artist"), applied only where the
+// credit the file states before the write names other people than names. The file pairs
+// its ids with its names by position, so a credit rewritten to name others would hand them
+// to whoever it names now, while a respelling keeps them. ok is false for another field.
+func CreditIDsClear(field string, names []string) (TagEdit, bool) {
+	key := map[string]string{"artist": ArtistIDTagKey, "album_artist": AlbumArtistIDTagKey}[field]
+	if key == "" {
+		return TagEdit{}, false
+	}
+	return TagEdit{Key: key, credit: &creditNames{field: field, names: names}}, true
 }
 
 // fieldTagKeys maps a catalog metadata field name to its canonical WaxLabel tag key.
@@ -67,6 +89,13 @@ var fieldTagKeys = map[string]string{
 	"mbid":          "MUSICBRAINZ_TRACKID", // recording MBID (track write-back only)
 	"compilation":   "COMPILATION",
 }
+
+// The tags a file lists its artist and album artist credits' MusicBrainz ids in, one per
+// name in the credit's order.
+const (
+	ArtistIDTagKey      = string(tag.MBArtistID)
+	AlbumArtistIDTagKey = string(tag.MBAlbumArtistID)
+)
 
 // TagKeyForField returns the canonical WaxLabel tag key an on-disk write uses for a
 // catalog field name, and whether the field has one.
@@ -579,7 +608,15 @@ func FormRefused(err error) bool {
 // applyEdits records Apply's edits on a parsed file.
 func applyEdits(edits []TagEdit, o applyOptions) func(*waxlabel.Document, *waxlabel.Editor) {
 	return func(doc *waxlabel.Document, ed *waxlabel.Editor) {
+		// Read before any edit lands, since the edits rewrite the credits it compares with.
+		var stated map[string][]string
+		if slices.ContainsFunc(edits, func(e TagEdit) bool { return e.credit != nil }) {
+			stated = statedCredits(doc)
+		}
 		for _, e := range edits {
+			if e.credit != nil && samePeople(stated[e.credit.field], e.credit.names) {
+				continue
+			}
 			k := tag.Key(e.Key)
 			switch {
 			case len(e.Values) > 0:
@@ -606,6 +643,26 @@ func applyEdits(edits []TagEdit, o applyOptions) func(*waxlabel.Document, *waxla
 			ed.SetOutputGain(*o.outputGain)
 		}
 	}
+}
+
+// statedCredits is the people a file's artist and album artist credits name, as a scan
+// reads them: a stated list of several, else the one credit split.
+func statedCredits(doc *waxlabel.Document) map[string][]string {
+	f := doc.Fields()
+	artists := trimAll(f.Artists)
+	if len(artists) < 2 {
+		artists = identity.SplitPerformerCredit(strings.TrimSpace(first(f.Artists)))
+	}
+	return map[string][]string{
+		"artist":       artists,
+		"album_artist": identity.SplitPerformerCredit(strings.TrimSpace(f.AlbumArtist)),
+	}
+}
+
+// samePeople reports whether two credits name the same people in the same order, by match
+// key.
+func samePeople(a, b []string) bool {
+	return slices.EqualFunc(a, b, func(x, y string) bool { return identity.MatchKey(x) == identity.MatchKey(y) })
 }
 
 // ErrNotCustomTag is the cause of an ApplyCustomTags refusal that no later write-back

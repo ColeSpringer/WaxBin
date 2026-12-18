@@ -9,7 +9,7 @@ import (
 )
 
 // TestEditBookAuthorRenamesArtistInPlace: a whole-set author edit rewrites the author
-// artist in place, so its pid, alias, star, and curation survive and the book's
+// artist in place, so its pid, star, and curation survive and the book's
 // contributor row keeps pointing at the same entity. The item's identity key is
 // deliberately untouched: a DB-only author edit does not re-anchor the book (that is
 // write-back's job), so a rescan still finds it by the old key.
@@ -48,8 +48,8 @@ func TestEditBookAuthorRenamesArtistInPlace(t *testing.T) {
 		t.Fatalf("artist = %q/%q/%s, want Janet Author with kept pid %s", name, matchKey, gotPID, artPID)
 	}
 	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Jane Author' AND is_primary=0", artistID); n != 1 {
-		t.Errorf("alias rows = %d, want the old spelling recorded", n)
+		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Jane Author' AND is_primary=0", artistID); n != 0 {
+		t.Errorf("alias rows = %d, want none: an edit of the items keeps no alias of the name they left", n)
 	}
 	if n := scalarInt(t, st,
 		"SELECT COUNT(*) FROM entity_play_state WHERE entity_type='artist' AND entity_id=? AND starred_at IS NOT NULL", artistID); n != 1 {
@@ -288,8 +288,8 @@ func TestBookAuthorRenameOntoExistingArtistMerges(t *testing.T) {
 		t.Errorf("credit rows left on the loser = %d, want 0", n)
 	}
 	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Jane Authr' AND is_primary=0", survivorID); n != 1 {
-		t.Errorf("alias rows = %d, want the loser's spelling recorded", n)
+		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Jane Authr' AND is_primary=0", survivorID); n != 0 {
+		t.Errorf("alias rows = %d, want none: an edit of the items keeps no alias of the name they left", n)
 	}
 	if n := scalarInt(t, st,
 		"SELECT COUNT(*) FROM entity_play_state WHERE entity_type='artist' AND entity_id=? AND starred_at IS NOT NULL", survivorID); n != 1 {

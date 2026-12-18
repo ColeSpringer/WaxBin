@@ -35,7 +35,8 @@ func newCreditCmd(g *globals) *cobra.Command {
 			"clears the role). A credit records user provenance and, by default, locks the " +
 			"credit.<role> field; an artist, composer, author or narrator credit shares that lock " +
 			"with the field it fills. --write-back also mirrors the credit into the file's on-disk " +
-			"tag (a track's music role, or a book's author/narrator across its parts).\n\n" +
+			"tag (a track's music role, or a book's author/narrator across its parts), and an " +
+			"artist credit naming other people clears the MusicBrainz artist ids the file lists.\n\n" +
 			"--batch sets several credits instead: a JSON array of {\"itemPid\": ..., \"role\": " +
 			"..., \"names\": [...]} entries (\"-\" reads stdin), applied in one atomic catalog " +
 			"transaction. One item may appear under two roles, but not twice under one role. It " +

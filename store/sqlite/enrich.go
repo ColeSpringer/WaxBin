@@ -505,9 +505,11 @@ func (s *Store) CountEntitiesNeedingEnrichment(ctx context.Context, q model.Enri
 
 // ApplyArtistEnrichment persists one artist's resolved data: MBID (only when the
 // artist has none, so a tagged id is never overwritten), aliases, and directed
-// relations to other catalog artists. A no-match still writes the marker so the
-// artist is not retried every run. The identity has no rider, since an artist's art is
-// the artist-art backfill's, so the marker always settles.
+// relations to other catalog artists. A match a search by name found lands its aliases
+// and relations only with its id, so a lock that refuses the id (a user's clear) refuses
+// whoever the search found. A no-match still writes the marker so the artist is not
+// retried every run. The identity has no rider, since an artist's art is the artist-art
+// backfill's, so the marker always settles.
 //
 // A forced run re-applies everything, so the entity delta rides on a change (an MBID,
 // alias, or relation that actually landed) rather than on the match.
@@ -529,13 +531,20 @@ func (s *Store) ApplyArtistEnrichment(ctx context.Context, in model.ArtistEnrich
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
-		aliases, err := insertAliasesTx(ctx, tx, in.ArtistID, in.SortName, in.Aliases)
-		if err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		var aliases, relations int
+		holds := wroteMBID || !in.ByName
+		if !holds {
+			if holds, err = artistHoldsMBIDTx(ctx, tx, in.ArtistID, normMBID(in.MBID)); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 		}
-		relations, err := insertRelationsTx(ctx, tx, in.ArtistID, in.Relations)
-		if err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		if holds {
+			if aliases, err = insertAliasesTx(ctx, tx, in.ArtistID, in.SortName, in.Aliases); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if relations, err = insertRelationsTx(ctx, tx, in.ArtistID, in.Relations); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 		}
 		if err := s.markEnrichedTx(ctx, tx, model.EnrichArtistType, in.ArtistID, enrichProviderMusicBrainz, true, in.MBID); err != nil {
 			return err
@@ -547,9 +556,17 @@ func (s *Store) ApplyArtistEnrichment(ctx context.Context, in model.ArtistEnrich
 	})
 }
 
+// artistHoldsMBIDTx reports whether an artist's id is mbid.
+func artistHoldsMBIDTx(ctx context.Context, tx *sql.Tx, artistID int64, mbid string) (bool, error) {
+	var holds bool
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM artist WHERE id = ? AND mbid = ? COLLATE NOCASE AND mbid <> '')",
+		artistID, mbid).Scan(&holds)
+	return holds, err
+}
+
 // insertAliasesTx adds an artist's alternate names, including the MusicBrainz
-// sort-name, ignoring duplicates (UNIQUE(artist_id, name)), and reports how many were
-// new.
+// sort-name, as enrichment's, ignoring duplicates (UNIQUE(artist_id, name)) so a spelling
+// a merge or rename kept stays kept, and reports how many were new.
 func insertAliasesTx(ctx context.Context, tx *sql.Tx, artistID int64, sortName string, aliases []string) (int, error) {
 	names := aliases
 	if strings.TrimSpace(sortName) != "" {
@@ -562,7 +579,7 @@ func insertAliasesTx(ctx context.Context, tx *sql.Tx, artistID int64, sortName s
 			continue
 		}
 		r, err := tx.ExecContext(ctx,
-			"INSERT OR IGNORE INTO artist_alias(artist_id, name, sort_key, is_primary) VALUES (?,?,?,0)",
+			"INSERT OR IGNORE INTO artist_alias(artist_id, name, sort_key, is_primary, source) VALUES (?,?,?,0,'enrichment')",
 			artistID, name, model.SortKey(name))
 		if err != nil {
 			return added, err
@@ -829,13 +846,15 @@ func auxArtVacancy(entityType, idExpr string) string {
 
 // artistArtNeededPredicate selects the artists the artist-art backfill should ask about
 // under opts, reading the artist as a: it carries a name, which is what a provider is
-// asked with; its whole-entity "art" lock does not stand; and one half of its lookup is
-// due (artistArtHalves).
+// asked with; its whole-entity "art" lock does not stand; its id is not locked empty; and
+// one half of its lookup is due (artistArtHalves).
 //
 // As with the release-group twin, the MBID is a hint rather than a gate. A local band or
 // a mis-tagged name never reaches MusicBrainz, so gating on the id skipped exactly the
 // artists least likely to have a portrait. A provider keyed on ids alone answers a nil
-// candidate for an id-less request and the marker records the miss once.
+// candidate for an id-less request and the marker records the miss once. An id a user
+// cleared and locked is the exception: the name is what matched the wrong artist, and a
+// provider asked by it would find that artist's portrait again.
 func artistArtNeededPredicate(slots model.ArtSlots, opts model.EnrichQueueOptions) string {
 	if !slots.Any() {
 		return "1=0"
@@ -844,6 +863,8 @@ func artistArtNeededPredicate(slots model.ArtSlots, opts model.EnrichQueueOption
 	return `a.name <> ''
 	AND NOT EXISTS (SELECT 1 FROM entity_curation ec WHERE ec.entity_type = 'artist'
 		AND ec.entity_id = a.id AND ec.field = 'art' AND ec.locked = 1)
+	AND (COALESCE(a.mbid, '') <> '' OR NOT EXISTS (SELECT 1 FROM entity_curation ec WHERE ec.entity_type = 'artist'
+		AND ec.entity_id = a.id AND ec.field = 'mbid' AND ec.locked = 1))
 	AND (` + front.due(opts) + ` OR ` + aux.due(opts) + `)`
 }
 
@@ -1254,6 +1275,29 @@ func entityHoldsArtRoleTx(ctx context.Context, tx *sql.Tx, entityType model.ArtE
 // the same run.
 func artistMBIDLandedTx(ctx context.Context, tx *sql.Tx, artistID int64) error {
 	return deleteArtBackfillMarkerTx(ctx, tx, model.ArtArtist, artistID)
+}
+
+// artistIDMovedTx takes back what an artist holds on the strength of an id it is losing, or
+// of a name it is losing when it has no id: the art backfill markers, the pictures
+// enrichment fetched in roles no lock holds, the identity marker, enrichment's alternate
+// names, and the relations naming the artist. Enrichment matched each of them on that id or
+// name, so the next pass decides the artist again.
+func artistIDMovedTx(ctx context.Context, tx *sql.Tx, artistID int64) error {
+	if err := artistMBIDLandedTx(ctx, tx, artistID); err != nil {
+		return err
+	}
+	if err := clearEnrichmentArtTx(ctx, tx, model.ArtArtist, artistID); err != nil {
+		return err
+	}
+	if err := clearEntityMarkerTx(ctx, tx, model.EnrichArtistType, artistID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM artist_alias WHERE artist_id = ? AND source = 'enrichment'", artistID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "DELETE FROM artist_relation WHERE src_id = ? OR dst_id = ?", artistID, artistID)
+	return err
 }
 
 // deleteAlbumFieldsMarkerTx drops one album's fields-walk marker. It is keyed by an album

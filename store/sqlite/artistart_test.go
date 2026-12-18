@@ -139,6 +139,32 @@ func TestArtistsNeedingArtBackfillHalves(t *testing.T) {
 	}
 }
 
+// TestArtistArtSkipsAnIDLockedEmpty: an artist whose id a user cleared and locked is not
+// asked about by name, in the queue and the count alike, since its name is what found the
+// wrong artist. One whose id a lock holds is still asked, with the id.
+func TestArtistArtSkipsAnIDLockedEmpty(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, _, pid, _, _ := artistArtFixture(t, "Cleared", "Pinned", "Fresh")
+	user := model.Attribution{Source: model.SourceUser}
+	for name, mbid := range map[string]string{"Cleared": "", "Pinned": "c6c6c6c6-c6c6-c6c6-c6c6-c6c6c6c6c6c6"} {
+		if _, err := st.EditEntityFields(ctx, model.MergeArtist, pid(name), map[string]string{"mbid": mbid},
+			user, model.LockOn, false); err != nil {
+			t.Fatalf("lock %s's id: %v", name, err)
+		}
+	}
+	var run model.EnrichQueueOptions
+	want := map[string]string{"Pinned": "front+aux", "Fresh": "front+aux"}
+	if got := artistArtQueue(t, st, run, bothArtistHalves); !maps.Equal(got, want) {
+		t.Errorf("queue = %v, want %v", got, want)
+	}
+	n, err := st.CountEntitiesNeedingEnrichment(ctx, run, model.EnrichCountOptions{
+		Phases: []model.EnrichPhase{model.EnrichPhaseArtistArt}, ArtistArt: bothArtistHalves}, nil)
+	if err != nil || n != len(want) {
+		t.Errorf("count = %d (err %v), want %d", n, err, len(want))
+	}
+}
+
 // TestApplyArtistArtBackfillSettlesEachHalf: each half the walk asked settles its own
 // marker, matched when an image for it came back, and a half it did not ask keeps
 // whatever stood. A front no provider had stays a miss beside an auxiliary match, and a

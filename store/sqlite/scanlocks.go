@@ -244,8 +244,10 @@ func overlayStoredTrackTx(ctx context.Context, tx *sql.Tx, log logger, fileID in
 	prior.track = &cur
 
 	keepLockedTitle(item, curTitle, locked)
+	file := *tr
 	for f := range locked {
 		copyTrackField(tr, cur, trackColumnOf(f))
+		keepCreditIDsOfTheSamePeople(tr, file, trackColumnOf(f))
 	}
 	// A locked number past the total the file states would read back as "7 of 1", so
 	// that total is cleared the way the renumbering edit cleared it (clearStaleTotalsTx).
@@ -272,6 +274,7 @@ func overlayStoredTrackTx(ctx context.Context, tx *sql.Tx, log logger, fileID in
 			item.Title = curTitle.title
 		} else {
 			copyTrackField(tr, cur, col)
+			keepCreditIDsOfTheSamePeople(tr, file, col)
 		}
 		carried = append(carried, f)
 	}
@@ -423,6 +426,27 @@ func copyTrackField(tr *model.Track, cur model.Track, field string) {
 		tr.MBID = cur.MBID
 	case "compilation":
 		tr.Compilation = cur.Compilation
+	}
+}
+
+// keepCreditIDsOfTheSamePeople drops the file's MusicBrainz ids for an artist or album
+// artist credit the overlay kept when the kept credit names other people than the file's.
+// The file pairs its ids with its own names by position, so they say nothing of the kept
+// ones, and an id handed to them would land on whoever the credit names now.
+func keepCreditIDsOfTheSamePeople(tr *model.Track, file model.Track, col string) {
+	switch col {
+	case "artist":
+		was, _ := creditNames(file.Artist, file.Artists, file.MBArtistIDs)
+		now, _ := creditNames(tr.Artist, tr.Artists, file.MBArtistIDs)
+		if !foldedNamesEqual(was, now) {
+			tr.MBArtistIDs = nil
+		}
+	case "album_artist":
+		was, _ := creditNames(file.AlbumArtist, nil, file.MBAlbumArtistIDs)
+		now, _ := creditNames(tr.AlbumArtist, nil, file.MBAlbumArtistIDs)
+		if !foldedNamesEqual(was, now) {
+			tr.MBAlbumArtistIDs = nil
+		}
 	}
 }
 

@@ -48,7 +48,9 @@ func newEditCmd(g *globals) *cobra.Command {
 			"comment, genre, year, track_no, track_total, disc_no, disc_total, bpm, isrc, mbid, compilation. " +
 			"A track_no or disc_no edited past a total it does not name clears that total, unless the total is locked. " +
 			"A title, album or composer edit drops the sort spelling beside it unless that spelling is locked or edited with it, " +
-			"and an artist or album_artist edit drops that name's spelling, which has no field of its own to lock.\n" +
+			"and an artist or album_artist edit drops that name's spelling, which has no field of its own to lock. " +
+			"With --write-back, an artist or album_artist edit naming other people also clears the MusicBrainz ids " +
+			"the file lists for that credit.\n" +
 			"Book fields: title, title_sort, author, author_sort, narrator, series, subtitle, genre, year, " +
 			"asin, isbn, publisher, edition, description, mbid. A title or author edit drops title_sort or author_sort " +
 			"the same way.",

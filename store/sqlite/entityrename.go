@@ -180,8 +180,12 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
+		basis := mergeByEntity
+		if lock == model.LockOn {
+			basis = mergeAsAlias
+		}
 		affected := newAffectedRollups()
-		if err := renameEntitiesForEditsTx(ctx, tx, s.log, entries, creditTargets, lock == model.LockOn, affected, op); err != nil {
+		if err := renameEntitiesForEditsTx(ctx, tx, s.log, entries, creditTargets, basis, affected, op); err != nil {
 			return err
 		}
 		rep.MemberEdits = make([]model.ItemFieldEdit, 0, len(entries))

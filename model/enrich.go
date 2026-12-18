@@ -258,6 +258,9 @@ type ArtistEnrichment struct {
 	PID      PID
 	Matched  bool
 	MBID     string
+	// ByName is a match a search by the artist's name found, rather than a lookup of the
+	// id it holds. Its names and relations land only with its id.
+	ByName   bool
 	SortName string // MusicBrainz sort-name, stored as a primary alias
 	Aliases  []string
 	// Relations link this artist to OTHER artists, identified by their MBID. The

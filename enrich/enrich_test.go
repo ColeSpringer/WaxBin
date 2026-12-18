@@ -359,6 +359,77 @@ func TestEnrichRespectsGenreLock(t *testing.T) {
 	}
 }
 
+// pinkFloydMB answers a search for Pink Floyd and a lookup of its id, and a lookup of
+// pf-old, an id MusicBrainz has since merged, under the id it was merged into.
+func pinkFloydMB(t *testing.T) *httptest.Server {
+	t.Helper()
+	const body = `{"id":"pf-mbid","name":"Pink Floyd","sort-name":"Pink Floyd","aliases":[{"name":"The Pink Floyd Sound"}]}`
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/artist" && strings.Contains(strings.ToLower(r.URL.Query().Get("query")), "pink floyd"):
+			io(w, `{"artists":[{"id":"pf-mbid","name":"Pink Floyd","sort-name":"Pink Floyd","score":100}]}`)
+		case r.URL.Path == "/artist/pf-mbid", r.URL.Path == "/artist/pf-old":
+			io(w, body)
+		case r.URL.Query().Get("query") != "":
+			io(w, `{"artists":[],"release-groups":[],"releases":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+// TestANameSearchLandsNoNamesOnALockedEmptyID: an artist whose id a user cleared and
+// locked is found again by name, and the names of whoever the search found stay off it
+// with the id the lock refuses.
+func TestANameSearchLandsNoNamesOnALockedEmptyID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, dbPath, lib := openStore(t)
+	seedTrack(t, st, lib.ID, "/lib/a.mp3", "ess-a", "Shine On", "Pink Floyd", "Wish You Were Here")
+	artist := model.PID(scalarStr(t, roDB(t, dbPath), "SELECT pid FROM artist WHERE name = 'Pink Floyd'"))
+	if _, err := st.EditEntityFields(ctx, model.MergeArtist, artist, map[string]string{"mbid": ""},
+		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		t.Fatalf("lock the empty id: %v", err)
+	}
+	mb := pinkFloydMB(t)
+	if _, err := newService(st, mb.URL, mb.URL).Run(ctx, enrich.RunOptions{}, nil); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	db := roDB(t, dbPath)
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM artist_alias al JOIN artist a ON a.id = al.artist_id WHERE a.name = 'Pink Floyd'"); n != 0 {
+		t.Errorf("aliases = %d, want none", n)
+	}
+	if mbid := scalarStr(t, db, "SELECT COALESCE(mbid, '') FROM artist WHERE name = 'Pink Floyd'"); mbid != "" {
+		t.Errorf("mbid = %q, want the locked empty one", mbid)
+	}
+}
+
+// TestALookupOfAMergedIDLandsTheNames: an artist whose files carry an id MusicBrainz has
+// since merged is answered under the id it was merged into, and takes the names.
+func TestALookupOfAMergedIDLandsTheNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, dbPath, lib := openStore(t)
+	seedTrackWith(t, st, lib.ID, "/lib/a.mp3", "ess-a", "Shine On", model.Track{
+		Artist: "Pink Floyd", AlbumArtist: "Pink Floyd", Album: "Wish You Were Here", TrackNo: 1,
+		MBArtistIDs: []string{"pf-old"}})
+	mb := pinkFloydMB(t)
+	if _, err := newService(st, mb.URL, mb.URL).Run(ctx, enrich.RunOptions{}, nil); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	db := roDB(t, dbPath)
+	if n := scalarInt(t, db, `SELECT COUNT(*) FROM artist_alias al JOIN artist a ON a.id = al.artist_id
+		WHERE a.name = 'Pink Floyd' AND al.name = 'The Pink Floyd Sound'`); n != 1 {
+		t.Errorf("the lookup's alias rows = %d, want 1", n)
+	}
+	if mbid := scalarStr(t, db, "SELECT mbid FROM artist WHERE name = 'Pink Floyd'"); mbid != "pf-old" {
+		t.Errorf("mbid = %q, want the artist's own", mbid)
+	}
+}
+
 // caaStatus serves a fixed status code at the front-cover path (for the
 // definitive-vs-transient distinction).
 func caaStatus(t *testing.T, code int) *httptest.Server {

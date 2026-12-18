@@ -890,7 +890,7 @@ func TestMergeUnhandledTypeRefusesBeforeDeleting(t *testing.T) {
 	loser := entityPID(t, st, "artist", "Lose")
 
 	err := st.writeTx(ctx, func(tx *sql.Tx) error {
-		_, err := mergeEntityTx(ctx, tx, model.MergeEntity("bogus"), "artist", survivor, loser, true)
+		_, err := mergeEntityTx(ctx, tx, model.MergeEntity("bogus"), "artist", survivor, loser, mergeAsAlias)
 		return err
 	})
 	if !waxerr.Is(err, waxerr.CodeInvalid) {
@@ -982,6 +982,38 @@ func TestMergeAlbumDropsFieldsMarker(t *testing.T) {
 	if n := scalarInt(t, st,
 		"SELECT COUNT(*) FROM entity_enrichment WHERE entity_type='fields_album' AND entity_id=?", survID); n != 1 {
 		t.Errorf("survivor fields_album rows = %d, want its own kept", n)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestAMergeKeepsASpellingTheLoserKept: a spelling the loser kept from an earlier merge
+// stays kept on the survivor where MusicBrainz lists it for the survivor too, so taking
+// back what the survivor's id matched later leaves it standing.
+func TestAMergeKeepsASpellingTheLoserKept(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	for _, a := range []string{"Alpha", "Alfa", "Beta"} {
+		putTrack(t, st, lib.ID, trackSpec{path: "/lib/" + a + "/1.flac", essence: "e" + a, content: "c" + a,
+			title: "T" + a, artist: a, album: "A " + a, durationMS: 100})
+	}
+	if _, err := st.MergeEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Alpha"), entityPID(t, st, "artist", "Alfa")); err != nil {
+		t.Fatalf("merge Alfa: %v", err)
+	}
+	beta, betaID := entityPID(t, st, "artist", "Beta"), entityIDByCol(t, st, "artist", "name", "Beta")
+	if err := st.ApplyArtistEnrichment(ctx, model.ArtistEnrichment{ArtistID: betaID, PID: beta, Matched: true,
+		MBID: "b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5", Aliases: []string{"Alfa"}}); err != nil {
+		t.Fatalf("enrich Beta: %v", err)
+	}
+	if _, err := st.MergeEntity(ctx, model.MergeArtist, beta, entityPID(t, st, "artist", "Alpha")); err != nil {
+		t.Fatalf("merge Alpha: %v", err)
+	}
+	if _, err := st.EditEntityFields(ctx, model.MergeArtist, beta, map[string]string{"mbid": ""},
+		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		t.Fatalf("clear Beta's id: %v", err)
+	}
+	if got := artistAliasNames(t, st, betaID); !slices.Equal(got, []string{"Alfa", "Alpha"}) {
+		t.Errorf("Beta's aliases = %q, want both kept spellings", got)
 	}
 	assertVerifyClean(t, st)
 }
