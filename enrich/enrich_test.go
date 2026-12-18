@@ -297,7 +297,7 @@ func TestEnrichHappyPath(t *testing.T) {
 	}
 
 	// Coverage reflects the run.
-	cov, err := st.EnrichmentCoverage(ctx)
+	cov, err := st.EnrichmentCoverage(ctx, nil)
 	if err != nil {
 		t.Fatalf("EnrichmentCoverage: %v", err)
 	}

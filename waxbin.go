@@ -2,6 +2,7 @@ package waxbin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -109,6 +110,10 @@ type Library struct {
 	log       *slog.Logger
 	opts      Options
 
+	// enrichExclude is the library's enrichment exclusion, parsed from
+	// Options.Enrichment.Exclude at Open; nil when it has none.
+	enrichExclude *query.Query
+
 	// jobsWG tracks in-flight asynchronous (server-run) jobs started via startJob, so
 	// Close drains them against the still-open store instead of tearing it down mid-job.
 	// jobsMu orders each start against Close: a job counts in jobsWG before Close sets
@@ -197,6 +202,10 @@ func Open(ctx context.Context, opts Options) (*Library, error) {
 			return nil, err
 		}
 	}
+	enrichExclude, err := parseEnrichExclusion(opts.Enrichment.Exclude)
+	if err != nil {
+		return nil, err
+	}
 	// A configured fpcalc that is not there leaves the catalog usable; the analyze pass
 	// refuses until it is, since without it the fingerprints would change algorithm.
 	fpcalc, fpcalcErr := caps.Resolve(opts.FpcalcPath)
@@ -242,6 +251,8 @@ func Open(ctx context.Context, opts Options) (*Library, error) {
 		opts:      opts,
 		fpcalc:    fpcalc,
 		fpcalcErr: fpcalcErr,
+
+		enrichExclude: enrichExclude,
 	}
 	l.life, l.endLife = context.WithCancel(context.Background())
 	// The importer catalogs each placed file through the scanner, so it is wired
@@ -1652,6 +1663,18 @@ type EnrichOptions struct {
 	EntityType read.EntityKind // with EntityPID: scope to one entity
 	EntityPID  model.PID
 
+	// Exclude names items the run leaves out, a rule over query.EntityItems with a
+	// condition and no sort, limit or offset, ORed with the library's
+	// (config.EnrichConfig.Exclude). Every phase passes over the items it names and the
+	// entities only they hold; an entity they share with other items is walked, and what
+	// it gains reaches every member. A scope refuses it and ignores the library's rule,
+	// since it names its targets.
+	//
+	// The tag write-back is not narrowed by it: it writes what the catalog owes every
+	// file, an excluded item's included, since an id goes on every member file of an
+	// album or none. EnrichmentCoverage knows the library's rule, not a run's.
+	Exclude *query.Query
+
 	// WriteTags writes what enrichment filled back into the backing files: everything
 	// not yet on disk for an unlimited full run, the scope's share of it for a scoped
 	// one, and what a limited run looked up. That includes the album and release-group
@@ -1677,6 +1700,14 @@ func (l *Library) enrichScope(ctx context.Context, op string, opts EnrichOptions
 	hasEntity := opts.EntityType != "" || opts.EntityPID != ""
 	if err := enrich.CheckPhaseOptions(opts.Force, hasItem || hasEntity, opts.Phases, opts.ForcePhases); err != nil {
 		return nil, err
+	}
+	if opts.Exclude != nil {
+		if hasItem || hasEntity {
+			return nil, waxerr.New(waxerr.CodeInvalid, op, "a scoped run names its targets and takes no exclusion rule")
+		}
+		if err := sqlite.CheckEnrichExclusion(*opts.Exclude); err != nil {
+			return nil, err
+		}
 	}
 	// The engine owns the install gate, since only it knows the registered providers,
 	// and it is asked here so the refusal precedes the job.
@@ -1741,9 +1772,44 @@ func (l *Library) EnrichmentBuiltins() []enrich.Provider { return l.enricher.Bui
 func (l *Library) EnrichmentPhases() []model.EnrichPhase { return l.enricher.Phases() }
 
 // EnrichmentCoverage reports how many entities have been enriched, and how many present
-// tracks hold lyrics or had a lookup find none, for doctor.
+// tracks hold lyrics or had a lookup find none, for doctor. The track figures leave out
+// the tracks the library's enrichment exclusion names.
 func (l *Library) EnrichmentCoverage(ctx context.Context) (model.EnrichmentCoverage, error) {
-	return l.enricher.Coverage(ctx)
+	return l.enricher.Coverage(ctx, l.enrichExclude)
+}
+
+// parseEnrichExclusion reads the library's enrichment exclusion, a rule document, nil
+// when the configuration gives none.
+func parseEnrichExclusion(doc json.RawMessage) (*query.Query, error) {
+	const op = "waxbin.Open"
+	if noRuleDoc(doc) {
+		return nil, nil
+	}
+	q, err := query.ParseRule(doc)
+	if err == nil {
+		err = sqlite.CheckEnrichExclusion(q)
+	}
+	if err != nil {
+		return nil, waxerr.Wrapf(waxerr.CodeInvalid, op, err, "enrichment.exclude")
+	}
+	return &q, nil
+}
+
+// noRuleDoc reports whether a rule document field gives no rule: absent, or null.
+func noRuleDoc(doc json.RawMessage) bool { return len(doc) == 0 || string(doc) == "null" }
+
+// enrichExclusion is what a run leaves out: nothing for a scoped run, which names its
+// targets, else the library's rule and the run's, either one naming an item.
+func (l *Library) enrichExclusion(run *query.Query, scope *model.EnrichScope) *query.Query {
+	switch {
+	case scope != nil:
+		return nil
+	case l.enrichExclude == nil:
+		return run
+	case run == nil:
+		return l.enrichExclude
+	}
+	return &query.Query{Entity: query.EntityItems, Where: query.Or{Nodes: []query.Node{l.enrichExclude.Where, run.Where}}}
 }
 
 // AltEncoding is one verified alternate encoding of a query item: a different

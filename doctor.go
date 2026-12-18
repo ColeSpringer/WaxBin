@@ -33,12 +33,14 @@ type DoctorReport struct {
 	// Enrichment coverage: entities looked up, and how many a provider matched.
 	EnrichedEntities int
 	EnrichedMatched  int
-	// Lyrics coverage over the present tracks: how many hold lyrics from any source,
-	// and how many have none because a lookup answered that there are none
-	// (EnrichmentCoverage).
+	// Lyrics coverage over the present tracks the library's enrichment exclusion leaves
+	// in: how many hold lyrics from any source, and how many have none because a lookup
+	// answered that there are none (EnrichmentCoverage). TracksExcluded counts the present
+	// tracks the exclusion leaves out of all three.
 	TrackCount        int
 	TracksWithLyrics  int
 	TracksLyricsAsked int
+	TracksExcluded    int
 
 	// Diagnostic coverage: how many persisted file diagnostics exist, and how many
 	// audio files have not had diagnostics derived under the current rule set. A
@@ -146,6 +148,7 @@ func (l *Library) Doctor(ctx context.Context) (*DoctorReport, error) {
 	rep.TrackCount = cov.Tracks
 	rep.TracksWithLyrics = cov.TracksWithLyrics
 	rep.TracksLyricsAsked = cov.TracksLyricsAsked
+	rep.TracksExcluded = cov.TracksExcluded
 
 	diags, err := l.store.CountFileDiagnostics(ctx)
 	if err != nil {

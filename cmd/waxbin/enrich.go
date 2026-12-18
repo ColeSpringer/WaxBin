@@ -2,12 +2,14 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/enrich"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/proxy"
+	"github.com/colespringer/waxbin/query"
 	"github.com/colespringer/waxbin/read"
 	"github.com/colespringer/waxbin/waxerr"
 	"github.com/spf13/cobra"
@@ -21,6 +23,7 @@ func newEnrichCmd(g *globals) *cobra.Command {
 	var entity string
 	var forcePhases []string
 	var phases []string
+	var excludeRule string
 	phaseList := enrichPhaseList()
 	cmd := &cobra.Command{
 		Use:   "enrich",
@@ -79,12 +82,21 @@ func newEnrichCmd(g *globals) *cobra.Command {
 			"also how a group enriched before records existed gets one.\n\n" +
 			"--phase runs only the named phases (repeatable), forced or not; combine it with " +
 			"--item or --entity for a narrow fix. With --write-tags such a run writes back " +
-			"only what is owed on the targets it walked.",
+			"only what is owed on the targets it walked.\n\n" +
+			"--exclude-rule leaves out the items a JSON rule document names (as smartplaylist " +
+			"--rule reads one) and the albums, release groups and artists only they hold, so a " +
+			"download marked by its tags is never asked about; one such an item shares with " +
+			"other items is still walked. enrichment.exclude in config does the same for every " +
+			"run, and either one leaves an item out. A scoped run names its targets, so it takes " +
+			"no rule and ignores the config's.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// Flag-shape errors fail here, before the write lock is taken or the
 			// server dialed; the facade re-validates for embedders and the proxy.
 			if item != "" && entity != "" {
 				return waxerr.New(waxerr.CodeInvalid, "enrich", "scope by --item or --entity, not both")
+			}
+			if excludeRule != "" && (item != "" || entity != "") {
+				return waxerr.New(waxerr.CodeInvalid, "enrich", "a scoped run names its targets and takes no exclusion rule")
 			}
 			if err := enrich.CheckPhaseOptions(force, item != "" || entity != "",
 				model.EnrichPhasesOf(phases), model.EnrichPhasesOf(forcePhases)); err != nil {
@@ -106,6 +118,20 @@ func newEnrichCmd(g *globals) *cobra.Command {
 				}
 				opts.EntityType, opts.EntityPID = read.EntityKind(typ), model.PID(pid)
 				params.EntityType, params.EntityPID = typ, pid
+			}
+			if excludeRule != "" {
+				data, err := os.ReadFile(excludeRule)
+				if err != nil {
+					return waxerr.Wrapf(waxerr.CodeIO, "enrich", err, "reading %s", excludeRule)
+				}
+				q, err := query.ParseRule(data)
+				if err != nil {
+					return err
+				}
+				if params.Exclude, err = query.MarshalRule(q); err != nil {
+					return err
+				}
+				opts.Exclude = &q
 			}
 
 			// Submit to a running server so the enrichment pass runs there (it stays
@@ -156,6 +182,8 @@ func newEnrichCmd(g *globals) *cobra.Command {
 		"re-ask one phase alone for every target that still has a slot to fill, marker or none (repeatable or comma-separated): "+phaseList)
 	cmd.Flags().StringSliceVar(&phases, "phase", nil,
 		"run only these phases; combine with --item or --entity for a narrow fix (repeatable or comma-separated): "+phaseList)
+	cmd.Flags().StringVar(&excludeRule, "exclude-rule", "",
+		"leave out the items a JSON rule document names and the entities only they hold (beside enrichment.exclude)")
 	return cmd
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/colespringer/waxbin/enrich"
 	"github.com/colespringer/waxbin/internal/testcatalog"
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/query"
 	"github.com/colespringer/waxbin/waxerr"
 	"github.com/spf13/cobra"
 )
@@ -36,6 +38,7 @@ func TestEnrichScopeFlagValidation(t *testing.T) {
 		{"phase with a scope", []string{"--item", "01J0X", "--force-phase", "lyrics"}, "cannot combine"},
 		{"unknown listed phase", []string{"--phase", "nope"}, "unknown enrichment phase"},
 		{"forced phase not listed", []string{"--phase", "lyrics", "--force-phase", "artist"}, "not among"},
+		{"an exclusion with a scope", []string{"--item", "01J0X", "--exclude-rule", "no-such-rule.json"}, "takes no exclusion rule"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -179,6 +182,74 @@ func TestEnrichPhaseReachesTheRun(t *testing.T) {
 	_, err := runCLIJSONEnv(t, envOf("WAXBIN_ENRICH_CONTACT", "test@example.com"), db, root, "enrich", "--phase", "track-fields")
 	if !waxerr.Is(err, waxerr.CodeUnsupported) || !strings.Contains(err.Error(), "track-fields") {
 		t.Fatalf("enrich --phase track-fields = %v, want the unbuilt phase refused", err)
+	}
+}
+
+// TestEnrichExcludeRuleReachesTheRun: --exclude-rule reads a rule document, which the run
+// checks before anything is asked; a file that is missing or holds no rule is refused.
+func TestEnrichExcludeRuleReachesTheRun(t *testing.T) {
+	t.Parallel()
+	db, root := testcatalog.Seed(t, filepath.Join(t.TempDir(), "catalog.db")), t.TempDir()
+	env := envOf("WAXBIN_ENRICH_CONTACT", "test@example.com")
+	write := func(name string, q query.Query) string {
+		t.Helper()
+		doc, err := query.MarshalRule(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, doc, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	byTag := query.New(query.EntityItems).Where("tag.RELEASESTATUS", query.OpIs, "unofficial")
+	if _, err := runCLIJSONEnv(t, env, db, root, "enrich", "--exclude-rule", filepath.Join(t.TempDir(), "missing.json")); !waxerr.Is(err, waxerr.CodeIO) {
+		t.Errorf("a missing rule file = %v, want CodeIO", err)
+	}
+	notRule := filepath.Join(t.TempDir(), "profile.json")
+	if err := os.WriteFile(notRule, []byte(`{"kind":"waxbin.profile","version":1,"payload":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLIJSONEnv(t, env, db, root, "enrich", "--exclude-rule", notRule); !waxerr.Is(err, waxerr.CodeInvalid) {
+		t.Errorf("a file holding no rule = %v, want CodeInvalid", err)
+	}
+	sorted := write("sorted.json", byTag.OrderBy("title", false).Build())
+	if _, err := runCLIJSONEnv(t, env, db, root, "enrich", "--exclude-rule", sorted); !waxerr.Is(err, waxerr.CodeInvalid) ||
+		!strings.Contains(err.Error(), "no sort, limit or offset") {
+		t.Errorf("a sorted rule = %v, want the run to refuse it", err)
+	}
+	good := write("unofficial.json", query.New(query.EntityItems).Where("tag.RELEASESTATUS", query.OpIs, "unofficial").Build())
+	if _, err := runCLIJSONEnv(t, env, db, root, "enrich", "--exclude-rule", good); err != nil {
+		t.Errorf("enrich --exclude-rule = %v, want a run", err)
+	}
+}
+
+// TestEnrichmentExcludeFromConfigIsCheckedAtOpen: enrichment.exclude in the config file is a
+// rule document the catalog's open checks, so one a pass cannot use stops every command.
+func TestEnrichmentExcludeFromConfigIsCheckedAtOpen(t *testing.T) {
+	t.Parallel()
+	db, root := testcatalog.Seed(t, filepath.Join(t.TempDir(), "catalog.db")), t.TempDir()
+	withConfig := func(q query.Query) func(string) string {
+		t.Helper()
+		doc, err := query.MarshalRule(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := filepath.Join(t.TempDir(), "waxbin.json")
+		if err := os.WriteFile(cfg, []byte(`{"enrichment":{"exclude":`+string(doc)+`}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return envOf("WAXBIN_ENRICH_CONTACT", "test@example.com", "WAXBIN_CONFIG", cfg)
+	}
+	byTag := query.New(query.EntityItems).Where("tag.RELEASESTATUS", query.OpIs, "unofficial")
+	_, err := runCLIJSONEnv(t, withConfig(byTag.Limit(5).Build()), db, root, "enrich")
+	if !waxerr.Is(err, waxerr.CodeInvalid) || !strings.Contains(err.Error(), "enrichment.exclude") {
+		t.Errorf("enrich under a limited config rule = %v, want the open to refuse it by name", err)
+	}
+	good := query.New(query.EntityItems).Where("tag.RELEASESTATUS", query.OpIs, "unofficial").Build()
+	if _, err := runCLIJSONEnv(t, withConfig(good), db, root, "enrich"); err != nil {
+		t.Errorf("enrich under a config rule = %v, want a run", err)
 	}
 }
 

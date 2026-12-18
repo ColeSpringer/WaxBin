@@ -45,8 +45,9 @@ import (
 // which an older server refused, answers with an empty oldAlbumPid, and edit_entity's
 // result carries stripsOwed, an added field. So does detach's, which an older server leaves
 // out (a client reads none owed); and a detach that would leave the member on its album,
-// which an older server answered as done, is refused.
-const ProtocolVersion = 26
+// which an older server answered as done, is refused. On 27 run_enrich carries exclude,
+// which an older server would drop and then enrich what the caller asked to leave out.
+const ProtocolVersion = 27
 
 // ReasonUnknownMethod is a server's refusal of a method it does not have, which is how a
 // client meets a server built before the method was added.
@@ -1050,6 +1051,9 @@ type EnrichParams struct {
 	// Additive: an older server drops it and runs without the write-back, which is
 	// the same as the default.
 	WriteTags bool `json:"writeTags,omitempty"`
+	// Exclude is a marshaled query rule document naming items the run leaves out (opaque
+	// to this package); the server parses and checks it.
+	Exclude json.RawMessage `json:"exclude,omitempty"`
 }
 
 // OrganizeParams is the run_organize request payload. Rule is a marshaled query

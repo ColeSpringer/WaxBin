@@ -11,6 +11,7 @@ import (
 
 	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/query"
 	"github.com/colespringer/waxbin/read"
 	"github.com/colespringer/waxbin/waxerr"
 )
@@ -229,12 +230,11 @@ func enrichIDsFilter(col string, ids []int64) (string, []any) {
 // it anymore.
 func (s *Store) ArtistsNeedingEnrichment(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, ids []int64) ([]model.EnrichTarget, error) {
 	const op = "store.ArtistsNeedingEnrichment"
-	scopeClause, scopeArgs := enrichIDsFilter("a.id", ids)
-	stmt := `SELECT a.id, a.pid, a.name, COALESCE(a.mbid,'')
-		FROM artist a
-		WHERE a.id > ? AND ` + enrichBacksFilter(enrichArtistBacksItems, ids) + ` AND ` + notEnriched(model.EnrichArtistType, "a.id", opts) + scopeClause + `
-		ORDER BY a.id LIMIT ?`
-	args := append(append([]any{afterID}, scopeArgs...), limitOr(limit))
+	w, err := phaseWalk(model.EnrichPhaseArtist, opts, ids, model.ArtSlots{})
+	if err != nil {
+		return nil, err
+	}
+	stmt, args := w.page(`a.id, a.pid, a.name, COALESCE(a.mbid,'')`, "", nil, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -261,34 +261,39 @@ func (s *Store) ArtistsNeedingEnrichment(ctx context.Context, opts model.EnrichQ
 // drops the backs-items ghost heuristic for the explicit targets.
 func (s *Store) ReleaseGroupsNeedingEnrichment(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, includeRepFile bool, ids []int64) ([]model.EnrichTarget, error) {
 	const op = "store.ReleaseGroupsNeedingEnrichment"
-	// The representative file's pid, path and duration must come from one row, so a single
-	// correlated subquery picks the file id (deterministically, lowest first) and the
-	// join reads both columns from that same file. That keeps a path from ever pairing
-	// with a duration read off a different file.
-	repJoin, repCols := "", "'', X'', 0"
-	if includeRepFile {
-		repJoin = ` LEFT JOIN file rf ON rf.id = (
-			SELECT pf.file_id FROM item_file pf
-			JOIN track t ON t.item_id = pf.item_id
-			JOIN album al ON al.id = t.album_id
-			WHERE al.release_group_id = rg.id AND pf.role = 'primary'
-			ORDER BY pf.file_id LIMIT 1)`
-		repCols = "COALESCE(rf.pid, ''), COALESCE(rf.path, X''), COALESCE(rf.duration_ms, 0)"
+	w, err := phaseWalk(model.EnrichPhaseReleaseGroup, opts, ids, model.ArtSlots{})
+	if err != nil {
+		return nil, err
 	}
-	scopeClause, scopeArgs := enrichIDsFilter("rg.id", ids)
-	stmt := `SELECT rg.id, rg.pid, rg.title, COALESCE(rg.mbid,''), COALESCE(ar.name,''), ` + repCols + `,
+	// The representative file's pid, path and duration must come from one row, so a single
+	// correlated subquery picks one primary edge and the joins read the file and the edge's
+	// own length from it. The fingerprint is read from the file's start, so a present track
+	// is preferred, then a whole-file one, then the first window of a rip a cue sheet carves,
+	// whose length is its own rather than the image's. An excluded item's file is never
+	// picked.
+	repJoin, repCols, repArgs := "", "'', X'', 0", []any(nil)
+	if includeRepFile {
+		var outside string
+		outside, repArgs = w.outside("xf.item_id")
+		repJoin = ` LEFT JOIN item_file pf ON pf.rowid = (
+			SELECT xf.rowid FROM item_file xf
+			JOIN track xt ON xt.item_id = xf.item_id
+			JOIN album xal ON xal.id = xt.album_id
+			JOIN playable_item xp ON xp.id = xf.item_id
+			WHERE xal.release_group_id = rg.id AND xf.role = 'primary'` + outside + `
+			ORDER BY xp.state <> 'present', xf.start_frames IS NOT NULL, xf.start_frames, xf.file_id LIMIT 1)
+		LEFT JOIN file f ON f.id = pf.file_id`
+		repCols = "COALESCE(f.pid, ''), COALESCE(f.path, X''), COALESCE(" + itemEffectiveDurationExpr + ", 0)"
+	}
+	stmt, args := w.page(`rg.id, rg.pid, rg.title, COALESCE(rg.mbid,''), COALESCE(ar.name,''), `+repCols+`,
 		EXISTS(SELECT 1 FROM entity_curation ec WHERE ec.entity_type = 'release_group'
 		       AND ec.entity_id = rg.id AND ec.field = 'art' AND ec.locked = 1),
-		` + groupEnrichmentFrontHash("rg.id") + `,
+		`+groupEnrichmentFrontHash("rg.id")+`,
 		EXISTS(SELECT 1 FROM art_map am WHERE am.entity_type = 'release_group'
 		       AND am.entity_id = rg.id AND am.role = 'front'),
 		EXISTS(SELECT 1 FROM album al JOIN track t ON t.album_id = al.id
-		       WHERE al.release_group_id = rg.id AND ` + trackTakesGroupGenres + `)
-		FROM release_group rg
-		LEFT JOIN artist ar ON ar.id = rg.primary_artist_id` + repJoin + `
-		WHERE rg.id > ? AND ` + enrichBacksFilter(enrichRGBacksItems, ids) + ` AND ` + notEnriched(model.EnrichReleaseGroupType, "rg.id", opts) + scopeClause + `
-		ORDER BY rg.id LIMIT ?`
-	args := append(append([]any{afterID}, scopeArgs...), limitOr(limit))
+		       WHERE al.release_group_id = rg.id AND `+trackTakesGroupGenres+`)`,
+		` LEFT JOIN artist ar ON ar.id = rg.primary_artist_id`+repJoin, repArgs, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -326,12 +331,12 @@ func (s *Store) ReleaseGroupsNeedingEnrichment(ctx context.Context, opts model.E
 // contributors still enrich through the artist phase).
 func (s *Store) BooksNeedingEnrichment(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, ids []int64) ([]model.EnrichTarget, error) {
 	const op = "store.BooksNeedingEnrichment"
-	scopeClause, scopeArgs := enrichIDsFilter("b.item_id", ids)
-	stmt := `SELECT b.item_id, pi.pid, pi.title, COALESCE(b.mbid,''), COALESCE(b.author,'')
-		FROM book b JOIN playable_item pi ON pi.id = b.item_id
-		WHERE b.item_id > ? AND b.mbid IS NOT NULL AND b.mbid <> '' AND ` + notEnriched(model.EnrichBookType, "b.item_id", opts) + scopeClause + `
-		ORDER BY b.item_id LIMIT ?`
-	args := append(append([]any{afterID}, scopeArgs...), limitOr(limit))
+	w, err := phaseWalk(model.EnrichPhaseBook, opts, ids, model.ArtSlots{})
+	if err != nil {
+		return nil, err
+	}
+	stmt, args := w.page(`b.item_id, pi.pid, pi.title, COALESCE(b.mbid,''), COALESCE(b.author,'')`,
+		` JOIN playable_item pi ON pi.id = b.item_id`, nil, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -365,18 +370,13 @@ func (s *Store) BooksNeedingEnrichment(ctx context.Context, opts model.EnrichQue
 // release-group phase in the same pass picks up the ids that phase just filled.
 func (s *Store) AlbumsNeedingReleaseMatch(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, ids []int64) ([]model.EnrichTarget, error) {
 	const op = "store.AlbumsNeedingReleaseMatch"
-	scopeClause, scopeArgs := enrichIDsFilter("al.id", ids)
-	stmt := `SELECT al.id, al.pid, al.title, rg.mbid, COALESCE(al.barcode,''), COALESCE(al.catalog_number,''),
-			COALESCE(al.media,''), COALESCE(al.country,''), COALESCE(ar.name,'')
-		FROM album al JOIN release_group rg ON rg.id = al.release_group_id
-		LEFT JOIN artist ar ON ar.id = rg.primary_artist_id
-		WHERE al.id > ?
-		  AND (al.mbid IS NULL OR al.mbid = '')
-		  AND rg.mbid IS NOT NULL AND rg.mbid <> ''
-		  AND ` + albumMatchEvidencePredicate("al") + `
-		  AND ` + notEnriched(model.EnrichAlbumType, "al.id", opts) + scopeClause + `
-		ORDER BY al.id LIMIT ?`
-	args := append(append([]any{afterID}, scopeArgs...), limitOr(limit))
+	w, err := phaseWalk(model.EnrichPhaseAlbumRelease, opts, ids, model.ArtSlots{})
+	if err != nil {
+		return nil, err
+	}
+	stmt, args := w.page(`al.id, al.pid, al.title, rg.mbid, COALESCE(al.barcode,''), COALESCE(al.catalog_number,''),
+			COALESCE(al.media,''), COALESCE(al.country,''), COALESCE(ar.name,'')`,
+		` LEFT JOIN artist ar ON ar.id = rg.primary_artist_id`, nil, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -397,105 +397,54 @@ func (s *Store) AlbumsNeedingReleaseMatch(ctx context.Context, opts model.Enrich
 }
 
 // CountEntitiesNeedingEnrichment totals the entities the phases in opts.Phases would
-// process, so the heartbeat can report a real ratio. It shares the queues' predicates, so
-// a SweepDue count is the union of the fresh, owed and retry sweeps by construction
-// rather than by three queries a later edit could let drift. Every phase is counted only
-// when the run built it, the MusicBrainz-backed ones included. A non-nil scope filters
-// each per-type count to its id list, and a type with an empty list contributes zero,
-// because the scoped run skips that phase entirely; the denominator stays in lockstep
-// with the work that actually runs.
+// process, so the heartbeat can report a real ratio. It counts each phase's walk
+// (phaseWalk), the one its queue pages, so a SweepDue count is the union of the fresh,
+// owed and retry sweeps by construction, and an exclusion rule leaves out of the count
+// what it leaves out of the walk. Every phase is counted only when the run built it, the
+// MusicBrainz-backed ones included, and an art backfill only for the slots its providers
+// can answer. A non-nil scope filters each phase to its id list, and a phase with an
+// empty list contributes zero, because the scoped run skips that phase entirely; the
+// denominator stays in lockstep with the work that actually runs.
 func (s *Store) CountEntitiesNeedingEnrichment(ctx context.Context, q model.EnrichQueueOptions, opts model.EnrichCountOptions, scope *model.EnrichScope) (int, error) {
 	const op = "store.CountEntitiesNeedingEnrichment"
-	type countQuery struct {
-		stmt string
-		args []any
-	}
-	var queries []countQuery
-	add := func(stmt, idCol string, ids []int64) {
-		if scope != nil && len(ids) == 0 {
-			return
-		}
-		clause, args := enrichIDsFilter(idCol, ids)
-		queries = append(queries, countQuery{stmt + clause, args})
-	}
-	var artistIDs, rgIDs, albumIDs, bookIDs, lyricsIDs, fieldsIDs []int64
-	if scope != nil {
-		artistIDs, rgIDs, albumIDs = scope.ArtistIDs, scope.ReleaseGroupIDs, scope.AlbumIDs
-		bookIDs, lyricsIDs, fieldsIDs = scope.BookItemIDs, scope.LyricsItemIDs, scope.FieldsItemIDs
-	}
-	runs := func(p model.EnrichPhase) bool { return slices.Contains(opts.Phases, p) }
-	// A phase a phase-scoped force names walks every target, so its count has to as
-	// well; the rest are counted under the run's own sweep.
-	qFor := func(p model.EnrichPhase) model.EnrichQueueOptions {
-		if slices.Contains(opts.Forced, p) {
-			return model.EnrichQueueOptions{Sweep: model.SweepAll}
-		}
-		return q
-	}
-	// The MusicBrainz-backed phases, counted only when the run will execute them: a
-	// contact-less run walks the port phases alone.
-	if runs(model.EnrichPhaseArtist) {
-		add(`SELECT COUNT(*) FROM artist a WHERE `+enrichBacksFilter(enrichArtistBacksItems, artistIDs)+` AND `+notEnriched(model.EnrichArtistType, "a.id", qFor(model.EnrichPhaseArtist)), "a.id", artistIDs)
-	}
-	if runs(model.EnrichPhaseReleaseGroup) {
-		add(`SELECT COUNT(*) FROM release_group rg WHERE `+enrichBacksFilter(enrichRGBacksItems, rgIDs)+` AND `+notEnriched(model.EnrichReleaseGroupType, "rg.id", qFor(model.EnrichPhaseReleaseGroup)), "rg.id", rgIDs)
-	}
-	if runs(model.EnrichPhaseAlbumRelease) {
-		add(`SELECT COUNT(*) FROM album al JOIN release_group rg ON rg.id = al.release_group_id
-			WHERE (al.mbid IS NULL OR al.mbid = '') AND rg.mbid IS NOT NULL AND rg.mbid <> ''
-			  AND `+albumMatchEvidencePredicate("al")+`
-			  AND `+notEnriched(model.EnrichAlbumType, "al.id", qFor(model.EnrichPhaseAlbumRelease)), "al.id", albumIDs)
-	}
-	// The group-art backfill walks release groups, so it counts under the release-group
-	// scope list, the ghost heuristic and the askable slots included, the way its queue
-	// does.
-	if runs(model.EnrichPhaseGroupArt) && opts.GroupArt.Any() {
-		add(`SELECT COUNT(*) FROM release_group rg WHERE `+enrichBacksFilter(enrichRGBacksItems, rgIDs)+`
-			  AND `+groupArtNeededPredicate(opts.GroupArt, qFor(model.EnrichPhaseGroupArt)), "rg.id", rgIDs)
-	}
-	// The artist backfill walks artists, so it counts under the artist scope list, the
-	// ghost heuristic included, the way its queue does.
-	if runs(model.EnrichPhaseArtistArt) && opts.ArtistArt.Any() {
-		add(`SELECT COUNT(*) FROM artist a WHERE `+enrichBacksFilter(enrichArtistBacksItems, artistIDs)+`
-			  AND `+artistArtNeededPredicate(opts.ArtistArt, qFor(model.EnrichPhaseArtistArt)), "a.id", artistIDs)
-	}
-	// The album-art backfill walks albums, so it counts under the album scope list, the
-	// ghost heuristic and the askable slots included, the way its queue does.
-	if runs(model.EnrichPhaseAlbumArt) && opts.AlbumArt.Any() {
-		add(`SELECT COUNT(*) FROM album al WHERE `+enrichBacksFilter(enrichAlbumBacksItems, albumIDs)+`
-			  AND `+albumArtNeededPredicate(opts.AlbumArt, qFor(model.EnrichPhaseAlbumArt)), "al.id", albumIDs)
-	}
-	if runs(model.EnrichPhaseBook) {
-		add(`SELECT COUNT(*) FROM book b WHERE b.mbid IS NOT NULL AND b.mbid <> '' AND `+notEnriched(model.EnrichBookType, "b.item_id", qFor(model.EnrichPhaseBook)), "b.item_id", bookIDs)
-	}
-	if runs(model.EnrichPhaseLyrics) {
-		add(`SELECT COUNT(*) FROM playable_item pi JOIN track t ON t.item_id = pi.id
-			WHERE `+lyricsNeededPredicate+` AND `+notEnriched(enrichEntityLyrics, "pi.id", qFor(model.EnrichPhaseLyrics)), "pi.id", lyricsIDs)
-	}
-	// The two fields walks share a marker and a scope list but count separately, since
-	// each is gated by its own capability and either can run without the other.
-	if runs(model.EnrichPhaseTrackFields) {
-		add(`SELECT COUNT(*) FROM playable_item pi JOIN track t ON t.item_id = pi.id
-			WHERE pi.kind = 'track' AND pi.state = 'present' AND pi.title <> '' AND t.artist <> ''
-			  AND `+trackFieldsVacancy+` AND `+notEnriched(enrichEntityFields, "pi.id", qFor(model.EnrichPhaseTrackFields)), "pi.id", fieldsIDs)
-	}
-	if runs(model.EnrichPhaseBookFields) {
-		add(`SELECT COUNT(*) FROM playable_item pi JOIN book bk ON bk.item_id = pi.id
-			WHERE pi.kind = 'book' AND pi.state = 'present' AND pi.title <> ''
-			  AND (bk.author <> '' OR bk.asin <> '' OR bk.isbn <> '')
-			  AND `+bookFieldsVacancy+` AND `+notEnriched(enrichEntityFields, "pi.id", qFor(model.EnrichPhaseBookFields)), "pi.id", fieldsIDs)
-	}
-	// The album fields walk counts under the album scope list, which it shares with the
-	// release match.
-	if runs(model.EnrichPhaseAlbumFields) {
-		add(`SELECT COUNT(*) FROM album al WHERE al.title <> '' AND `+enrichBacksFilter(enrichAlbumBacksItems, albumIDs)+`
-			  AND (COALESCE(al.label,'') = '' OR al.year IS NULL)
-			  AND `+notEnriched(enrichEntityAlbumFields, "al.id", qFor(model.EnrichPhaseAlbumFields)), "al.id", albumIDs)
-	}
 	var total int
-	for _, cq := range queries {
+	for _, p := range model.EnrichPhases() {
+		if !slices.Contains(opts.Phases, p) {
+			continue
+		}
+		slots, art := model.ArtSlots{}, true
+		switch p {
+		case model.EnrichPhaseGroupArt:
+			slots = opts.GroupArt
+		case model.EnrichPhaseArtistArt:
+			slots = opts.ArtistArt
+		case model.EnrichPhaseAlbumArt:
+			slots = opts.AlbumArt
+		default:
+			art = false
+		}
+		if art && !slots.Any() {
+			continue
+		}
+		var ids []int64
+		if scope != nil {
+			if ids = scopeIDs(scope, p); len(ids) == 0 {
+				continue
+			}
+		}
+		// A phase a phase-scoped force names walks every target, so its count has to as
+		// well; the rest are counted under the run's own sweep. The rule holds for both.
+		pq := q
+		if slices.Contains(opts.Forced, p) {
+			pq.Sweep = model.SweepAll
+		}
+		w, err := phaseWalk(p, pq, ids, slots)
+		if err != nil {
+			return 0, err
+		}
+		stmt, args := w.count()
 		var n int
-		if err := s.rdb().QueryRowContext(ctx, cq.stmt, cq.args...).Scan(&n); err != nil {
+		if err := s.rdb().QueryRowContext(ctx, stmt, args...).Scan(&n); err != nil {
 			return 0, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		total += n
@@ -1004,20 +953,18 @@ func groupEnrichmentFrontHash(groupIDCol string) string {
 // query.
 func (s *Store) AlbumsNeedingArt(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, slots model.ArtSlots, ids []int64) ([]model.EnrichTarget, error) {
 	const op = "store.AlbumsNeedingArt"
-	scopeClause, scopeArgs := enrichIDsFilter("al.id", ids)
+	w, err := phaseWalk(model.EnrichPhaseAlbumArt, opts, ids, slots)
+	if err != nil {
+		return nil, err
+	}
 	front, aux := albumArtHalves(slots)
-	stmt := `SELECT al.id, al.pid, al.title, COALESCE(ar.name,''), COALESCE(al.mbid,''),
+	stmt, args := w.page(`al.id, al.pid, al.title, COALESCE(ar.name,''), COALESCE(al.mbid,''),
 			COALESCE(al.barcode,''), COALESCE(al.catalog_number,''),
-			` + front.state(opts) + `, ` + aux.state(opts) + `,
+			`+front.state(opts)+`, `+aux.state(opts)+`,
 			COALESCE(rg.mbid, ''),
-			` + groupEnrichmentFrontHash("rg.id") + `
-		FROM album al
+			`+groupEnrichmentFrontHash("rg.id"), `
 		LEFT JOIN release_group rg ON rg.id = al.release_group_id
-		LEFT JOIN artist ar ON ar.id = rg.primary_artist_id
-		WHERE al.id > ? AND ` + enrichBacksFilter(enrichAlbumBacksItems, ids) + `
-		  AND ` + albumArtNeededPredicate(slots, opts) + scopeClause + `
-		ORDER BY al.id LIMIT ?`
-	args := append(append([]any{afterID}, scopeArgs...), limitOr(limit))
+		LEFT JOIN artist ar ON ar.id = rg.primary_artist_id`, nil, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -1130,15 +1077,13 @@ func (s *Store) ApplyAlbumArtBackfill(ctx context.Context, in model.AlbumArtBack
 // the caller asks about every half due in the run without a second query.
 func (s *Store) ArtistsNeedingArtBackfill(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, slots model.ArtSlots, ids []int64) ([]model.EnrichTarget, error) {
 	const op = "store.ArtistsNeedingArtBackfill"
-	scopeClause, scopeArgs := enrichIDsFilter("a.id", ids)
+	w, err := phaseWalk(model.EnrichPhaseArtistArt, opts, ids, slots)
+	if err != nil {
+		return nil, err
+	}
 	front, aux := artistArtHalves(slots)
-	stmt := `SELECT a.id, a.pid, a.name, COALESCE(a.mbid,''),
-			` + front.state(opts) + `, ` + aux.state(opts) + `
-		FROM artist a
-		WHERE a.id > ? AND ` + enrichBacksFilter(enrichArtistBacksItems, ids) + `
-		  AND ` + artistArtNeededPredicate(slots, opts) + scopeClause + `
-		ORDER BY a.id LIMIT ?`
-	args := append(append([]any{afterID}, scopeArgs...), limitOr(limit))
+	stmt, args := w.page(`a.id, a.pid, a.name, COALESCE(a.mbid,''),
+			`+front.state(opts)+`, `+aux.state(opts), "", nil, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -1370,16 +1315,14 @@ func deleteArtBackfillMarkerTx(ctx context.Context, tx *sql.Tx, entityType model
 // every half due in the run without a second query.
 func (s *Store) ReleaseGroupsNeedingArt(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, slots model.ArtSlots, ids []int64) ([]model.EnrichTarget, error) {
 	const op = "store.ReleaseGroupsNeedingArt"
-	scopeClause, scopeArgs := enrichIDsFilter("rg.id", ids)
+	w, err := phaseWalk(model.EnrichPhaseGroupArt, opts, ids, slots)
+	if err != nil {
+		return nil, err
+	}
 	front, aux := groupArtHalves(slots)
-	stmt := `SELECT rg.id, rg.pid, rg.title, COALESCE(rg.mbid,''), COALESCE(ar.name,''),
-			` + front.state(opts) + `, ` + aux.state(opts) + `
-		FROM release_group rg
-		LEFT JOIN artist ar ON ar.id = rg.primary_artist_id
-		WHERE rg.id > ? AND ` + enrichBacksFilter(enrichRGBacksItems, ids) + `
-		  AND ` + groupArtNeededPredicate(slots, opts) + scopeClause + `
-		ORDER BY rg.id LIMIT ?`
-	args := append(append([]any{afterID}, scopeArgs...), limitOr(limit))
+	stmt, args := w.page(`rg.id, rg.pid, rg.title, COALESCE(rg.mbid,''), COALESCE(ar.name,''),
+			`+front.state(opts)+`, `+aux.state(opts), `
+		LEFT JOIN artist ar ON ar.id = rg.primary_artist_id`, nil, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -1795,8 +1738,9 @@ func (s *Store) ApplyBookEnrichment(ctx context.Context, in model.BookEnrichment
 // lyrics row yet. Requiring a non-empty artist keeps an untagged track out of the set,
 // so a lookup that would only ever miss for lack of local metadata never writes a
 // negative marker that would then wrongly skip the track once it is retagged. It reads
-// pi (playable_item) and t (track), so a caller must join both under those aliases.
-const lyricsNeededPredicate = `pi.kind = 'track' AND pi.state = 'present' AND pi.title <> ''
+// pi (playable_item) and t (track), so a caller must join both under those aliases. The
+// kind is written +pi.kind for the reason phaseWalk gives.
+const lyricsNeededPredicate = `+pi.kind = 'track' AND pi.state = 'present' AND pi.title <> ''
 	AND COALESCE(t.artist,'') <> ''
 	AND NOT EXISTS (SELECT 1 FROM lyrics ly WHERE ly.item_id = pi.id)`
 
@@ -1814,17 +1758,14 @@ func (s *Store) ItemsNeedingLyrics(ctx context.Context, opts model.EnrichQueueOp
 	// file. Otherwise a 3-minute cue track carved from an hour-long rip is looked up as
 	// 3600s and never matches. The primary edge is aliased pf so the shared expression
 	// applies.
-	scopeClause, scopeArgs := enrichIDsFilter("pi.id", ids)
-	stmt := `SELECT pi.id, pi.pid, pi.title, COALESCE(t.artist,''), COALESCE(t.album,''),
-			COALESCE(` + itemEffectiveDurationExpr + `, 0)
-		FROM playable_item pi
-		JOIN track t ON t.item_id = pi.id
+	w, err := phaseWalk(model.EnrichPhaseLyrics, opts, ids, model.ArtSlots{})
+	if err != nil {
+		return nil, err
+	}
+	stmt, args := w.page(`pi.id, pi.pid, pi.title, COALESCE(t.artist,''), COALESCE(t.album,''),
+			COALESCE(`+itemEffectiveDurationExpr+`, 0)`, `
 		LEFT JOIN item_file pf ON pf.item_id = pi.id AND pf.role = 'primary'
-		LEFT JOIN file f ON f.id = pf.file_id
-		WHERE pi.id > ? AND ` + lyricsNeededPredicate + `
-		  AND ` + notEnriched(enrichEntityLyrics, "pi.id", opts) + scopeClause + `
-		ORDER BY pi.id LIMIT ?`
-	args := append(append([]any{afterID}, scopeArgs...), limitOr(limit))
+		LEFT JOIN file f ON f.id = pf.file_id`, nil, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -2022,10 +1963,20 @@ func (s *Store) EnrichmentCachePut(ctx context.Context, key string, payload []by
 }
 
 // EnrichmentCoverage reports how many entities of each type have been enriched, and
-// how many present tracks hold lyrics or had them looked up.
-func (s *Store) EnrichmentCoverage(ctx context.Context) (model.EnrichmentCoverage, error) {
+// how many present tracks hold lyrics or had them looked up. The track figures leave out
+// the tracks exclude names, which no pass under it walks; the entity figures count
+// markers, and no pass under it marks an entity only such tracks hold.
+func (s *Store) EnrichmentCoverage(ctx context.Context, exclude *query.Query) (model.EnrichmentCoverage, error) {
 	const op = "store.EnrichmentCoverage"
 	var cov model.EnrichmentCoverage
+	outside, outsideArgs := "", []any(nil)
+	if exclude != nil {
+		c, err := compileEnrichExclusion(*exclude)
+		if err != nil {
+			return cov, err
+		}
+		outside, outsideArgs = " AND "+notNamed(c, "pi.id"), c.Args
+	}
 	// Only the three entity types are entity coverage. The per-pass markers sharing the
 	// table (the per-recording lyrics lookup, the per-album release match, the three art
 	// backfills, the two fields walks) are fill-when-empty side channels, and the WHERE
@@ -2065,9 +2016,17 @@ func (s *Store) EnrichmentCoverage(ctx context.Context) (model.EnrichmentCoverag
 		 FROM playable_item pi
 		 LEFT JOIN lyrics ly ON ly.item_id = pi.id
 		 LEFT JOIN entity_enrichment ee ON ee.entity_type = ? AND ee.entity_id = pi.id
-		 WHERE pi.kind = 'track' AND pi.state = 'present'`, enrichEntityLyrics).
+		 WHERE pi.kind = 'track' AND pi.state = 'present'`+outside, append([]any{enrichEntityLyrics}, outsideArgs...)...).
 		Scan(&cov.Tracks, &cov.TracksWithLyrics, &cov.TracksLyricsAsked); err != nil {
 		return cov, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	if outside != "" {
+		var present int
+		if err := s.rdb().QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM playable_item WHERE kind = 'track' AND state = 'present'`).Scan(&present); err != nil {
+			return cov, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		cov.TracksExcluded = present - cov.Tracks
 	}
 	return cov, nil
 }
@@ -2560,36 +2519,31 @@ func buildItemFieldsVacancy(kind model.Kind) string {
 // permanent marker recording that would then wrongly skip it once it is retagged.
 func (s *Store) ItemsNeedingFields(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, kind model.Kind, ids []int64) ([]model.EnrichTarget, error) {
 	const op = "store.ItemsNeedingFields"
-	scopeClause, scopeArgs := enrichIDsFilter("pi.id", ids)
-	var stmt string
+	var phase model.EnrichPhase
+	var cols, joins string
 	switch kind {
 	case model.KindTrack:
-		stmt = `SELECT pi.id, pi.pid, pi.title, COALESCE(t.artist,''), COALESCE(t.album,''),
-				COALESCE(` + itemEffectiveDurationExpr + `, 0), t.isrc, COALESCE(t.mbid,''), '', ''
-			FROM playable_item pi
-			JOIN track t ON t.item_id = pi.id
+		phase = model.EnrichPhaseTrackFields
+		cols = `pi.id, pi.pid, pi.title, COALESCE(t.artist,''), COALESCE(t.album,''),
+				COALESCE(` + itemEffectiveDurationExpr + `, 0), t.isrc, COALESCE(t.mbid,''), '', ''`
+		joins = `
 			LEFT JOIN item_file pf ON pf.item_id = pi.id AND pf.role = 'primary'
-			LEFT JOIN file f ON f.id = pf.file_id
-			WHERE pi.id > ? AND pi.kind = 'track' AND pi.state = 'present' AND pi.title <> ''
-			  AND t.artist <> '' AND ` + trackFieldsVacancy + `
-			  AND ` + notEnriched(enrichEntityFields, "pi.id", opts) + scopeClause + `
-			ORDER BY pi.id LIMIT ?`
+			LEFT JOIN file f ON f.id = pf.file_id`
 	case model.KindBook:
 		// No duration and no file joins for it: enrichBookFields keys on the title, the
 		// author, and the identifiers, so computing an effective duration here would be
 		// two joins per page for a value nothing sends.
-		stmt = `SELECT pi.id, pi.pid, pi.title, COALESCE(bk.author,''), '',
-				0, '', COALESCE(bk.mbid,''), bk.asin, bk.isbn
-			FROM playable_item pi
-			JOIN book bk ON bk.item_id = pi.id
-			WHERE pi.id > ? AND pi.kind = 'book' AND pi.state = 'present' AND pi.title <> ''
-			  AND (bk.author <> '' OR bk.asin <> '' OR bk.isbn <> '') AND ` + bookFieldsVacancy + `
-			  AND ` + notEnriched(enrichEntityFields, "pi.id", opts) + scopeClause + `
-			ORDER BY pi.id LIMIT ?`
+		phase = model.EnrichPhaseBookFields
+		cols = `pi.id, pi.pid, pi.title, COALESCE(bk.author,''), '',
+				0, '', COALESCE(bk.mbid,''), bk.asin, bk.isbn`
 	default:
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "no fields walk for kind "+string(kind))
 	}
-	args := append(append([]any{afterID}, scopeArgs...), limitOr(limit))
+	w, err := phaseWalk(phase, opts, ids, model.ArtSlots{})
+	if err != nil {
+		return nil, err
+	}
+	stmt, args := w.page(cols, joins, nil, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -2813,17 +2767,14 @@ func leadingYear(v string) string {
 // require one: an album with nothing to ask with would only ever miss.
 func (s *Store) AlbumsNeedingFields(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, ids []int64) ([]model.EnrichTarget, error) {
 	const op = "store.AlbumsNeedingFields"
-	scopeClause, scopeArgs := enrichIDsFilter("al.id", ids)
-	stmt := `SELECT al.id, al.pid, al.title, COALESCE(ar.name,''), COALESCE(al.mbid,''),
-			COALESCE(al.barcode,''), COALESCE(al.catalog_number,'')
-		FROM album al
+	w, err := phaseWalk(model.EnrichPhaseAlbumFields, opts, ids, model.ArtSlots{})
+	if err != nil {
+		return nil, err
+	}
+	stmt, args := w.page(`al.id, al.pid, al.title, COALESCE(ar.name,''), COALESCE(al.mbid,''),
+			COALESCE(al.barcode,''), COALESCE(al.catalog_number,'')`, `
 		LEFT JOIN release_group rg ON rg.id = al.release_group_id
-		LEFT JOIN artist ar ON ar.id = rg.primary_artist_id
-		WHERE al.id > ? AND al.title <> '' AND ` + enrichBacksFilter(enrichAlbumBacksItems, ids) + `
-		  AND (COALESCE(al.label,'') = '' OR al.year IS NULL)
-		  AND ` + notEnriched(enrichEntityAlbumFields, "al.id", opts) + scopeClause + `
-		ORDER BY al.id LIMIT ?`
-	args := append(append([]any{afterID}, scopeArgs...), limitOr(limit))
+		LEFT JOIN artist ar ON ar.id = rg.primary_artist_id`, nil, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)

@@ -165,7 +165,7 @@ func TestCoverageCountsHeldLyrics(t *testing.T) {
 		t.Fatalf("book lyrics: %v", err)
 	}
 
-	cov, err := st.EnrichmentCoverage(ctx)
+	cov, err := st.EnrichmentCoverage(ctx, nil)
 	if err != nil {
 		t.Fatalf("coverage: %v", err)
 	}

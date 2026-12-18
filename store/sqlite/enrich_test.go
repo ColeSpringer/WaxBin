@@ -3434,7 +3434,7 @@ func TestCoverageCountsAnOwedIdentityAsAMatch(t *testing.T) {
 		Matched: true, MBID: "rg-mbid", Incomplete: true}); err != nil {
 		t.Fatalf("owed apply: %v", err)
 	}
-	cov, err := st.EnrichmentCoverage(ctx)
+	cov, err := st.EnrichmentCoverage(ctx, nil)
 	if err != nil {
 		t.Fatalf("coverage: %v", err)
 	}
@@ -3524,7 +3524,7 @@ func TestAnOwedLookupSettlesAsItStoodAfterAWeek(t *testing.T) {
 	if owed, matched := marker("lyrics", f.item); owed != 0 || matched != 0 {
 		t.Errorf("lyrics marker = owed %d matched %d, want a settled miss", owed, matched)
 	}
-	if cov, err := st.EnrichmentCoverage(ctx); err != nil || cov.ReleaseGroups != 1 || cov.Matched != 1 {
+	if cov, err := st.EnrichmentCoverage(ctx, nil); err != nil || cov.ReleaseGroups != 1 || cov.Matched != 1 {
 		t.Errorf("coverage = %d groups / %d matched (err %v), want the group counted as a match", cov.ReleaseGroups, cov.Matched, err)
 	}
 }

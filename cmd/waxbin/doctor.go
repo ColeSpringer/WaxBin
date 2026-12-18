@@ -48,8 +48,12 @@ func newDoctorCmd(g *globals) *cobra.Command {
 			if len(rep.EnrichmentPhases) > 0 {
 				fmt.Fprintf(w, "                phases: %s\n", phaseKeys(rep.EnrichmentPhases))
 			}
-			fmt.Fprintf(w, "lyrics:         %d of %d tracks (%d looked up, none found)\n",
-				rep.TracksWithLyrics, rep.TrackCount, rep.TracksLyricsAsked)
+			fmt.Fprintf(w, "lyrics:         %d of %d tracks (%d looked up, none found", rep.TracksWithLyrics,
+				rep.TrackCount, rep.TracksLyricsAsked)
+			if rep.TracksExcluded > 0 {
+				fmt.Fprintf(w, "; %d more left out by enrichment.exclude", rep.TracksExcluded)
+			}
+			fmt.Fprintln(w, ")")
 			fmt.Fprintf(w, "fpcalc:         %s\n", fpcalcLabel(rep))
 			fmt.Fprintln(w, "analyze decode coverage:")
 			tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)

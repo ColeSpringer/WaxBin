@@ -14,9 +14,11 @@ import (
 	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/config"
 	"github.com/colespringer/waxbin/internal/testaudio"
+	"github.com/colespringer/waxbin/internal/testcatalog"
 	"github.com/colespringer/waxbin/internal/testfpcalc"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/port"
+	"github.com/colespringer/waxbin/query"
 )
 
 // TestDoctorPrintsEnrichmentPhases: the phase line sits under the enrichment line, so an
@@ -113,6 +115,43 @@ func TestDoctorPrintsLyricsCoverage(t *testing.T) {
 		t.Fatalf("doctor: %v", err)
 	}
 	if want := "\nlyrics:         1 of 2 tracks (1 looked up, none found)\n"; !strings.Contains(stdout.String(), want) {
+		t.Errorf("doctor output lacks %q:\n%s", strings.TrimSpace(want), stdout.String())
+	}
+}
+
+// TestDoctorSaysWhatTheExclusionLeavesOut: under enrichment.exclude the lyrics line counts
+// the tracks a pass can reach and says how many more the rule leaves out.
+func TestDoctorSaysWhatTheExclusionLeavesOut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	db := testcatalog.Seed(t, filepath.Join(t.TempDir(), "catalog.db"))
+	for i, title := range []string{"Song", "Download"} {
+		if err := os.WriteFile(filepath.Join(root, title+".mp3"),
+			testaudio.BuildMP3WithAudio(title, "Artist", "Album", i+1, testaudio.AudioWithSeed(byte(i+1))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runCLIText(t, db, root, "scan"); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	doc, err := query.MarshalRule(query.New(query.EntityItems).Where("title", query.OpIs, "Download").Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(t.TempDir(), "waxbin.json")
+	if err := os.WriteFile(cfg, []byte(`{"enrichment":{"exclude":`+string(doc)+`}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newRootCmd(&globals{getenv: envOf("WAXBIN_CONFIG", cfg)})
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--db", db, "--root", root + ":managed:waxbin-native", "doctor"})
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		t.Fatalf("doctor: %v", err)
+	}
+	if want := "\nlyrics:         0 of 1 tracks (0 looked up, none found; 1 more left out by enrichment.exclude)\n"; !strings.Contains(stdout.String(), want) {
 		t.Errorf("doctor output lacks %q:\n%s", strings.TrimSpace(want), stdout.String())
 	}
 }

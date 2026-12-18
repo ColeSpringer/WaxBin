@@ -1,6 +1,10 @@
 package model
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/colespringer/waxbin/query"
+)
 
 // Enrichment types cross the port between the enrich package (which talks to
 // MusicBrainz / Cover Art Archive) and store/sqlite (which persists results). The
@@ -137,11 +141,14 @@ func (p EnrichPhase) Label() string { return strings.ReplaceAll(string(p), "-", 
 // expired and is walked again. Zero means no miss ever expires, so SweepRetry selects
 // nothing and SweepDue is the fresh and owed targets alone. DeferredBefore is the instant
 // SweepDeferred and SweepDue measure an owed lookup against, which the store hands the
-// run at its start; zero draws no line, so every owed lookup counts.
+// run at its start; zero draws no line, so every owed lookup counts. Exclude names the
+// items the walk leaves out, and with them the entities only such items hold; nil
+// leaves nothing out.
 type EnrichQueueOptions struct {
 	Sweep          EnrichSweep
 	MissCutoff     int64
 	DeferredBefore int64
+	Exclude        *query.Query
 }
 
 // EnrichScope narrows one enrichment pass to explicit targets, per phase. The id
@@ -561,7 +568,8 @@ func AlbumFillFields() map[string]bool {
 // supplied the lyrics (a tag, a sidecar, an edit, a provider), not marker coverage.
 // TracksLyricsAsked counts the tracks with no lyrics whose lookup answered that there are
 // none (an instrumental answers that way too). The rest of Tracks were never asked, are
-// still owed an answer, or found lyrics since removed.
+// still owed an answer, or found lyrics since removed. Under an exclusion rule the three
+// leave out the present tracks it names, and TracksExcluded counts those.
 type EnrichmentCoverage struct {
 	Artists       int
 	ReleaseGroups int
@@ -571,4 +579,5 @@ type EnrichmentCoverage struct {
 	Tracks            int
 	TracksWithLyrics  int
 	TracksLyricsAsked int
+	TracksExcluded    int
 }

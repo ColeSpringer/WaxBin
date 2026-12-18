@@ -80,6 +80,10 @@ type EnrichConfig struct {
 	RetryMissesAfterDays *int `json:"retry_misses_after_days,omitempty"`
 	BlockPrivateIPs      bool `json:"block_private_ips,omitempty"` // SSRF guard for provider requests
 	TimeoutSeconds       int  `json:"timeout_seconds,omitempty"`   // per-request timeout (0 = default)
+	// Exclude is a rule document (query.MarshalRule) naming items every unscoped pass
+	// leaves out, with the entities only they hold, ORed with a rule a run brings. Open
+	// refuses one a pass cannot use.
+	Exclude json.RawMessage `json:"exclude,omitempty"`
 
 	MusicBrainzBaseURL  string `json:"musicbrainz_base_url,omitempty"`
 	CoverArtBaseURL     string `json:"cover_art_base_url,omitempty"`

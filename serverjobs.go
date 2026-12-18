@@ -304,7 +304,7 @@ func (l *Library) StartAnalyze(ctx context.Context, opts AnalyzeOptions) (model.
 func (l *Library) enrichWork(opts EnrichOptions, scope *model.EnrichScope, out *EnrichResult) jobFn {
 	return func(ctx context.Context, h *jobs.Handle) error {
 		r, err := l.enricher.Run(ctx, enrich.RunOptions{Force: opts.Force, Limit: opts.Limit, ForcePhases: opts.ForcePhases,
-			Phases: opts.Phases, Scope: scope},
+			Phases: opts.Phases, Scope: scope, Exclude: l.enrichExclusion(opts.Exclude, scope)},
 			func(p float64, msg string) error { return h.Heartbeat(ctx, p, msg) })
 		if r != nil {
 			out.Result = *r
@@ -358,8 +358,12 @@ func (l *Library) StartEnrich(ctx context.Context, opts EnrichOptions) (model.PI
 	if err != nil {
 		return "", err
 	}
-	// The job runs on after this returns, so it gets its own phase lists.
+	// The job runs on after this returns, so it gets its own phase lists and rule.
 	opts.Phases, opts.ForcePhases = slices.Clone(opts.Phases), slices.Clone(opts.ForcePhases)
+	if opts.Exclude != nil {
+		rule := *opts.Exclude
+		opts.Exclude = &rule
+	}
 	return l.startJob(ctx, enrichSpec(opts), func(jctx context.Context, h *jobs.Handle) error {
 		out := &EnrichResult{}
 		err := l.enrichWork(opts, scope, out)(jctx, h)

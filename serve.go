@@ -933,10 +933,18 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			if err != nil {
 				return nil, err
 			}
-			pid, err := l.StartEnrich(ctx, EnrichOptions{WriteTags: p.WriteTags,
+			opts := EnrichOptions{WriteTags: p.WriteTags,
 				Force: p.Force, Limit: p.Limit, ForcePhases: model.EnrichPhasesOf(p.ForcePhases), Phases: model.EnrichPhasesOf(p.Phases),
 				ItemPID: model.PID(p.ItemPID), EntityType: read.EntityKind(p.EntityType), EntityPID: model.PID(p.EntityPID),
-			})
+			}
+			if !noRuleDoc(p.Exclude) {
+				q, err := query.ParseRule(p.Exclude)
+				if err != nil {
+					return nil, err
+				}
+				opts.Exclude = &q
+			}
+			pid, err := l.StartEnrich(ctx, opts)
 			if err != nil {
 				return nil, err
 			}

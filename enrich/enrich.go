@@ -38,6 +38,7 @@ import (
 	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/internal/netsafe"
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/query"
 	"github.com/colespringer/waxbin/waxerr"
 )
 
@@ -161,7 +162,7 @@ type Store interface {
 
 	EnrichmentCacheGet(ctx context.Context, key string) ([]byte, bool, error)
 	EnrichmentCachePut(ctx context.Context, key string, payload []byte) error
-	EnrichmentCoverage(ctx context.Context) (model.EnrichmentCoverage, error)
+	EnrichmentCoverage(ctx context.Context, exclude *query.Query) (model.EnrichmentCoverage, error)
 }
 
 // Config tunes the enrichment service: the MusicBrainz contact, the network policy,
@@ -529,6 +530,12 @@ type RunOptions struct {
 	// invariants are unchanged: a scoped lyrics or identifier fill still applies
 	// only where the field is empty and unlocked.
 	Scope *model.EnrichScope
+	// Exclude names items the pass leaves out, a rule over query.EntityItems with a
+	// condition and no sort, limit or offset. Every phase passes over them and over the
+	// entities only they hold; an entity one of them shares with other items is walked,
+	// and what it gains reaches every member. A scoped run takes none, since it names its
+	// targets.
+	Exclude *query.Query
 }
 
 // Result tallies an enrichment run.
@@ -670,6 +677,9 @@ func (s *Service) Run(ctx context.Context, opts RunOptions, hb Heartbeat) (*Resu
 	if err := CheckPhaseOptions(opts.Force, scope != nil, opts.Phases, opts.ForcePhases); err != nil {
 		return res, err
 	}
+	if scope != nil && opts.Exclude != nil {
+		return res, waxerr.New(waxerr.CodeInvalid, op, "a scoped run names its targets and takes no exclusion rule")
+	}
 	// The listed phases are checked against the install's unscoped list, since a scope
 	// that gives one of them no targets makes it an empty walk, not a phase the install
 	// cannot run.
@@ -749,7 +759,7 @@ func (s *Service) Run(ctx context.Context, opts RunOptions, hb Heartbeat) (*Resu
 			countSweep = model.SweepAll
 		}
 		n, err := s.store.CountEntitiesNeedingEnrichment(ctx,
-			model.EnrichQueueOptions{Sweep: countSweep, MissCutoff: st.missCutoff, DeferredBefore: st.deferredBefore},
+			model.EnrichQueueOptions{Sweep: countSweep, MissCutoff: st.missCutoff, DeferredBefore: st.deferredBefore, Exclude: opts.Exclude},
 			model.EnrichCountOptions{
 				Phases:    built,
 				AlbumArt:  artSlots(st.providers, TargetRelease),
@@ -803,7 +813,7 @@ func (s *Service) Run(ctx context.Context, opts RunOptions, hb Heartbeat) (*Resu
 		st.retrying = sweep == model.SweepRetry
 		st.owedWalk = sweep == model.SweepDeferred
 		for i := range phases {
-			q := model.EnrichQueueOptions{Sweep: sweep, MissCutoff: st.missCutoff, DeferredBefore: st.deferredBefore}
+			q := model.EnrichQueueOptions{Sweep: sweep, MissCutoff: st.missCutoff, DeferredBefore: st.deferredBefore, Exclude: opts.Exclude}
 			st.forcing = st.forcedPhases[phases[i].key]
 			if st.forcing {
 				// The first sweep took everything, so the later sweeps have nothing left.
@@ -2534,9 +2544,10 @@ func hasCapabilityAt(providers []Provider, t TargetType, c Capability) bool {
 	return false
 }
 
-// Coverage reports how many entities have been enriched, for doctor.
-func (s *Service) Coverage(ctx context.Context) (model.EnrichmentCoverage, error) {
-	return s.store.EnrichmentCoverage(ctx)
+// Coverage reports how many entities have been enriched, for doctor, its track figures
+// leaving out the tracks exclude names.
+func (s *Service) Coverage(ctx context.Context, exclude *query.Query) (model.EnrichmentCoverage, error) {
+	return s.store.EnrichmentCoverage(ctx, exclude)
 }
 
 // cache adapts the Store cache methods. Force is handled per-call by the caller

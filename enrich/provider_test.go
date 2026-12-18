@@ -244,7 +244,7 @@ func TestLRCLIBLyrics(t *testing.T) {
 	}
 	// The entity counts leave the lyrics markers out; the lyrics counts hold the fill as
 	// held and the instrumental as looked up.
-	cov, err := st.EnrichmentCoverage(ctx)
+	cov, err := st.EnrichmentCoverage(ctx, nil)
 	if err != nil {
 		t.Fatalf("EnrichmentCoverage: %v", err)
 	}
