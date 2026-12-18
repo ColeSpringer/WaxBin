@@ -12,11 +12,11 @@ import (
 	"github.com/colespringer/waxbin/waxerr"
 )
 
-// artWalkCatalog holds one entity per way a front cover is found, and the hash each
-// reference should answer with ("" for none).
+// artWalkCatalog holds one entity per way a front cover is found, and the front each
+// reference should answer with (the zero value for none).
 type artWalkCatalog struct {
 	st   *Store
-	want map[model.EntityRef]string
+	want map[model.EntityRef]model.ArtFront
 }
 
 func (c *artWalkCatalog) refs() []model.EntityRef {
@@ -33,21 +33,23 @@ func seedArtWalk(t *testing.T) *artWalkCatalog {
 	t.Helper()
 	st, lib := entityFixture(t)
 	ctx := context.Background()
-	c := &artWalkCatalog{st: st, want: map[model.EntityRef]string{}}
+	c := &artWalkCatalog{st: st, want: map[model.EntityRef]model.ArtFront{}}
 	user := model.Attribution{Source: model.SourceUser}
+	var none model.ArtFront
 
 	seed := 0
 	pic := func() *model.ArtImage {
 		seed++
 		return testPNG(t, 30+seed, 30+seed)
 	}
-	set := func(typ model.ArtEntity, pid model.PID) string {
+	// set gives an entity a picture of its own and answers the front it draws from it.
+	set := func(typ model.ArtEntity, pid model.PID) model.ArtFront {
 		t.Helper()
 		img := pic()
 		if _, err := st.SetEntityArt(ctx, typ, pid, model.ArtRoleFront, img.Data, "", user, model.LockOf(false), false); err != nil {
 			t.Fatalf("set %s art: %v", typ, err)
 		}
-		return img.Hash
+		return model.ArtFront{SourceHash: img.Hash, Level: typ}
 	}
 	n := 0
 	track := func(album, artist, genre string, cover *model.ArtImage) model.PID {
@@ -75,55 +77,86 @@ func seedArtWalk(t *testing.T) *artWalkCatalog {
 	}
 	// expect records one album's worth of answers: its tracks, the album, its release
 	// group and its artist.
-	expect := func(album, artist string, tracks []model.PID, trackHash, albumHash, groupHash, artistHash string) {
+	expect := func(album, artist string, tracks []model.PID, trackFront, albumFront, groupFront, artistFront model.ArtFront) {
 		t.Helper()
 		for _, pid := range tracks {
-			c.want[model.EntityRef{Type: model.ArtTrack, PID: pid}] = trackHash
+			c.want[model.EntityRef{Type: model.ArtTrack, PID: pid}] = trackFront
 		}
-		c.want[model.EntityRef{Type: model.ArtAlbum, PID: pidOf("album", "title", album)}] = albumHash
-		c.want[model.EntityRef{Type: model.ArtReleaseGroup, PID: groupOf(album)}] = groupHash
-		c.want[model.EntityRef{Type: model.ArtArtist, PID: pidOf("artist", "name", artist)}] = artistHash
+		c.want[model.EntityRef{Type: model.ArtAlbum, PID: pidOf("album", "title", album)}] = albumFront
+		c.want[model.EntityRef{Type: model.ArtReleaseGroup, PID: groupOf(album)}] = groupFront
+		c.want[model.EntityRef{Type: model.ArtArtist, PID: pidOf("artist", "name", artist)}] = artistFront
 	}
 
-	// A cover on one track answers for it, for its album, and for the sibling without one.
+	// A cover on one track answers for it, and for its album and the sibling without one
+	// as the album's, borrowed from that member.
 	own := pic()
 	covered := track("Own", "Ar Own", "", own)
 	sibling := track("Own", "Ar Own", "", nil)
-	expect("Own", "Ar Own", []model.PID{covered, sibling}, own.Hash, own.Hash, "", "")
+	borrowed := model.ArtFront{SourceHash: own.Hash, Level: model.ArtAlbum, Derived: true}
+	expect("Own", "Ar Own", []model.PID{sibling}, borrowed, borrowed, none, none)
+	c.want[model.EntityRef{Type: model.ArtTrack, PID: covered}] = model.ArtFront{SourceHash: own.Hash, Level: model.ArtTrack}
 
 	// An album row of its own wins over a member's cover, for the album and for a
 	// coverless member, while the member with a cover keeps its own.
 	member := pic()
 	rowed := track("Rowed", "Ar Rowed", "", member)
 	bare := track("Rowed", "Ar Rowed", "", nil)
-	rowHash := set(model.ArtAlbum, pidOf("album", "title", "Rowed"))
-	expect("Rowed", "Ar Rowed", []model.PID{bare}, rowHash, rowHash, "", "")
-	c.want[model.EntityRef{Type: model.ArtTrack, PID: rowed}] = member.Hash
+	row := set(model.ArtAlbum, pidOf("album", "title", "Rowed"))
+	expect("Rowed", "Ar Rowed", []model.PID{bare}, row, row, none, none)
+	c.want[model.EntityRef{Type: model.ArtTrack, PID: rowed}] = model.ArtFront{SourceHash: member.Hash, Level: model.ArtTrack}
 
 	grouped := track("Grouped", "Ar Grouped", "", nil)
-	groupHash := set(model.ArtReleaseGroup, groupOf("Grouped"))
-	expect("Grouped", "Ar Grouped", []model.PID{grouped}, groupHash, groupHash, groupHash, "")
+	group := set(model.ArtReleaseGroup, groupOf("Grouped"))
+	expect("Grouped", "Ar Grouped", []model.PID{grouped}, group, group, group, none)
 
 	byArtist := track("By Artist", "Ar Pictured", "", nil)
-	artistHash := set(model.ArtArtist, pidOf("artist", "name", "Ar Pictured"))
-	expect("By Artist", "Ar Pictured", []model.PID{byArtist}, artistHash, artistHash, artistHash, artistHash)
+	artist := set(model.ArtArtist, pidOf("artist", "name", "Ar Pictured"))
+	expect("By Artist", "Ar Pictured", []model.PID{byArtist}, artist, artist, artist, artist)
+
+	// A placeholder answers ahead of the artist's picture: for its own track, and for a
+	// coverless sibling and the album as a cover borrowed from that member. The release
+	// group, which never reads its members, reaches the artist.
+	thumb := pic()
+	standIn := track("Stand-in", "Ar Stand", "", thumb)
+	beside := track("Stand-in", "Ar Stand", "", nil)
+	if _, err := st.SetArtPlaceholder(ctx, thumb.Hash, true); err != nil {
+		t.Fatalf("mark the placeholder: %v", err)
+	}
+	portrait := set(model.ArtArtist, pidOf("artist", "name", "Ar Stand"))
+	held := model.ArtFront{SourceHash: thumb.Hash, Level: model.ArtAlbum, Derived: true, Placeholder: true}
+	expect("Stand-in", "Ar Stand", []model.PID{beside}, held, held, portrait, portrait)
+	c.want[model.EntityRef{Type: model.ArtTrack, PID: standIn}] = model.ArtFront{SourceHash: thumb.Hash, Level: model.ArtTrack, Placeholder: true}
+
+	// A sibling's real cover outranks a track's own placeholder, which is cataloged first
+	// so the album's pick looks past it: that track draws the album's cover, borrowed from
+	// the sibling.
+	logo := pic()
+	withLogo := track("Outranked", "Ar Outranked", "", logo)
+	cover := pic()
+	withCover := track("Outranked", "Ar Outranked", "", cover)
+	if _, err := st.SetArtPlaceholder(ctx, logo.Hash, true); err != nil {
+		t.Fatalf("mark the placeholder: %v", err)
+	}
+	lent := model.ArtFront{SourceHash: cover.Hash, Level: model.ArtAlbum, Derived: true}
+	expect("Outranked", "Ar Outranked", []model.PID{withLogo}, lent, lent, none, none)
+	c.want[model.EntityRef{Type: model.ArtTrack, PID: withCover}] = model.ArtFront{SourceHash: cover.Hash, Level: model.ArtTrack}
 
 	// A genre answers for a track and for nothing above it.
 	byGenre := track("By Genre", "Ar Genre", "Zydeco", nil)
-	genreHash := set(model.ArtGenre, pidOf("genre", "name", "Zydeco"))
-	expect("By Genre", "Ar Genre", []model.PID{byGenre}, genreHash, "", "", "")
-	c.want[model.EntityRef{Type: model.ArtGenre, PID: pidOf("genre", "name", "Zydeco")}] = genreHash
+	genre := set(model.ArtGenre, pidOf("genre", "name", "Zydeco"))
+	expect("By Genre", "Ar Genre", []model.PID{byGenre}, genre, none, none, none)
+	c.want[model.EntityRef{Type: model.ArtGenre, PID: pidOf("genre", "name", "Zydeco")}] = genre
 
 	plain := track("Plain", "Ar Plain", "Polka", nil)
-	expect("Plain", "Ar Plain", []model.PID{plain}, "", "", "", "")
-	c.want[model.EntityRef{Type: model.ArtGenre, PID: pidOf("genre", "name", "Polka")}] = ""
+	expect("Plain", "Ar Plain", []model.PID{plain}, none, none, none, none)
+	c.want[model.EntityRef{Type: model.ArtGenre, PID: pidOf("genre", "name", "Polka")}] = none
 
 	// A track in no album reaches its own artist.
 	loose := track("", "Ar Loose", "", nil)
 	looseArtist := pidOf("artist", "name", "Ar Loose")
-	looseHash := set(model.ArtArtist, looseArtist)
-	c.want[model.EntityRef{Type: model.ArtTrack, PID: loose}] = looseHash
-	c.want[model.EntityRef{Type: model.ArtArtist, PID: looseArtist}] = looseHash
+	looseFront := set(model.ArtArtist, looseArtist)
+	c.want[model.EntityRef{Type: model.ArtTrack, PID: loose}] = looseFront
+	c.want[model.EntityRef{Type: model.ArtArtist, PID: looseArtist}] = looseFront
 
 	// A book stops at its own cover, whatever its author holds.
 	jacket := pic()
@@ -133,74 +166,85 @@ func seedArtWalk(t *testing.T) *artWalkCatalog {
 	if err != nil {
 		t.Fatalf("put book: %v", err)
 	}
-	c.want[model.EntityRef{Type: model.ArtTrack, PID: res.ItemPID}] = jacket.Hash
+	c.want[model.EntityRef{Type: model.ArtTrack, PID: res.ItemPID}] = model.ArtFront{SourceHash: jacket.Hash, Level: model.ArtTrack}
 	coverless := putBook(t, st, lib.ID, bookSpec{path: "/lib/b2.m4b", essence: "eb2", content: "cb2", title: "Bare", author: "Au Thor"})
 	author := pidOf("artist", "name", "Au Thor")
 	c.want[model.EntityRef{Type: model.ArtArtist, PID: author}] = set(model.ArtArtist, author)
-	c.want[model.EntityRef{Type: model.ArtTrack, PID: coverless.ItemPID}] = ""
+	c.want[model.EntityRef{Type: model.ArtTrack, PID: coverless.ItemPID}] = none
 
 	// An episode answers from its own cover, else its show's.
 	shown := putFeed(t, st, "http://cast.example/shown", "Alpha", "Beta")
-	showHash := set(model.ArtPodcast, shown.PodcastPID)
+	show := set(model.ArtPodcast, shown.PodcastPID)
 	alpha := episodeByTitle(t, st, shown.PodcastPID, "Alpha").PID
-	alphaHash := set(model.ArtEpisode, alpha)
-	c.want[model.EntityRef{Type: model.ArtPodcast, PID: shown.PodcastPID}] = showHash
-	c.want[model.EntityRef{Type: model.ArtEpisode, PID: alpha}] = alphaHash
-	c.want[model.EntityRef{Type: model.ArtEpisode, PID: episodeByTitle(t, st, shown.PodcastPID, "Beta").PID}] = showHash
+	c.want[model.EntityRef{Type: model.ArtPodcast, PID: shown.PodcastPID}] = show
+	c.want[model.EntityRef{Type: model.ArtEpisode, PID: alpha}] = set(model.ArtEpisode, alpha)
+	c.want[model.EntityRef{Type: model.ArtEpisode, PID: episodeByTitle(t, st, shown.PodcastPID, "Beta").PID}] = show
 	blank := putFeed(t, st, "http://cast.example/blank", "Gamma")
-	c.want[model.EntityRef{Type: model.ArtPodcast, PID: blank.PodcastPID}] = ""
-	c.want[model.EntityRef{Type: model.ArtEpisode, PID: episodeByTitle(t, st, blank.PodcastPID, "Gamma").PID}] = ""
+	c.want[model.EntityRef{Type: model.ArtPodcast, PID: blank.PodcastPID}] = none
+	c.want[model.EntityRef{Type: model.ArtEpisode, PID: episodeByTitle(t, st, blank.PodcastPID, "Gamma").PID}] = none
 
 	pictured, empty := newPlaylist(t, st, "Pictured"), newPlaylist(t, st, "Empty")
 	c.want[model.EntityRef{Type: model.ArtPlaylist, PID: pictured}] = set(model.ArtPlaylist, pictured)
-	c.want[model.EntityRef{Type: model.ArtPlaylist, PID: empty}] = ""
+	c.want[model.EntityRef{Type: model.ArtPlaylist, PID: empty}] = none
 	return c
 }
 
-// TestArtHashesWalksEveryRung reads the whole catalog in one call and checks each answer
-// against the rung it should come from.
-func TestArtHashesWalksEveryRung(t *testing.T) {
+// TestArtFrontsWalksEveryRung reads the whole catalog in one call and checks each answer
+// against the rung it should come from: the picture, the level that answered, and
+// whether it was borrowed from a member or stands in for a cover.
+func TestArtFrontsWalksEveryRung(t *testing.T) {
 	t.Parallel()
 	c := seedArtWalk(t)
-	got, err := c.st.ArtHashes(context.Background(), c.refs())
+	got, err := c.st.ArtFronts(context.Background(), c.refs())
 	if err != nil {
-		t.Fatalf("ArtHashes: %v", err)
+		t.Fatalf("ArtFronts: %v", err)
 	}
 	for ref, want := range c.want {
-		if got[ref] != want {
-			t.Errorf("%s %s = %q, want %q", ref.Type, ref.PID, got[ref], want)
-		}
-		if _, present := got[ref]; present && want == "" {
-			t.Errorf("%s %s has an entry and resolves no cover", ref.Type, ref.PID)
+		front, present := got[ref]
+		if front != want || present != (want.SourceHash != "") {
+			t.Errorf("%s %s = %+v (present %v), want %+v", ref.Type, ref.PID, front, present, want)
 		}
 	}
 	if len(got) > len(c.want) {
 		t.Errorf("%d answers for %d references", len(got), len(c.want))
 	}
+	assertVerifyClean(t, c.st)
 }
 
-// TestArtHashesMatchesResolveArt holds the batch to the single resolve: the hash it
-// reports is the one the picture is served under, and it is silent exactly where the
-// resolve finds nothing.
-func TestArtHashesMatchesResolveArt(t *testing.T) {
+// TestArtFrontsMatchTheSingleReads holds the batch to ArtProvenance and ResolveArt for
+// the same reference: the picture served, the level that answered, the derived and
+// placeholder marks, and silence exactly where they find nothing.
+func TestArtFrontsMatchTheSingleReads(t *testing.T) {
 	t.Parallel()
 	c := seedArtWalk(t)
 	ctx := context.Background()
-	got, err := c.st.ArtHashes(ctx, c.refs())
+	got, err := c.st.ArtFronts(ctx, c.refs())
 	if err != nil {
-		t.Fatalf("ArtHashes: %v", err)
+		t.Fatalf("ArtFronts: %v", err)
 	}
 	for ref := range c.want {
-		blob, err := c.st.ResolveArt(ctx, ref, model.ArtRoleFront, 0)
+		front, present := got[ref]
+		prov, err := c.st.ArtProvenance(ctx, ref, model.ArtRoleFront)
 		switch {
 		case waxerr.Is(err, waxerr.CodeNotFound):
-			if hash, present := got[ref]; present {
-				t.Errorf("%s %s = %q, and ResolveArt finds nothing", ref.Type, ref.PID, hash)
+			if present {
+				t.Errorf("%s %s = %+v, and ArtProvenance finds nothing", ref.Type, ref.PID, front)
 			}
+			continue
 		case err != nil:
+			t.Errorf("ArtProvenance %s %s: %v", ref.Type, ref.PID, err)
+			continue
+		}
+		if want := (model.ArtFront{SourceHash: prov.SourceHash, Level: prov.Level, Derived: prov.Derived, Placeholder: prov.Placeholder}); front != want {
+			t.Errorf("%s %s = %+v, and ArtProvenance answers %+v", ref.Type, ref.PID, front, want)
+		}
+		blob, err := c.st.ResolveArt(ctx, ref, model.ArtRoleFront, 0)
+		if err != nil {
 			t.Errorf("ResolveArt %s %s: %v", ref.Type, ref.PID, err)
-		case got[ref] != blob.SourceHash:
-			t.Errorf("%s %s = %q, and ResolveArt serves %q", ref.Type, ref.PID, got[ref], blob.SourceHash)
+			continue
+		}
+		if want := (model.ArtFront{SourceHash: blob.SourceHash, Level: blob.Level, Derived: blob.Derived, Placeholder: blob.Placeholder}); front != want {
+			t.Errorf("%s %s = %+v, and ResolveArt serves %+v", ref.Type, ref.PID, front, want)
 		}
 	}
 }
@@ -214,7 +258,7 @@ func TestItemsMissingArtIsWhatTheWalkLeavesBare(t *testing.T) {
 	ctx := context.Background()
 	var want []model.PID
 	for _, v := range mustItems(t, c.st) {
-		if v.Kind != model.KindEpisode && c.want[model.EntityRef{Type: model.ArtTrack, PID: v.PID}] == "" {
+		if v.Kind != model.KindEpisode && c.want[model.EntityRef{Type: model.ArtTrack, PID: v.PID}].SourceHash == "" {
 			want = append(want, v.PID)
 		}
 	}
@@ -276,8 +320,8 @@ func TestListedShapesBecomeArtReferences(t *testing.T) {
 			if !known {
 				t.Errorf("%s: %s is no %s", what, ref.PID, ref.Type)
 			}
-			if want, listed := c.want[ref]; listed && front.hit.hash != want {
-				t.Errorf("%s: %s %s = %q, want %q", what, ref.Type, ref.PID, front.hit.hash, want)
+			if want, listed := c.want[ref]; listed && front.hit.hash != want.SourceHash {
+				t.Errorf("%s: %s %s = %q, want %q", what, ref.Type, ref.PID, front.hit.hash, want.SourceHash)
 			}
 		}
 	}
@@ -350,8 +394,8 @@ func TestCardsAndBucketsCarryTheCoverHash(t *testing.T) {
 	expect := func(what string, typ model.ArtEntity, pid model.PID, got string) {
 		t.Helper()
 		want, listed := c.want[model.EntityRef{Type: typ, PID: pid}]
-		if listed && got != want {
-			t.Errorf("%s: %s %s carries %q, want %q", what, typ, pid, got, want)
+		if listed && got != want.SourceHash {
+			t.Errorf("%s: %s %s carries %q, want %q", what, typ, pid, got, want.SourceHash)
 		}
 	}
 
@@ -479,8 +523,8 @@ func TestSearchHitsCarryTheCoverHash(t *testing.T) {
 					t.Errorf("search %q: the %s hit %q is asked for under %s, which the catalog does not expect", q, h.Kind, h.Title, ref.Type)
 					continue
 				}
-				if h.ArtHash != want {
-					t.Errorf("search %q: the %s hit %q carries %q, want %q", q, h.Kind, h.Title, h.ArtHash, want)
+				if h.ArtHash != want.SourceHash {
+					t.Errorf("search %q: the %s hit %q carries %q, want %q", q, h.Kind, h.Title, h.ArtHash, want.SourceHash)
 				}
 				seen[h.Kind]++
 				if h.ArtHash != "" {
@@ -496,9 +540,9 @@ func TestSearchHitsCarryTheCoverHash(t *testing.T) {
 	}
 }
 
-// TestArtHashesFollowsACoverChange is the reason the read exists: the hash moves when
+// TestArtFrontsFollowACoverChange is the reason the read exists: the hash moves when
 // the picture an entity draws does, including for the entities that only inherit it.
-func TestArtHashesFollowsACoverChange(t *testing.T) {
+func TestArtFrontsFollowACoverChange(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	ctx := context.Background()
@@ -511,13 +555,13 @@ func TestArtHashesFollowsACoverChange(t *testing.T) {
 	}
 	check := func(want string) {
 		t.Helper()
-		got, err := st.ArtHashes(ctx, refs)
+		got, err := st.ArtFronts(ctx, refs)
 		if err != nil {
-			t.Fatalf("ArtHashes: %v", err)
+			t.Fatalf("ArtFronts: %v", err)
 		}
 		for _, ref := range refs {
-			if got[ref] != want {
-				t.Errorf("%s %s = %q, want %q", ref.Type, ref.PID, got[ref], want)
+			if got[ref].SourceHash != want {
+				t.Errorf("%s %s = %q, want %q", ref.Type, ref.PID, got[ref].SourceHash, want)
 			}
 		}
 	}
@@ -526,7 +570,7 @@ func TestArtHashesFollowsACoverChange(t *testing.T) {
 	check(second.Hash)
 }
 
-func TestArtHashesSkipsWhatItCannotName(t *testing.T) {
+func TestArtFrontsSkipWhatTheyCannotName(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	ctx := context.Background()
@@ -534,28 +578,28 @@ func TestArtHashesSkipsWhatItCannotName(t *testing.T) {
 	pid := putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", cover)
 	track := model.EntityRef{Type: model.ArtTrack, PID: pid}
 
-	got, err := st.ArtHashes(ctx, []model.EntityRef{
+	got, err := st.ArtFronts(ctx, []model.EntityRef{
 		track, track,
 		{Type: model.ArtTrack, PID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"},
 		{Type: model.ArtAlbum, PID: pid}, // a track's pid is no album
 		{Type: model.ArtEpisode, PID: pid},
 	})
 	if err != nil {
-		t.Fatalf("ArtHashes: %v", err)
+		t.Fatalf("ArtFronts: %v", err)
 	}
-	if len(got) != 1 || got[track] != cover.Hash {
+	if len(got) != 1 || got[track].SourceHash != cover.Hash {
 		t.Errorf("got %v, want the one track's cover", got)
 	}
-	if got, err := st.ArtHashes(ctx, nil); err != nil || len(got) != 0 {
+	if got, err := st.ArtFronts(ctx, nil); err != nil || len(got) != 0 {
 		t.Errorf("no references = %v (err %v), want an empty answer", got, err)
 	}
-	if _, err := st.ArtHashes(ctx, []model.EntityRef{track, {Type: "series", PID: pid}}); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, err := st.ArtFronts(ctx, []model.EntityRef{track, {Type: "series", PID: pid}}); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("an unknown type = %v, want CodeInvalid", err)
 	}
 }
 
-// TestArtHashesReadsPastOneChunk puts real references on both sides of a chunk boundary.
-func TestArtHashesReadsPastOneChunk(t *testing.T) {
+// TestArtFrontsReadPastOneChunk puts real references on both sides of a chunk boundary.
+func TestArtFrontsReadPastOneChunk(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	ctx := context.Background()
@@ -568,11 +612,11 @@ func TestArtHashesReadsPastOneChunk(t *testing.T) {
 		refs = append(refs, model.EntityRef{Type: model.ArtTrack, PID: model.PID(fmt.Sprintf("NOSUCHPID%017d", i))})
 	}
 	refs = append(refs, model.EntityRef{Type: model.ArtTrack, PID: tail})
-	got, err := st.ArtHashes(ctx, refs)
+	got, err := st.ArtFronts(ctx, refs)
 	if err != nil {
-		t.Fatalf("ArtHashes: %v", err)
+		t.Fatalf("ArtFronts: %v", err)
 	}
-	if len(got) != 2 || got[refs[0]] != cover.Hash || got[refs[len(refs)-1]] != cover.Hash {
+	if len(got) != 2 || got[refs[0]].SourceHash != cover.Hash || got[refs[len(refs)-1]].SourceHash != cover.Hash {
 		t.Errorf("got %d answers, want the cover for both real tracks", len(got))
 	}
 }
@@ -601,8 +645,8 @@ func TestArtWalkStatementCounts(t *testing.T) {
 	ran := func(refs []model.EntityRef) int {
 		t.Helper()
 		before := st.rstmts.stats()
-		if _, err := st.ArtHashes(ctx, refs); err != nil {
-			t.Fatalf("ArtHashes: %v", err)
+		if _, err := st.ArtFronts(ctx, refs); err != nil {
+			t.Fatalf("ArtFronts: %v", err)
 		}
 		after := st.rstmts.stats()
 		return after.prepares + after.hits - before.prepares - before.hits

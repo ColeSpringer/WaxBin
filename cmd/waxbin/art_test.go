@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -178,7 +179,8 @@ func TestArtLockLine(t *testing.T) {
 
 // TestArtHashesNamesTheCoverEachEntityDraws drives `art hashes` over a track with a
 // cover, its album, which holds none of its own and answers with the track's, and a pid
-// that names nothing.
+// that names nothing: each line names the picture and the level that answered, and says
+// when the album borrowed it from a member and when it stands in for a cover.
 func TestArtHashesNamesTheCoverEachEntityDraws(t *testing.T) {
 	t.Parallel()
 	db, root, pid := creditCLIFixture(t)
@@ -196,22 +198,31 @@ func TestArtHashesNamesTheCoverEachEntityDraws(t *testing.T) {
 	want := art.Hash(img.Bytes())
 
 	const nobody = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
-	out, err := runCLIJSON(t, db, root, "art", "hashes", string(pid), nobody)
-	if err != nil {
-		t.Fatalf("art hashes: %v", err)
+	// Rows are read as maps, which tell a key left out from a false one: a row with a
+	// cover carries every field, so a reader can select on a false one.
+	type hashRow = map[string]any
+	rows := func(args ...string) (string, []hashRow) {
+		t.Helper()
+		out, err := runCLIJSON(t, db, root, append([]string{"art", "hashes"}, args...)...)
+		if err != nil {
+			t.Fatalf("art hashes %v: %v", args, err)
+		}
+		var env struct {
+			Data struct {
+				Type   string    `json:"type"`
+				Hashes []hashRow `json:"hashes"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(out), &env); err != nil {
+			t.Fatalf("art hashes printed %q: %v", out, err)
+		}
+		return env.Data.Type, env.Data.Hashes
 	}
-	var env struct {
-		Data struct {
-			Type   string        `json:"type"`
-			Hashes []artHashView `json:"hashes"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal([]byte(out), &env); err != nil {
-		t.Fatalf("art hashes printed %q: %v", out, err)
-	}
-	if h := env.Data.Hashes; env.Data.Type != "track" || len(h) != 2 ||
-		h[0] != (artHashView{PID: pid, SourceHash: want}) || h[1] != (artHashView{PID: nobody}) {
-		t.Errorf("art hashes = %+v, want the cover's hash for the track and none for the unknown pid", env.Data)
+	if typ, h := rows(string(pid), nobody); typ != "track" || !reflect.DeepEqual(h, []hashRow{
+		{"pid": string(pid), "sourceHash": want, "level": "track", "derived": false, "placeholder": false},
+		{"pid": nobody},
+	}) {
+		t.Errorf("art hashes = %s %v, want the track's own cover and nothing for the unknown pid", typ, h)
 	}
 
 	shown, err := runCLIJSON(t, db, root, "show", string(pid))
@@ -233,8 +244,25 @@ func TestArtHashesNamesTheCoverEachEntityDraws(t *testing.T) {
 	if err != nil {
 		t.Fatalf("art hashes --type album: %v", err)
 	}
-	if wantText := album + " " + want + "\n" + nobody + " -\n"; text != wantText {
+	if wantText := album + " " + want + " album derived\n" + nobody + " -\n"; text != wantText {
 		t.Errorf("art hashes --type album printed %q, want %q", text, wantText)
+	}
+
+	// Marked a stand-in, the same picture still answers, and says so.
+	if _, err := runCLIText(t, db, root, "art", "placeholder", string(pid)); err != nil {
+		t.Fatalf("art placeholder: %v", err)
+	}
+	if _, h := rows(album, "--type", "album"); !reflect.DeepEqual(h, []hashRow{
+		{"pid": album, "sourceHash": want, "level": "album", "derived": true, "placeholder": true},
+	}) {
+		t.Errorf("art hashes --type album = %v, want the member's cover marked a placeholder", h)
+	}
+	text, err = runCLIText(t, db, root, "art", "hashes", string(pid))
+	if err != nil {
+		t.Fatalf("art hashes: %v", err)
+	}
+	if wantText := string(pid) + " " + want + " track placeholder\n"; text != wantText {
+		t.Errorf("art hashes printed %q, want %q", text, wantText)
 	}
 
 	// The album's card and its facet bucket carry the same hash.

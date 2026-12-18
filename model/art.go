@@ -200,8 +200,17 @@ type ArtProvenance struct {
 	UpdatedAt int64 // unix nanoseconds
 }
 
+// ArtFront is one answer of ArtFronts: the front cover an entity resolves to, in the four
+// fields ArtProvenance reports under the same names for the same reference.
+type ArtFront struct {
+	SourceHash  string
+	Level       ArtEntity
+	Derived     bool
+	Placeholder bool
+}
+
 // ArtBlob is resolved art ready to serve: the stored source image or one generated from
-// it. SourceHash is the content hash of the originating source, the value ArtHashes
+// it. SourceHash is the content hash of the originating source, the SourceHash ArtFronts
 // reports for the same reference ahead of the resolve. A host serving a URL that carries
 // a hash checks it against this one before caching the response for good, since the
 // cover may have changed since the URL was built. Thumbnail is true when

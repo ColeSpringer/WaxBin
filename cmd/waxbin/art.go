@@ -286,25 +286,36 @@ func newArtRolesCmd(g *globals) *cobra.Command {
 }
 
 // artHashView is one entity's line of `art hashes`. An entity that resolves no cover
-// keeps its line and carries no hash.
+// keeps its line and carries nothing else; one that does carries every field of it,
+// under the keys `art --json` uses.
 type artHashView struct {
-	PID        model.PID `json:"pid"`
-	SourceHash string    `json:"sourceHash,omitempty"`
+	PID model.PID `json:"pid"`
+	*artFrontView
+}
+
+type artFrontView struct {
+	SourceHash  string `json:"sourceHash"`
+	Level       string `json:"level"`
+	Derived     bool   `json:"derived"`
+	Placeholder bool   `json:"placeholder"`
 }
 
 // newArtHashesCmd prints the hash of the front cover each entity resolves to, the
-// version a host carries in a cover's URL.
+// version a host carries in a cover's URL, with the level that answered.
 func newArtHashesCmd(g *globals) *cobra.Command {
 	var entType string
 	cmd := &cobra.Command{
 		Use:   "hashes <pid>...",
 		Short: "Print the hash of the front cover each entity resolves to",
 		Long: "Prints, for each entity, the content hash of the front cover `art` would answer " +
-			"with, following the same fallback chain and loading no picture. The hash changes " +
-			"exactly when the picture does, so it is what a host puts in a cover's URL to cache " +
-			"the response for good, having checked the picture it serves still carries that hash. " +
-			"An entity that resolves no cover, or a pid that names none of the type, prints " +
-			"without a hash.",
+			"with, following the same fallback chain and loading no picture, and the chain level " +
+			"that answered. The hash changes exactly when the picture does, so it is what a host " +
+			"puts in a cover's URL to cache the response for good, having checked the picture it " +
+			"serves still carries that hash. Each line is the pid, the hash and the level, then " +
+			"derived when an album's cover is borrowed from a member track and placeholder when " +
+			"the picture stands in for a cover. The level and those two marks can change while " +
+			"the hash stays, as when `art placeholder` marks the picture. An entity that resolves " +
+			"no cover, or a pid that names none of the type, prints its pid and -.",
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			et, err := parseArtEntity("art hashes", entType)
@@ -321,13 +332,17 @@ func newArtHashesCmd(g *globals) *cobra.Command {
 			for i, a := range args {
 				refs[i] = model.EntityRef{Type: et, PID: model.PID(a)}
 			}
-			hashes, err := lib.ArtHashes(ctx(cmd), refs)
+			fronts, err := lib.ArtFronts(ctx(cmd), refs)
 			if err != nil {
 				return err
 			}
 			views := make([]artHashView, len(refs))
 			for i, ref := range refs {
-				views[i] = artHashView{PID: ref.PID, SourceHash: hashes[ref]}
+				views[i].PID = ref.PID
+				if f, ok := fronts[ref]; ok {
+					views[i].artFrontView = &artFrontView{SourceHash: f.SourceHash, Level: string(f.Level),
+						Derived: f.Derived, Placeholder: f.Placeholder}
+				}
 			}
 			if g.jsonOut {
 				return printJSON(cmd, struct {
@@ -337,11 +352,18 @@ func newArtHashesCmd(g *globals) *cobra.Command {
 			}
 			w := out(cmd)
 			for _, v := range views {
-				hash := v.SourceHash
-				if hash == "" {
-					hash = "-"
+				if v.artFrontView == nil {
+					fmt.Fprintf(w, "%s -\n", v.PID)
+					continue
 				}
-				fmt.Fprintf(w, "%s %s\n", v.PID, hash)
+				line := fmt.Sprintf("%s %s %s", v.PID, v.SourceHash, v.Level)
+				if v.Derived {
+					line += " derived"
+				}
+				if v.Placeholder {
+					line += " placeholder"
+				}
+				fmt.Fprintln(w, line)
 			}
 			return nil
 		},

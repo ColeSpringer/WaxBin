@@ -93,13 +93,13 @@ func artBenchStore(tb testing.TB, shape string) (*Store, []model.PID) {
 }
 
 // BenchmarkArtWalk measures the front-cover walk over a 5k-track catalog: one walk, the
-// read every art request starts with, and the hashes of a 50-item page in one call,
+// read every art request starts with, and the fronts of a 50-item page in one call,
 // beside the page read itself for scale. The page is fifty tracks of fifty albums, the
 // worst case for the rungs a page's items could share.
 //
 // Measured 2026-11-18 on a busy machine held to 12 threads, so read the ratios:
 //
-//	shape     one     50 hashes   page
+//	shape     one     50 fronts   page
 //	own       39µs    0.34ms      0.8ms
 //	sibling   58µs    0.47ms      0.7ms
 //	group     56µs    0.55ms      0.7ms
@@ -109,7 +109,7 @@ func artBenchStore(tb testing.TB, shape string) (*Store, []model.PID) {
 // fifty cost 3.3 to 7ms.
 //
 // Placeholders (2026-11-25, interleaved against the walk before them, 4 threads) left
-// every shape within noise but the sibling one's 50 hashes, about 10% slower (0.47 to
+// every shape within noise but the sibling one's 50 fronts, about 10% slower (0.47 to
 // 0.52ms): its member pick reads the cover's hash and probes art_source_placeholder.
 //
 // cards and facet are the reads that carry ArtHash themselves, fifty album cards and a
@@ -132,9 +132,9 @@ func BenchmarkArtWalk(b *testing.B) {
 				i++
 			}
 		})
-		b.Run(shape+"/hashes", func(b *testing.B) {
+		b.Run(shape+"/fronts", func(b *testing.B) {
 			for b.Loop() {
-				if _, err := st.ArtHashes(ctx, refs); err != nil {
+				if _, err := st.ArtFronts(ctx, refs); err != nil {
 					b.Fatal(err)
 				}
 			}

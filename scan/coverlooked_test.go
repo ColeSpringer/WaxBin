@@ -103,11 +103,11 @@ func TestACoverYetToArriveIsNoFinding(t *testing.T) {
 func frontOf(t *testing.T, st *sqlite.Store, pid model.PID) string {
 	t.Helper()
 	ref := model.EntityRef{Type: model.ArtTrack, PID: pid}
-	got, err := st.ArtHashes(context.Background(), []model.EntityRef{ref})
+	got, err := st.ArtFronts(context.Background(), []model.EntityRef{ref})
 	if err != nil {
-		t.Fatalf("ArtHashes: %v", err)
+		t.Fatalf("ArtFronts: %v", err)
 	}
-	return got[ref]
+	return got[ref].SourceHash
 }
 
 // coverUnknown reports whether the catalog knows what cover the file at path states.

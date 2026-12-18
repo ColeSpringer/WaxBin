@@ -45,9 +45,9 @@ type artHit struct {
 	updatedAt   int64
 }
 
-// artFront is one entity's answer. An entity the walk knows and found nothing for has ok
+// artAnswer is one entity's answer. An entity the walk knows and found nothing for has ok
 // false; one it does not know has no entry at all.
-type artFront struct {
+type artAnswer struct {
 	hit artHit
 	ok  bool
 }
@@ -143,8 +143,8 @@ func artTable(typ model.ArtEntity) string {
 
 // artWalk resolves art in one role for entities of one type, at most idBatchSize of
 // them. The answer holds an entry for every pid that names an entity of the type.
-func (s *Store) artWalk(ctx context.Context, typ model.ArtEntity, role model.ArtRole, pids []model.PID, op string) (map[model.PID]artFront, error) {
-	w := artWalker{s: s, ctx: ctx, op: op, role: role, out: make(map[model.PID]artFront, len(pids))}
+func (s *Store) artWalk(ctx context.Context, typ model.ArtEntity, role model.ArtRole, pids []model.PID, op string) (map[model.PID]artAnswer, error) {
+	w := artWalker{s: s, ctx: ctx, op: op, role: role, out: make(map[model.PID]artAnswer, len(pids))}
 	var err error
 	switch typ {
 	case model.ArtTrack:
@@ -171,7 +171,7 @@ type artWalker struct {
 	ctx  context.Context
 	op   string
 	role model.ArtRole
-	out  map[model.PID]artFront
+	out  map[model.PID]artAnswer
 }
 
 // climbs reports whether the walk goes past the requested entity.
@@ -223,7 +223,7 @@ func (w *artWalker) own(typ model.ArtEntity, pids []model.PID) error {
 			return err
 		}
 		hit, ok := h.hit(typ, false)
-		w.out[pid] = artFront{hit, ok}
+		w.out[pid] = artAnswer{hit, ok}
 		return nil
 	}, string(typ), string(w.role), pidArray(pids))
 }
@@ -235,8 +235,8 @@ type albumNode struct {
 	pid           model.PID
 	id            int64
 	group, artist int64
-	artFront
-	held artFront
+	artAnswer
+	held artAnswer
 }
 
 func (w *artWalker) albumNodes(where string, role model.ArtRole, list string) ([]*albumNode, error) {
@@ -284,7 +284,7 @@ func (w *artWalker) climbAlbums(nodes []*albumNode) error {
 		hit, ok := h.hit(model.ArtAlbum, true)
 		hit.placeholder, hit.member = placeholder, member
 		if placeholder {
-			n.held = artFront{hit, ok}
+			n.held = artAnswer{hit, ok}
 		} else {
 			n.hit, n.ok = hit, ok
 		}
@@ -332,7 +332,7 @@ func (w *artWalker) byArtist(artistOf map[model.PID]int64) error {
 	}
 	for pid, id := range artistOf {
 		if hit, ok := hits[id]; ok {
-			w.out[pid] = artFront{hit, true}
+			w.out[pid] = artAnswer{hit, true}
 		}
 	}
 	return nil
@@ -351,9 +351,9 @@ func (w *artWalker) albums(pids []model.PID) error {
 	artistOf := map[model.PID]int64{}
 	for _, n := range nodes {
 		if !n.ok {
-			n.artFront = n.held
+			n.artAnswer = n.held
 		}
-		w.out[n.pid] = n.artFront
+		w.out[n.pid] = n.artAnswer
 		if !n.ok && n.artist != 0 && w.climbs() {
 			artistOf[n.pid] = n.artist
 		}
@@ -371,7 +371,7 @@ func (w *artWalker) groups(pids []model.PID) error {
 			return err
 		}
 		hit, ok := h.hit(model.ArtReleaseGroup, false)
-		w.out[pid] = artFront{hit, ok}
+		w.out[pid] = artAnswer{hit, ok}
 		if !ok && artist.Valid && w.climbs() {
 			artistOf[pid] = artist.Int64
 		}
@@ -395,7 +395,7 @@ func (w *artWalker) episodes(pids []model.PID) error {
 			return err
 		}
 		hit, ok := h.hit(model.ArtEpisode, false)
-		w.out[pid] = artFront{hit, ok}
+		w.out[pid] = artAnswer{hit, ok}
 		if !ok && w.climbs() {
 			podcastOf[pid] = podcast
 			if !seen[podcast] {
@@ -414,7 +414,7 @@ func (w *artWalker) episodes(pids []model.PID) error {
 	}
 	for pid, id := range podcastOf {
 		if hit, ok := hits[id]; ok {
-			w.out[pid] = artFront{hit, true}
+			w.out[pid] = artAnswer{hit, true}
 		}
 	}
 	return nil
@@ -442,7 +442,7 @@ func (w *artWalker) items(pids []model.PID) error {
 		}
 		hit, ok := h.hit(model.ArtTrack, false)
 		hit.placeholder = placeholder
-		w.out[it.pid] = artFront{hit, ok}
+		w.out[it.pid] = artAnswer{hit, ok}
 		if (!ok || placeholder) && w.climbs() && kind != string(model.KindBook) {
 			it.album, it.albumArtist, it.artist = album.Int64, albumArtist.Int64, artist.Int64
 			open = append(open, it)
@@ -481,7 +481,7 @@ func (w *artWalker) items(pids []model.PID) error {
 		artist := int64(0)
 		if n := albums[it.album]; n != nil {
 			if n.ok {
-				w.out[it.pid] = n.artFront
+				w.out[it.pid] = n.artAnswer
 				continue
 			}
 			if !held && n.held.ok {
@@ -525,44 +525,49 @@ func (w *artWalker) items(pids []model.PID) error {
 			return err
 		}
 		hit, ok := h.hit(model.ArtGenre, false)
-		w.out[pidOf[id]] = artFront{hit, ok}
+		w.out[pidOf[id]] = artAnswer{hit, ok}
 		return nil
 	}, idArray(genreless))
 }
 
-// frontHashes answers the front cover hash of any number of entities of one type, by
-// pid. It is the one place a batch of pids is chunked, walked and read for its hashes,
-// behind ArtHashes and every read shape that carries an ArtHash. An entity that resolves
-// no cover, or a pid that names none, has no entry.
-func (s *Store) frontHashes(ctx context.Context, typ model.ArtEntity, pids []model.PID, op string) (map[model.PID]string, error) {
-	out := make(map[model.PID]string, len(pids))
-	err := chunkSlice(uniquePIDs(pids), idBatchSize, func(chunk []model.PID) error {
+// walkFronts walks the front cover of any number of entities of one type, by pid, and
+// calls found for each one that resolves a cover. It is the one place a batch of pids is
+// chunked and walked, behind ArtFronts and every read shape that carries an ArtHash.
+func (s *Store) walkFronts(ctx context.Context, typ model.ArtEntity, pids []model.PID, op string, found func(model.PID, artHit)) error {
+	return chunkSlice(uniquePIDs(pids), idBatchSize, func(chunk []model.PID) error {
 		fronts, err := s.artWalk(ctx, typ, model.ArtRoleFront, chunk, op)
 		if err != nil {
 			return err
 		}
 		for pid, f := range fronts {
 			if f.ok {
-				out[pid] = f.hit.hash
+				found(pid, f.hit)
 			}
 		}
 		return nil
 	})
-	if err != nil {
+}
+
+// frontHashes answers the front cover hash of entities of one type, by pid. An entity
+// that resolves no cover, or a pid that names none, has no entry.
+func (s *Store) frontHashes(ctx context.Context, typ model.ArtEntity, pids []model.PID, op string) (map[model.PID]string, error) {
+	out := make(map[model.PID]string, len(pids))
+	if err := s.walkFronts(ctx, typ, pids, op, func(pid model.PID, hit artHit) { out[pid] = hit.hash }); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// ArtHashes answers the content hash of the front cover each reference resolves to, the
-// SourceHash a ResolveArt of it would carry, walking the fallback chain as ResolveArt
-// does and loading no picture. A reference that resolves no cover, or names no entity,
-// has no entry. An unknown entity type is CodeInvalid.
+// ArtFronts answers the front cover each reference resolves to as ArtProvenance would
+// describe it: the SourceHash a ResolveArt of it would carry, the level that answered,
+// and the Derived and Placeholder marks. It walks the fallback chain as ResolveArt does
+// and loads no picture. A reference that resolves no cover, or names no entity, has no
+// entry. An unknown entity type is CodeInvalid.
 //
 // The walk runs a statement per rung, and a large set in chunks, so an answer is not one
 // snapshot of the catalog, as a ResolveArt never was.
-func (s *Store) ArtHashes(ctx context.Context, refs []model.EntityRef) (map[model.EntityRef]string, error) {
-	const op = "store.ArtHashes"
+func (s *Store) ArtFronts(ctx context.Context, refs []model.EntityRef) (map[model.EntityRef]model.ArtFront, error) {
+	const op = "store.ArtFronts"
 	byType := map[model.ArtEntity][]model.PID{}
 	for _, ref := range refs {
 		if !ref.Type.Valid() {
@@ -570,14 +575,15 @@ func (s *Store) ArtHashes(ctx context.Context, refs []model.EntityRef) (map[mode
 		}
 		byType[ref.Type] = append(byType[ref.Type], ref.PID)
 	}
-	out := make(map[model.EntityRef]string, len(refs))
+	out := make(map[model.EntityRef]model.ArtFront, len(refs))
 	for typ, pids := range byType {
-		hashes, err := s.frontHashes(ctx, typ, pids, op)
+		err := s.walkFronts(ctx, typ, pids, op, func(pid model.PID, hit artHit) {
+			out[model.EntityRef{Type: typ, PID: pid}] = model.ArtFront{
+				SourceHash: hit.hash, Level: hit.level, Derived: hit.derived, Placeholder: hit.placeholder,
+			}
+		})
 		if err != nil {
 			return nil, err
-		}
-		for pid, hash := range hashes {
-			out[model.EntityRef{Type: typ, PID: pid}] = hash
 		}
 	}
 	return out, nil

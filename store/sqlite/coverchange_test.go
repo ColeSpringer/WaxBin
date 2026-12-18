@@ -40,11 +40,11 @@ func scanCover(t *testing.T, st *Store, libID int64, path, essence string, cover
 
 func frontHash(t *testing.T, st *Store, typ model.ArtEntity, pid model.PID) string {
 	t.Helper()
-	got, err := st.ArtHashes(context.Background(), []model.EntityRef{{Type: typ, PID: pid}})
+	got, err := st.ArtFronts(context.Background(), []model.EntityRef{{Type: typ, PID: pid}})
 	if err != nil {
-		t.Fatalf("ArtHashes: %v", err)
+		t.Fatalf("ArtFronts: %v", err)
 	}
-	return got[model.EntityRef{Type: typ, PID: pid}]
+	return got[model.EntityRef{Type: typ, PID: pid}].SourceHash
 }
 
 // TestACoverGoneFromDiskLeavesTheCatalog rescans a file whose cover is gone, embedded or

@@ -817,8 +817,8 @@ func (s *Store) artProvenance(ctx context.Context, ref model.EntityRef, role mod
 	if err != nil {
 		return nil, err
 	}
-	// The member is named here rather than in the walk, which a batch read runs for
-	// hashes alone. One folded away since the walk leaves the answer unnamed.
+	// The member is named here rather than in the walk, so a batch read does not pay a
+	// lookup per derived answer. One folded away since the walk leaves the answer unnamed.
 	var member model.PID
 	if hit.derived {
 		err := s.rdb().QueryRowContext(ctx, "SELECT pid FROM playable_item WHERE id = ?", hit.member).Scan(&member)

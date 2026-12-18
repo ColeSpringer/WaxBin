@@ -1026,11 +1026,14 @@ func (l *Library) ArtProvenance(ctx context.Context, ref model.EntityRef, role m
 	return l.store.ArtProvenance(ctx, ref, role)
 }
 
-// ArtHashes answers, for each reference, the content hash of the front cover it resolves
-// to: the SourceHash a ResolveArt of that reference carries, found by the same walk of
-// the fallback chain without loading a picture. It is the version of an entity's cover,
-// and a reference that resolves no cover, or names no entity, has no entry, which makes
-// it the has-cover signal as well.
+// ArtFronts answers, for each reference, the front cover it resolves to as ArtProvenance
+// reports it, found by the same walk of the fallback chain without loading a picture:
+// the SourceHash a ResolveArt of that reference carries, the chain level that answered,
+// and whether that answer is an album's cover borrowed from a member track (Derived) or
+// a picture standing in for a cover (Placeholder). A listing tells an entity's own cover
+// from an inherited one, and a stand-in from a cover, without an ArtProvenance call per
+// row. The hash is the version of an entity's cover, and a reference that resolves no
+// cover, or names no entity, has no entry, which makes it the has-cover signal as well.
 //
 // A host puts the hash in the cover's URL and can then cache the response for good, on
 // one condition. Nothing fetches by hash: ResolveArt answers with whatever the entity
@@ -1038,20 +1041,24 @@ func (l *Library) ArtProvenance(ctx context.Context, ref model.EntityRef, role m
 // comes back under the old URL. The host compares ArtBlob.SourceHash with the hash the
 // URL carries and gives the response the long lifetime only when they match.
 //
-// An entity card, a facet bucket, a search hit, a playlist and a podcast carry theirs
-// already, as ArtHash, so this is the read for a listing's items (ItemView.ArtRef): the
-// item view is read by far more than draws covers, and does not carry it. The change log
-// names an entity when its own cover is written, an album when the cover it borrows from
-// its tracks moves, and the albums and release groups that inherit a release group's or
-// an artist's cover when that one changes. An item is not named for a cover it inherits,
-// so a host refreshes the item covers under an entity the log names.
+// An entity card, a facet bucket, a search hit, a playlist and a podcast carry their
+// hash already, as ArtHash, so this is the read for a listing's items (ItemView.ArtRef)
+// and for the level behind any of them. The item view is read by far more than draws
+// covers, and does not carry the hash. The change log names an entity when its own cover
+// is written, an album when the cover it borrows from its tracks moves, and the albums
+// and release groups that inherit a release group's or an artist's cover when that one
+// changes. An item is not named for a cover it inherits, so a host refreshes the item
+// covers under an entity the log names. The hash versions only the picture: Level,
+// Derived and Placeholder can change while it stays the same, as when SetArtPlaceholder
+// marks the picture, so a host reads them again whenever the log names the entity
+// instead of keeping them under an unchanged hash.
 //
 // References of any mix of types go in one call, so one call answers a page, and
 // entities that share a rung cost it once. The walk runs a statement per rung, so an
 // answer is not one snapshot of the catalog, as a ResolveArt never was. An unknown
 // entity type is CodeInvalid.
-func (l *Library) ArtHashes(ctx context.Context, refs []model.EntityRef) (map[model.EntityRef]string, error) {
-	return l.store.ArtHashes(ctx, refs)
+func (l *Library) ArtFronts(ctx context.Context, refs []model.EntityRef) (map[model.EntityRef]model.ArtFront, error) {
+	return l.store.ArtFronts(ctx, refs)
 }
 
 // ArtRoles lists the artwork slots an entity holds at its own level (no chain

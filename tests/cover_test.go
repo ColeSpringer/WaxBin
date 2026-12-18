@@ -37,7 +37,7 @@ func folderCover(t *testing.T, side int) []byte {
 }
 
 // TestAFolderCoverChangeMovesEveryHashItFeeds follows one folder cover through a
-// replacement and a removal, read back through ArtHashes for the two tracks beside it
+// replacement and a removal, read back through ArtFronts for the two tracks beside it
 // and the album that borrows it. Each scan is a plain one, so the unchanged audio takes
 // the fast path and only the cover's own change sends the files back through the store.
 func TestAFolderCoverChangeMovesEveryHashItFeeds(t *testing.T) {
@@ -75,13 +75,13 @@ func TestAFolderCoverChangeMovesEveryHashItFeeds(t *testing.T) {
 	}
 	check := func(when, want string) {
 		t.Helper()
-		got, err := lib.ArtHashes(ctx, refs)
+		got, err := lib.ArtFronts(ctx, refs)
 		if err != nil {
-			t.Fatalf("ArtHashes: %v", err)
+			t.Fatalf("ArtFronts: %v", err)
 		}
 		for _, ref := range refs {
-			if got[ref] != want {
-				t.Errorf("%s: %s %s = %q, want %q", when, ref.Type, ref.PID, got[ref], want)
+			if got[ref].SourceHash != want {
+				t.Errorf("%s: %s %s = %q, want %q", when, ref.Type, ref.PID, got[ref].SourceHash, want)
 			}
 		}
 	}
@@ -188,11 +188,11 @@ func TestAnImportKeepsTheCoverItIsAboutToPlace(t *testing.T) {
 	ref := items[0].ArtRef()
 	front := func() string {
 		t.Helper()
-		got, err := lib.ArtHashes(ctx, []model.EntityRef{ref})
+		got, err := lib.ArtFronts(ctx, []model.EntityRef{ref})
 		if err != nil {
-			t.Fatalf("ArtHashes: %v", err)
+			t.Fatalf("ArtFronts: %v", err)
 		}
-		return got[ref]
+		return got[ref].SourceHash
 	}
 	if front() != art.Hash(cover) {
 		t.Fatal("the scanned track does not draw its folder cover")
@@ -220,11 +220,11 @@ func TestAnImportKeepsTheCoverItIsAboutToPlace(t *testing.T) {
 // frontOf is the hash of the cover a reference draws, empty for none.
 func frontOf(t *testing.T, ctx context.Context, lib *waxbin.Library, ref model.EntityRef) string {
 	t.Helper()
-	got, err := lib.ArtHashes(ctx, []model.EntityRef{ref})
+	got, err := lib.ArtFronts(ctx, []model.EntityRef{ref})
 	if err != nil {
-		t.Fatalf("ArtHashes: %v", err)
+		t.Fatalf("ArtFronts: %v", err)
 	}
-	return got[ref]
+	return got[ref].SourceHash
 }
 
 // TestAnImportedFolderCoverIsTheItemsAtOnce imports an album folder the catalog has

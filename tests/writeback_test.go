@@ -639,19 +639,20 @@ func TestSetItemArtWriteBack(t *testing.T) {
 	// The catalog records what the file carries now, with no scan to read it back, and a
 	// write of another tag leaves that alone.
 	ref := model.EntityRef{Type: model.ArtTrack, PID: pid}
-	held, err := lib.ArtHashes(ctx, []model.EntityRef{ref})
-	if err != nil || held[ref] == "" {
-		t.Fatalf("the item's cover = %q (err %v), want the one set", held[ref], err)
+	fronts, err := lib.ArtFronts(ctx, []model.EntityRef{ref})
+	held := fronts[ref].SourceHash
+	if err != nil || held == "" {
+		t.Fatalf("the item's cover = %q (err %v), want the one set", held, err)
 	}
-	if got := stated(); got != held[ref] {
-		t.Errorf("after the cover write the file states %q, want the cover written %s", got, held[ref])
+	if got := stated(); got != held {
+		t.Errorf("after the cover write the file states %q, want the cover written %s", got, held)
 	}
 	if err := lib.EditFields(ctx, pid, map[string]string{"title": "Song Again"},
 		waxbin.EditOptions{Lock: model.LockOff, WriteBack: true}); err != nil {
 		t.Fatalf("edit with write-back: %v", err)
 	}
-	if got := stated(); got != held[ref] {
-		t.Errorf("after a title write the file states %q, want its cover %s still", got, held[ref])
+	if got := stated(); got != held {
+		t.Errorf("after a title write the file states %q, want its cover %s still", got, held)
 	}
 
 	// Only the front cover has an embedded representation, so --write-back with any

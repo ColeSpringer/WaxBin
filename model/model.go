@@ -599,7 +599,7 @@ func (f ItemFilter) Admit(items []*ItemView) []*ItemView {
 func (v *ItemView) AdvisoryFlagged() bool { return v.Explicit || v.PodcastExplicit }
 
 // ArtRef is the reference the item's cover is asked for under: the episode slot for an
-// episode, the track slot for a track or a book. ResolveArt and ArtHashes take it.
+// episode, the track slot for a track or a book. ResolveArt and ArtFronts take it.
 func (v *ItemView) ArtRef() EntityRef {
 	if v.Kind == KindEpisode {
 		return EntityRef{Type: ArtEpisode, PID: v.PID}

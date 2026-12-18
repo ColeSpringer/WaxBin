@@ -125,12 +125,12 @@ type EntityInfo struct {
 	Aliases []string
 
 	// ArtHash is the content hash of the front cover the entity resolves to, walking the
-	// fallback chain as ResolveArt does: the hash ArtHashes reports for it and the
-	// SourceHash its picture is served under. It is the cover's version, for the
-	// cover's URL (Library.ArtHashes says how a host caches by it), and the change log
-	// names the entity when it moves, a cover borrowed from its tracks or inherited
-	// from above included. Empty when the entity resolves no cover, and always for a
-	// series, which holds no art.
+	// fallback chain as ResolveArt does: the SourceHash ArtFronts reports for it and its
+	// picture is served under. It is the cover's version, for the cover's URL
+	// (Library.ArtFronts says how a host caches by it), and the change log names the
+	// entity when it moves, a cover borrowed from its tracks or inherited from above
+	// included. Empty when the entity resolves no cover, and always for a series, which
+	// holds no art.
 	ArtHash string
 }
 

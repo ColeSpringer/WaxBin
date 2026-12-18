@@ -153,7 +153,7 @@ const (
 //
 // The front cover an item resolves is not here. Read per row it walks the art chain, and
 // cost a 50-item page 19% where every item holds its own cover and 35% where none does,
-// on every reader of the list. ArtHashes answers a page in one call for the reader that
+// on every reader of the list. ArtFronts answers a page in one call for the reader that
 // draws covers, and the members of an album share its rungs there. The entity cards,
 // facet buckets and search hits do carry theirs (ArtHash), their readers being the ones
 // that draw.
