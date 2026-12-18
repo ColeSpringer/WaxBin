@@ -4600,7 +4600,7 @@ func (l *Library) ImportAcquired(ctx context.Context, file AcquiredFile, kind mo
 	}
 	switch kind {
 	case model.KindTrack, model.KindBook:
-		unit, err := l.importAcquiredUnit(ctx, "Library.ImportAcquired", []AcquiredFile{file}, kind, meta)
+		unit, err := l.importAcquiredUnit(ctx, "Library.ImportAcquired", []AcquiredFile{file}, kind, meta, false)
 		if err != nil {
 			return nil, err
 		}
@@ -4615,17 +4615,39 @@ func (l *Library) ImportAcquired(ctx context.Context, file AcquiredFile, kind mo
 }
 
 // AcquiredUnitResult is ImportAcquiredUnit's answer: the one reviewable plan of the unit's
-// files (apply it with ApplyImport) and what it would do with each file, in the order the
-// files were given.
+// files (apply it with ApplyImport), what it would do with each file, in the order the
+// files were given, and the front cover the files the plan lands would give their album or
+// book.
 type AcquiredUnitResult struct {
 	Plan  *inbox.Plan
 	Files []AcquiredFileResult
+	Front *AcquiredFront
+}
+
+// AcquiredFront is the front cover a unit of acquired files would draw once filed: the
+// picture its files state in their tags, as the catalog keeps it (Art.Hash is the
+// SourceHash ArtFronts gives once the files are filed), whether it stands in for a cover,
+// and the file that states it. The files are read in the order the catalog hears them, an
+// album's tracks as they land, a book's primary part first, then its other parts by
+// position, then the other encodings of its parts, and the first real picture is the front,
+// else the first stand-in. Placeholder is the catalog's mark for the picture when it holds
+// one (SetArtPlaceholder), else the host's word (AcquiredFile.PlaceholderCover).
+//
+// What the catalog holds already is left out: the album or book the files join, an item a
+// file joins as a copy of its audio (AcquiredFileResult.AttachedTo), and the covers of a
+// release group or an artist. BookPID names the standing book a book's files are filed into
+// and AlbumPID the standing album tracks land on, whose own cover ArtFronts answers.
+type AcquiredFront struct {
+	Art               *model.ArtImage // nil when no file states a picture
+	Placeholder       bool
+	Path              string // the file that states it, as it was handed over
+	BookPID, AlbumPID model.PID
 }
 
 // AcquiredFileResult is what a unit's plan would do with one of its files: its outcome and
 // hold code, the item it restores, and AcquiredResult's already-present and attach answers.
 // BookPID names the standing book a book's file joins or is held from
-// (inbox.Action.BookPID).
+// (inbox.Action.BookPID), and AlbumPID the standing album a track lands on.
 type AcquiredFileResult struct {
 	Path              string
 	Outcome           inbox.Outcome
@@ -4634,6 +4656,7 @@ type AcquiredFileResult struct {
 	AlreadyPresentPID model.PID
 	AttachedTo        model.PID
 	BookPID           model.PID
+	AlbumPID          model.PID
 	// Assigned says the file is filed by the book AcquiredMeta.Book names rather than by its
 	// own tags, which do not give that book and place, or is another encoding of a part
 	// (AcquiredBook.Encodings).
@@ -4654,44 +4677,89 @@ func (l *Library) ImportAcquiredUnit(ctx context.Context, files []AcquiredFile, 
 	if kind != model.KindTrack && kind != model.KindBook {
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "a unit is tracks or a book, not "+string(kind))
 	}
-	return l.importAcquiredUnit(ctx, op, files, kind, meta)
+	return l.importAcquiredUnit(ctx, op, files, kind, meta, true)
 }
 
-// importAcquiredUnit plans acquired tracks or books into the matching managed library. The
-// returned plan is still dry-run; ApplyImport performs the moves and records the
-// acquisition rows.
-func (l *Library) importAcquiredUnit(ctx context.Context, op string, files []AcquiredFile, kind model.Kind, meta AcquiredMeta) (*AcquiredUnitResult, error) {
+// AcquiredUnitFront answers the front cover acquired files would give their album or book,
+// as ImportAcquiredUnit's Front does, from their tags and pictures alone, so it suits a
+// list of units waiting to be filed. It takes ImportAcquiredUnit's arguments and refuses
+// what that refuses, and writes nothing.
+//
+// It reads no audio and plans no destination, so it cannot tell a file the catalog holds
+// already, one held from landing, or another encoding of a part from a part: it takes every
+// file as landing and every file of a book as a part. A release shipping a book as m4b and
+// mp3 together is read as parts here, the m4b first, as the part with the strongest book
+// signal, where the plan pairs each part with its other encoding and reads the one that
+// plays first. It decodes no picture either: a cover past art.MaxSourceDim that the catalog
+// has not kept before comes back as it arrived, whose hash is not the one ArtFronts gives
+// once the files are filed.
+func (l *Library) AcquiredUnitFront(ctx context.Context, files []AcquiredFile, kind model.Kind, meta AcquiredMeta) (*AcquiredFront, error) {
+	const op = "Library.AcquiredUnitFront"
+	if kind != model.KindTrack && kind != model.KindBook {
+		return nil, waxerr.New(waxerr.CodeInvalid, op, "a unit is tracks or a book, not "+string(kind))
+	}
+	req, paths, err := l.acquiredRequest(ctx, op, files, kind, meta)
+	if err != nil {
+		return nil, err
+	}
+	covers, standing, err := l.importer.Covers(ctx, req, paths, kind)
+	if err != nil {
+		return nil, err
+	}
+	return l.acquiredFront(ctx, covers, files, standing, false)
+}
+
+// acquiredRequest checks acquired files and builds the request that plans them into the
+// matching managed library, with their paths.
+func (l *Library) acquiredRequest(ctx context.Context, op string, files []AcquiredFile, kind model.Kind, meta AcquiredMeta) (inbox.Request, []string, error) {
 	if len(files) == 0 {
-		return nil, waxerr.New(waxerr.CodeInvalid, op, "no acquired files")
+		return inbox.Request{}, nil, waxerr.New(waxerr.CodeInvalid, op, "no acquired files")
 	}
 	paths := make([]string, len(files))
 	for i, f := range files {
 		if strings.TrimSpace(f.Path) == "" {
-			return nil, waxerr.New(waxerr.CodeInvalid, op, "no acquired file path")
+			return inbox.Request{}, nil, waxerr.New(waxerr.CodeInvalid, op, "no acquired file path")
 		}
 		paths[i] = f.Path
 	}
 	lib, err := l.managedLibraryForKind(ctx, kind)
 	if err != nil {
-		return nil, err
+		return inbox.Request{}, nil, err
 	}
 	assign, err := l.acquiredAssignment(ctx, op, files, kind, meta.Book, lib)
 	if err != nil {
-		return nil, err
+		return inbox.Request{}, nil, err
 	}
 	prof, err := libraryProfile(l.profileSet(), op, lib, meta.Profile)
 	if err != nil {
-		return nil, err
+		return inbox.Request{}, nil, err
 	}
 	libs, err := l.store.Libraries(ctx)
 	if err != nil {
-		return nil, err
+		return inbox.Request{}, nil, err
 	}
-	plan, err := l.importer.PlanPaths(ctx, inbox.Request{
+	return inbox.Request{
 		Library: lib, Profile: prof, DupPolicy: meta.DupPolicy, Copy: meta.Copy,
 		ReserveBytes: l.opts.FreeSpaceReserveBytes, Hold: readOnlySources(libs, meta.Copy),
 		HoldUnits: meta.HoldUnits, Acquired: true, Assign: assign,
-	}, paths, kind)
+	}, paths, nil
+}
+
+// importAcquiredUnit plans acquired tracks or books into the matching managed library, and
+// with front the front cover the files would give their album or book. The returned plan is
+// still dry-run; ApplyImport performs the moves and records the acquisition rows.
+func (l *Library) importAcquiredUnit(ctx context.Context, op string, files []AcquiredFile, kind model.Kind, meta AcquiredMeta, front bool) (*AcquiredUnitResult, error) {
+	req, paths, err := l.acquiredRequest(ctx, op, files, kind, meta)
+	if err != nil {
+		return nil, err
+	}
+	var plan *inbox.Plan
+	var covers []inbox.Cover
+	if front {
+		plan, covers, err = l.importer.PlanCovers(ctx, req, paths, kind)
+	} else {
+		plan, err = l.importer.PlanPaths(ctx, req, paths, kind)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -4700,6 +4768,7 @@ func (l *Library) importAcquiredUnit(ctx context.Context, op string, files []Acq
 		bySrc[plan.Actions[i].Src] = &plan.Actions[i]
 	}
 	res := &AcquiredUnitResult{Plan: plan, Files: make([]AcquiredFileResult, len(files))}
+	attaching := map[string]bool{}
 	for i, f := range files {
 		r := AcquiredFileResult{Path: f.Path}
 		src := f.Path
@@ -4708,7 +4777,7 @@ func (l *Library) importAcquiredUnit(ctx context.Context, op string, files []Acq
 		}
 		if a := bySrc[src]; a != nil {
 			a.PlaceholderCover, a.Acquisition = f.PlaceholderCover, acquiredOrigin(meta, f, a.Multipart)
-			r.Outcome, r.Code, r.Restores, r.Assigned, r.BookPID = a.Outcome, a.Code, a.Restores, a.Assign != nil, a.BookPID
+			r.Outcome, r.Code, r.Restores, r.Assigned, r.BookPID, r.AlbumPID = a.Outcome, a.Code, a.Restores, a.Assign != nil, a.BookPID, a.AlbumPID
 			// Already-present is reported whatever the policy, from the cataloged files the
 			// plan's duplicate gate read, so a DupAllow import of a genuine duplicate still
 			// says so and a duplicate never reads as absent; audio whose only file is gone is
@@ -4718,7 +4787,7 @@ func (l *Library) importAcquiredUnit(ctx context.Context, op string, files []Acq
 					if h := presentHolder(occ, kind); h != nil {
 						r.AlreadyPresentPID = h.ItemPID
 						if a.Outcome == inbox.OutcomeImport && h.Kind == kind {
-							r.AttachedTo = h.ItemPID
+							r.AttachedTo, attaching[src] = h.ItemPID, true
 						}
 					}
 				}
@@ -4726,7 +4795,48 @@ func (l *Library) importAcquiredUnit(ctx context.Context, op string, files []Acq
 		}
 		res.Files[i] = r
 	}
+	if !front {
+		return res, nil
+	}
+	// A file joining the item that holds its audio gives the unit's album or book nothing.
+	covers = slices.DeleteFunc(covers, func(c inbox.Cover) bool { return attaching[c.Src] })
+	if res.Front, err = l.acquiredFront(ctx, covers, files, inbox.StandingOf(plan.Actions), true); err != nil {
+		return nil, err
+	}
 	return res, nil
+}
+
+// acquiredFront picks the front a unit's files state from the covers each states in the
+// order the catalog hears them (model.StatedFront), each marked as the catalog marked its
+// picture, else as the host marked the file, and reads the picked picture again, scaled as
+// the catalog would keep it when scale is set.
+func (l *Library) acquiredFront(ctx context.Context, covers []inbox.Cover, files []AcquiredFile, standing inbox.Standing, scale bool) (*AcquiredFront, error) {
+	given := make(map[string]AcquiredFile, len(files))
+	for _, f := range files {
+		src := f.Path
+		if abs, err := filepath.Abs(src); err == nil {
+			src = abs
+		}
+		given[src] = f
+	}
+	said := make([]model.FrontStatement, len(covers))
+	for i, c := range covers {
+		said[i] = model.FrontStatement{Hash: c.Hash, Placeholder: given[c.Src].PlaceholderCover}
+		if c.Mark != nil {
+			said[i].Placeholder = *c.Mark
+		}
+	}
+	front := &AcquiredFront{BookPID: standing.BookPID, AlbumPID: standing.AlbumPID}
+	i, _ := model.StatedFront(said)
+	if i < 0 {
+		return front, nil
+	}
+	art, err := l.importer.KeptCover(ctx, covers[i].Src, scale)
+	if err != nil {
+		return nil, err
+	}
+	front.Art, front.Placeholder, front.Path = art, said[i].Placeholder, given[covers[i].Src].Path
+	return front, nil
 }
 
 // acquiredAssignment checks the book an acquisition names (AcquiredMeta.Book) and the places

@@ -1916,6 +1916,9 @@ func coverObservation(audioPath string, cache *artCache) *model.AuxObservation {
 // laid out in disc folders keeps its cover beside them. The library root is never taken
 // for one, so the search stays inside the library.
 func (c *artCache) coverDirs(path string) []string {
+	if c == nil {
+		return nil
+	}
 	dir := filepath.Dir(path)
 	if _, ok := identity.FolderDisc(c.root, path); ok {
 		return []string{dir, filepath.Dir(dir)}
@@ -2292,6 +2295,14 @@ func resolveCover(path string, embedded *model.ArtImage, cache *artCache) (cover
 		return embedded, true
 	}
 	return nil, looked
+}
+
+// FileCover is the cover a file with nothing beside it states, embedded being the picture
+// in its tags: the scan's rule (resolveCover) with no folder to look in, so a picture no
+// decoder here reads is kept as a scan keeps it. It fills the picture's hash.
+func FileCover(embedded *model.ArtImage) *model.ArtImage {
+	cover, _ := resolveCover("", embedded, nil)
+	return cover
 }
 
 // sidecarFor returns the cover beside the file at path when its cover is a picture from

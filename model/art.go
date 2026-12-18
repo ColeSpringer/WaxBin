@@ -209,6 +209,38 @@ type ArtFront struct {
 	Placeholder bool
 }
 
+// FrontStatement is what one of an item's files states about its cover: a picture by its
+// hash, none (an empty Hash), or nothing known (Unknown), and whether the picture stands in
+// for a cover (SetArtPlaceholder).
+type FrontStatement struct {
+	Hash        string
+	Unknown     bool
+	Placeholder bool
+}
+
+// StatedFront picks the cover an item's files state, given what each states in the order
+// they speak for it: its primary, then a book's other parts by position, then the copies
+// and other encodings. Of the files ahead of the first whose cover is unknown, the first
+// real picture gives it, else the first stand-in. It returns that file's index, or -1 when
+// they state no picture, and unknown when an unknown file comes ahead of any picture, since
+// what it states would come first. An album draws on its tracks' covers by the same rule,
+// in the order they were cataloged.
+func StatedFront(files []FrontStatement) (pick int, unknown bool) {
+	stand := -1
+	for i, f := range files {
+		switch {
+		case f.Unknown:
+			return stand, stand < 0
+		case f.Hash == "":
+		case !f.Placeholder:
+			return i, false
+		case stand < 0:
+			stand = i
+		}
+	}
+	return stand, false
+}
+
 // ArtBlob is resolved art ready to serve: the stored source image or one generated from
 // it. SourceHash is the content hash of the originating source, the SourceHash ArtFronts
 // reports for the same reference ahead of the resolve. A host serving a URL that carries

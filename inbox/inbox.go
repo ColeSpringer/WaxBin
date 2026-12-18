@@ -48,6 +48,13 @@ type Store interface {
 	// track lands under the spellings the catalog will file it by.
 	ArtistNames(ctx context.Context, matchKeys []string) (map[string]string, error)
 	AlbumTitles(ctx context.Context, keys []string) (map[string]string, error)
+	// AlbumPIDs returns the pid of each album it holds under an identity key.
+	AlbumPIDs(ctx context.Context, keys []string) (map[string]model.PID, error)
+	// KeptArt answers what the catalog would keep for a picture, keeping nothing, and its
+	// mark for that picture, nil when it holds the picture undecided or not at all. Without
+	// scale it decodes nothing, and a picture it has not scaled before comes back as it
+	// arrived.
+	KeptArt(ctx context.Context, img *model.ArtImage, scale bool) (*model.ArtImage, *bool, error)
 }
 
 // Cataloger catalogs one file after it has been placed in the managed tree, honoring
@@ -158,7 +165,8 @@ type Action struct {
 	// BookPID names the book the catalog holds under the key a book's file is grouped by,
 	// which the file joins or is held from; empty when the import would make the book, and
 	// for a file refused before its book is looked up (a duplicate, an unreadable file).
-	BookPID model.PID
+	// AlbumPID names the album the catalog holds where a track lands, by the same rule.
+	BookPID, AlbumPID model.PID
 	// Multipart marks a file of a book that has other parts: parts the catalog holds of
 	// it, other files of the plan (every file of an assigned import is a part of its
 	// book), or a count of parts above one, as its assignment or the file's tags give it.
@@ -395,9 +403,99 @@ func (s *Service) PlanFile(ctx context.Context, req Request, path string, kind m
 // (req.Acquired) the one file or the deepest folder holding them all. A path that is not
 // audio, or is named twice, is refused.
 func (s *Service) PlanPaths(ctx context.Context, req Request, paths []string, kind model.Kind) (*Plan, error) {
-	const op = "inbox.PlanPaths"
-	if err := checkRequest(op, &req); err != nil {
-		return nil, err
+	plan, _, err := s.planPaths(ctx, "inbox.PlanPaths", req, paths, kind, nil)
+	return plan, err
+}
+
+// Cover is what a file of a unit states as its cover with nothing beside it
+// (scan.FileCover): the picture's hash as the catalog would keep it, empty for none, and the
+// catalog's mark for that picture, nil when it holds the picture undecided or not at all.
+type Cover struct {
+	Src  string
+	Hash string
+	Mark *bool
+}
+
+// PlanCovers plans files a host handed over as one unit, as PlanPaths does, and returns with
+// the plan the cover each file the plan lands states, in the order the catalog hears them:
+// tracks in the plan's order, and a book's files where its first lands, the part that makes
+// a new book first, then the other parts by position, then the copies and other encodings
+// of parts. Each picture is looked up once and none is held: KeptCover reads one again.
+func (s *Service) PlanCovers(ctx context.Context, req Request, paths []string, kind model.Kind) (*Plan, []Cover, error) {
+	req.Acquired = true
+	keep := &pictures{}
+	plan, files, err := s.planPaths(ctx, "inbox.PlanCovers", req, paths, kind, keep)
+	if err == nil {
+		err = keep.err
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return plan, coversOf(files, plan.Actions, false), nil
+}
+
+// Covers is PlanCovers from the files' tags and pictures alone, with the standing book and
+// album the files are filed into. It reads no audio and claims no destination, so it cannot
+// tell a file the catalog holds, one held from landing, or another encoding of a part from a
+// part: it takes every file it reads as landing, and every file of a book as a part.
+func (s *Service) Covers(ctx context.Context, req Request, paths []string, kind model.Kind) ([]Cover, Standing, error) {
+	req.Acquired = true
+	keep := &pictures{tagsOnly: true}
+	_, files, err := s.stage(ctx, "inbox.Covers", &req, paths, kind, keep)
+	if err == nil {
+		err = keep.err
+	}
+	if err != nil {
+		return nil, Standing{}, err
+	}
+	actions := make([]Action, len(files))
+	for i, f := range files {
+		actions[i] = f.Action
+	}
+	return coversOf(files, actions, true), StandingOf(actions), nil
+}
+
+// Standing names the book and the album the catalog holds that a unit's files are filed
+// into, the first of each its actions name (Action.BookPID, Action.AlbumPID).
+type Standing struct {
+	BookPID, AlbumPID model.PID
+}
+
+// StandingOf reads Standing off a unit's actions.
+func StandingOf(actions []Action) Standing {
+	var st Standing
+	for i := range actions {
+		st.BookPID = cmp.Or(st.BookPID, actions[i].BookPID)
+		st.AlbumPID = cmp.Or(st.AlbumPID, actions[i].AlbumPID)
+	}
+	return st
+}
+
+// planPaths is PlanPaths, noting each file's picture in keep when it is set.
+func (s *Service) planPaths(ctx context.Context, op string, req Request, paths []string, kind model.Kind, keep *pictures) (*Plan, []*staged, error) {
+	plan, files, err := s.stage(ctx, op, &req, paths, kind, keep)
+	if err != nil {
+		return nil, nil, err
+	}
+	if req.HoldUnits {
+		s.planUnits(ctx, files)
+	}
+	plan.Actions = s.settle(ctx, req, files)
+	for i := range plan.Actions {
+		if plan.Actions[i].Outcome == OutcomeImport {
+			plan.TotalBytes += plan.Actions[i].Size
+		}
+	}
+	return plan, files, nil
+}
+
+// stage is the half of a plan Covers shares: it reads the files at paths as one import,
+// forcing kind unless it is empty, and returns the plan with no actions yet and the files in
+// the order they land, classified, joined to the books their folders hold, spelled, aligned
+// and numbered. keep, when set, notes the picture each file states.
+func (s *Service) stage(ctx context.Context, op string, req *Request, paths []string, kind model.Kind, keep *pictures) (*Plan, []*staged, error) {
+	if err := checkRequest(op, req); err != nil {
+		return nil, nil, err
 	}
 	if kind != "" {
 		req.ForceKind = kind
@@ -418,19 +516,19 @@ func (s *Service) PlanPaths(ctx context.Context, req Request, paths []string, ki
 	seen := make(map[string]bool, len(paths))
 	for _, path := range paths {
 		if ctx.Err() != nil {
-			return nil, waxerr.FromContext(op, ctx.Err(), waxerr.CodeIO)
+			return nil, nil, waxerr.FromContext(op, ctx.Err(), waxerr.CodeIO)
 		}
 		if !isAudio(path) {
-			return nil, waxerr.New(waxerr.CodeInvalid, op, "not a recognized audio file: "+path)
+			return nil, nil, waxerr.New(waxerr.CodeInvalid, op, "not a recognized audio file: "+path)
 		}
 		if abs, err := filepath.Abs(path); err == nil {
 			path = abs
 		}
 		if seen[path] {
-			return nil, waxerr.New(waxerr.CodeInvalid, op, "a file is named twice: "+path)
+			return nil, nil, waxerr.New(waxerr.CodeInvalid, op, "a file is named twice: "+path)
 		}
 		seen[path] = true
-		files = append(files, s.classify(ctx, req, path))
+		files = append(files, s.classify(ctx, *req, path, keep))
 	}
 	if req.Acquired {
 		plan.Source = sharedFolder(files)
@@ -438,30 +536,120 @@ func (s *Service) PlanPaths(ctx context.Context, req Request, paths []string, ki
 			plan.Source = files[0].Src
 		}
 	}
-	s.joinFolders(req, files)
+	s.joinFolders(*req, files)
 	spelling, err := s.spellings(ctx, files)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if err := s.alignAlbums(ctx, req, files, spelling); err != nil {
-		return nil, err
+	if err := s.alignAlbums(ctx, *req, files, spelling); err != nil {
+		return nil, nil, err
 	}
-	numbered := s.numberBooks(ctx, files, spelling)
+	numbered := s.numberBooks(ctx, files, spelling, keep.readsAudio())
 	if req.Assign != nil {
 		for _, f := range files {
 			f.Multipart = f.Multipart || len(files) > 1 || f.partCount() != 1
 		}
 	}
-	if req.HoldUnits {
-		s.planUnits(ctx, numbered)
+	return plan, numbered, nil
+}
+
+// keptPicture is what the catalog would keep of the picture a file states: its hash, empty
+// for none, and its mark (Cover).
+type keptPicture struct {
+	hash string
+	mark *bool
+}
+
+// pictures notes what the catalog would keep of the picture each file of a unit states,
+// looking each picture up once and holding none (PlanCovers). A tags-only plan reads no more
+// of a file than its tags and pictures (Covers). err is the first lookup that failed.
+type pictures struct {
+	tagsOnly bool
+	kept     map[string]keptPicture // by the hash a picture arrived under
+	err      error
+}
+
+// readsAudio reports whether a plan keeping p reads the files' audio, as all but a
+// tags-only one do.
+func (p *pictures) readsAudio() bool { return p == nil || !p.tagsOnly }
+
+// note returns what the catalog would keep of img.
+func (p *pictures) note(ctx context.Context, store Store, img *model.ArtImage) keptPicture {
+	if img == nil || p.err != nil {
+		return keptPicture{}
 	}
-	plan.Actions = s.settle(ctx, req, numbered)
-	for i := range plan.Actions {
-		if plan.Actions[i].Outcome == OutcomeImport {
-			plan.TotalBytes += plan.Actions[i].Size
+	if k, ok := p.kept[img.Hash]; ok {
+		return k
+	}
+	kept, mark, err := store.KeptArt(ctx, img, false)
+	if err != nil {
+		p.err = err
+		return keptPicture{}
+	}
+	k := keptPicture{mark: mark}
+	if kept != nil {
+		k.hash = kept.Hash
+	}
+	if p.kept == nil {
+		p.kept = map[string]keptPicture{}
+	}
+	p.kept[img.Hash] = k
+	return k
+}
+
+// KeptCover reads the cover the file at path states with nothing beside it (scan.FileCover)
+// from its tags alone, as the catalog would keep it (Store.KeptArt with scale), nil for none.
+func (s *Service) KeptCover(ctx context.Context, path string, scale bool) (*model.ArtImage, error) {
+	fm, err := s.inspect(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	kept, _, err := s.store.KeptArt(ctx, scan.FileCover(fm.CoverArt), scale)
+	return kept, err
+}
+
+// coversOf lists the covers the files of a plan state (PlanCovers), actions being the files'
+// in the order they land, all taking every file as landing. A book's files are listed where
+// its first lands, by the order its item hears them (model.StatedFront): the file that makes
+// a new book, its primary, first; then the book's other parts by position, then its copies
+// and other encodings by the position of their part, each in the order it lands.
+func coversOf(files []*staged, actions []Action, all bool) []Cover {
+	lands := func(i int) bool { return all || actions[i].Outcome == OutcomeImport }
+	var out []Cover
+	listed := map[string]bool{}
+	for i := range actions {
+		a := &actions[i]
+		switch {
+		case !lands(i):
+		case a.Kind != model.KindBook || !strings.HasPrefix(a.Unit, "book\x00"):
+			out = append(out, files[i].said())
+		case !listed[a.Unit]:
+			listed[a.Unit] = true
+			var book []int
+			for j := i; j < len(actions); j++ {
+				if actions[j].Unit == a.Unit && lands(j) {
+					book = append(book, j)
+				}
+			}
+			rest := book
+			if a.BookPID == "" {
+				rest = book[1:]
+			}
+			slices.SortStableFunc(rest, func(x, y int) int {
+				if actions[x].Alternate != actions[y].Alternate {
+					if actions[x].Alternate {
+						return 1
+					}
+					return -1
+				}
+				return cmp.Compare(actions[x].Position, actions[y].Position)
+			})
+			for _, j := range book {
+				out = append(out, files[j].said())
+			}
 		}
 	}
-	return plan, nil
+	return out
 }
 
 // unitAuthor is the first author the files at paths state, in order, the one a book named by
@@ -550,11 +738,18 @@ type staged struct {
 	placeStated bool
 	placeGiven  bool   // place is the one the import's assignment gives the file
 	rel         string // the rendered destination before any part number
+	// cover is what the catalog would keep of the picture the file states (scan.FileCover),
+	// noted for PlanCovers and Covers.
+	cover keptPicture
 }
 
+// said is the cover the staged file states.
+func (s *staged) said() Cover { return Cover{Src: s.Src, Hash: s.cover.hash, Mark: s.cover.mark} }
+
 // classify decides one file's media kind, target library and rendered destination, or
-// that it is a catalog duplicate or cannot be imported.
-func (s *Service) classify(ctx context.Context, req Request, path string) *staged {
+// that it is a catalog duplicate or cannot be imported, noting the picture the file states in
+// keep when it is set. A tags-only plan reads no audio, so it looks for no duplicate.
+func (s *Service) classify(ctx context.Context, req Request, path string, keep *pictures) *staged {
 	st := &staged{Action: Action{Src: path, Size: onDiskSize(path)}}
 	a := &st.Action
 	if info, err := os.Stat(pathx.Long(path)); err != nil || !info.Mode().IsRegular() {
@@ -566,10 +761,17 @@ func (s *Service) classify(ctx context.Context, req Request, path string) *stage
 		return st
 	}
 
-	fm, err := s.reader.Read(ctx, path)
+	read := s.reader.Read
+	if !keep.readsAudio() {
+		read = s.inspect
+	}
+	fm, err := read(ctx, path)
 	if err != nil {
 		a.Refuse(OutcomeQuarantine, HoldUnreadable, "unreadable: "+err.Error(), nil)
 		return st
+	}
+	if keep != nil {
+		st.cover = keep.note(ctx, s.store, scan.FileCover(fm.CoverArt))
 	}
 	// Determine the media kind (forced for an acquired file, else by the scan's rule, with
 	// the target library when no route picks one by kind) and route to the matching managed
@@ -626,33 +828,8 @@ func (s *Service) classify(ctx context.Context, req Request, path string) *stage
 		return st
 	}
 	a.Library = lib
-
-	// Match the scanner's essence rule so the duplicate check sees the same key the
-	// catalog stores: the audio essence, or the content hash when there is none.
-	essence := fm.EssenceHash
-	if essence == "" {
-		if ch, herr := identity.ContentHash(path); herr == nil {
-			essence = ch
-		}
-	}
-	a.Essence = essence
-
-	// A cataloged file of the audio on disk makes this a duplicate under DupSkip; one that
-	// is gone is the file of an item the import restores, under either policy.
-	if essence != "" {
-		occ, err := s.store.FilesByEssence(ctx, essence)
-		if err != nil {
-			a.Refuse(OutcomeQuarantine, HoldDedupFailed, "dedup check failed: "+err.Error(), nil)
-			return st
-		}
-		held, gone := heldAudio(occ, kind, lib.ID)
-		switch {
-		case held != nil && req.DupPolicy == model.DupSkip:
-			a.Refuse(OutcomeDuplicate, HoldDuplicateCatalog, "audio already in the catalog", occupantOf(*held))
-			return st
-		case held == nil && gone != nil:
-			a.Restores = gone.ItemPID
-		}
+	if keep.readsAudio() && !s.lookUpAudio(ctx, req, a, fm, path, kind, lib) {
+		return st
 	}
 	if req.Hold != nil {
 		if reason := req.Hold(path); reason != "" {
@@ -676,6 +853,39 @@ func (s *Service) classify(ctx context.Context, req Request, path string) *stage
 	}
 	st.rel, a.RelDst, a.Outcome = rel, rel, OutcomeImport
 	return st
+}
+
+// lookUpAudio keys a classified file by its audio and looks the audio up in the catalog,
+// reporting whether the file may still import: a cataloged file of the audio on disk makes
+// it a duplicate under DupSkip, and one that is gone is the file of an item the import
+// restores, under either policy.
+func (s *Service) lookUpAudio(ctx context.Context, req Request, a *Action, fm *meta.FileMeta, path string, kind model.Kind, lib *model.Library) bool {
+	// Match the scanner's essence rule so the duplicate check sees the same key the
+	// catalog stores: the audio essence, or the content hash when there is none.
+	essence := fm.EssenceHash
+	if essence == "" {
+		if ch, herr := identity.ContentHash(path); herr == nil {
+			essence = ch
+		}
+	}
+	a.Essence = essence
+	if essence == "" {
+		return true
+	}
+	occ, err := s.store.FilesByEssence(ctx, essence)
+	if err != nil {
+		a.Refuse(OutcomeQuarantine, HoldDedupFailed, "dedup check failed: "+err.Error(), nil)
+		return false
+	}
+	held, gone := heldAudio(occ, kind, lib.ID)
+	switch {
+	case held != nil && req.DupPolicy == model.DupSkip:
+		a.Refuse(OutcomeDuplicate, HoldDuplicateCatalog, "audio already in the catalog", occupantOf(*held))
+		return false
+	case held == nil && gone != nil:
+		a.Restores = gone.ItemPID
+	}
+	return true
 }
 
 // settle decides each staged file's destination in the order the files will land: a

@@ -158,7 +158,7 @@ func TestImportReportNamesWhatEachFileDid(t *testing.T) {
 func TestImportPlanNamesEachHold(t *testing.T) {
 	t.Parallel()
 	plan := &inbox.Plan{Source: "/staging", Actions: []inbox.Action{
-		{Src: "/staging/a.mp3", Dst: "/lib/a.mp3", Outcome: inbox.OutcomeImport, Restores: "ITEMA"},
+		{Src: "/staging/a.mp3", Dst: "/lib/a.mp3", Outcome: inbox.OutcomeImport, Restores: "ITEMA", AlbumPID: "ALBUMA"},
 		{Src: "/staging/b.mp3", Dst: "/lib/a.mp3", Outcome: inbox.OutcomeQuarantine, Code: inbox.HoldClaimed,
 			Reason: "destination already claimed by another staged file", Occupant: &inbox.Occupant{Path: "/lib/a.mp3", StagedSrc: "/staging/a.mp3"}},
 		{Src: "/staging/c.mp3", Outcome: inbox.OutcomeDuplicate, Code: inbox.HoldDuplicateCatalog, Reason: "audio already in the catalog",
@@ -179,7 +179,7 @@ func TestImportPlanNamesEachHold(t *testing.T) {
 	for _, want := range []string{
 		"quarantine /staging/b.mp3 [claimed] (destination already claimed by another staged file)\n             -> /lib/a.mp3",
 		"duplicate  /staging/c.mp3 [duplicate] (audio already in the catalog)",
-		"restores item ITEMA",
+		"restores item ITEMA\n             album ALBUMA",
 		"quarantine /staging/d.mp3 [place-taken] (its place is held by part /lib/Dune - 01.mp3)\n             book BOOKD",
 	} {
 		if !strings.Contains(text, want) {
@@ -194,6 +194,7 @@ func TestImportPlanNamesEachHold(t *testing.T) {
 				Restores string          `json:"restores"`
 				Occupant *inbox.Occupant `json:"occupant"`
 				BookPID  *string         `json:"bookPid"`
+				AlbumPID *string         `json:"albumPid"`
 			} `json:"actions"`
 		} `json:"data"`
 	}
@@ -202,7 +203,8 @@ func TestImportPlanNamesEachHold(t *testing.T) {
 	}
 	if a := env.Data.Actions; a[0].Restores != "ITEMA" || a[1].Code != "claimed" || a[1].Dst != "/lib/a.mp3" ||
 		a[1].Occupant == nil || a[1].Occupant.StagedSrc != "/staging/a.mp3" || a[2].Code != "duplicate" || a[2].Occupant == nil || a[2].Occupant.ItemPID != "ITEMC" ||
-		a[0].BookPID != nil || a[3].BookPID == nil || *a[3].BookPID != "BOOKD" || a[3].Occupant == nil || a[3].Occupant.ItemPID != "BOOKD" {
+		a[0].BookPID != nil || a[3].BookPID == nil || *a[3].BookPID != "BOOKD" || a[3].Occupant == nil || a[3].Occupant.ItemPID != "BOOKD" ||
+		a[0].AlbumPID == nil || *a[0].AlbumPID != "ALBUMA" || a[3].AlbumPID != nil {
 		t.Errorf("plan json actions = %+v", a)
 	}
 }

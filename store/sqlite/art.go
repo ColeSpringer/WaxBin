@@ -299,11 +299,49 @@ func (s *Store) examineArt(ctx context.Context, img *model.ArtImage) (examinedAr
 	if err := s.writable(); err != nil {
 		return examinedArt{}, err
 	}
+	return s.examine(ctx, img, true)
+}
+
+// KeptArt answers what the catalog would keep for a picture, keeping nothing: the picture
+// as examineArt decides it, scaled when past art.MaxSourceDim (or the copy art_resized names
+// for the same arrival), and the catalog's mark for it, nil when it holds the picture
+// undecided or not at all. Without scale it decodes nothing, so a picture past the bound that
+// the catalog has not scaled before comes back as it arrived. A read-only store answers too.
+func (s *Store) KeptArt(ctx context.Context, img *model.ArtImage, scale bool) (*model.ArtImage, *bool, error) {
+	const op = "store.KeptArt"
+	if img == nil || len(img.Data) == 0 {
+		return nil, nil, nil
+	}
+	e, err := s.examine(ctx, img, scale)
+	if err != nil {
+		return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	var mark sql.NullBool
+	err = s.rdb().QueryRowContext(ctx, "SELECT placeholder FROM art_source WHERE hash = ?", e.img.Hash).Scan(&mark)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	if !mark.Valid {
+		return e.img, nil, nil
+	}
+	return e.img, &mark.Bool, nil
+}
+
+// examine is examineArt's rule without its write check. Without decode, a picture past the
+// bound is answered from art_resized alone, else as it arrived.
+func (s *Store) examine(ctx context.Context, img *model.ArtImage, decode bool) (examinedArt, error) {
 	cp := *storableArt(img)
 	if _, w, h, err := art.Probe(cp.Data); err == nil {
 		cp.Width, cp.Height = w, h
 	}
 	if cp.Width <= art.MaxSourceDim && cp.Height <= art.MaxSourceDim {
+		return examinedArt{img: &cp}, nil
+	}
+	if !decode {
+		e, found, err := resizedArt(ctx, s.rdb(), &cp)
+		if err != nil || found {
+			return e, err
+		}
 		return examinedArt{img: &cp}, nil
 	}
 	if e, ok := s.examined.get(cp.Hash, cp.Attribution); ok {

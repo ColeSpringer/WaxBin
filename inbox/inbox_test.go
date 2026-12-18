@@ -32,8 +32,11 @@ func (emptyStore) FileOccupants(context.Context, string) ([]model.FileOccupant, 
 func (emptyStore) ArtistNames(context.Context, []string) (map[string]string, error) { return nil, nil }
 
 func (emptyStore) AlbumTitles(context.Context, []string) (map[string]string, error) { return nil, nil }
-func (emptyStore) CreateImportBatch(context.Context, *model.ImportBatch) error      { return nil }
-func (emptyStore) UpdateImportBatch(context.Context, *model.ImportBatch) error      { return nil }
+func (emptyStore) AlbumPIDs(context.Context, []string) (map[string]model.PID, error) {
+	return nil, nil
+}
+func (emptyStore) CreateImportBatch(context.Context, *model.ImportBatch) error { return nil }
+func (emptyStore) UpdateImportBatch(context.Context, *model.ImportBatch) error { return nil }
 func (emptyStore) PutAcquisitionForFile(context.Context, []byte, model.AcquisitionInput, []model.PID) (model.PID, error) {
 	return "", nil
 }
@@ -41,6 +44,9 @@ func (emptyStore) BookByKey(context.Context, int64, string) (*model.ItemView, []
 	return nil, nil, nil
 }
 func (emptyStore) RespellFolder(context.Context, string, string) (int, error) { return 0, nil }
+func (emptyStore) KeptArt(_ context.Context, img *model.ArtImage, _ bool) (*model.ArtImage, *bool, error) {
+	return img, nil, nil
+}
 func (emptyStore) FileByPID(context.Context, model.PID) (*model.File, error) {
 	return nil, waxerr.New(waxerr.CodeNotFound, "test", "no file")
 }

@@ -22,8 +22,9 @@ import (
 // organize renders the folder from, and every part renders under its layout. Files the
 // folder rule joined land after the parts their own tags make, which are the book they
 // join, and a copy or another encoding of a part is its alternate once cataloged, numbered
-// like it and told apart.
-func (s *Service) numberBooks(ctx context.Context, files []*staged, spelling map[string]string) []*staged {
+// like it and told apart. With no audio read (readAudio false), no file of the library is
+// read either.
+func (s *Service) numberBooks(ctx context.Context, files []*staged, spelling map[string]string, readAudio bool) []*staged {
 	groups := map[string][]*staged{}
 	var keys []string
 	for _, f := range files {
@@ -39,7 +40,7 @@ func (s *Service) numberBooks(ctx context.Context, files []*staged, spelling map
 	landing := map[*staged][]*staged{}
 	for _, key := range keys {
 		first := groups[key][0]
-		landing[first] = s.numberBook(ctx, key, groups[key], spelling)
+		landing[first] = s.numberBook(ctx, key, groups[key], spelling, readAudio)
 	}
 	out := make([]*staged, 0, len(files))
 	landed := map[*staged]bool{}
@@ -60,7 +61,7 @@ func (s *Service) numberBooks(ctx context.Context, files []*staged, spelling map
 }
 
 // numberBook names one staged book's files and returns them in the order they land.
-func (s *Service) numberBook(ctx context.Context, key string, files []*staged, spelling map[string]string) []*staged {
+func (s *Service) numberBook(ctx context.Context, key string, files []*staged, spelling map[string]string, readAudio bool) []*staged {
 	sortKey := make(map[*staged]string, len(files))
 	for _, f := range files {
 		sortKey[f] = model.SortKey(f.Src)
@@ -113,7 +114,7 @@ func (s *Service) numberBook(ctx context.Context, key string, files []*staged, s
 	if view != nil {
 		v := *view
 		spellAuthor(&v, spelling)
-		layout, last = s.catalogNumbers(ctx, &v, parts, lead, number, used)
+		layout, last = s.catalogNumbers(ctx, &v, parts, lead, number, used, readAudio)
 	} else {
 		owner = lead[0]
 		for _, f := range lead {
@@ -204,20 +205,23 @@ func (s *Service) catalogBook(ctx context.Context, f *staged) (*model.ItemView, 
 // part's own audio while the part's file is gone, which restores the part in its place. A
 // staged part held from the place it would take (HoldPlaceTaken, HoldNoPart) is numbered
 // with none. The names the cataloged parts take are marked used. It returns the layout the
-// book's files sit under and the last number.
-func (s *Service) catalogNumbers(ctx context.Context, view *model.ItemView, parts []model.ItemFileRef, lead []*staged, number map[*staged]organize.PartNumber, used map[string]bool) (string, organize.PartNumber) {
+// book's files sit under and the last number. With no audio read, the cataloged parts are
+// known by their places alone: their rows and files are left unread.
+func (s *Service) catalogNumbers(ctx context.Context, view *model.ItemView, parts []model.ItemFileRef, lead []*staged, number map[*staged]organize.PartNumber, used map[string]bool, readAudio bool) (string, organize.PartNumber) {
 	layout, err := organize.RenderRelPath(lead[0].prof, view)
 	if err != nil {
 		layout = lead[0].rel
 	}
 	audio := make([]*model.File, len(parts))
-	for i, p := range parts {
-		f, err := s.store.FileByPID(ctx, p.FilePID)
-		if err != nil {
-			s.log.Warn("import: reading a part of the book a staged part joins", "part", p.DisplayPath, "err", err)
-			continue
+	if readAudio {
+		for i, p := range parts {
+			f, err := s.store.FileByPID(ctx, p.FilePID)
+			if err != nil {
+				s.log.Warn("import: reading a part of the book a staged part joins", "part", p.DisplayPath, "err", err)
+				continue
+			}
+			audio[i] = f
 		}
-		audio[i] = f
 	}
 	twin := map[*staged]int{}
 	for _, f := range lead {

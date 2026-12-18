@@ -191,6 +191,9 @@ func emitImportPlan(cmd *cobra.Command, g *globals, plan *inbox.Plan) error {
 		if a.BookPID != "" {
 			fmt.Fprintf(w, "             book %s\n", a.BookPID)
 		}
+		if a.AlbumPID != "" {
+			fmt.Fprintf(w, "             album %s\n", a.AlbumPID)
+		}
 	}
 	fmt.Fprintln(w, "(review; pass --apply to import)")
 	return nil
@@ -278,11 +281,13 @@ func importPlanJSON(plan *inbox.Plan) any {
 		Restores string          `json:"restores,omitempty"`
 		Assigned bool            `json:"assigned,omitempty"`
 		BookPID  string          `json:"bookPid,omitempty"`
+		AlbumPID string          `json:"albumPid,omitempty"`
 	}
 	actions := make([]actionJSON, 0, len(plan.Actions))
 	for _, a := range plan.Actions {
 		actions = append(actions, actionJSON{Src: a.Src, Dst: a.Dst, Outcome: string(a.Outcome), Code: string(a.Code),
-			Reason: a.Reason, Occupant: a.Occupant, Restores: string(a.Restores), Assigned: a.Assign != nil, BookPID: string(a.BookPID)})
+			Reason: a.Reason, Occupant: a.Occupant, Restores: string(a.Restores), Assigned: a.Assign != nil, BookPID: string(a.BookPID),
+			AlbumPID: string(a.AlbumPID)})
 	}
 	return struct {
 		Source     string `json:"source"`

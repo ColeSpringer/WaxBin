@@ -91,7 +91,12 @@ func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged,
 	if err != nil {
 		return err
 	}
+	pids, err := s.store.AlbumPIDs(ctx, albums)
+	if err != nil {
+		return err
+	}
 	for _, f := range tracks {
+		f.AlbumPID = pids[dest[f]]
 		view := views[f]
 		if title := titles[dest[f]]; title != "" {
 			view.Album = title

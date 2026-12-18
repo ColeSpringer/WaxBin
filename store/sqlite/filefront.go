@@ -162,41 +162,33 @@ const frontStatementsQ = `SELECT f.front_hash, COALESCE(f.front_source, ''), ` +
 // frontFileOrder is the order an item's files speak in, over the edge e and the file f.
 const frontFileOrder = `e.role = 'primary' DESC, e.role = 'alternate', e.position, f.id`
 
-// statedFrontTx works out the cover an item's files state. Of the files ahead of the
-// first whose cover the catalog does not know, the first real picture one of them states
-// gives it, else the first placeholder. It is none (a nil statement) when they state no
-// picture, and unknown when that unknown file comes before any picture, since what it
-// states would come first.
+// statedFrontTx works out the cover an item's files state (model.StatedFront): none (a nil
+// statement) when they state no picture, and unknown when a file whose cover the catalog
+// does not know comes before any picture.
 func statedFrontTx(ctx context.Context, tx *sql.Tx, itemID int64) (stated *frontStatement, files int, unknown bool, err error) {
 	rows, err := tx.QueryContext(ctx, frontStatementsQ, itemID)
 	if err != nil {
 		return nil, 0, false, err
 	}
 	defer rows.Close()
-	var stand *frontStatement
+	var all []frontStatement
+	var said []model.FrontStatement
 	for rows.Next() {
 		var f frontStatement
 		if err := rows.Scan(&f.hash, &f.source, &f.placeholder); err != nil {
 			return nil, 0, false, err
 		}
-		files++
-		if stated != nil || unknown {
-			continue
-		}
-		switch {
-		case !f.hash.Valid:
-			unknown = true
-		case f.hash.String == "":
-		case !f.placeholder:
-			stated = &f
-		case stand == nil:
-			stand = &f
-		}
+		all = append(all, f)
+		said = append(said, model.FrontStatement{Hash: f.hash.String, Unknown: !f.hash.Valid, Placeholder: f.placeholder})
 	}
-	if stated == nil && stand != nil {
-		stated, unknown = stand, false
+	if err := rows.Err(); err != nil {
+		return nil, 0, false, err
 	}
-	return stated, files, unknown, rows.Err()
+	pick, unknown := model.StatedFront(said)
+	if pick >= 0 {
+		stated = &all[pick]
+	}
+	return stated, len(all), unknown, nil
 }
 
 // settleFrontTx brings the front an item draws from disk, the one in the track slot, to

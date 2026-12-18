@@ -416,6 +416,20 @@ func (s *Store) AlbumTitles(ctx context.Context, keys []string) (map[string]stri
 	return s.foldedNamesByKey(ctx, "store.AlbumTitles", "album", "title", keys)
 }
 
+// AlbumPIDs returns the pid of each album the catalog holds under the given identity keys,
+// a key a merge folded answering with its survivor's.
+func (s *Store) AlbumPIDs(ctx context.Context, keys []string) (map[string]model.PID, error) {
+	byKey, err := s.foldedNamesByKey(ctx, "store.AlbumPIDs", "album", "pid", keys)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]model.PID, len(byKey))
+	for k, pid := range byKey {
+		out[k] = model.PID(pid)
+	}
+	return out, nil
+}
+
 // foldedNamesByKey reads the name column of the table's rows under keys, and for a key no
 // row holds, the name of the entity a fold of it names, as a scan of that key resolves it.
 // table is a caller constant.
