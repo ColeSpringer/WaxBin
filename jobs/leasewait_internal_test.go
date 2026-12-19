@@ -18,7 +18,7 @@ type heldLeaseStore struct {
 	tries int
 }
 
-func (s *heldLeaseStore) AcquireLease(context.Context, *model.Lease) (bool, error) {
+func (s *heldLeaseStore) AcquireLease(context.Context, string, string) (bool, error) {
 	s.tries++
 	return false, nil
 }

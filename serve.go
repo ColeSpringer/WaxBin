@@ -64,6 +64,8 @@ func (l *Library) BeginMaintenance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A job's end the catalog refused may land now, so the job no longer reads running.
+	l.jobs.Flush(ctx)
 	if err := l.refuseRunningJob(ctx); err != nil {
 		return err
 	}

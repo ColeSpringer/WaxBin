@@ -89,7 +89,8 @@ func (l *Library) jsonResult(v any) string {
 
 // Job returns a job by public id, the read a client uses to tail a server-run job
 // it submitted: progress and status while running, the terminal state, and the
-// JSON Result summary once done.
+// JSON Result summary once done. A job read as ended no longer holds its scope, so
+// the next job in that scope can start at once.
 func (l *Library) Job(ctx context.Context, pid model.PID) (*model.Job, error) {
 	return l.store.JobByPID(ctx, pid)
 }

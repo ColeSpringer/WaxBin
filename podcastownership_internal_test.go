@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/colespringer/waxbin/config"
 	"github.com/colespringer/waxbin/internal/testaudio"
@@ -275,11 +274,7 @@ func TestUnfetchStillLeavesTheEpisodeRemote(t *testing.T) {
 // of owner, so this is exactly what a concurrent job looks like.
 func holdScope(t *testing.T, lib *Library, scope string) {
 	t.Helper()
-	ctx := context.Background()
-	now := time.Now().UnixNano()
-	ok, err := lib.store.AcquireLease(ctx, &model.Lease{
-		Scope: scope, Owner: "other-test-owner", AcquiredAt: now, HeartbeatAt: now,
-	})
+	ok, err := lib.store.AcquireLease(context.Background(), scope, "other-test-owner")
 	if err != nil || !ok {
 		t.Fatalf("hold %s = %v (err %v)", scope, ok, err)
 	}

@@ -53,12 +53,3 @@ type Job struct {
 	HeartbeatAt int64 // unix nanoseconds
 	FinishedAt  int64 // unix nanoseconds, 0 while running
 }
-
-// Lease is a scoped advisory lock ensuring at most one mutating job per scope.
-type Lease struct {
-	Scope       string
-	Owner       string
-	JobID       int64
-	AcquiredAt  int64 // unix nanoseconds
-	HeartbeatAt int64 // unix nanoseconds
-}

@@ -13,15 +13,13 @@ import (
 // Compile-time assertion that Store satisfies the job-store port.
 var _ model.JobStore = (*Store)(nil)
 
-// AcquireLease inserts a lease for lease.Scope, returning false (no error) when
-// the scope is already held. The scope PRIMARY KEY makes this atomic.
-func (s *Store) AcquireLease(ctx context.Context, lease *model.Lease) (bool, error) {
+// AcquireLease takes scope for holder, returning false (no error) when the scope is
+// already held. The scope PRIMARY KEY makes this atomic.
+func (s *Store) AcquireLease(ctx context.Context, scope, holder string) (bool, error) {
 	acquired := false
 	err := s.writeTx(ctx, func(tx *sql.Tx) error {
 		r, err := tx.ExecContext(ctx,
-			`INSERT INTO lease(scope, owner, job_id, acquired_at, heartbeat_at)
-			 VALUES (?,?,?,?,?) ON CONFLICT(scope) DO NOTHING`,
-			lease.Scope, lease.Owner, nullInt64(lease.JobID), lease.AcquiredAt, lease.HeartbeatAt)
+			"INSERT INTO lease(scope, holder) VALUES (?,?) ON CONFLICT(scope) DO NOTHING", scope, holder)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, "store.AcquireLease", err)
 		}
@@ -32,20 +30,11 @@ func (s *Store) AcquireLease(ctx context.Context, lease *model.Lease) (bool, err
 	return acquired, err
 }
 
-// RenewLease bumps a lease heartbeat.
-func (s *Store) RenewLease(ctx context.Context, scope, owner string, ts int64) error {
+// ReleaseLease drops scope's lease if holder holds it.
+func (s *Store) ReleaseLease(ctx context.Context, scope, holder string) error {
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx,
-			"UPDATE lease SET heartbeat_at = ? WHERE scope = ? AND owner = ?", ts, scope, owner)
-		return waxerr.Wrap(waxerr.CodeIO, "store.RenewLease", err)
-	})
-}
-
-// ReleaseLease drops a lease held by owner.
-func (s *Store) ReleaseLease(ctx context.Context, scope, owner string) error {
-	return s.writeTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx,
-			"DELETE FROM lease WHERE scope = ? AND owner = ?", scope, owner)
+			"DELETE FROM lease WHERE scope = ? AND holder = ?", scope, holder)
 		return waxerr.Wrap(waxerr.CodeIO, "store.ReleaseLease", err)
 	})
 }
@@ -75,16 +64,29 @@ func (s *Store) CreateJob(ctx context.Context, j *model.Job) error {
 	})
 }
 
-// UpdateJob writes a job's mutable state.
-func (s *Store) UpdateJob(ctx context.Context, j *model.Job) error {
+// FinishJob writes the end of a job whose row still reads running and drops the lease the
+// job holds under its pid, in one transaction, so no reader finds the job ended while its
+// scope is still held. A row that has ended already (reclaimed, or an end written before)
+// is left as it is.
+func (s *Store) FinishJob(ctx context.Context, j *model.Job) error {
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx,
+		r, err := tx.ExecContext(ctx,
 			`UPDATE job SET state=?, progress=?, message=?, error=?, error_code=?, error_reason=?, result=?, heartbeat_at=?, finished_at=?
-			 WHERE id=?`,
+			 WHERE pid=? AND state=?`,
 			string(j.State), j.Progress, j.Message, j.Error, string(j.ErrorCode), string(j.ErrorReason), j.Result, j.HeartbeatAt,
-			nullInt64(j.FinishedAt), j.ID)
+			nullInt64(j.FinishedAt), string(j.PID), string(model.JobRunning))
 		if err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, "store.UpdateJob", err)
+			return waxerr.Wrap(waxerr.CodeIO, "store.FinishJob", err)
+		}
+		n, err := r.RowsAffected()
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, "store.FinishJob", err)
+		}
+		if n == 0 {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM lease WHERE scope = ? AND holder = ?", j.Scope, string(j.PID)); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, "store.FinishJob", err)
 		}
 		return appendChange(ctx, tx, "job", j.PID, model.OpUpdate)
 	})

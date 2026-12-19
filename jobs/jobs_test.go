@@ -82,7 +82,7 @@ func TestRunReturnsErrorOnPanic(t *testing.T) {
 	if len(list) != 1 || list[0].State != model.JobFailed {
 		t.Fatalf("job not persisted as failed: %+v", list)
 	}
-	ok, err := st.AcquireLease(ctx, &model.Lease{Scope: "scan", Owner: "next", AcquiredAt: 1, HeartbeatAt: 1})
+	ok, err := st.AcquireLease(ctx, "scan", "next")
 	if err != nil || !ok {
 		t.Fatalf("lease not released after panic: ok=%v err=%v", ok, err)
 	}
@@ -159,7 +159,7 @@ func TestLeaseHeldIsTyped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	m, st := newManager(t)
-	if ok, err := st.AcquireLease(ctx, &model.Lease{Scope: "fs-mutate", Owner: "other", AcquiredAt: 1, HeartbeatAt: 1}); err != nil || !ok {
+	if ok, err := st.AcquireLease(ctx, "fs-mutate", "other"); err != nil || !ok {
 		t.Fatalf("hold the scope: ok=%v err=%v", ok, err)
 	}
 	err := m.RunLeased(ctx, "fs-mutate", func(context.Context) error { return nil })
@@ -185,7 +185,7 @@ type conflictingStore struct {
 	calls atomic.Int32
 }
 
-func (s *conflictingStore) AcquireLease(context.Context, *model.Lease) (bool, error) {
+func (s *conflictingStore) AcquireLease(context.Context, string, string) (bool, error) {
 	s.calls.Add(1)
 	return false, waxerr.New(waxerr.CodeConflict, "store.AcquireLease", "the catalog is owned elsewhere")
 }
@@ -212,7 +212,7 @@ func TestRunLeasedWaitRetriesAHeldLease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	m, st := newManager(t)
-	if ok, err := st.AcquireLease(ctx, &model.Lease{Scope: "podcast-fs", Owner: "other", AcquiredAt: 1, HeartbeatAt: 1}); err != nil || !ok {
+	if ok, err := st.AcquireLease(ctx, "podcast-fs", "other"); err != nil || !ok {
 		t.Fatalf("hold the scope: ok=%v err=%v", ok, err)
 	}
 	time.AfterFunc(300*time.Millisecond, func() { _ = st.ReleaseLease(ctx, "podcast-fs", "other") })
@@ -514,7 +514,56 @@ func TestAJobWhoseRowIsRefusedReturnsTheError(t *testing.T) {
 	if job != nil || !waxerr.Is(err, waxerr.CodeIO) || ran {
 		t.Fatalf("Run = %+v, %v (ran %v); want the refusal back and nothing run", job, err, ran)
 	}
-	if ok, err := st.AcquireLease(ctx, &model.Lease{Scope: "scan", Owner: "other", AcquiredAt: 1, HeartbeatAt: 1}); err != nil || !ok {
+	if ok, err := st.AcquireLease(ctx, "scan", "other"); err != nil || !ok {
 		t.Fatalf("lease after the refusal = %v (err %v), want it free", ok, err)
 	}
+}
+
+// slowReleaseStore holds each lease release a while before it lands, as a release queued
+// behind other catalog writes does.
+type slowReleaseStore struct{ model.JobStore }
+
+func (s slowReleaseStore) ReleaseLease(ctx context.Context, scope, owner string) error {
+	time.Sleep(300 * time.Millisecond)
+	return s.JobStore.ReleaseLease(ctx, scope, owner)
+}
+
+// TestAJobReadAsEndedHoldsNoScope: a host that follows a job's row and starts the next job
+// in its scope once the row reads ended is not refused, however long a lease's own release
+// would take.
+func TestAJobReadAsEndedHoldsNoScope(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, st := newManager(t)
+	m := jobs.NewManager(slowReleaseStore{st}, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	started, finish, done := make(chan model.PID, 1), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = m.Run(ctx, jobs.Spec{Kind: "scan", Scope: "fs-mutate"}, func(_ context.Context, h *jobs.Handle) error {
+			started <- h.JobPID()
+			<-finish
+			return nil
+		})
+	}()
+	pid := <-started
+	close(finish)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		row, err := st.JobByPID(ctx, pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.State != model.JobRunning {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job %s still running", pid)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	next, err := m.Run(ctx, jobs.Spec{Kind: "organize", Scope: "fs-mutate"}, func(context.Context, *jobs.Handle) error { return nil })
+	if err != nil || next.State != model.JobDone {
+		t.Fatalf("next job = %+v, %v; want it run once the first read ended", next, err)
+	}
+	<-done
 }

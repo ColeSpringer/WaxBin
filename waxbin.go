@@ -423,6 +423,7 @@ func (l *Library) Close() error {
 	l.jobsMu.Unlock()
 	l.endLife()
 	l.jobsWG.Wait()
+	l.jobs.Flush(context.Background())
 	if l.playback != nil && !l.ReadOnly() {
 		_ = l.playback.Flush(context.Background())
 	}

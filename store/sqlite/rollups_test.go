@@ -311,8 +311,7 @@ func TestAPartialSettleReadsAsPending(t *testing.T) {
 // catalog as it would beside a running scan.
 func holdScanLease(t *testing.T, st *Store) {
 	t.Helper()
-	ok, err := st.AcquireLease(context.Background(), &model.Lease{Scope: model.FSMutateScope, Owner: "test",
-		AcquiredAt: 1, HeartbeatAt: 1})
+	ok, err := st.AcquireLease(context.Background(), model.FSMutateScope, "test")
 	if err != nil || !ok {
 		t.Fatalf("take the scan lease: %t (err %v)", ok, err)
 	}

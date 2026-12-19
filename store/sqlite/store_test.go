@@ -346,23 +346,70 @@ func TestLeaseExclusion(t *testing.T) {
 	ctx := context.Background()
 	st, _ := openTestStore(t)
 
-	ok, err := st.AcquireLease(ctx, &model.Lease{Scope: "scan", Owner: "test", AcquiredAt: 1, HeartbeatAt: 1})
+	ok, err := st.AcquireLease(ctx, "scan", "test")
 	if err != nil || !ok {
 		t.Fatalf("first acquire: ok=%v err=%v", ok, err)
 	}
-	ok, err = st.AcquireLease(ctx, &model.Lease{Scope: "scan", Owner: "test2", AcquiredAt: 2, HeartbeatAt: 2})
+	ok, err = st.AcquireLease(ctx, "scan", "test2")
 	if err != nil {
 		t.Fatalf("second acquire err: %v", err)
 	}
 	if ok {
 		t.Fatal("second acquire should fail while scope held")
 	}
+	if err := st.ReleaseLease(ctx, "scan", "test2"); err != nil {
+		t.Fatalf("release by another holder: %v", err)
+	}
+	if ok, err := st.AcquireLease(ctx, "scan", "test3"); err != nil || ok {
+		t.Fatalf("acquire after another holder's release: ok=%v err=%v, want the lease still held", ok, err)
+	}
 	if err := st.ReleaseLease(ctx, "scan", "test"); err != nil {
 		t.Fatalf("release: %v", err)
 	}
-	ok, err = st.AcquireLease(ctx, &model.Lease{Scope: "scan", Owner: "test2", AcquiredAt: 3, HeartbeatAt: 3})
+	ok, err = st.AcquireLease(ctx, "scan", "test2")
 	if err != nil || !ok {
 		t.Fatalf("re-acquire after release: ok=%v err=%v", ok, err)
+	}
+}
+
+// TestFinishJobEndsARunningJobOnly: a job's end frees the scope it holds under its pid
+// with its row, and the same end made again, as Close's flush and the background retry
+// can both make it, leaves the row as it reads and the lease taken since.
+func TestFinishJobEndsARunningJobOnly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, _ := openTestStore(t)
+	lease := func(holder string) bool {
+		t.Helper()
+		ok, err := st.AcquireLease(ctx, "scan", holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	job := &model.Job{PID: model.NewPID(), Kind: "scan", Scope: "scan", State: model.JobRunning, Owner: "test", StartedAt: 1, HeartbeatAt: 1}
+	if !lease(string(job.PID)) {
+		t.Fatal("scope held before the job")
+	}
+	if err := st.CreateJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	job.State, job.FinishedAt = model.JobDone, 2
+	if err := st.FinishJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if !lease("next") {
+		t.Fatal("scope still held after the job's end")
+	}
+	job.State = model.JobFailed
+	if err := st.FinishJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.JobByPID(ctx, job.PID); err != nil || got.State != model.JobDone {
+		t.Fatalf("row after the end made again = %+v (err %v), want it done", got, err)
+	}
+	if lease("other") {
+		t.Fatal("the end made again dropped the lease taken since")
 	}
 }
 
@@ -395,7 +442,7 @@ func TestReclaimOrphans(t *testing.T) {
 	if err := st.CreateJob(ctx, job); err != nil {
 		t.Fatalf("create job: %v", err)
 	}
-	if _, err := st.AcquireLease(ctx, &model.Lease{Scope: "scan", Owner: "dead", AcquiredAt: 1, HeartbeatAt: 1}); err != nil {
+	if _, err := st.AcquireLease(ctx, "scan", "dead"); err != nil {
 		t.Fatalf("seed lease: %v", err)
 	}
 
@@ -416,7 +463,7 @@ func TestReclaimOrphans(t *testing.T) {
 	}
 
 	// Lease was dropped, so it can be re-acquired.
-	ok, err := st.AcquireLease(ctx, &model.Lease{Scope: "scan", Owner: "live", AcquiredAt: 100, HeartbeatAt: 100})
+	ok, err := st.AcquireLease(ctx, "scan", "live")
 	if err != nil || !ok {
 		t.Fatalf("lease should be free after reclaim: ok=%v err=%v", ok, err)
 	}

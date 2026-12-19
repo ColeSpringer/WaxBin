@@ -37,13 +37,12 @@ CREATE TABLE job (
 );
 CREATE INDEX job_state ON job(state);
 
--- Scoped advisory leases: at most one mutating job per scope.
+-- Scoped advisory leases: at most one mutating job per scope. holder names the one
+-- acquisition (a job's pid, or an id a lease-only verb mints), so a release lets go of
+-- its own lease and never one taken since.
 CREATE TABLE lease (
-  scope        TEXT    PRIMARY KEY,
-  owner        TEXT    NOT NULL,
-  job_id       INTEGER REFERENCES job(id) ON DELETE CASCADE,
-  acquired_at  INTEGER NOT NULL,
-  heartbeat_at INTEGER NOT NULL
+  scope  TEXT PRIMARY KEY,
+  holder TEXT NOT NULL
 );
 
 -- Organize move audit/recovery trail. A file row is an audio file's move; a companion

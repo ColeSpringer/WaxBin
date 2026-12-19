@@ -849,14 +849,18 @@ type Catalog interface {
 
 // JobStore is the persistence port for jobs and leases.
 type JobStore interface {
-	// AcquireLease inserts a lease for lease.Scope, returning false (without
-	// error) if the scope is already held in-process.
-	AcquireLease(ctx context.Context, lease *Lease) (bool, error)
-	RenewLease(ctx context.Context, scope, owner string, ts int64) error
-	ReleaseLease(ctx context.Context, scope, owner string) error
+	// AcquireLease takes scope for holder, an id of this one acquisition (a job's pid when
+	// the lease is a job's), returning false (without error) if the scope is already held.
+	AcquireLease(ctx context.Context, scope, holder string) (bool, error)
+	// ReleaseLease drops scope's lease if holder holds it, so a release made again lets go
+	// of nothing another acquisition has taken since.
+	ReleaseLease(ctx context.Context, scope, holder string) error
 
 	CreateJob(ctx context.Context, j *Job) error // assigns ID, and a PID when j has none
-	UpdateJob(ctx context.Context, j *Job) error
+	// FinishJob writes the end of a job whose row still reads running and drops the lease it
+	// holds on j.Scope under j.PID, in one transaction, so a job read as ended holds no scope.
+	// A row that has ended already is left as it is, so writing an end again changes nothing.
+	FinishJob(ctx context.Context, j *Job) error
 	Heartbeat(ctx context.Context, jobID, ts int64, progress float64, msg string) error
 	// SaveJobResult writes a running job's result so far (a checkpoint), and SaveJobParams
 	// what it was asked to do, each with no change row, as Heartbeat writes its progress.
