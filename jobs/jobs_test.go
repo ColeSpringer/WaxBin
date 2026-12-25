@@ -322,6 +322,36 @@ func TestSetParamsRecordsTheJobsRequest(t *testing.T) {
 	}
 }
 
+// TestRunWritesTheSpecsParamsWithTheRow: what a spec says the job was asked to do is on its
+// row from the row's first write, so a reader who finds the job running knows what it covers,
+// and a spec that says nothing leaves the row's params empty.
+func TestRunWritesTheSpecsParamsWithTheRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m, st := newManager(t)
+	const want = `{"subPath":"Artist"}`
+	read := func(ctx context.Context, h *jobs.Handle) error {
+		if row, err := st.JobByPID(ctx, h.JobPID()); err != nil || row.Params != want {
+			t.Errorf("running row = %+v (err %v), want params %s", row, err, want)
+		}
+		return nil
+	}
+	job, err := m.Run(ctx, jobs.Spec{Kind: "scan", Scope: "scan", Params: map[string]any{"subPath": "Artist"}}, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row, err := st.JobByPID(ctx, job.PID); err != nil || row.Params != want {
+		t.Errorf("finished row = %+v (err %v), want params %s", row, err, want)
+	}
+	job, err = m.Run(ctx, jobs.Spec{Kind: "analyze", Scope: "analyze"}, func(context.Context, *jobs.Handle) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row, err := st.JobByPID(ctx, job.PID); err != nil || row.Params != "" {
+		t.Errorf("row of a job with no params = %+v (err %v), want them empty", row, err)
+	}
+}
+
 // TestCancelEndsTheJobOnRequest: a cancel by pid ends the job canceled with the request's
 // reason, keeps the progress it reached, and Run returns that class and reason around the
 // work's own error.

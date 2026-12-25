@@ -1084,7 +1084,7 @@ func CheckPhaseOptions(force, scoped bool, phases, forced []model.EnrichPhase) e
 	}
 	if len(forced) > 0 {
 		if force {
-			return waxerr.New(waxerr.CodeInvalid, op, "a phase-scoped force and --force are exclusive, since --force already re-asks every phase")
+			return waxerr.New(waxerr.CodeInvalid, op, "a phase-scoped force and a full one are exclusive, since the full one already re-asks every phase")
 		}
 		if scoped {
 			return waxerr.New(waxerr.CodeInvalid, op, "a phase-scoped force cannot combine with a scope, which already forces every phase it walks")

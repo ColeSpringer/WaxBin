@@ -171,6 +171,35 @@ func TestScanResultCountsWhatTheGateHeld(t *testing.T) {
 	}
 }
 
+// TestScanResultCountsGoneParts: a scan that found a book short of a part says so in both
+// outputs, since the book stays and nothing else tells of the file.
+func TestScanResultCountsGoneParts(t *testing.T) {
+	t.Parallel()
+	render := func(asJSON bool, res scan.Result) string {
+		cmd := &cobra.Command{}
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		if err := renderScanResult(cmd, &globals{jsonOut: asJSON}, "J1", res, nil); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	if out := render(false, scan.Result{PartsGone: 2}); !strings.Contains(out, "parts gone:   2") {
+		t.Errorf("scan text does not count the gone parts:\n%s", out)
+	}
+	if out := render(false, scan.Result{}); strings.Contains(out, "parts gone") {
+		t.Errorf("a scan that met none says:\n%s", out)
+	}
+	var env struct {
+		Data struct {
+			PartsGone int `json:"partsGone"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(render(true, scan.Result{PartsGone: 2})), &env); err != nil || env.Data.PartsGone != 2 {
+		t.Errorf("scan json = %+v (err %v), want partsGone 2", env, err)
+	}
+}
+
 // TestScanResultCarriesTheFoldMap: a scan that changed items' identities says so: the
 // JSON maps each, and the text counts them.
 func TestScanResultCarriesTheFoldMap(t *testing.T) {

@@ -80,6 +80,15 @@ func (r *Result) Changed() bool {
 		r.Copies > 0 || r.Promoted > 0 || r.Dropped > 0 || len(r.Converted) > 0 || len(r.Absorbed) > 0 || len(r.Created) > 0
 }
 
+// Idle reports whether the scan has nothing to tell: it reached its root and sub-path, read
+// every folder there and every audio file its size and time did not show to be unchanged,
+// found every file the catalog holds there for an item it has as present, and changed
+// nothing. A link it did not follow is none of these.
+func (r *Result) Idle() bool {
+	return !r.Changed() && !r.RootUnreachable && !r.SubPathGone && !r.SubPathLinked &&
+		r.WalkErrors == 0 && r.Errored == 0 && r.MissingHeld == 0 && r.PartsGone == 0
+}
+
 // MergeIdentities adds another result's Converted, Absorbed and Created to r's, as a scan
 // over several libraries totals them.
 func (r *Result) MergeIdentities(o *Result) {

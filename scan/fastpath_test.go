@@ -267,13 +267,11 @@ func TestSurvivalGateEmptyRoot(t *testing.T) {
 	if r.Missing != 0 || !r.RootUnreachable || r.RootReason != model.RootEmpty || r.MissingHeld != 2 {
 		t.Fatalf("empty-root rescan = %+v, want nothing marked, the root out of reach as empty, 2 held", r)
 	}
-	hint := "--library " + string(lib.PID) + " --reconcile-deletions"
-	if !strings.Contains(buf.String(), hint) {
-		t.Errorf("the empty root's word does not name %q:\n%s", hint, buf.String())
+	if !strings.Contains(buf.String(), "library="+string(lib.PID)) {
+		t.Errorf("the empty root's word does not name its library %s:\n%s", lib.PID, buf.String())
 	}
-	if err := r.OutOfReach(); !errors.Is(err, fsx.ErrEmpty) || !strings.Contains(err.Error(), "2 files") || !strings.Contains(err.Error(), hint) ||
-		!strings.Contains(err.Error(), "no `waxbin watch` running") {
-		t.Errorf("OutOfReach = %v, want it empty, with the count and %q, run with no watch holding the catalog", err, hint)
+	if err := r.OutOfReach(); !errors.Is(err, fsx.ErrEmpty) || !strings.Contains(err.Error(), "2 files") {
+		t.Errorf("OutOfReach = %v, want it empty, with the count", err)
 	}
 	if s := itemStateByPID(t, st, aPID); s != string(model.StatePresent) {
 		t.Errorf("empty-root rescan changed state to %q, want present (rows intact)", s)
@@ -656,8 +654,8 @@ func TestSurvivalGateWarnsOncePerFolder(t *testing.T) {
 	gateLines := func() (warns, debugs int) {
 		for line := range strings.Lines(buf.String()) {
 			if strings.Contains(line, "survival gate") {
-				if !strings.Contains(line, "--library "+string(lib.PID)+" --reconcile-deletions") {
-					t.Errorf("the gate's word does not name the library to reconcile: %s", line)
+				if !strings.Contains(line, "library="+string(lib.PID)) {
+					t.Errorf("the gate's word does not name its library: %s", line)
 				}
 				if strings.Contains(line, "level=WARN") {
 					warns++

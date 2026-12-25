@@ -9,6 +9,7 @@ import (
 
 	"github.com/colespringer/waxbin/inbox"
 	"github.com/colespringer/waxbin/internal/testaudio"
+	"github.com/colespringer/waxbin/model"
 )
 
 // TestPlanPassesOverAppleDoubleFiles: a staging folder a Mac filled on an exFAT stick or
@@ -54,5 +55,22 @@ func TestPlanPassesOverABin(t *testing.T) {
 	}
 	if len(plan.Actions) != 1 || plan.Actions[0].Src != filepath.Join(staging, "one.mp3") {
 		t.Errorf("plan = %+v, want the song alone", plan.Actions)
+	}
+}
+
+// TestPlanPassesOverAWaxBinTrash: a staging folder that was a WaxBin library holds what was
+// deleted from it in its trash folder, and importing it again does not bring that back.
+func TestPlanPassesOverAWaxBinTrash(t *testing.T) {
+	t.Parallel()
+	staging := t.TempDir()
+	for i, p := range []string{filepath.Join("Artist", "one.mp3"), filepath.Join(model.TrashDirName, "01JTRASHED", "old.mp3")} {
+		stage(t, filepath.Join(staging, p), testaudio.MP3Spec{Title: "Song " + string(rune('A'+i)), Artist: "A", Album: "L", Track: i + 1, Audio: testaudio.AudioWithSeed(byte(i + 1))})
+	}
+	plan, err := inbox.New(emptyStore{}, nil, nil, nil).Plan(context.Background(), importRequest(t, staging))
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	if len(plan.Actions) != 1 || plan.Actions[0].Src != filepath.Join(staging, "Artist", "one.mp3") {
+		t.Errorf("plan = %+v, want the song still in the library alone", plan.Actions)
 	}
 }

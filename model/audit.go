@@ -147,6 +147,11 @@ const (
 	ReasonSameAlbumName DuplicateReason = "same title and album artist"
 )
 
+// DiagnosticsNotDerived is the reason of the file_diagnostic finding that counts the files
+// whose diagnostics the scan has not derived under the current rules, which a forced scan
+// does; every other finding of that check has a diagnostic's code for its reason.
+const DiagnosticsNotDerived = "not derived"
+
 // IntegrityReason is the cause of an integrity finding.
 type IntegrityReason string
 

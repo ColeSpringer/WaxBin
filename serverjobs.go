@@ -3,6 +3,7 @@ package waxbin
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -130,13 +131,13 @@ func (l *Library) CancelJob(ctx context.Context, pid model.PID) error {
 // the job's result, the total over every library as a scan.Result at the top level, its
 // pid changes there alone, and each library's counters under Runs. It is shared by the
 // synchronous Scan and the asynchronous StartScan, so either job row says what the scan
-// did, a scan that failed or was canceled partway too; a synchronous scan that changed
-// nothing (idle, unless always), as most watch ticks are, records none, the job table
-// keeping every row.
+// did, a scan that failed or was canceled partway too. A synchronous scan that was idle
+// (scan.Result.Idle), as most watch ticks are, records none, the job table keeping every
+// row; always records one whatever the scan found.
 func (l *Library) scanWork(libs []*model.Library, req ScanRequest, out *ScanResult, always bool) jobFn {
 	return func(ctx context.Context, h *jobs.Handle) (err error) {
 		defer func() {
-			if !always && err == nil && !out.Total.Changed() {
+			if !always && err == nil && out.Total.Idle() {
 				return
 			}
 			runs := make([]scan.Result, len(out.Runs))
@@ -232,22 +233,56 @@ func libraryBeat(i, n int, hb func(float64, string) error) scan.Heartbeat {
 	}
 }
 
+// ScanParams is what a scan's job row says it was asked to do (model.Job.Params), a
+// ScanRequest as JSON: the library it walked, none for every one, the folder in it, and how.
+// A scan of an absolute sub-path that named no library names the one it picked. A sub-path
+// that is not UTF-8 reads back with U+FFFD for the bytes JSON cannot hold.
+type ScanParams struct {
+	LibraryPID       model.PID `json:"libraryPid,omitempty"`
+	SubPath          string    `json:"subPath,omitempty"`
+	Force            bool      `json:"force,omitempty"`
+	AdoptStampedPIDs bool      `json:"adoptStampedPids,omitempty"`
+	ForceReconcile   bool      `json:"forceReconcile,omitempty"`
+	IgnoreLocks      bool      `json:"ignoreLocks,omitempty"`
+	ReResolve        bool      `json:"reResolve,omitempty"`
+}
+
 // scanSpec names a scan's job, targeting the one library a scoped scan walks.
 func scanSpec(req ScanRequest) jobs.Spec {
-	spec := jobs.Spec{Kind: "scan", Scope: fsMutateScope}
+	spec := jobs.Spec{Kind: "scan", Scope: fsMutateScope, Params: ScanParams(req)}
 	if req.LibraryPID != "" {
 		spec.TargetType, spec.TargetPID = "library", req.LibraryPID
 	}
 	return spec
 }
 
+// resolveScan returns the libraries a scan request covers and the request, which then names
+// the library an absolute sub-path picked: the one whose root holds it, when the request
+// named none.
+func (l *Library) resolveScan(ctx context.Context, req ScanRequest) ([]*model.Library, ScanRequest, error) {
+	if req.LibraryPID == "" && filepath.IsAbs(req.SubPath) {
+		all, err := l.store.Libraries(ctx)
+		if err != nil {
+			return nil, req, err
+		}
+		lib := libraryForRawPath(all, []byte(req.SubPath))
+		if lib == nil {
+			return nil, req, waxerr.New(waxerr.CodeInvalid, "Library.Scan",
+				"sub-path is outside every library root (a sub-path is spelled under a root as registered)")
+		}
+		req.LibraryPID = lib.PID
+	}
+	libs, err := l.resolveLibraries(ctx, req.LibraryPID)
+	return libs, req, err
+}
+
 // StartScan submits a scan as a background job and returns its PID immediately.
 // The job runs to completion in this process; a client follows it through Job and
-// reads the summary from the finished job's Result: the total over every library as a
-// scan.Result at the top level, with the scan's pid changes, and each library's counters
-// under Runs.
+// reads the summary from the finished job's Result, which this form always records: the
+// total over every library as a scan.Result at the top level, with the scan's pid changes,
+// and each library's counters under Runs. The row's Params are Scan's.
 func (l *Library) StartScan(ctx context.Context, req ScanRequest) (model.PID, error) {
-	libs, err := l.resolveLibraries(ctx, req.LibraryPID)
+	libs, req, err := l.resolveScan(ctx, req)
 	if err != nil {
 		return "", err
 	}

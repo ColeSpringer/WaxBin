@@ -104,12 +104,15 @@ func (h *Handle) Checkpoint(ctx context.Context, result any) error {
 	return h.mgr.store.SaveJobResult(ctx, h.job.PID, b)
 }
 
-// Spec names a job: its kind, the lease scope it runs under, and what it targeted
-// (see model.Job.TargetType; both target fields are empty for a whole-catalog pass).
+// Spec names a job: its kind, the lease scope it runs under, what it targeted (see
+// model.Job.TargetType; both target fields are empty for a whole-catalog pass), and what it
+// was asked to do, which its row holds as JSON from its first write (model.Job.Params), nil
+// for a job that records none or learns it under its lease (Handle.SetParams).
 type Spec struct {
 	Kind, Scope string
 	TargetType  string
 	TargetPID   model.PID
+	Params      any
 }
 
 // Run acquires the lease for spec.Scope, creates a running job, invokes fn, then
@@ -126,6 +129,14 @@ type Spec struct {
 // it lands, and the job keeps its scope until then.
 func (m *Manager) Run(ctx context.Context, spec Spec, fn func(context.Context, *Handle) error) (job *model.Job, err error) {
 	kind := spec.Kind
+	params := ""
+	if spec.Params != nil {
+		b, merr := json.Marshal(spec.Params)
+		if merr != nil {
+			return nil, waxerr.Wrap(waxerr.CodeInternal, "jobs.Run", merr)
+		}
+		params = string(b)
+	}
 	// The job holds its lease under its pid, which its end (FinishJob) lets go of.
 	pid := model.NewPID()
 	release, aerr := m.acquire(ctx, spec.Scope, string(pid), "jobs.Run")
@@ -139,7 +150,7 @@ func (m *Manager) Run(ctx context.Context, spec Spec, fn func(context.Context, *
 	now := time.Now().UnixNano()
 	job = &model.Job{
 		PID: pid, Kind: kind, Scope: spec.Scope, State: model.JobRunning, Owner: m.owner,
-		TargetType: spec.TargetType, TargetPID: spec.TargetPID,
+		TargetType: spec.TargetType, TargetPID: spec.TargetPID, Params: params,
 		StartedAt: now, HeartbeatAt: now,
 	}
 	// Registered before the row is written and dropped once its end is, so a reader who

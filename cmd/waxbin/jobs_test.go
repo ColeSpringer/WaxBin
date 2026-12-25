@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"github.com/colespringer/waxbin/internal/testsock"
 	"github.com/colespringer/waxbin/jobs"
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/scan"
 	"github.com/colespringer/waxbin/waxerr"
 )
 
@@ -77,6 +79,50 @@ func TestJobsNamesWhatAJobTargeted(t *testing.T) {
 	if len(lines) != 3 || !strings.Contains(lines[0], "TARGET") || !strings.Contains(lines[1], "library:"+pid) ||
 		strings.Contains(lines[2], "library:") {
 		t.Errorf("jobs text =\n%s\nwant a TARGET column naming library:%s on the scoped scan alone", stdout.String(), pid)
+	}
+}
+
+// TestJobsJSONShowsWhatAScanWasAskedAndMet: the job listing's JSON carries a job's params and
+// result as the objects its row holds, so a script reads which folder a scan covered and why
+// one that changed nothing fell short, and leaves the result out for one that did not.
+func TestJobsJSONShowsWhatAScanWasAskedAndMet(t *testing.T) {
+	t.Parallel()
+	db, root := testcatalog.Seed(t, filepath.Join(t.TempDir(), "catalog.db")), t.TempDir()
+	song := filepath.Join(root, "Band", "one.mp3")
+	writeTestFile(t, song, testaudio.BuildMP3("One", "Band", "Record", 1))
+	for _, args := range [][]string{{"scan"}, {"scan", "--sub-path", "Band"}} {
+		if _, err := runCLIJSON(t, db, root, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if err := os.RemoveAll(filepath.Dir(song)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLIJSON(t, db, root, "scan"); err != nil {
+		t.Fatalf("scan of the emptied root: %v", err)
+	}
+	out, err := runCLIJSON(t, db, root, "jobs")
+	if err != nil {
+		t.Fatalf("jobs: %v", err)
+	}
+	var env struct {
+		Data []struct {
+			Params waxbin.ScanParams `json:"params"`
+			Result *scan.Result      `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil || len(env.Data) != 3 {
+		t.Fatalf("jobs printed %q (err %v), want three", out, err)
+	}
+	emptied, folder, first := env.Data[0], env.Data[1], env.Data[2]
+	if emptied.Result == nil || emptied.Result.RootReason != model.RootEmpty || emptied.Result.MissingHeld != 1 {
+		t.Errorf("the emptied root's scan = %+v, want its result saying why it marked nothing", emptied)
+	}
+	if folder.Params.SubPath != "Band" || folder.Result != nil {
+		t.Errorf("the folder's scan = %+v, want its folder and no result", folder)
+	}
+	if first.Params != (waxbin.ScanParams{}) || first.Result == nil || first.Result.ItemsCreated != 1 {
+		t.Errorf("the first scan = %+v, want it to cover every library and to have made one item", first)
 	}
 }
 

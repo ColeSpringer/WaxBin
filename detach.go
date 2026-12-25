@@ -25,8 +25,9 @@ type DetachOptions struct {
 // group it landed on. A non-track item, a member of a chain with no MusicBrainz id, a
 // member the detach would leave on its album (its own tags and folder put it on an album
 // holding its id in its column alone, or lead back to one through a merge's fold), and an
-// album's last member are all refused with CodeInvalid, each refusal naming what to do
-// instead.
+// album's last member are all refused with CodeInvalid, each refusal saying what to do
+// instead, with a model.ReasonDetach reason of its own and a *model.DetachRefusal naming the
+// album and release group and which of them holds the id.
 //
 // With opts.WriteBack the member's files also lose the MUSICBRAINZ_ALBUMID tag, and the
 // MUSICBRAINZ_RELEASEGROUPID tag when the member left its release group too, each on a

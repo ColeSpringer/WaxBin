@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1191,6 +1192,55 @@ func TestBookPartCopyWaitsForReconciliation(t *testing.T) {
 	if err != nil || len(d.Files) != 2 || d.TotalDurationMS != 3000 {
 		t.Errorf("book = %+v (err %v), want two parts over 3000 ms", d, err)
 	}
+}
+
+// TestMarkFilesMissingCountsTheGoneFilesItKept: a part gone from a book whose others stand
+// keeps its row and its place for a rescan to restore, and the reconcile counts it, each time
+// it is met, until the file leaves the library or the book loses the rest.
+func TestMarkFilesMissingCountsTheGoneFilesItKept(t *testing.T) {
+	t.Parallel()
+	st, _ := entityFixture(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	lib, err := st.EnsureLibrary(ctx, &model.Library{Root: []byte(root), DisplayRoot: root, Mode: model.ModeInPlace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	var pids []model.PID
+	for i := 1; i <= 4; i++ {
+		path := filepath.Join(root, "part"+strconv.Itoa(i)+".mp3")
+		if err := os.WriteFile(path, []byte{byte(i)}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := putBook(t, st, lib.ID, bookSpec{path: path, essence: "me" + strconv.Itoa(i), content: "mc" + strconv.Itoa(i), title: "Mistborn",
+			author: "Brandon Sanderson", asin: "B0010", position: i, durationMS: 1000})
+		paths, pids = append(paths, path), append(pids, res.FilePID)
+	}
+	settle := func(gone, left []model.PID, want model.MissingResult) {
+		t.Helper()
+		for i, p := range pids {
+			if slices.Contains(gone, p) {
+				if err := os.Remove(paths[i]); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			}
+		}
+		got, err := st.MarkFilesMissing(ctx, gone, left...)
+		if err != nil || got.Marked != want.Marked || got.Kept != want.Kept || got.Dropped != want.Dropped || len(got.Promoted) != 0 {
+			t.Errorf("gone %d, left %d = %+v (err %v), want %+v", len(gone), len(left), got, err, want)
+		}
+	}
+	settle(pids[2:3], nil, model.MissingResult{Kept: 1})
+	settle(pids[2:4], nil, model.MissingResult{Kept: 2})
+	settle(pids[2:3], pids[3:], model.MissingResult{Kept: 1, Dropped: 1})
+	// The rest turn out not to be there either, unseen by the scan that names one part.
+	for _, p := range paths[:2] {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settle(pids[2:3], nil, model.MissingResult{Marked: 1})
 }
 
 // TestBookPartCopyPromotedWhenThePartIsTrashed: trashing a part hands its place to its

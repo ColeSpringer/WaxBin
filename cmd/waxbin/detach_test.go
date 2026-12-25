@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/colespringer/waxbin/internal/testaudio"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/query"
+	"github.com/colespringer/waxbin/waxerr"
 )
 
 // TestDetachDurabilityWarning: the caveat follows whether the member's files still owe a
@@ -105,5 +107,99 @@ func TestDetachAgainSaysItStripped(t *testing.T) {
 	}
 	if strings.Contains(js, "oldAlbumPid") || !strings.Contains(js, "newAlbumPid") {
 		t.Errorf("detach --json printed %s, want the album it sits on and no album left", js)
+	}
+}
+
+// TestARefusedDetachIsHinted: each refusal of a detach arrives with its reason, and one a
+// command answers is followed by that command with the pids it takes, whether the command
+// held the catalog itself or a server answered it, whose word carries the reason and message
+// alone.
+func TestARefusedDetachIsHinted(t *testing.T) {
+	t.Parallel()
+	const albumID, groupID, laterID = "71717171-7171-4171-8171-717171717171", "72727272-7272-4272-8272-727272727272", "73737373-7373-4373-8373-737373737373"
+	id := func(desc, value string) []testaudio.TXXXFrame {
+		return []testaudio.TXXXFrame{{Desc: desc, Value: value}}
+	}
+	for _, served := range []bool{false, true} {
+		t.Run(fmt.Sprintf("served=%v", served), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+			for i, f := range []struct {
+				path, title, album string
+				ids                []testaudio.TXXXFrame
+			}{
+				{"book.m4b", "Book", "", nil},
+				{"loose.mp3", "Loose", "", nil},
+				{"Plain/1.mp3", "Plain", "Plain", nil},
+				{"Edited/1.mp3", "Edited", "Edited", nil},
+				{"Kept/1.mp3", "Kept", "Kept", nil},
+				{"Merged/1.mp3", "Merged", "Merged", nil},
+				{"Single/1.mp3", "Single", "Single", id("MusicBrainz Album Id", albumID)},
+				{"Grouped/1.mp3", "Grouped", "Grouped", id("MusicBrainz Release Group Id", groupID)},
+				{"Pair/1.mp3", "Pair", "Pair", id("MusicBrainz Album Id", "74747474-7474-4474-8474-747474747474")},
+				{"Pair/2.mp3", "Pair Two", "Pair", id("MusicBrainz Album Id", "74747474-7474-4474-8474-747474747474")},
+			} {
+				writeTestFile(t, filepath.Join(root, filepath.FromSlash(f.path)), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+					Title: f.title, Artist: "Alpha", AlbumArtist: "Alpha", Album: f.album, Track: 1, Audio: testaudio.AudioWithSeed(byte(20 + i)), TXXX: f.ids}))
+			}
+			lib := openCLILib(t, ctx, db, root, false)
+			if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+				t.Fatal(err)
+			}
+			items, err := lib.Query(ctx, query.New(query.EntityItems).Build(), "")
+			if err != nil || len(items) != 10 {
+				t.Fatalf("items = %d (err %v), want 10", len(items), err)
+			}
+			by := map[string]*model.ItemView{}
+			for _, it := range items {
+				by[it.Title] = it
+			}
+			if err := lib.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if served {
+				serveCatalog(t, waxbin.Options{DBPath: db})
+			}
+			run := func(args ...string) {
+				t.Helper()
+				if _, err := runLibraryCmd(t, db, false, args...); err != nil {
+					t.Fatalf("%v: %v", args, err)
+				}
+			}
+			album := func(title string) string { return string(by[title].AlbumPID) }
+			run("entity", "edit", "album", album("Edited"), "--set", "mbid="+laterID)
+			run("merge", "album", album("Kept"), album("Merged"))
+			run("entity", "edit", "album", album("Kept"), "--set", "mbid=75757575-7575-4575-8575-757575757575")
+			// An album keyed on its group's id that holds a release id too is tied by the group.
+			run("entity", "edit", "album", album("Grouped"), "--set", "mbid=76767676-7676-4676-8676-767676767676")
+			run("detach", string(by["Pair"].PID))
+
+			for _, c := range []struct {
+				title  string
+				reason waxerr.Reason
+				want   string // the command hinted, "" for none
+			}{
+				{"Book", model.ReasonDetachNotTrack, ""},
+				{"Loose", model.ReasonDetachNoAlbum, ""},
+				{"Plain", model.ReasonDetachNoID, ""},
+				{"Edited", model.ReasonDetachOwnTags, "`waxbin entity edit album " + album("Edited") + " --set mbid=`"},
+				{"Merged", model.ReasonDetachFolded, "`waxbin entity unfold album <key> --re-resolve`"},
+				{"Single", model.ReasonDetachLastMember, "`waxbin entity edit album " + album("Single") + " --set mbid=`"},
+				{"Grouped", model.ReasonDetachLastMember, "`waxbin entity edit release_group " + string(by["Grouped"].ReleaseGroupPID) + " --set mbid=`"},
+				{"Pair", model.ReasonDetachStripOwed, "`waxbin detach " + string(by["Pair"].PID) + " --write-back`"},
+			} {
+				_, err := runLibraryCmd(t, db, false, "detach", string(by[c.title].PID))
+				if !waxerr.Is(err, waxerr.CodeInvalid) || waxerr.ReasonOf(err) != c.reason {
+					t.Errorf("detach %s = %v (reason %q), want CodeInvalid for %q", c.title, err, waxerr.ReasonOf(err), c.reason)
+					continue
+				}
+				if got := hintFor(err); (c.want == "") != (got == "") || !strings.Contains(got, c.want) || strings.Contains(err.Error(), "waxbin entity") {
+					t.Errorf("detach %s = %v, hinted %q, want %s", c.title, err, got, c.want)
+				} else if got != "" {
+					accepted(t, got)
+				}
+			}
+		})
 	}
 }

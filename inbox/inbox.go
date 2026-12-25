@@ -365,9 +365,10 @@ func (s *Service) Plan(ctx context.Context, req Request) (*Plan, error) {
 		}
 		// The litter a system leaves holds no audio, though a "._" resource fork, and a
 		// netatalk .AppleDouble folder of them, carries the audio's own name; a share's
-		// recycle bin holds the downloads deleted from it.
+		// recycle bin holds the downloads deleted from it, and the trash of a folder that was
+		// a library what was deleted from that.
 		if d.IsDir() {
-			if path != req.Source && fsx.PassedOver(path) {
+			if path != req.Source && scan.PassedOver(d.Name(), true) {
 				return fs.SkipDir
 			}
 			return nil
@@ -375,7 +376,7 @@ func (s *Service) Plan(ctx context.Context, req Request) (*Plan, error) {
 		if d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() {
 			return nil
 		}
-		if isAudio(path) && !fsx.IsJunk(path) {
+		if isAudio(path) && !scan.PassedOver(d.Name(), false) {
 			paths = append(paths, path)
 		}
 		return nil

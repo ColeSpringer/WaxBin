@@ -50,6 +50,16 @@ func (l *Library) RootPath() string {
 	return string(l.Root)
 }
 
+// LibrarySize is how many audio files a library holds and how much they take, each counted
+// once: every part of a book, a cue rip's one file whatever tracks it holds, and an alternate
+// copy beside its primary. The files of a missing item, whose rows wait for them to come
+// back, are left out; one part gone from a book whose others stand is not.
+type LibrarySize struct {
+	LibraryPID PID
+	Files      int
+	Bytes      int64
+}
+
 // RemoveRootReport is what removing a library did: the file rows it detached, the items
 // that lost their last file and were archived, and the trash journal entries it dropped.
 // Root is the library's display root, where all of those files still are.

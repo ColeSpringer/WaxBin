@@ -76,10 +76,10 @@ func writeTestFile(t *testing.T, path string, data []byte) {
 	}
 }
 
-// TestRmRefusesAnEpisodeAndNamesTheVerb pins the explicit path: the caller named the
-// item, so it gets an error naming the verb that does own those bytes rather than a
-// quiet skip.
-func TestRmRefusesAnEpisodeAndNamesTheVerb(t *testing.T) {
+// TestRmRefusesAnEpisodeAndSaysWhy pins the explicit path: the caller named the item, so it
+// gets a refusal it can tell from any other, which says what does take those bytes, rather
+// than a quiet skip.
+func TestRmRefusesAnEpisodeAndSaysWhy(t *testing.T) {
 	t.Parallel()
 	lib, _, trackPID, episodePID := ownershipFixture(t)
 	ctx := context.Background()
@@ -88,8 +88,17 @@ func TestRmRefusesAnEpisodeAndNamesTheVerb(t *testing.T) {
 	if !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("rm of an episode = %v, want CodeInvalid", err)
 	}
-	if !strings.Contains(err.Error(), "podcast unfetch") {
-		t.Errorf("error %q does not name `podcast unfetch`", err)
+	if waxerr.ReasonOf(err) != ReasonPodcastEpisode || !strings.Contains(err.Error(), "unfetching") {
+		t.Errorf("error %q (reason %q) does not say an episode is unfetched instead", err, waxerr.ReasonOf(err))
+	}
+	// So does its file, named alone.
+	files, err := lib.ItemFiles(ctx, episodePID)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("episode files = %d (err %v), want 1", len(files), err)
+	}
+	if _, err := lib.PlanDeleteFiles(ctx, []model.PID{files[0].FilePID}, model.DeleteTrash); !waxerr.Is(err, waxerr.CodeInvalid) ||
+		waxerr.ReasonOf(err) != ReasonPodcastEpisode || !strings.Contains(err.Error(), "unfetching") {
+		t.Errorf("rm of the episode's file = %v (reason %q), want the same refusal", err, waxerr.ReasonOf(err))
 	}
 	// A mixed explicit list is refused whole rather than partly applied.
 	if _, err := lib.PlanDeletePIDs(ctx, []model.PID{trackPID, episodePID}, model.DeleteTrash); !waxerr.Is(err, waxerr.CodeInvalid) {

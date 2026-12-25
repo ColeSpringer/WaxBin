@@ -1066,17 +1066,16 @@ func artFillBlockedTx(ctx context.Context, q queryer, entityType model.ArtEntity
 	return artRoleLockedTx(ctx, q, entityType, entityID, role)
 }
 
-// artLockedMessage is the refusal a locked art slot gets from both set paths. It names
-// `art unlock` rather than only --force: releasing the lock is the fix when the slot
-// was cleared and locked, and --force alone would overwrite under a lock the user may
-// still want. The --type is spelled out because it defaults to track, and a non-front
-// role names itself because its lock is its own.
+// artLockedMessage is the refusal a locked art slot gets from both set paths. It names the
+// slot, a non-front role included because its lock is its own: releasing that lock is the
+// fix when the slot was cleared and locked, and force alone would overwrite under a lock
+// the user may still want.
 func artLockedMessage(entityType model.ArtEntity, pid model.PID, role model.ArtRole) string {
-	msg := "art is locked: waxbin art unlock " + string(pid) + " --type " + string(entityType)
+	msg := "art is locked (use force to override): " + string(entityType) + " " + string(pid)
 	if artRoleLockField(role) != "art" {
-		msg += " --role " + string(role)
+		msg += ", role " + string(role)
 	}
-	return msg + " to release it, or --force to override this one write"
+	return msg
 }
 
 // setArtLockTx records one art curation lock in whichever table governs the entity

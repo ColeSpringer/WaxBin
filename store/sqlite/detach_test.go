@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +36,26 @@ func detachFixture(t *testing.T, relMBID string) (*Store, *model.Library, int, s
 	pid1 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
 	pid2 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T2'"))
 	return st, lib, albumID, albumPID, rgID, rgPID, pid1, pid2
+}
+
+// wantRefusal checks that a detach was refused for reason, that its cause names the item, what
+// it sits under and which of those holds the id, and that its words name, of the album and the
+// release group, those in named alone: a caller past a server reads them for the holder.
+func wantRefusal(t *testing.T, err error, reason waxerr.Reason, want model.DetachRefusal, named ...model.PID) {
+	t.Helper()
+	got, ok := errors.AsType[*model.DetachRefusal](err)
+	if !waxerr.Is(err, waxerr.CodeInvalid) || waxerr.ReasonOf(err) != reason || !ok {
+		t.Fatalf("detach = %v (%s %q), want CodeInvalid for %q with its cause", err, waxerr.CodeOf(err), waxerr.ReasonOf(err), reason)
+	}
+	want.Msg = got.Msg
+	if *got != want {
+		t.Errorf("cause = %+v, want %+v", *got, want)
+	}
+	for _, p := range []model.PID{want.AlbumPID, want.ReleaseGroupPID} {
+		if p != "" && strings.Contains(err.Error(), string(p)) != slices.Contains(named, p) {
+			t.Errorf("refusal %q names %s = %v, want %v", err, p, !slices.Contains(named, p), slices.Contains(named, p))
+		}
+	}
 }
 
 // TestDetachMovesMemberToHeuristicAlbum: one member of an identified album re-resolves
@@ -123,14 +144,10 @@ func TestDetachRefusesLastMember(t *testing.T) {
 	albumPID := scalarStr(t, st, "SELECT pid FROM album")
 
 	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid, false)
-	if !waxerr.Is(err, waxerr.CodeInvalid) {
-		t.Fatalf("last-member detach = %v, want CodeInvalid", err)
-	}
+	wantRefusal(t, err, model.ReasonDetachLastMember, model.DetachRefusal{ItemPID: pid, AlbumPID: model.PID(albumPID),
+		ReleaseGroupPID: model.PID(scalarStr(t, st, "SELECT pid FROM release_group")), Holder: model.MergeAlbum}, model.PID(albumPID))
 	if rep != nil {
 		t.Errorf("refused detach returned %+v, want no report", rep)
-	}
-	if want := "waxbin entity edit album " + albumPID + " --set mbid="; !strings.Contains(err.Error(), want) {
-		t.Errorf("refusal = %q, want it to name %q", err, want)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {
 		t.Errorf("album rows after the refusal = %d, want 1", n)
@@ -210,7 +227,7 @@ func TestDetachMovesReleaseGroupKeyedMember(t *testing.T) {
 
 // TestDetachRefusesLastMemberOfGroupKeyedAlbum: the last-member refusal holds for the
 // group-keyed shape too, and names the hatch that fits it, which is the release group's
-// own mbid rather than the album's.
+// own mbid rather than the album's, whether or not the album holds one in its column.
 func TestDetachRefusesLastMemberOfGroupKeyedAlbum(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
@@ -222,20 +239,20 @@ func TestDetachRefusesLastMemberOfGroupKeyedAlbum(t *testing.T) {
 		genre: "Rock", year: 2001, mbReleaseGroup: rgMBID,
 	})
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
-	rgPID := scalarStr(t, st, "SELECT pid FROM release_group")
+	rgPID, albumPID := model.PID(scalarStr(t, st, "SELECT pid FROM release_group")), model.PID(scalarStr(t, st, "SELECT pid FROM album"))
+	want := model.DetachRefusal{ItemPID: pid, AlbumPID: albumPID, ReleaseGroupPID: rgPID, Holder: model.MergeReleaseGroup}
 
 	_, err := st.DetachItemFromMBIDAlbum(ctx, pid, false)
-	if !waxerr.Is(err, waxerr.CodeInvalid) {
-		t.Fatalf("last-member detach = %v, want CodeInvalid", err)
-	}
-	if want := "waxbin entity edit release_group " + rgPID + " --set mbid="; !strings.Contains(err.Error(), want) {
-		t.Errorf("refusal = %q, want it to name %q", err, want)
-	}
+	wantRefusal(t, err, model.ReasonDetachLastMember, want, albumPID, rgPID)
+	enrichAlbumID(t, st, albumPID, "89898989-8989-8989-8989-898989898989")
+	_, err = st.DetachItemFromMBIDAlbum(ctx, pid, false)
+	wantRefusal(t, err, model.ReasonDetachLastMember, want, albumPID, rgPID)
 	assertVerifyClean(t, st)
 }
 
 // TestDetachRefusesHeuristicAlbum: a member of an album keyed on tags and folder already
-// resolves from its own tags, so there is nothing to detach it from.
+// resolves from its own tags, so there is nothing to detach it from, an id enrichment gave
+// the release group above it included, which ties no member to the album.
 func TestDetachRefusesHeuristicAlbum(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
@@ -249,8 +266,19 @@ func TestDetachRefusesHeuristicAlbum(t *testing.T) {
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
 	albumID := memberAlbumID(t, st, pid)
 
-	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid, false); !waxerr.Is(err, waxerr.CodeInvalid) {
-		t.Fatalf("heuristic-album detach = %v, want CodeInvalid", err)
+	_, err := st.DetachItemFromMBIDAlbum(ctx, pid, false)
+	album := model.PID(scalarStr(t, st, "SELECT pid FROM album"))
+	group := model.PID(scalarStr(t, st, "SELECT pid FROM release_group"))
+	want := model.DetachRefusal{ItemPID: pid, AlbumPID: album, ReleaseGroupPID: group}
+	wantRefusal(t, err, model.ReasonDetachNoID, want, album)
+	if err := st.ApplyReleaseGroupEnrichment(ctx, model.ReleaseGroupEnrichment{ReleaseGroupID: int64(scalarInt(t, st, "SELECT id FROM release_group")),
+		PID: group, Matched: true, MBID: "90909090-9090-4090-8090-909090909090"}); err != nil {
+		t.Fatalf("group match: %v", err)
+	}
+	_, err = st.DetachItemFromMBIDAlbum(ctx, pid, false)
+	wantRefusal(t, err, model.ReasonDetachNoID, want, album)
+	if strings.Contains(err.Error(), "release group") {
+		t.Errorf("refusal = %q, which says a release group holding an id holds none", err)
 	}
 	if id := memberAlbumID(t, st, pid); id != albumID {
 		t.Errorf("the refused detach moved the member to album %d, want %d", id, albumID)
@@ -273,10 +301,19 @@ func TestDetachRefusesNonTrack(t *testing.T) {
 	})
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='Dune'"))
 
-	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid, false); !waxerr.Is(err, waxerr.CodeInvalid) {
-		t.Fatalf("book detach = %v, want CodeInvalid", err)
-	}
+	_, err := st.DetachItemFromMBIDAlbum(ctx, pid, false)
+	wantRefusal(t, err, model.ReasonDetachNotTrack, model.DetachRefusal{ItemPID: pid})
 	assertVerifyClean(t, st)
+}
+
+// TestDetachRefusesATrackOnNoAlbum: a track whose tags name no album sits on none.
+func TestDetachRefusesATrackOnNoAlbum(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	putTrack(t, st, lib.ID, trackSpec{path: "/lib/loose.flac", essence: "e1", content: "c1", title: "T1", artist: "Alpha"})
+	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item"))
+	_, err := st.DetachItemFromMBIDAlbum(context.Background(), pid, false)
+	wantRefusal(t, err, model.ReasonDetachNoAlbum, model.DetachRefusal{ItemPID: pid})
 }
 
 // TestDetachRetagRescanReadopts pins both sides of the durability caveat the CLI warns
@@ -367,9 +404,11 @@ func TestDetachFinishesAnOwedStrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seq: %v", err)
 	}
-	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid1, false); !waxerr.Is(err, waxerr.CodeInvalid) ||
-		!strings.Contains(err.Error(), "write-back") {
-		t.Fatalf("detach again without a strip = %v, want CodeInvalid naming write-back", err)
+	_, err = st.DetachItemFromMBIDAlbum(ctx, pid1, false)
+	wantRefusal(t, err, model.ReasonDetachStripOwed, model.DetachRefusal{ItemPID: pid1, AlbumPID: rep.NewAlbumPID,
+		ReleaseGroupPID: rep.NewReleaseGroupPID}, rep.NewAlbumPID)
+	if !strings.Contains(err.Error(), "write-back") {
+		t.Errorf("detach again without a strip = %v, want it to say write-back strips it", err)
 	}
 	again, err := st.DetachItemFromMBIDAlbum(ctx, pid1, true)
 	if err != nil {
@@ -438,12 +477,8 @@ func TestDetachRefusesAMemberItsOwnTagsKeepOnTheAlbum(t *testing.T) {
 		t.Fatalf("seq: %v", err)
 	}
 	_, err = st.DetachItemFromMBIDAlbum(ctx, pid1, false)
-	if !waxerr.Is(err, waxerr.CodeInvalid) {
-		t.Fatalf("detach = %v, want CodeInvalid", err)
-	}
-	if want := "waxbin entity edit album " + string(album) + " --set mbid="; !strings.Contains(err.Error(), want) {
-		t.Errorf("refusal = %q, want it to name %q", err, want)
-	}
+	wantRefusal(t, err, model.ReasonDetachOwnTags, model.DetachRefusal{ItemPID: pid1, AlbumPID: album,
+		ReleaseGroupPID: model.PID(scalarStr(t, st, "SELECT pid FROM release_group")), Holder: model.MergeAlbum}, album)
 	if now, _ := st.LatestChangeSeq(ctx); now != seq {
 		t.Errorf("change log moved from %d to %d, want nothing written", seq, now)
 	}
@@ -540,9 +575,8 @@ func TestDetachRefusesAMemberAMergeFoldsBackOntoTheAlbum(t *testing.T) {
 		t.Fatalf("seq: %v", err)
 	}
 	_, err = st.DetachItemFromMBIDAlbum(ctx, bonus, false)
-	if !waxerr.Is(err, waxerr.CodeInvalid) || !strings.Contains(err.Error(), "entity folds album") {
-		t.Fatalf("detach = %v, want CodeInvalid naming the folds", err)
-	}
+	wantRefusal(t, err, model.ReasonDetachFolded, model.DetachRefusal{ItemPID: bonus, AlbumPID: survivor, Holder: model.MergeAlbum,
+		ReleaseGroupPID: model.PID(scalarStr(t, st, "SELECT rg.pid FROM release_group rg JOIN album a ON a.release_group_id = rg.id WHERE a.pid = ?", string(survivor)))}, survivor)
 	if now, _ := st.LatestChangeSeq(ctx); now != seq {
 		t.Errorf("change log moved from %d to %d, want nothing written", seq, now)
 	}
@@ -576,8 +610,8 @@ func TestDetachPaysAStripWhereItsOwnTagsKeepTheMember(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seq: %v", err)
 	}
-	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid1, false); !waxerr.Is(err, waxerr.CodeInvalid) || !strings.Contains(err.Error(), "write-back") {
-		t.Fatalf("detach without the strip = %v, want CodeInvalid naming write-back", err)
+	if _, err := st.DetachItemFromMBIDAlbum(ctx, pid1, false); waxerr.ReasonOf(err) != model.ReasonDetachStripOwed || !strings.Contains(err.Error(), "write-back") {
+		t.Fatalf("detach without the strip = %v, want it refused for the strip it owes, naming write-back", err)
 	}
 	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid1, true)
 	if err != nil {
@@ -602,8 +636,8 @@ func TestDetachOfAnEnrichedSinglesTrackNamesTheAlbum(t *testing.T) {
 		artist: "Alpha", albumArt: "Alpha", album: "Single", durationMS: 100})
 	album := model.PID(scalarStr(t, st, "SELECT pid FROM album"))
 	enrichAlbumID(t, st, album, "67686768-6768-6768-6768-676867686768")
-	_, err := st.DetachItemFromMBIDAlbum(context.Background(), model.PID(scalarStr(t, st, "SELECT pid FROM playable_item")), false)
-	if want := "waxbin entity edit album " + string(album) + " --set mbid="; !waxerr.Is(err, waxerr.CodeInvalid) || !strings.Contains(err.Error(), want) {
-		t.Errorf("detach = %v, want CodeInvalid naming %q", err, want)
-	}
+	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item"))
+	_, err := st.DetachItemFromMBIDAlbum(context.Background(), pid, false)
+	wantRefusal(t, err, model.ReasonDetachOwnTags, model.DetachRefusal{ItemPID: pid, AlbumPID: album,
+		ReleaseGroupPID: model.PID(scalarStr(t, st, "SELECT pid FROM release_group")), Holder: model.MergeAlbum}, album)
 }

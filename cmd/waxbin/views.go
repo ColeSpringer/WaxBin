@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strconv"
@@ -89,6 +90,13 @@ type libView struct {
 	Profile        string `json:"profile"`
 	ReadOnly       bool   `json:"readOnly,omitempty"`
 	FolderFallback bool   `json:"folderFallback,omitempty"`
+}
+
+// libSizeView is a libView with what the library's files come to, for the listing.
+type libSizeView struct {
+	libView
+	Files int   `json:"files"`
+	Bytes int64 `json:"bytes"`
 }
 
 func libViews(libs []*model.Library) []libView {
@@ -613,6 +621,9 @@ type jobView struct {
 	Error       string  `json:"error,omitempty"`
 	ErrorCode   string  `json:"errorCode,omitempty"`
 	ErrorReason string  `json:"errorReason,omitempty"`
+	// Params and Result are the row's own JSON (model.Job), left out where it holds none.
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
 }
 
 type derivedView struct {
@@ -805,6 +816,7 @@ func jobViews(jobs []*model.Job) []jobView {
 			TargetType: j.TargetType, TargetPID: string(j.TargetPID),
 			Owner: j.Owner, Progress: j.Progress, Message: j.Message, Error: j.Error,
 			ErrorCode: string(j.ErrorCode), ErrorReason: string(j.ErrorReason),
+			Params: json.RawMessage(j.Params), Result: json.RawMessage(j.Result),
 		})
 	}
 	return out

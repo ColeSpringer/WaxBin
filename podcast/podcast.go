@@ -63,7 +63,7 @@ type Store interface {
 }
 
 // ReasonPasswordMissing is a show whose login has a user name but no stored password, as
-// a restore of a backup trimmed of its secrets leaves it; podcast auth sets it again.
+// a restore of a backup trimmed of its secrets leaves it; SetAuth stores it again.
 const ReasonPasswordMissing waxerr.Reason = "password_missing"
 
 // Config tunes the podcast service: where downloads land, the network policy
@@ -769,7 +769,7 @@ func (s *Service) authFor(ctx context.Context, pod *model.Podcast) (user, pass s
 	switch {
 	case waxerr.Is(err, waxerr.CodeNotFound):
 		return "", "", waxerr.New(waxerr.CodeInvalid, "podcast",
-			"the stored password of "+string(pod.PID)+" is missing; set it again with podcast auth").WithReason(ReasonPasswordMissing)
+			"the stored password of "+string(pod.PID)+" is missing; store its login again").WithReason(ReasonPasswordMissing)
 	case err != nil:
 		return "", "", waxerr.Wrapf(waxerr.CodeIO, "podcast", err, "reading the login of %s", pod.PID)
 	}

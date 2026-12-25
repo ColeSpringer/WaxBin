@@ -100,13 +100,42 @@ func printAuditText(cmd *cobra.Command, rep *audit.Report) {
 		return
 	}
 	for _, f := range rep.Findings {
-		fmt.Fprintf(w, "[%s] %s: %s\n", f.Severity, f.Check, f.Message)
+		msg := f.Message
+		if fix := auditFix(f); fix != "" {
+			msg += "; " + fix
+		}
+		fmt.Fprintf(w, "[%s] %s: %s\n", f.Severity, f.Check, msg)
 	}
 	fmt.Fprintf(w, "\n%d finding(s): %d error, %d warn\n",
 		len(rep.Findings), rep.Errors(), rep.Warnings())
 	if rep.FilesChecked > 0 {
 		fmt.Fprintf(w, "integrity: %d files checked\n", rep.FilesChecked)
 	}
+}
+
+// auditFix names the command that mends a finding, "" for one no command does.
+func auditFix(f model.AuditFinding) string {
+	if f.More > 0 {
+		return "" // a roll-up, whose findings name their own
+	}
+	switch f.Check {
+	case model.CheckDuplicateArtist, model.CheckDuplicateGenre, model.CheckDuplicateAlbum, model.CheckDuplicateReleaseGroup:
+		if f.Reason == string(model.ReasonSameAlbumName) {
+			return "" // as for a split album, only its files join one for good, as the message says
+		}
+		return fmt.Sprintf("merge them with `waxbin merge %s %s`", f.MergeType, strings.Join(pidStrings(f.Entities), " "))
+	case model.CheckMissingReplayGain:
+		return "run `waxbin analyze`"
+	case model.CheckDerivedData:
+		return "repair it with `waxbin db verify --fix`"
+	case model.CheckFileDiagnostic:
+		if f.Reason == model.DiagnosticsNotDerived {
+			return "run `waxbin scan --force`"
+		}
+	case model.CheckLibraryConflict:
+		return "if they are one tree, drop one root with `waxbin library remove <pid>`, or start over with `waxbin db reset` and then `waxbin rebuild`"
+	}
+	return ""
 }
 
 type auditFindingView struct {
@@ -122,6 +151,8 @@ type auditFindingView struct {
 	Reason    string            `json:"reason,omitempty"`
 	Members   []auditMemberView `json:"members,omitempty"`
 	More      int               `json:"more,omitempty"`
+	// Fix is the command that mends the finding, for one a command does.
+	Fix string `json:"fix,omitempty"`
 }
 
 type auditMemberView struct {
@@ -155,6 +186,7 @@ func toAuditView(rep *audit.Report) auditView {
 			MergeType: string(f.MergeType),
 			Reason:    f.Reason,
 			More:      f.More,
+			Fix:       auditFix(f),
 		}
 		for _, m := range f.Members {
 			v.Members = append(v.Members, auditMemberView{string(m.PID), m.Name, m.TrackCount})

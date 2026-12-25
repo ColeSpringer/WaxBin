@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/waxerr"
 	"github.com/spf13/cobra"
 )
 
@@ -48,7 +50,7 @@ func newDetachCmd(g *globals) *cobra.Command {
 			// The catalog change stands even when the tag strip partially failed, so
 			// report those as warnings and still print the report.
 			if err := surfaceWriteBack(cmd, err); err != nil {
-				return err
+				return withHint(err, detachHint(cmd, g, pid, err))
 			}
 			warning := detachDurabilityWarning(writeBack, rep)
 			if warning != "" {
@@ -86,6 +88,38 @@ func newDetachCmd(g *globals) *cobra.Command {
 	cmd.Flags().BoolVar(&writeBack, "write-back", false,
 		"also strip the MusicBrainz release tags from the file, so a rescan cannot re-adopt it")
 	return cmd
+}
+
+// detachHint names the command that does what a refused detach of item asks for instead, ""
+// when none does. A server's answer carries the refusal's reason and words alone, so the
+// album and release group the item sits under are read here, and the words, which name the
+// release group only where it holds the id, say which of the two to clear.
+func detachHint(cmd *cobra.Command, g *globals, item model.PID, refusal error) string {
+	reason := waxerr.ReasonOf(refusal)
+	switch reason {
+	case model.ReasonDetachStripOwed:
+		return fmt.Sprintf("run `waxbin detach %s --write-back`", item)
+	case model.ReasonDetachFolded:
+		return "`waxbin entity folds album` lists the key its folder folded under, and " +
+			"`waxbin entity unfold album <key> --re-resolve` takes that folder back out"
+	case model.ReasonDetachOwnTags, model.ReasonDetachLastMember:
+	default:
+		return ""
+	}
+	lib, _, err := g.openRead(cmd)
+	if err != nil {
+		return ""
+	}
+	defer lib.Close()
+	it, err := lib.Get(ctx(cmd), item)
+	if err != nil {
+		return ""
+	}
+	holder, pid := model.MergeAlbum, it.AlbumPID
+	if it.ReleaseGroupPID != "" && strings.Contains(refusal.Error(), string(it.ReleaseGroupPID)) {
+		holder, pid = model.MergeReleaseGroup, it.ReleaseGroupPID
+	}
+	return fmt.Sprintf("clear the id with `waxbin entity edit %s %s --set mbid=`", holder, pid)
 }
 
 // detachDurabilityWarning returns the caveat to print after a detach, or "" when there is

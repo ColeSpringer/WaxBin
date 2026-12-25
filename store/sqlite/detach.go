@@ -41,17 +41,18 @@ import (
 // the album's and, when the member left it too, its release group's, on a file naming an
 // id of it (idsNamedTx).
 //
-// The refusals are CodeInvalid, apart from an item with no track row at all, which is
-// CodeNotFound. A non-track item, or a track on no album, has no album chain to leave. A
-// member whose album chain carries no MusicBrainz id already resolves from its own tags,
-// and so does one whose album holds its id in its column alone (enrichment's or a hand
-// set's) when the member's own tags and folder key that album: the re-resolve would leave
-// it there, and the message names the album's clear. A member whose key a merge folded
-// into the album lands back on it the same way, and that message names the folds. And the
-// last member is refused because detaching it would leave the identified album standing
-// with its pid, art, and locks and no members at all, which is the ghost the scan
-// reconciliation exists to avoid; that case belongs to the whole-entity escape hatch, and
-// the message names the one that holds the id.
+// The refusals are CodeInvalid, each with a ReasonDetach reason and a model.DetachRefusal
+// as its cause, apart from an item with no track row at all, which is CodeNotFound. A
+// non-track item, or a track on no album, has no album chain to leave. A member whose album
+// chain carries no MusicBrainz id already resolves from its own tags, and so does one whose
+// album holds its id in its column alone (enrichment's or a hand set's) when the member's
+// own tags and folder key that album: the re-resolve would leave it there, and the message
+// points at the album's clear. A member whose key a merge folded into the album lands back
+// on it the same way, and that message points at the fold. And the last member is refused
+// because detaching it would leave the identified album standing with its pid, art, and
+// locks and no members at all, which is the ghost the scan reconciliation exists to avoid;
+// that case belongs to the whole-entity escape hatch, and the message names the one that
+// holds the id.
 //
 // A member the detach would leave where it is, already off any id or kept on its album by
 // its own tags or a fold, whose files still owe a strip, its own detach's or an mbid
@@ -67,13 +68,18 @@ import (
 func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, strip bool) (*model.DetachReport, error) {
 	const op = "store.Detach"
 	rep := &model.DetachReport{ItemPID: itemPID}
+	refusal := &model.DetachRefusal{ItemPID: itemPID}
+	refuse := func(reason waxerr.Reason, msg string) error {
+		refusal.Msg = msg
+		return &waxerr.Error{Code: waxerr.CodeInvalid, Op: op, Err: refusal, Reason: reason}
+	}
 	err := s.writeTx(ctx, func(tx *sql.Tx) error {
 		itemID, kind, err := itemIDKindByPIDTx(ctx, tx, itemPID, op)
 		if err != nil {
 			return err
 		}
 		if kind != string(model.KindTrack) {
-			return waxerr.New(waxerr.CodeInvalid, op, "detach applies to a track, not a "+kind+" item")
+			return refuse(model.ReasonDetachNotTrack, "detach applies to a track, not a "+kind+" item")
 		}
 
 		var albumID, rgID sql.NullInt64
@@ -90,8 +96,9 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if !albumID.Valid {
-			return waxerr.New(waxerr.CodeInvalid, op, "this item sits on no album, so there is nothing to detach it from")
+			return refuse(model.ReasonDetachNoAlbum, "this item sits on no album, so there is nothing to detach it from")
 		}
+		refusal.AlbumPID, refusal.ReleaseGroupPID = model.PID(albumPID.String), model.PID(rgPID.String)
 		// Three shapes carry a MusicBrainz identifier down to the member: the album's own
 		// release id, a heuristic album key whose group segment is the group's id (the
 		// shape a file tagged with a release-group id alone produces), and a heuristically
@@ -102,6 +109,12 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 		albumKeyed := strings.HasPrefix(albumKey.String, mbidKeyPrefix)
 		groupKeyed := strings.HasPrefix(albumKey.String, heuristicAlbumKeyPrefix+mbidKeyPrefix)
 		columnKeyed := albumMBID.String != ""
+		switch {
+		case groupKeyed:
+			refusal.Holder = model.MergeReleaseGroup
+		case albumKeyed || columnKeyed:
+			refusal.Holder = model.MergeAlbum
+		}
 		// stays answers a member the detach would leave where it is, and is done when its
 		// files still owe a strip, a detach's or a clear's, which is all such a detach can
 		// do: with strip, the report names where the member sits and the facade's
@@ -120,17 +133,17 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 				rep.NewAlbumPID, rep.NewReleaseGroupPID = model.PID(albumPID.String), model.PID(rgPID.String)
 				return true, nil
 			case owes:
-				return true, waxerr.New(waxerr.CodeInvalid, op,
+				return true, refuse(model.ReasonDetachStripOwed,
 					why+", but its file still names an id the catalog gave up: detach it again with write-back to strip it")
 			}
 			return false, nil
 		}
 		if !albumKeyed && !groupKeyed && !columnKeyed {
-			const why = "this item's album chain carries no MusicBrainz id"
+			why := "no MusicBrainz id ties this item to album " + albumPID.String
 			if done, err := stays(why); done {
 				return err
 			}
-			return waxerr.New(waxerr.CodeInvalid, op, why+", so its members already resolve from their own tags")
+			return refuse(model.ReasonDetachNoID, why+", so it already resolves from its own tags")
 		}
 
 		tr, _, filePath, err := loadTrackForEditTx(ctx, tx, itemID)
@@ -166,21 +179,19 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 		}
 		switch {
 		case own == albumKey.String:
-			const why = "this item's own tags and folder place it on this album, which holds its MusicBrainz id in its column alone"
+			why := "this item's own tags and folder place it on album " + albumPID.String + ", which holds its MusicBrainz id in its column alone"
 			if done, err := stays(why); done {
 				return err
 			}
-			return waxerr.New(waxerr.CodeInvalid, op, why+", so a detach would leave it where it is: retag its file's album "+
-				"or move the file to another folder to take it off, or clear the id from the whole album with "+
-				"`waxbin entity edit album "+albumPID.String+" --set mbid=`")
+			return refuse(model.ReasonDetachOwnTags, why+", so a detach would leave it where it is: retag its file's album "+
+				"or move the file to another folder to take it off, or clear the id from the whole album")
 		case folded:
-			const why = "this item's own tags and folder lead back to this album through a merge's fold"
+			why := "this item's own tags and folder lead back to album " + albumPID.String + " through a merge's fold"
 			if done, err := stays(why); done {
 				return err
 			}
-			return waxerr.New(waxerr.CodeInvalid, op, why+", so a detach would leave it where it is: "+
-				"`waxbin entity folds album` lists the key its folder folded under, and "+
-				"`waxbin entity unfold album <key> --re-resolve` takes that folder back out")
+			return refuse(model.ReasonDetachFolded, why+", so a detach would leave it where it is: "+
+				"forget the fold its folder's key has to take that folder back out")
 		}
 		var members int
 		if err := tx.QueryRowContext(ctx,
@@ -189,13 +200,12 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 		}
 		if members < 2 {
 			// The hatch is whichever entity holds the id this member is pinned to.
-			what, hatch := "album's release id", "album "+albumPID.String
+			hatch := "the album's release id"
 			if groupKeyed {
-				what, hatch = "release group's id", "release_group "+rgPID.String
+				hatch = "the id of its release group " + rgPID.String
 			}
-			return waxerr.New(waxerr.CodeInvalid, op,
-				"this is the album's only member, and detaching it would leave the album empty: "+
-					"clear the whole "+what+" instead, with `waxbin entity edit "+hatch+" --set mbid=`")
+			return refuse(model.ReasonDetachLastMember, "this is the only item on album "+albumPID.String+
+				", and detaching it would leave the album empty: clear "+hatch+" instead")
 		}
 		// Which ids of the album, and of the release group the member may leave too, each
 		// file names, read before it goes. A member the refusal above lets off an album
@@ -253,7 +263,7 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 		// Read where the member landed, which the prediction above should have seen. A
 		// detach that moved nothing is refused, rolling back everything above.
 		if newAlbumPID == albumPID {
-			return waxerr.New(waxerr.CodeInvalid, op, "the re-resolve left this item on its album, so there is nothing to detach")
+			return refuse(model.ReasonDetachUnmoved, "the re-resolve left this item on album "+albumPID.String+", so there is nothing to detach")
 		}
 		rep.OldAlbumPID = model.PID(albumPID.String)
 		rep.NewAlbumPID = model.PID(newAlbumPID.String)

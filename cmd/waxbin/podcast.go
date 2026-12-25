@@ -477,9 +477,10 @@ func newPodcastSyncCmd(g *globals) *cobra.Command {
 			}
 			defer lib.Close()
 			if len(args) == 1 {
-				res, err := lib.Podcasts().Sync(ctx(cmd), model.PID(args[0]))
+				show := model.PID(args[0])
+				res, err := lib.Podcasts().Sync(ctx(cmd), show)
 				if err != nil {
-					return err
+					return withHint(err, hintForShow(err, show))
 				}
 				if g.jsonOut {
 					return printJSON(cmd, res)
@@ -499,10 +500,11 @@ func newPodcastSyncCmd(g *globals) *cobra.Command {
 			type failure struct {
 				PodcastPID model.PID `json:"podcastPid"`
 				Err        string    `json:"error"`
+				Fix        string    `json:"fix,omitempty"`
 			}
 			failures := make([]failure, 0, len(res.Failures))
 			for pid, ferr := range res.Failures {
-				failures = append(failures, failure{pid, ferr.Error()})
+				failures = append(failures, failure{pid, ferr.Error(), hintForShow(ferr, pid)})
 			}
 			sort.Slice(failures, func(i, j int) bool { return failures[i].PodcastPID < failures[j].PodcastPID })
 			if g.jsonOut {
@@ -515,7 +517,11 @@ func newPodcastSyncCmd(g *globals) *cobra.Command {
 				}{len(res.Results), added, updated, len(failures), failures})
 			}
 			for _, f := range failures {
-				fmt.Fprintf(out(cmd), "  failed: %s: %s\n", f.PodcastPID, f.Err)
+				msg := f.Err
+				if f.Fix != "" {
+					msg += "; " + f.Fix
+				}
+				fmt.Fprintf(out(cmd), "  failed: %s: %s\n", f.PodcastPID, msg)
 			}
 			fmt.Fprintf(out(cmd), "Synced %d feeds: %d new, %d updated (%d failed)\n", len(res.Results), added, updated, len(failures))
 			return nil

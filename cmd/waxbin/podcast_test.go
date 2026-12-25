@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -76,6 +77,61 @@ func TestPodcastSyncAllCountsTheFailedFeeds(t *testing.T) {
 		got.Failures[0].PodcastPID != deadPID || got.Failures[0].Err == "" {
 		t.Fatalf("sync = %+v, want one feed synced and the dead one %s failed with its reason", got, deadPID)
 	}
+}
+
+// TestPodcastSyncAllSaysHowToMendAShow: a show the batch sync could not fetch for want of its
+// password, as a restored backup trimmed of its secrets leaves one, is listed with the
+// command that stores it again, naming the show, in the line and beside the error in JSON,
+// and a sync of that show alone ends in the same.
+func TestPodcastSyncAllSaysHowToMendAShow(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = io.WriteString(w, oneEpisodeFeed)
+	}))
+	t.Cleanup(srv.Close)
+	db, root := testcatalog.Seed(t, filepath.Join(t.TempDir(), "catalog.db")), t.TempDir()
+	added, err := runCLIJSON(t, db, root, "podcast", "add", srv.URL, "--user", "a", "--pass", "p")
+	var show struct {
+		Data struct {
+			PID string `json:"pid"`
+		} `json:"data"`
+	}
+	if err != nil || json.Unmarshal([]byte(added), &show) != nil || show.Data.PID == "" {
+		t.Fatalf("podcast add printed %q (err %v)", added, err)
+	}
+	raw, err := sql.Open("sqlite", "file:"+db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec("DELETE FROM secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fix := "`waxbin podcast auth " + show.Data.PID + " <user> --pass <password>`"
+	text, err := runCLIText(t, db, root, "podcast", "sync")
+	if err != nil || !strings.Contains(text, "is missing") || !strings.Contains(text, fix) {
+		t.Errorf("podcast sync printed %q (err %v), want the show's missing password and %s", text, err, fix)
+	}
+	out, err := runCLIJSON(t, db, root, "podcast", "sync")
+	var env struct {
+		Data struct {
+			Failures []struct {
+				Err string `json:"error"`
+				Fix string `json:"fix"`
+			} `json:"failures"`
+		} `json:"data"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &env) != nil || len(env.Data.Failures) != 1 ||
+		!strings.Contains(env.Data.Failures[0].Fix, fix) || strings.Contains(env.Data.Failures[0].Err, "waxbin podcast") {
+		t.Errorf("podcast sync --json printed %q (err %v), want the fix apart from the error", out, err)
+	}
+	if _, err := runCLIText(t, db, root, "podcast", "sync", show.Data.PID); err == nil || !strings.Contains(hintFor(err), fix) {
+		t.Errorf("podcast sync of the show = %v, hinted %q, want %s", err, hintFor(err), fix)
+	}
+	accepted(t, fix)
 }
 
 // TestPodcastAddSaysItKeptTheStoredAddress: adding a subscribed show again says what the

@@ -52,9 +52,9 @@ func TestValidateBackupRejectsForeignBaseline(t *testing.T) {
 	stampUserVersion(t, backup, 0x5a5a5a5a)
 
 	_, err := port.ValidateBackup(context.Background(), backup)
-	if !waxerr.Is(err, waxerr.CodeUnsupported) {
-		t.Fatalf("want CodeUnsupported for a foreign-baseline backup, got %v (code %s)",
-			err, waxerr.CodeOf(err))
+	if !waxerr.Is(err, waxerr.CodeUnsupported) || waxerr.ReasonOf(err) != port.ReasonStaleBackup || !strings.Contains(err.Error(), backup) {
+		t.Fatalf("want CodeUnsupported for a foreign-baseline backup, as stale and naming it, got %v (%s %q)",
+			err, waxerr.CodeOf(err), waxerr.ReasonOf(err))
 	}
 }
 
@@ -145,7 +145,8 @@ func TestCheckStampRefusesAForeignStampWithTheSameMessage(t *testing.T) {
 	checkErr := port.CheckStamp(f)
 	_, validErr := port.ValidateBackup(context.Background(), backup)
 	var c, v *waxerr.Error
-	if !errors.As(checkErr, &c) || !errors.As(validErr, &v) || c.Code != waxerr.CodeUnsupported || v.Code != waxerr.CodeUnsupported || c.Msg != v.Msg {
+	if !errors.As(checkErr, &c) || !errors.As(validErr, &v) || c.Code != waxerr.CodeUnsupported || v.Code != waxerr.CodeUnsupported ||
+		c.Msg != v.Msg || c.Reason != v.Reason {
 		t.Fatalf("CheckStamp = %v, ValidateBackup = %v; want one CodeUnsupported message", checkErr, validErr)
 	}
 }

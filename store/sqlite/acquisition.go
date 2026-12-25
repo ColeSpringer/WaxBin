@@ -262,7 +262,7 @@ func (s *Store) SetAcquisition(ctx context.Context, itemPID model.PID, in model.
 	}
 	if in.SourceType == model.SourceLocal {
 		return waxerr.New(waxerr.CodeInvalid, op,
-			"local is the absence of an acquisition row, not a type: use acquisition clear")
+			"local is the absence of an acquisition row, not a type: clear the acquisition instead")
 	}
 	if !in.SourceType.ValidItemSource() {
 		return waxerr.New(waxerr.CodeInvalid, op, "unknown acquisition source type: "+string(in.SourceType))

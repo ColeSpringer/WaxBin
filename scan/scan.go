@@ -88,10 +88,10 @@ func (c *rollupCadence) settle(ctx context.Context) {
 	}
 }
 
-// noteReach logs a library root's reachability when it changes: a warning when it goes
+// noteReach logs the reachability of lib's root when it changes: a warning when it goes
 // out of reach, a note when it is back; a scan meeting an outage already warned about
 // says so only at debug level.
-func (s *Scanner) noteReach(root string, err error) {
+func (s *Scanner) noteReach(lib model.PID, root string, err error) {
 	s.reachMu.Lock()
 	if s.unreachable == nil {
 		s.unreachable = map[string]bool{}
@@ -106,25 +106,24 @@ func (s *Scanner) noteReach(root string, err error) {
 	const msg = "scan: library root is not reachable; nothing under it is marked missing"
 	switch {
 	case err != nil && !was:
-		s.log.Warn(msg, "root", root, "err", err)
+		s.log.Warn(msg, "library", lib, "root", root, "err", err)
 	case err != nil:
-		s.log.Debug(msg, "root", root, "err", err)
+		s.log.Debug(msg, "library", lib, "root", root, "err", err)
 	case was:
-		s.log.Info("scan: library root is reachable again", "root", root)
+		s.log.Info("scan: library root is reachable again", "library", lib, "root", root)
 	}
 }
 
 // outOfReach marks res's root out of reach for err's reason and notes it.
 func (s *Scanner) outOfReach(root string, err error, res *Result) {
 	res.RootUnreachable, res.RootReason, res.RootErr = true, fsx.ReasonOf(err), err
-	s.noteReach(root, err)
+	s.noteReach(res.LibraryPID, root, err)
 }
 
 // emptyRoot marks res's root out of reach for standing empty where the catalog knows the
 // files res.MissingHeld counts.
 func (s *Scanner) emptyRoot(root string, res *Result) {
-	s.outOfReach(root, fmt.Errorf("%w where the catalog knows %d files (a volume that is not mounted leaves it so); "+
-		"if the library was emptied on purpose, run `%s` with no `waxbin watch` running", fsx.ErrEmpty, res.MissingHeld, reconcileCmd(res.LibraryPID)), res)
+	s.outOfReach(root, fmt.Errorf("%w where the catalog knows %d files (a volume that is not mounted leaves it so)", fsx.ErrEmpty, res.MissingHeld), res)
 }
 
 // gateCount is what the survival gate held a walked folder's files on: the files read,
@@ -146,8 +145,8 @@ func (s *Scanner) gateHeld(folder string, lib model.PID, c gateCount) {
 		level = slog.LevelDebug
 	}
 	s.log.Log(context.Background(), level, "scan: skipping deletion reconciliation (survival gate): fewer than half of known files were read; "+
-		"rows kept in case the root is only transiently unavailable; to force it, run `"+reconcileCmd(lib)+"` with no `waxbin watch` running",
-		"root", folder, "read", c.read, "known", c.known, "would_mark_missing", c.held)
+		"rows kept in case the root is only transiently unavailable, until a scan is asked to reconcile deletions",
+		"library", lib, "root", folder, "read", c.read, "known", c.known, "would_mark_missing", c.held)
 }
 
 // gateLet forgets what the survival gate last held the files of a walked folder, and of
@@ -160,12 +159,6 @@ func (s *Scanner) gateLet(folder string) {
 		}
 	}
 	s.reachMu.Unlock()
-}
-
-// reconcileCmd is the scan that marks what the survival gate held in lib alone, since one
-// run over every library would reconcile another's drive unplugged from its mount point.
-func reconcileCmd(lib model.PID) string {
-	return "waxbin scan --library " + string(lib) + " --reconcile-deletions"
 }
 
 // New builds a scanner over a catalog and metadata reader.
@@ -229,83 +222,89 @@ type Request struct {
 //
 // Relinked and Reread ride alongside whichever outcome a file took. Missing counts
 // items, Promoted and Dropped count files reconciliation and the scan's writes settled
-// outside the walk, MissingHeld the cataloged files it did not find and left alone, and
-// WalkErrors and Links count entries the walk could not read at all or did not follow,
-// which are in none of the others. Converted, Absorbed and Created sit outside the
+// outside the walk, MissingHeld and PartsGone the cataloged files it did not find and left
+// alone, and WalkErrors and Links count entries the walk could not read at all or did not
+// follow, which are in none of the others. Converted, Absorbed and Created sit outside the
 // partition too: they say what the scan's writes did to items' pids.
+//
+// Its JSON, which a job's row holds, leaves out what is zero.
 type Result struct {
-	FilesSeen int
+	FilesSeen int `json:",omitempty"`
 	// AudioFiles is every audio file the scan visited, an errored one included.
-	AudioFiles int
+	AudioFiles int `json:",omitempty"`
 	// ItemsCreated is audio files whose scan created at least one item (one rip that
 	// created twelve virtual tracks counts once).
-	ItemsCreated int
+	ItemsCreated int `json:",omitempty"`
 	// ItemsUpdated is audio files whose content changed, whose rescan re-derived a
 	// stored field over unchanged bytes (a forced rescan of a catalog-only edit) or
 	// measured them anew (model.ScanItemResult.FactsChanged), that joined an existing
 	// item as a new file of it (a book's next part, a better encoding taking the item
 	// over), or that brought a missing item back.
-	ItemsUpdated int
+	ItemsUpdated int `json:",omitempty"`
 	// SidecarsUpdated is audio files whose .lrc/.cue or cover change was applied
 	// without the audio changing.
-	SidecarsUpdated int
+	SidecarsUpdated int `json:",omitempty"`
 	// Copies is audio files that joined an existing item as alternates: the same audio
 	// as its primary, or another encoding of its recording, newly found or given up by
 	// another item or a part's place. A copy read again is Unchanged, SidecarsUpdated when
 	// its read moved only the item's cover, or ItemsUpdated when its bytes or facts changed
 	// or it brought its item back, and one moved with its folder counts in Relinked too.
-	Copies int
+	Copies int `json:",omitempty"`
 	// Unchanged is audio files the scan left as they were: fast-pathed on a size and
 	// mtime match, or read in full and found the same.
-	Unchanged int
-	Errored   int
+	Unchanged int `json:",omitempty"`
+	Errored   int `json:",omitempty"`
 	// Relinked is audio files matched to an existing file row by essence hash (a move
 	// or rename).
-	Relinked int
+	Relinked int `json:",omitempty"`
 	// Reread is cataloged audio files the scan read in full rather than fast-pathing:
 	// every one under Force, else those whose size or mtime moved or whose sidecar
 	// changed.
-	Reread  int
-	Missing int // items reconciled to 'missing' (backing files gone from disk, or under a folder the walk passes over)
+	Reread  int `json:",omitempty"`
+	Missing int `json:",omitempty"` // items reconciled to 'missing' (backing files gone from disk, or under a folder the walk passes over)
 	// Promoted is files re-read as the scan ends: alternates given the place of a primary
 	// or part their item lost (a vanished file, or a primary re-keyed to another item),
 	// and other encodings an item's re-key, or a wait on its retagged primary, left read
 	// against a stale key.
-	Promoted int
+	Promoted int `json:",omitempty"`
 	// Dropped is the rows of gone files reconciliation removed: a gone alternate, or a
 	// row no item held.
-	Dropped    int
-	Skipped    int // non-audio files
-	WalkErrors int // entries the walk could not read
+	Dropped    int `json:",omitempty"`
+	Skipped    int `json:",omitempty"` // non-audio files
+	WalkErrors int `json:",omitempty"` // entries the walk could not read
 	// Links is the symbolic links the walk met below the root, none of them followed: a
 	// linked folder's files are not cataloged, and neither is a linked file.
-	Links int
+	Links int `json:",omitempty"`
 	// SubPathGone says the sub-path asked for was not there, so the scan walked nothing
 	// and reconciled what the catalog held under it, unless the root stood empty
 	// (model.RootEmpty). SubPathLinked says it is reached through a link below the root,
 	// which the whole-library walk never follows, so the scan walked nothing and
 	// reconciled what the catalog held under it the same way.
-	SubPathGone   bool
-	SubPathLinked bool
+	SubPathGone   bool `json:",omitempty"`
+	SubPathLinked bool `json:",omitempty"`
 	// RootUnreachable says the library root was not there, not a folder, not readable, or
 	// a folder with nothing in it where the catalog knows files, any of which may only be
 	// a drive that is not mounted, so nothing under it was marked missing; RootReason says
 	// which, and RootErr says it as the scan found it (a job's stored result leaves it
 	// out). An absent root is one walk error and is not walked at all.
-	RootUnreachable bool
-	RootReason      model.RootReason
-	RootErr         error `json:"-"`
+	RootUnreachable bool             `json:",omitempty"`
+	RootReason      model.RootReason `json:",omitempty"`
+	RootErr         error            `json:"-"`
 	// MissingHeld is the known files the scan did not find that the survival gate kept as
 	// they are, fewer than half of the known files having been read or the root standing
 	// empty (model.RootEmpty), and that a forced reconcile (Request.ForceReconcile) marks.
 	// A root out of reach otherwise holds none here, the scan not having looked.
-	MissingHeld int
+	MissingHeld int `json:",omitempty"`
+	// PartsGone is the parts of books the scan did not find while the rest of their book is
+	// there. The book stays present and keeps each one's place, so a scan counts it again
+	// until the file is back or the book loses the rest; a forced reconcile marks none.
+	PartsGone int `json:",omitempty"`
 
 	// LibraryPID and LibraryName name the library a scan walked, its pid and display
 	// root; a total over several libraries leaves them empty, and RootReason and RootErr
 	// too.
-	LibraryPID  model.PID
-	LibraryName string
+	LibraryPID  model.PID `json:",omitempty"`
+	LibraryName string    `json:",omitempty"`
 
 	// Converted lists the items the scan turned into another kind in place, keeping their
 	// pids (a track read as a book, a book's last part read as a track). Absorbed maps
@@ -314,9 +313,9 @@ type Result struct {
 	// sheet's removal folds back into the whole file). Created maps each item it minted for
 	// a file another item held to that item (a part leaving its book, the tracks a sheet
 	// carves out of a whole file). An item absorbed in the end is in neither of the others.
-	Converted []model.PID
-	Absorbed  map[model.PID]model.PID
-	Created   map[model.PID]model.PID
+	Converted []model.PID             `json:",omitempty"`
+	Absorbed  map[model.PID]model.PID `json:",omitempty"`
+	Created   map[model.PID]model.PID `json:",omitempty"`
 }
 
 // OutOfReach returns why the scan found its library root out of reach, nil when it
@@ -399,9 +398,8 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 		// see the note beside fileByPathDB for why that is left alone.
 		if rel, err := filepath.Rel(root, walkRoot); err == nil {
 			walkRoot = filepath.Join(root, rel)
-			// A walk starting below the trash folder would never meet the skip below.
-			if model.InTrash(rel) {
-				return nil, waxerr.New(waxerr.CodeInvalid, op, "sub-path is inside the library trash")
+			if err := passedSubPath(op, rel); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -419,18 +417,17 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 		return res, nil
 	}
 	// Judged once the root answered, since both stat the sub-path and a mount that does
-	// not answer would hold them as it would the root check. The trash is judged as the
-	// disk spells the sub-path too, since Windows reaches the folder through a short or
-	// trailing-dot spelling of its name. A sub-path reached through a link below the root
-	// is what the whole-library walk never meets, so it is walked as that walk would
-	// walk it, not at all, and what the catalog holds under it is reconciled.
+	// not answer would hold them as it would the root check. A sub-path reached through a
+	// link below the root is what the whole-library walk never meets, so it is walked as
+	// that walk would walk it, not at all, and what the catalog holds under it is
+	// reconciled. Any other is judged as the disk spells it too, since Windows reaches the
+	// trash, say, through a short or trailing-dot spelling of its name.
 	if walkRoot != root {
-		if model.InTrash(spelledRel(root, walkRoot)) {
-			return nil, waxerr.New(waxerr.CodeInvalid, op, "sub-path is inside the library trash")
-		}
 		if link, ok := fsx.LinkBelow(root, walkRoot); ok {
 			s.log.Debug("scan sub-path is behind a link, which a scan does not follow", "path", walkRoot, "link", link)
 			res.SubPathLinked = true
+		} else if err := passedSubPath(op, spelledRel(root, walkRoot)); err != nil {
+			return nil, err
 		}
 	}
 	sc := &scanCtx{cache: artCacheAt(root), force: req.Force || req.ReResolve, reResolve: req.ReResolve, adopt: req.AdoptStampedPIDs, preserveLocks: !req.IgnoreLocks,
@@ -511,7 +508,7 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 			// folders a system keeps: its litter (netatalk's .AppleDouble holds resource
 			// forks under the audio's own names), recycle bins and snapshots, whose files
 			// are not the library's, and a volume's housekeeping (lost+found).
-			if skipFolder(d.Name()) {
+			if PassedOver(d.Name(), true) {
 				return fs.SkipDir
 			}
 			return nil
@@ -528,7 +525,7 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 		s.leaveFolders(ctx, req.Library, root, walkRoot, path, sc, res)
 		// A "._" resource fork macOS leaves beside the audio it copies carries the audio's
 		// name and none of its sound.
-		if isAudio(path) && !fsx.IsJunk(path) {
+		if isAudio(path) && !PassedOver(d.Name(), false) {
 			res.AudioFiles++
 			if err := s.scanAudioFile(ctx, req.Library, root, path, res, sc, ""); err != nil {
 				// A file the cancel cut short is no fault of the file's.
@@ -555,16 +552,33 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 	// files are gone from disk. The survival gate refuses to act on a transiently
 	// unavailable root, so a momentary mount loss cannot mark the whole library
 	// missing.
-	s.reconcileMissing(ctx, root, walkRoot, sc, knownCount, req.ForceReconcile, res)
+	unsettled := s.reconcileMissing(ctx, root, walkRoot, sc, knownCount, req.ForceReconcile, res)
 	if !res.RootUnreachable {
-		s.noteReach(root, nil)
+		s.noteReach(res.LibraryPID, root, nil)
 	}
 	s.rereadPromoted(ctx, sc, res)
+	if unsettled != nil {
+		return res, waxerr.FromContext(op, unsettled, waxerr.CodeIO)
+	}
 
 	if hb != nil {
 		_ = hb(1, "scanned "+strconv.Itoa(res.FilesSeen)+" files")
 	}
 	return res, nil
+}
+
+// passedSubPath refuses a sub-path, relative to its library root, that is or lies below a
+// folder every walk passes over: a walk starting there would never meet the skip.
+func passedSubPath(op, rel string) error {
+	for name := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		switch {
+		case model.IsTrashName(name):
+			return waxerr.New(waxerr.CodeInvalid, op, "sub-path is inside the library trash")
+		case PassedOver(name, true):
+			return waxerr.New(waxerr.CodeInvalid, op, "sub-path is inside "+name+", a folder every scan passes over")
+		}
+	}
+	return nil
 }
 
 // subPathGone reports whether sub is absent. Scan has found its root reachable by then.
@@ -623,28 +637,33 @@ type scanCtx struct {
 // cases, logging a degraded warning and keeping every row, so a momentary mount loss
 // cannot wipe the catalog. The files under what the walk passes over (sc.passed) go with
 // the residual the gate lets go, once the root shows itself a folder holding something or
-// the scan is forced, as files that left the library: no scan reads them again.
-func (s *Scanner) reconcileMissing(ctx context.Context, root, walkRoot string, sc *scanCtx, knownCount int, forceReconcile bool, res *Result) {
+// the scan is forced, as files that left the library: no scan reads them again. An error,
+// the catalog's refusal to mark them or ctx's when it ended first, leaves them as they were.
+func (s *Scanner) reconcileMissing(ctx context.Context, root, walkRoot string, sc *scanCtx, knownCount int, forceReconcile bool, res *Result) error {
 	if ctx.Err() != nil {
-		return // a canceled scan is incomplete; do not treat unwalked files as missing
+		return ctx.Err() // a canceled scan is incomplete; do not treat unwalked files as missing
 	}
 	pids, let := s.vanished(ctx, root, walkRoot, sc, knownCount, forceReconcile, res)
 	var left []model.PID
 	if let && len(sc.passed) > 0 && (forceReconcile || s.roots.Holds(ctx, root) == nil) {
 		left = slices.Collect(maps.Values(sc.passed))
 	}
+	// A look the cancel cut short found nothing gone, which says nothing.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	// One call, so an item whose files all went is marked missing rather than handed a
 	// passed-over copy in place of a file the gate let go.
 	if len(pids)+len(left) == 0 {
-		return
+		return nil
 	}
 	mr, err := s.cat.MarkFilesMissing(ctx, pids, left...)
 	if err != nil {
-		s.log.Warn("reconciling missing files", "root", walkRoot, "err", err)
-		return
+		return err
 	}
-	res.Missing, res.Dropped = mr.Marked, mr.Dropped
+	res.Missing, res.Dropped, res.PartsGone = mr.Marked, mr.Dropped, mr.Kept
 	sc.promoted = append(sc.promoted, mr.Promoted...)
+	return nil
 }
 
 // vanished returns the files of the index's residual the survival gate lets go and true,
@@ -709,6 +728,8 @@ func (s *Scanner) vanished(ctx context.Context, root, walkRoot string, sc *scanC
 			s.outOfReach(root, statErr, res)
 		} else {
 			s.log.Warn("scan: sub-path unreadable, skipping deletion reconciliation", "path", walkRoot, "err", statErr)
+			// The walk counted a folder it could not read; one lost since counts here.
+			res.WalkErrors = max(res.WalkErrors, 1)
 		}
 		return nil, false
 	case forceReconcile:
@@ -763,18 +784,14 @@ func walkSkips(root, path string) bool {
 	for {
 		name, below, folder := strings.Cut(rest, sep)
 		if !folder {
-			return fsx.IsJunk(name)
+			return PassedOver(name, false)
 		}
-		if skipFolder(name) {
+		if PassedOver(name, true) {
 			return true
 		}
 		rest = below
 	}
 }
-
-// skipFolder reports whether the walk passes over a folder named name: the library trash,
-// or a folder a system keeps (fsx.PassedOver).
-func skipFolder(name string) bool { return model.IsTrashName(name) || fsx.PassedOver(name) }
 
 // rereadPromoted re-reads the files the scan's writes promoted, counting them in the
 // result: each was counted on its own visit or belongs to another library, so they take
@@ -1383,12 +1400,12 @@ func countAudio(ctx context.Context, root string) int {
 			return ctx.Err()
 		}
 		if d.IsDir() {
-			if skipFolder(d.Name()) {
+			if PassedOver(d.Name(), true) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if d.Type().IsRegular() && isAudio(path) && !fsx.IsJunk(path) {
+		if d.Type().IsRegular() && isAudio(path) && !PassedOver(d.Name(), false) {
 			n++
 		}
 		return nil

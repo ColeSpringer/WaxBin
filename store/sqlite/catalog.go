@@ -127,6 +127,30 @@ func (s *Store) Libraries(ctx context.Context) ([]*model.Library, error) {
 	return out, nil
 }
 
+// LibrarySizes returns how many files each library holds and how much they take, in library
+// order, zeros for one that holds none (see model.LibrarySize).
+func (s *Store) LibrarySizes(ctx context.Context) ([]model.LibrarySize, error) {
+	const op = "store.LibrarySizes"
+	rows, err := s.rdb().QueryContext(ctx, `SELECT l.pid, COUNT(f.id), COALESCE(SUM(f.size), 0)
+		FROM library l
+		LEFT JOIN file f ON f.library_id = l.id AND EXISTS (SELECT 1 FROM item_file itf
+			JOIN playable_item pi ON pi.id = itf.item_id WHERE itf.file_id = f.id AND pi.state <> ?)
+		GROUP BY l.id ORDER BY l.id`, string(model.StateMissing))
+	if err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	defer rows.Close()
+	var out []model.LibrarySize
+	for rows.Next() {
+		var ls model.LibrarySize
+		if err := rows.Scan(&ls.LibraryPID, &ls.Files, &ls.Bytes); err != nil {
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		out = append(out, ls)
+	}
+	return out, waxerr.Wrap(waxerr.CodeIO, op, rows.Err())
+}
+
 // SetLibraryReadOnly sets a library's read-only flag and returns the library. A change
 // appends a library update delta and a repeat appends nothing. The internal podcast
 // library is refused, since its files are the podcast engine's to manage.

@@ -550,14 +550,17 @@ func CheckStamp(r io.ReaderAt) error {
 	return nil
 }
 
+// ReasonStaleBackup is the reason a backup made under another schema baseline is refused:
+// this build would not open the catalog it restores.
+const ReasonStaleBackup waxerr.Reason = "stale_backup"
+
 // staleBaselineError is the refusal of a backup another baseline stamped, which
 // ValidateBackup and CheckStamp share so their words cannot drift.
 func staleBaselineError(op, path string, got, want int32) error {
 	return waxerr.New(waxerr.CodeUnsupported, op, fmt.Sprintf(
-		"backup was built from a different schema baseline (backup %08x, this build %08x); "+
-			"restoring it would leave a catalog this build refuses to open. Read what it still "+
-			"holds with `waxbin --db %s --read-only --allow-stale ...` instead",
-		uint32(got), uint32(want), path))
+		"backup %s was built from a different schema baseline (backup %08x, this build %08x); "+
+			"restoring it would leave a catalog this build refuses to open",
+		path, uint32(got), uint32(want))).WithReason(ReasonStaleBackup)
 }
 
 // ValidateBackup opens a backup read-only and returns its recorded schema

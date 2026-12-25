@@ -294,9 +294,9 @@ func (a *Auditor) checkDuplicates(ctx context.Context, fetch func(context.Contex
 		for _, m := range set.Members {
 			names = append(names, m.Name)
 		}
-		fix := "; merge with `waxbin merge`"
+		advice := ""
 		if set.Reason == model.ReasonSameAlbumName {
-			fix = oneRelease("waxbin merge")
+			advice = oneRelease
 		}
 		why := string(set.Reason)
 		if set.MBID != "" {
@@ -305,7 +305,7 @@ func (a *Auditor) checkDuplicates(ctx context.Context, fetch func(context.Contex
 		add(model.AuditFinding{
 			Check:     check,
 			Severity:  model.SeverityWarn,
-			Message:   "duplicate " + string(set.EntityType) + " (" + why + "): " + strings.Join(names, " / ") + fix,
+			Message:   "duplicate " + string(set.EntityType) + " (" + why + "): " + strings.Join(names, " / ") + advice,
 			Entities:  pids, // survivor first (store orders by track count)
 			MergeType: set.EntityType,
 			Reason:    string(set.Reason),
@@ -319,11 +319,8 @@ func (a *Auditor) checkDuplicates(ctx context.Context, fetch func(context.Contex
 // One name can be two releases, and what keeps one release's albums apart is its files, a
 // folder or tags such as a MusicBrainz id, so a merge lasts only until a scan or an edit
 // re-resolves the members from them.
-func oneRelease(merge string) string {
-	return "; if they are one release, tag their files alike (album, album artist, any MusicBrainz ids) " +
-		"and keep them in one folder, which a scan then reads as one album; `" + merge +
-		"` alone joins them only until a scan or edit re-resolves them"
-}
+const oneRelease = "; if they are one release, tag their files alike (album, album artist, any MusicBrainz ids) " +
+	"and keep them in one folder, which a scan then reads as one album; a merge alone joins them only until a scan or edit re-resolves them"
 
 // albumsOffered names the albums a duplicate_album finding already offers to merge.
 func albumsOffered(fs []model.AuditFinding) map[model.PID]bool {
@@ -359,7 +356,7 @@ func (a *Auditor) checkSplitAlbums(ctx context.Context, offered map[model.PID]bo
 			Check:    model.CheckSplitAlbum,
 			Severity: model.SeverityWarn,
 			Message: "album \"" + s.Title + "\" by " + s.Artist + " is split across " + strconv.Itoa(len(s.Albums)) +
-				" album entities" + oneRelease("waxbin merge album"),
+				" album entities" + oneRelease,
 			Entities:  pids,
 			MergeType: model.MergeAlbum,
 		})
@@ -556,7 +553,7 @@ func (a *Auditor) checkMissingReplayGain(ctx context.Context, add func(model.Aud
 		add(model.AuditFinding{
 			Check:    model.CheckMissingReplayGain,
 			Severity: model.SeverityInfo,
-			Message:  strconv.Itoa(n) + " audio files have no ReplayGain; run `waxbin analyze`",
+			Message:  strconv.Itoa(n) + " audio files have no ReplayGain",
 		})
 	}
 	return nil
@@ -574,7 +571,7 @@ func (a *Auditor) checkDerived(ctx context.Context, add func(model.AuditFinding)
 	add(model.AuditFinding{
 		Check:    model.CheckDerivedData,
 		Severity: model.SeverityError,
-		Message:  "derived data is inconsistent (" + strings.Join(parts, ", ") + "); repair with `waxbin db verify --fix`",
+		Message:  "derived data is inconsistent (" + strings.Join(parts, ", ") + ")",
 	})
 	return nil
 }

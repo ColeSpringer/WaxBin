@@ -25,7 +25,7 @@ func newLibraryCmd(g *globals) *cobra.Command {
 func newLibraryListCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List registered library roots",
+		Short: "List registered library roots, with how many files each holds and their size",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			lib, _, err := g.openRead(cmd)
 			if err != nil {
@@ -36,20 +36,32 @@ func newLibraryListCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if g.jsonOut {
-				return printJSON(cmd, libViews(libs))
+			listed, err := lib.LibrarySizes(ctx(cmd))
+			if err != nil {
+				return err
 			}
-			defer printPodcastLibraries(cmd, libs, "")
+			sizes := make(map[model.PID]model.LibrarySize, len(listed))
+			for _, s := range listed {
+				sizes[s.LibraryPID] = s
+			}
+			if g.jsonOut {
+				views := make([]libSizeView, len(libs))
+				for i, v := range libViews(libs) {
+					views[i] = libSizeView{v, sizes[libs[i].PID].Files, sizes[libs[i].PID].Bytes}
+				}
+				return printJSON(cmd, views)
+			}
+			defer printPodcastLibraries(cmd, libs, "", sizes)
 			roots := model.UserLibraries(libs)
 			if len(roots) == 0 {
 				fmt.Fprintln(out(cmd), "(no library roots registered)")
 				return nil
 			}
 			w := tabwriter.NewWriter(out(cmd), 0, 2, 2, ' ', 0)
-			fmt.Fprintln(w, "PID\tMODE\tMEDIA\tPROFILE\tREAD-ONLY\tFOLDER-FALLBACK\tROOT")
+			fmt.Fprintln(w, "PID\tMODE\tMEDIA\tPROFILE\tREAD-ONLY\tFOLDER-FALLBACK\tFILES\tSIZE\tROOT")
 			for _, l := range roots {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", l.PID, l.Mode, l.MediaType(), l.Profile,
-					yesNo(l.ReadOnly), yesNo(l.FolderFallback), l.DisplayRoot)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", l.PID, l.Mode, l.MediaType(), l.Profile,
+					yesNo(l.ReadOnly), yesNo(l.FolderFallback), sizes[l.PID].Files, byteLabel(sizes[l.PID].Bytes), l.DisplayRoot)
 			}
 			return w.Flush()
 		},
@@ -229,11 +241,17 @@ func newLibraryRemoveCmd(g *globals) *cobra.Command {
 	return cmd
 }
 
-// printPodcastLibraries names the internal podcast library apart from the roots.
-func printPodcastLibraries(cmd *cobra.Command, libs []*model.Library, indent string) {
+// printPodcastLibraries names the internal podcast library apart from the roots, with what
+// its files come to when sizes holds it.
+func printPodcastLibraries(cmd *cobra.Command, libs []*model.Library, indent string, sizes map[model.PID]model.LibrarySize) {
 	for _, l := range libs {
-		if l.Mode == model.ModePodcast {
-			fmt.Fprintf(out(cmd), "%spodcast downloads: %s (%s)\n", indent, l.DisplayRoot, l.PID)
+		if l.Mode != model.ModePodcast {
+			continue
 		}
+		size := ""
+		if s, ok := sizes[l.PID]; ok {
+			size = ", " + plural(s.Files, "file") + ", " + byteLabel(s.Bytes)
+		}
+		fmt.Fprintf(out(cmd), "%spodcast downloads: %s (%s)%s\n", indent, l.DisplayRoot, l.PID, size)
 	}
 }

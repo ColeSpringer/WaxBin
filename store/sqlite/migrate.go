@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
 )
 
@@ -123,7 +124,7 @@ func (s *Store) migrate(ctx context.Context) error {
 // verifyReadable ensures a read-only open is not against a DB newer than this
 // build understands, nor one built from a different schema baseline. The baseline
 // check runs after the schema_migrations probe, so an uninitialized catalog is
-// told to run `waxbin init` rather than reported as the stamp mismatch it also is.
+// reported as one rather than as the stamp mismatch it also is.
 func (s *Store) verifyReadable(ctx context.Context) error {
 	var v int
 	err := s.rdb().QueryRowContext(ctx,
@@ -131,10 +132,9 @@ func (s *Store) verifyReadable(ctx context.Context) error {
 	if err != nil {
 		// A missing schema_migrations table means an uninitialized DB; any other
 		// failure (corruption, permissions, truncation) is a real I/O error and
-		// must not be reported as "run init".
+		// must not be reported as one.
 		if strings.Contains(err.Error(), "no such table") {
-			return waxerr.New(waxerr.CodeInvalid, "store.Open",
-				"catalog is not initialized (run `waxbin init`)")
+			return waxerr.New(waxerr.CodeInvalid, "store.Open", "catalog is not initialized").WithReason(model.ReasonNotInitialized)
 		}
 		return waxerr.Wrap(waxerr.CodeIO, "store.Open", err)
 	}

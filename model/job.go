@@ -37,12 +37,13 @@ type Job struct {
 	ErrorCode   waxerr.Code
 	ErrorReason waxerr.Reason
 	// Params is what the job was asked to do, as JSON, written when it starts; empty for a
-	// job that records none.
+	// job that records none. A scan's is a waxbin.ScanParams.
 	Params string
 	// Result is a JSON summary a job records for a client tailing it (a server-run
 	// scan/analyze/enrich/organize the client did not run in-process), empty for a job
 	// that records none. A job that checkpoints (a kind change) holds its result so far
-	// while it runs, and one reclaimed after a crash keeps its last checkpoint.
+	// while it runs, and one reclaimed after a crash keeps its last checkpoint. A scan that
+	// is done and has none was idle over all its Params name (see waxbin.Library.Scan).
 	Result string
 	// TargetType and TargetPID name what a targeted job ran on: item, artist,
 	// release_group or album for a scoped enrichment, library for a single-library scan,

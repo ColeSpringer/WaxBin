@@ -172,6 +172,10 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 			// Classified before surfacing, which reports the failures and returns nil.
 			warning := entityClearDurabilityWarning(et, edits, writeBack, rep)
 			if err := surfaceWriteBack(cmd, err); err != nil {
+				if _, ok := edits["art"]; ok && waxerr.Is(err, waxerr.CodeInvalid) {
+					return withHint(err, fmt.Sprintf("use `waxbin art set %s --type %s --file <image>` to set the cover (--clear in place of --file removes it), and `%s` to release its lock",
+						pid, et, artUnlockCmd(model.ArtEntity(et), pid, model.ArtRoleFront)))
+				}
 				return err
 			}
 			if warning != "" {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/colespringer/waxbin/internal/testpath"
+	"github.com/colespringer/waxbin/model"
 )
 
 // TestInboxCountFollowsALinkedFolder: the inbox listing's pending count walks a
@@ -61,6 +62,19 @@ func TestInboxCountPassesOverABin(t *testing.T) {
 		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if n := countAudio(dir); n != 1 {
+		t.Errorf("countAudio = %d, want the song alone", n)
+	}
+}
+
+// TestInboxCountPassesOverAWaxBinTrash: the pending count of a folder that was a WaxBin
+// library leaves out what its trash folder holds, which an import passes over too.
+func TestInboxCountPassesOverAWaxBinTrash(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, name := range []string{"a.mp3", filepath.Join(model.TrashDirName, "01JTRASHED", "b.mp3")} {
+		writeTestFile(t, filepath.Join(dir, name), []byte("x"))
 	}
 	if n := countAudio(dir); n != 1 {
 		t.Errorf("countAudio = %d, want the song alone", n)

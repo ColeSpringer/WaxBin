@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/colespringer/waxbin/model"
@@ -217,6 +218,30 @@ func TestSetArtUnknownRoleRejected(t *testing.T) {
 	}
 	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Errorf("front set under lock = %v, want CodeLocked", err)
+	}
+}
+
+// TestALockedSlotSaysWhichSlot: a set refused by a lock names what holds it, the entity and,
+// for a role with a lock of its own, the role, so a caller releases the right one.
+func TestALockedSlotSaysWhichSlot(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	img := testPNG(t, 40, 40)
+	putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", nil)
+	album := albumPID(t, st)
+	user := model.Attribution{Source: model.SourceUser}
+	for role, want := range map[model.ArtRole]string{
+		model.ArtRoleFront: "art is locked (use force to override): album " + string(album),
+		model.ArtRoleBack:  "art is locked (use force to override): album " + string(album) + ", role back",
+	} {
+		if _, err := st.SetEntityArt(ctx, model.ArtAlbum, album, role, img.Data, "", user, model.LockOf(true), false); err != nil {
+			t.Fatalf("set+lock %s: %v", role, err)
+		}
+		_, err := st.SetEntityArt(ctx, model.ArtAlbum, album, role, img.Data, "", user, model.LockOf(true), false)
+		if !waxerr.Is(err, waxerr.CodeLocked) || !strings.HasSuffix(err.Error(), ": "+want) {
+			t.Errorf("%s set under its lock = %v, want CodeLocked saying %q", role, err, want)
+		}
 	}
 }
 

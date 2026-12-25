@@ -548,6 +548,14 @@ func (l *Library) Libraries(ctx context.Context) ([]*model.Library, error) {
 	return l.store.Libraries(ctx)
 }
 
+// LibrarySizes returns how many files each library holds and how much disk they take, the
+// podcast library included and one with no files as zeros, in the order Libraries lists them.
+// It reads every file row, about half a second over 200,000 files, so a host that shows it
+// often keeps the answer.
+func (l *Library) LibrarySizes(ctx context.Context) ([]model.LibrarySize, error) {
+	return l.store.LibrarySizes(ctx)
+}
+
 // SetLibraryReadOnly flags a library read-only or clears the flag (see
 // model.Library.ReadOnly) and returns the library. A change appends a library delta;
 // the internal podcast library is CodeInvalid.
@@ -1324,7 +1332,11 @@ func (l *Library) OwnerInfo() (sqlite.OwnerInfo, error) { return l.store.OwnerIn
 // ScanRequest selects what to scan.
 type ScanRequest struct {
 	LibraryPID model.PID // empty scans every library
-	SubPath    string    // optional sub-path under a single library's root
+	// SubPath, when set, scans that folder alone: a path under the library's root, or under
+	// each library's with none named, or an absolute one, which with none named picks the
+	// library whose root holds it. One in a folder every scan passes over (scan.PassedOver) is
+	// refused.
+	SubPath string
 	// Force bypasses the incremental fast-path, re-hashing and re-parsing every file
 	// even when its size and mtime are unchanged (repair, or after an essence bump).
 	Force bool
@@ -1405,12 +1417,16 @@ type ScanResult struct {
 	Runs   []scan.Result
 }
 
-// Scan indexes the selected libraries under a single "scan"-scoped job, whose row records
-// the result when the scan changed the catalog or ended early. Rollups are maintained
+// Scan indexes the selected libraries under a single "scan"-scoped job. The job's row says
+// what the scan was asked to do (Params, a ScanParams) and, unless it was idle
+// (scan.Result.Idle), what it found (Result). So a row that is done and has no result
+// reached every library, or the folder, its params name, read every folder there and every
+// audio file its size and time did not show to be unchanged, found every file the catalog
+// holds there for an item it has as present, and changed nothing. Rollups are maintained
 // transactionally per scanned track, so no whole-catalog refresh is needed here.
 // StartScan is the asynchronous variant a server exposes.
 func (l *Library) Scan(ctx context.Context, req ScanRequest) (*ScanResult, error) {
-	libs, err := l.resolveLibraries(ctx, req.LibraryPID)
+	libs, req, err := l.resolveScan(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -3671,7 +3687,7 @@ func (l *Library) PlanDeletePIDs(ctx context.Context, pids []model.PID, mode mod
 		if podcastOwned(libs, it) {
 			return nil, waxerr.New(waxerr.CodeInvalid, "Library.PlanDeletePIDs",
 				"cannot delete a podcast episode: "+string(pid)+
-					"; use `podcast unfetch` to reclaim its bytes and keep it re-fetchable")
+					"; unfetching it reclaims its bytes and keeps it re-fetchable").WithReason(ReasonPodcastEpisode)
 		}
 		if lib := readOnlyLibraryAt(libs, it.Path); lib != nil {
 			return nil, waxerr.New(waxerr.CodeLocked, "Library.PlanDeletePIDs",
@@ -3711,7 +3727,7 @@ func (l *Library) PlanDeleteFiles(ctx context.Context, filePIDs []model.PID, mod
 		if inPodcastLibrary(libs, ref.DisplayPath) {
 			return nil, waxerr.New(waxerr.CodeInvalid, op,
 				"cannot delete a podcast episode's file: "+string(pid)+
-					"; use `podcast unfetch` to reclaim its bytes and keep it re-fetchable")
+					"; unfetching the episode reclaims its bytes and keeps it re-fetchable").WithReason(ReasonPodcastEpisode)
 		}
 		if lib := readOnlyLibraryAt(libs, ref.Path); lib != nil {
 			return nil, waxerr.New(waxerr.CodeLocked, op,
@@ -3961,7 +3977,7 @@ func (l *Library) MarkMissing(ctx context.Context, itemPID model.PID, opts MarkM
 		if unmounted != "" {
 			return "", waxerr.New(waxerr.CodeIO, op, "library root "+unmounted+
 				" is not a readable directory, so its files cannot be confirmed gone;"+
-				" remount it, or narrow a rescan with --sub-path, or pass force to record it anyway")
+				" remount it, or pass force to record it anyway")
 		}
 	}
 	return l.store.MarkItemMissing(ctx, itemPID)
@@ -5472,6 +5488,10 @@ func resolveManagedLibrary(libs []*model.Library, pid model.PID) (*model.Library
 	return nil, waxerr.New(waxerr.CodeNotFound, "Library.import", "no such library: "+string(pid))
 }
 
+// ReasonPodcastEpisode is the reason a delete of a podcast episode, or of its file, is
+// refused: unfetching the episode is what takes its bytes off disk.
+const ReasonPodcastEpisode waxerr.Reason = "podcast_episode"
+
 // podcastOwned reports whether the trash/delete family must keep its hands off an item.
 // `podcast unfetch` is the only verb that removes episode bytes, because `rm` archives
 // the item ("files gone, history kept") where an episode's correct end state is remote
@@ -5637,6 +5657,7 @@ func addResult(dst *scan.Result, src *scan.Result) {
 	dst.SidecarsUpdated += src.SidecarsUpdated
 	dst.Missing += src.Missing
 	dst.MissingHeld += src.MissingHeld
+	dst.PartsGone += src.PartsGone
 	dst.Skipped += src.Skipped
 	dst.Errored += src.Errored
 	dst.Copies += src.Copies

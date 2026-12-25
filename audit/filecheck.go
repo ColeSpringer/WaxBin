@@ -146,9 +146,8 @@ func (a *Auditor) checkInvalidFeeds(ctx context.Context, add func(model.AuditFin
 // library. Warning still covers macOS, which is why the grouping itself is not gated.
 //
 // There is no repair. Re-pointing file/trash/import_batch onto a survivor row and
-// rewriting every path would be the repo's first library deletion against an ON
-// DELETE CASCADE, and findings are advisory by design, so the message names the cure
-// instead. Roots are stored already cleaned, so there is no filepath.Clean here.
+// rewriting every path would be a merge of two libraries, and findings are advisory by
+// design. Roots are stored already cleaned, so there is no filepath.Clean here.
 func (a *Auditor) checkLibraryConflicts(ctx context.Context, sample int, add func(model.AuditFinding)) error {
 	libs, err := a.store.Libraries(ctx)
 	if err != nil {
@@ -183,7 +182,7 @@ func (a *Auditor) checkLibraryConflicts(ctx context.Context, sample int, add fun
 			Check:    model.CheckLibraryConflict,
 			Severity: sev,
 			Message: "library roots differ only by case: " + strings.Join(names, " vs ") +
-				" (one tree on a case-insensitive filesystem; drop one root, or db reset plus rebuild)",
+				" (one tree on a case-insensitive filesystem, which one root covers)",
 			Entities: pids,
 		})
 	}

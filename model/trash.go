@@ -171,11 +171,13 @@ type DetachResult struct {
 }
 
 // MissingResult is what reconciling vanished files did: Marked items went missing with
-// every file gone, Promoted alternates took the place of a gone primary or part, and
-// Dropped gone files lost their rows with nothing taking their place (an alternate, or a
-// row no item claimed).
+// every file gone, Promoted alternates took the place of a gone primary or part, Dropped
+// gone files lost their rows with nothing taking their place (an alternate, or a row no
+// item claimed), and Kept gone files stay on an item that keeps others on disk, a book's
+// part for a rescan to restore.
 type MissingResult struct {
 	Marked   int
 	Promoted []PromotedFile
 	Dropped  int
+	Kept     int
 }

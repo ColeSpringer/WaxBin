@@ -189,6 +189,55 @@ func TestLibraryAddChecksTheFolder(t *testing.T) {
 	}
 }
 
+// TestLibraryListShowsSizes: `library list` says how many files each library holds and how
+// much they take, the podcast library's too, in both outputs, zeros for one that holds none.
+func TestLibraryListShowsSizes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	music, empty := t.TempDir(), t.TempDir()
+	db := filepath.Join(t.TempDir(), "catalog.db")
+	song := testaudio.BuildMP3WithAudio("One", "Band", "Record", 1, testaudio.AudioWithSeed(41))
+	writeAsset(t, filepath.Join(music, "one.mp3"), song)
+	lib, err := openSeeded(t, ctx, waxbin.Options{DBPath: db, Podcasts: config.PodcastConfig{Dir: t.TempDir()},
+		Roots: []config.Root{{Path: music, Mode: model.ModeInPlace, Profile: "waxbin-native"}, {Path: empty, Mode: model.ModeInPlace, Profile: "waxbin-native"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runLibraryCmd(t, db, true, "library", "list")
+	var env struct {
+		Data []struct {
+			Root  string `json:"root"`
+			Mode  string `json:"mode"`
+			Files *int   `json:"files"`
+			Bytes *int64 `json:"bytes"`
+		} `json:"data"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &env) != nil || len(env.Data) != 3 {
+		t.Fatalf("library list --json = %q (err %v), want three libraries", out, err)
+	}
+	for _, l := range env.Data {
+		files, bytes := 0, int64(0)
+		if l.Root == music {
+			files, bytes = 1, int64(len(song))
+		}
+		if l.Files == nil || l.Bytes == nil || *l.Files != files || *l.Bytes != bytes {
+			t.Errorf("%s (%s) = %v files, %v bytes, want %d and %d", l.Root, l.Mode, l.Files, l.Bytes, files, bytes)
+		}
+	}
+	text, err := runLibraryCmd(t, db, false, "library", "list")
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if err != nil || len(lines) != 4 || !strings.Contains(lines[0], "FILES") || !strings.Contains(lines[0], "SIZE") ||
+		!strings.Contains(lines[1], "8.4 KB") || !strings.Contains(lines[2], " 0 B ") || !strings.Contains(lines[3], "0 files, 0 B") {
+		t.Errorf("library list =\n%s (err %v)\nwant each library's files and size, the podcast one's too", text, err)
+	}
+}
+
 // TestLibraryRemove: `library remove` takes a library out of the catalog and says what
 // it detached, in both outputs; a root the command line configures is refused without
 // --force, and forced it goes with a warning that the configuration brings it back.

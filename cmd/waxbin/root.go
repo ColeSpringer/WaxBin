@@ -557,7 +557,55 @@ func (g *globals) logger(cfg *config.Config) *slog.Logger {
 	default:
 		lv = slog.LevelInfo
 	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lv}))
+	return slog.New(logHandler(os.Stderr, lv))
+}
+
+// logHandler is the CLI's log on w from level up.
+func logHandler(w io.Writer, level slog.Level) slog.Handler {
+	return hintHandler{slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})}
+}
+
+// hintHandler adds the command that mends it to what the library logs, which names none and
+// under a watch is all that is said: of an error (hintFor), and of the files a scan held.
+type hintHandler struct{ slog.Handler }
+
+func (h hintHandler) Handle(ctx context.Context, r slog.Record) error {
+	var lib, show model.PID
+	var err error
+	held := false
+	r.Attrs(func(a slog.Attr) bool {
+		switch a.Key {
+		case "library":
+			lib = model.PID(a.Value.String())
+		case "podcast":
+			show = model.PID(a.Value.String())
+		case "err":
+			err, _ = a.Value.Any().(error)
+		case "would_mark_missing":
+			held = true
+		}
+		return true
+	})
+	fix := hintFor(err)
+	switch {
+	case held:
+		fix = "if they were deleted, run `" + reconcileCmd(lib) + "` with no `waxbin watch` running"
+	case show != "":
+		fix = hintForShow(err, show)
+	}
+	if fix != "" {
+		r = r.Clone()
+		r.AddAttrs(slog.String("fix", fix))
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h hintHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return hintHandler{h.Handler.WithAttrs(attrs)}
+}
+
+func (h hintHandler) WithGroup(name string) slog.Handler {
+	return hintHandler{h.Handler.WithGroup(name)}
 }
 
 // ctx returns the command context (background-rooted by cobra).

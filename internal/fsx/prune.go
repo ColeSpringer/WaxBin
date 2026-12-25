@@ -21,16 +21,20 @@ var CompanionExts = []string{
 	".txt", ".json", ".lrc", ".srt", ".vtt",
 }
 
-// junkNames are the files and folders a system leaves beside media: Finder's and
-// Explorer's view files, a macOS custom folder icon, Synology's and QNAP's thumbnail
+// JunkNames are the files and folders a system leaves beside media, in lower case: Finder's
+// and Explorer's view files, a macOS custom folder icon, Synology's and QNAP's thumbnail
 // folders, and netatalk's resource forks.
-var junkNames = []string{".ds_store", "thumbs.db", "desktop.ini", "icon\r", "@eadir", "@__thumb", ".@__thumb", ".appledouble"}
+var JunkNames = []string{".ds_store", "thumbs.db", "desktop.ini", "icon\r", "@eadir", "@__thumb", ".@__thumb", ".appledouble"}
+
+// JunkPrefixes start the names of more: an AppleDouble file is the one it belongs to after
+// "._".
+var JunkPrefixes = []string{"._"}
 
 // IsJunk reports whether path names litter a system leaves in a folder it has shown or
-// indexed (junkNames), or an AppleDouble "._" file.
+// indexed (JunkNames, JunkPrefixes).
 func IsJunk(path string) bool {
-	name := filepath.Base(path)
-	return strings.HasPrefix(name, "._") || slices.Contains(junkNames, strings.ToLower(name))
+	name := strings.ToLower(filepath.Base(path))
+	return slices.Contains(JunkNames, name) || slices.ContainsFunc(JunkPrefixes, func(p string) bool { return strings.HasPrefix(name, p) })
 }
 
 // IsCompanion reports whether path names a folder companion (CompanionExts).

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"sync"
 
+	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
 )
 
@@ -64,11 +65,11 @@ func setBaselineStamp(ctx context.Context, tx *sql.Tx, fp int32) error {
 	return nil
 }
 
-// staleBaselineError names the cure as well as the cause: there is no migration to
-// run, so the catalog has to be re-created.
+// staleBaselineError says what the mismatch means as well as that there is one: there is
+// no migration to run, so the catalog has to be re-created.
 func staleBaselineError(op string, got, want int32) error {
 	return waxerr.New(waxerr.CodeUnsupported, op, fmt.Sprintf(
 		"catalog was built from a different schema baseline (catalog %08x, this build %08x); "+
-			"pre-1.0 the baseline is edited in place rather than migrated, so re-create the catalog "+
-			"with `waxbin db reset` and then `waxbin rebuild`", uint32(got), uint32(want)))
+			"pre-1.0 the baseline is edited in place rather than migrated, so the catalog has to be "+
+			"re-created from its files", uint32(got), uint32(want))).WithReason(model.ReasonStaleBaseline)
 }

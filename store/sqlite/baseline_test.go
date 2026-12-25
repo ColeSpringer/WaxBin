@@ -10,6 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
 )
 
@@ -168,12 +169,12 @@ func TestOpenRefusesForeignBaseline(t *testing.T) {
 			stampUserVersion(t, path, tc.stamp)
 
 			_, err := Open(ctx, OpenOptions{Path: path, Owner: "test"})
-			if !waxerr.Is(err, waxerr.CodeUnsupported) {
-				t.Fatalf("read-write open: want CodeUnsupported, got %v (code %s)", err, waxerr.CodeOf(err))
+			if !waxerr.Is(err, waxerr.CodeUnsupported) || waxerr.ReasonOf(err) != model.ReasonStaleBaseline {
+				t.Fatalf("read-write open: want CodeUnsupported as a stale baseline, got %v (%s %q)", err, waxerr.CodeOf(err), waxerr.ReasonOf(err))
 			}
 			_, err = Open(ctx, OpenOptions{Path: path, ReadOnly: true})
-			if !waxerr.Is(err, waxerr.CodeUnsupported) {
-				t.Fatalf("read-only open: want CodeUnsupported, got %v (code %s)", err, waxerr.CodeOf(err))
+			if !waxerr.Is(err, waxerr.CodeUnsupported) || waxerr.ReasonOf(err) != model.ReasonStaleBaseline {
+				t.Fatalf("read-only open: want CodeUnsupported as a stale baseline, got %v (%s %q)", err, waxerr.CodeOf(err), waxerr.ReasonOf(err))
 			}
 		})
 	}
@@ -206,9 +207,9 @@ func TestAllowStaleOpensReadOnlyOnly(t *testing.T) {
 	}
 }
 
-// TestUninitializedCatalogStillSaysInit pins the probe order: an empty file is
-// missing both, and "run init" is the useful answer.
-func TestUninitializedCatalogStillSaysInit(t *testing.T) {
+// TestUninitializedCatalogSaysSo pins the probe order: an empty file is missing both the
+// schema and the stamp, and that it was never initialized is the useful answer.
+func TestUninitializedCatalogSaysSo(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "empty.db")
 	raw, err := sql.Open(driverName, "file:"+path)
@@ -221,7 +222,7 @@ func TestUninitializedCatalogStillSaysInit(t *testing.T) {
 	_ = raw.Close()
 
 	_, err = Open(context.Background(), OpenOptions{Path: path, ReadOnly: true})
-	if !waxerr.Is(err, waxerr.CodeInvalid) {
-		t.Fatalf("want CodeInvalid (not initialized), got %v (code %s)", err, waxerr.CodeOf(err))
+	if !waxerr.Is(err, waxerr.CodeInvalid) || waxerr.ReasonOf(err) != model.ReasonNotInitialized {
+		t.Fatalf("want CodeInvalid as not initialized, got %v (%s %q)", err, waxerr.CodeOf(err), waxerr.ReasonOf(err))
 	}
 }

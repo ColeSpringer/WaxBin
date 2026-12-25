@@ -40,7 +40,11 @@ Scheduled rescans are the primary mechanism because filesystem events are
 unreliable on WSL2, NFS, SMB, and bind mounts; --live is an optimization layered
 on top, and a periodic full-content rescan (--full-interval) catches changes the
 fast-path's size+mtime check misses. A root that is out of reach (a drive that is
-not mounted, or a mount point standing empty) is rescanned once it is back.`,
+not mounted, or a mount point standing empty) is rescanned once it is back.
+
+A rescan that finds fewer than half of the files it knows marks none missing, since
+that is how a drive coming and going looks. After deleting that much on purpose, stop
+watch and run waxbin scan --library <pid> --reconcile-deletions.`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			lib, _, err := g.open(cmd)
@@ -140,7 +144,11 @@ func reachPrinter(cmd *cobra.Command, jsonOut bool) func(waxbin.WatchReach) {
 		switch {
 		case !r.Reachable:
 			away[r.Root] = true
-			fmt.Fprintf(out(cmd), "root %s is not reachable: %v\n", r.Root, r.Err)
+			hint := ""
+			if r.Reason == model.RootEmpty {
+				hint = "; if the library was emptied on purpose, stop this watch and run `" + reconcileCmd(r.LibraryPID) + "`"
+			}
+			fmt.Fprintf(out(cmd), "root %s is not reachable: %v%s\n", r.Root, r.Err, hint)
 		case away[r.Root]:
 			delete(away, r.Root)
 			fmt.Fprintf(out(cmd), "root %s is reachable again\n", r.Root)

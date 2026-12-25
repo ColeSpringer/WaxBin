@@ -125,8 +125,8 @@ func (a *Auditor) reportDiagnosticCoverage(ctx context.Context, add func(model.A
 	add(model.AuditFinding{
 		Check:    model.CheckFileDiagnostic,
 		Severity: model.SeverityInfo,
-		Message: "diagnostics not derived for " + strconv.Itoa(stale) + " of " + strconv.Itoa(total) +
-			" files; run scan --force",
+		Message:  "diagnostics not derived for " + strconv.Itoa(stale) + " of " + strconv.Itoa(total) + " files",
+		Reason:   model.DiagnosticsNotDerived,
 	})
 	return nil
 }

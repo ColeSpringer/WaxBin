@@ -57,7 +57,7 @@ func (s *Store) SetItemTags(ctx context.Context, itemPID model.PID, edits []mode
 		}
 		if model.IsReservedTagKey(canon) {
 			return nil, waxerr.New(waxerr.CodeInvalid, op,
-				"tag key "+canon+" is reserved; set it through the scalar, credit, or entity edit API")
+				"tag key "+canon+" is reserved; set the scalar field, credit or entity value it holds instead")
 		}
 		if seen[canon] {
 			return nil, waxerr.New(waxerr.CodeInvalid, op, "tag key "+canon+" is given twice")

@@ -142,7 +142,7 @@ func TestAuditAlbumNameDuplicateSaysToOrganize(t *testing.T) {
 	}
 	fs := findingsFor(rep, model.CheckDuplicateAlbum)
 	want := "if they are one release, tag their files alike (album, album artist, any MusicBrainz ids) and keep them in one folder, " +
-		"which a scan then reads as one album; `waxbin merge` alone joins them only until a scan or edit re-resolves them"
+		"which a scan then reads as one album; a merge alone joins them only until a scan or edit re-resolves them"
 	if len(fs) != 1 || !strings.Contains(fs[0].Message, want) {
 		t.Fatalf("findings = %+v, want one saying %q", fs, want)
 	}
@@ -159,7 +159,7 @@ func TestAuditSplitAlbumSaysToMoveTheFiles(t *testing.T) {
 	}
 	fs := findingsFor(rep, model.CheckSplitAlbum)
 	want := "if they are one release, tag their files alike (album, album artist, any MusicBrainz ids) and keep them in one folder, " +
-		"which a scan then reads as one album; `waxbin merge album` alone joins them only until a scan or edit re-resolves them"
+		"which a scan then reads as one album; a merge alone joins them only until a scan or edit re-resolves them"
 	if len(fs) != 1 || !strings.Contains(fs[0].Message, want) {
 		t.Fatalf("findings = %+v, want one saying %q", fs, want)
 	}
@@ -452,6 +452,24 @@ func TestAuditMissingMBIDRollsUp(t *testing.T) {
 	}
 }
 
+// TestAuditCountsFilesWithoutDiagnostics: the finding that counts files whose diagnostics were
+// not derived has a reason of its own, the rest of its check's naming a diagnostic each.
+func TestAuditCountsFilesWithoutDiagnostics(t *testing.T) {
+	st := &fakeStore{diagStale: 2, diagTotal: 5, diags: []model.FileDiagnostic{
+		{FilePID: "f1", DisplayPath: "/a.mp3", Code: model.DiagUnsupportedFormat, Severity: model.SeverityInfo}}}
+	rep, err := New(st, nil, nil, nil).Run(context.Background(), Config{Only: []model.AuditCheck{model.CheckFileDiagnostic}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range findingsFor(rep, model.CheckFileDiagnostic) {
+		got[f.Reason] = f.Message
+	}
+	if len(got) != 2 || got[model.DiagnosticsNotDerived] != "diagnostics not derived for 2 of 5 files" || got[string(model.DiagUnsupportedFormat)] == "" {
+		t.Errorf("findings by reason = %q, want the count under %q and the diagnostic under its code", got, model.DiagnosticsNotDerived)
+	}
+}
+
 func TestAuditLibraryConflict(t *testing.T) {
 	st := &fakeStore{libs: []*model.Library{
 		{PID: "l1", Root: []byte(`C:\Music`), DisplayRoot: `C:\Music`},
@@ -480,7 +498,7 @@ func TestAuditLibraryConflict(t *testing.T) {
 	if len(fs[0].Entities) != 2 || fs[0].Entities[0] != "l1" || fs[0].Entities[1] != "l2" {
 		t.Errorf("entities = %v, want both colliding pids", fs[0].Entities)
 	}
-	for _, want := range []string{`C:\Music`, `c:\music`, "case-insensitive", "db reset"} {
+	for _, want := range []string{`C:\Music`, `c:\music`, "case-insensitive"} {
 		if !strings.Contains(fs[0].Message, want) {
 			t.Errorf("message %q does not mention %q", fs[0].Message, want)
 		}

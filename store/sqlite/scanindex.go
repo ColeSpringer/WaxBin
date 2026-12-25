@@ -246,10 +246,10 @@ func (s *Store) MarkItemFilesMissing(ctx context.Context, itemPID model.PID, fil
 // restores, a part taking a primary's place (ensurePrimary). An item left with no file on
 // disk (its other files under an absent root, say) is marked missing. Then every missing
 // file left with no edge is dropped; Dropped counts those no promotion replaced, a gone
-// alternate or a row no item claimed.
+// alternate or a row no item claimed, and Kept the gone files whose edge stayed.
 func settleMissingTx(ctx context.Context, tx *sql.Tx, missing, left map[int64]bool, items []int64, res *model.MissingResult) error {
 	affected := newAffectedRollups()
-	replaced := map[int64]bool{}
+	replaced, kept := map[int64]bool{}, map[int64]bool{}
 	for _, itemID := range items {
 		var kind string
 		if err := tx.QueryRowContext(ctx, "SELECT kind FROM playable_item WHERE id = ?", itemID).Scan(&kind); err != nil {
@@ -291,6 +291,7 @@ func settleMissingTx(ctx context.Context, tx *sql.Tx, missing, left map[int64]bo
 		gone = append(gone, goneHeld...)
 		changed := false
 		var leftPrimary int64
+		var stays []int64
 		for _, g := range gone {
 			if g.lost.role != alternateRole {
 				p, err := promoteLostTx(ctx, tx, itemID, kind == string(model.KindBook), g.lost)
@@ -302,6 +303,7 @@ func settleMissingTx(ctx context.Context, tx *sql.Tx, missing, left map[int64]bo
 					res.Promoted = append(res.Promoted, *p)
 					replaced[g.fileID] = true
 				case !left[g.fileID]:
+					stays = append(stays, g.fileID)
 					continue
 				case g.lost.role == primaryRole:
 					leftPrimary = g.fileID
@@ -329,6 +331,10 @@ func settleMissingTx(ctx context.Context, tx *sql.Tx, missing, left map[int64]bo
 		}
 		if marked {
 			res.Marked++
+		} else {
+			for _, id := range stays {
+				kept[id] = true
+			}
 		}
 		if !changed {
 			continue
@@ -348,6 +354,7 @@ func settleMissingTx(ctx context.Context, tx *sql.Tx, missing, left map[int64]bo
 			}
 		}
 	}
+	res.Kept = len(kept)
 	for id := range missing {
 		var held int
 		var pid model.PID

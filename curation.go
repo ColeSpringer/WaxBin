@@ -111,7 +111,7 @@ func (l *Library) SetItemArt(ctx context.Context, itemPID model.PID, role model.
 	// outcome of this flag combination.
 	if opts.WriteBack && role != model.ArtRoleFront {
 		return waxerr.New(waxerr.CodeInvalid, "waxbin.SetItemArt",
-			"write-back embeds only the front cover; set role "+string(role)+" without --write-back")
+			"write-back embeds only the front cover; set role "+string(role)+" without it")
 	}
 	stored, err := l.store.SetItemArt(ctx, itemPID, role, raw, art.NormalizeFormat(opts.Format),
 		opts.Attribution(), opts.Lock, opts.Force)
@@ -152,7 +152,7 @@ func (l *Library) SetEntityArt(ctx context.Context, entityType model.ArtEntity, 
 	}
 	if opts.WriteBack && role != model.ArtRoleFront {
 		return waxerr.New(waxerr.CodeInvalid, "waxbin.SetEntityArt",
-			"write-back embeds only the front cover; set role "+string(role)+" without --write-back")
+			"write-back embeds only the front cover; set role "+string(role)+" without it")
 	}
 	stored, err := l.store.SetEntityArt(ctx, entityType, entityPID, role, raw, art.NormalizeFormat(opts.Format),
 		opts.Attribution(), opts.Lock, opts.Force)

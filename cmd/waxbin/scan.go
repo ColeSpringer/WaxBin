@@ -74,7 +74,7 @@ func newScanCmd(g *globals) *cobra.Command {
 		},
 	}
 	var full bool
-	cmd.Flags().StringVar(&subPath, "sub-path", "", "scan only this sub-path under a library root")
+	cmd.Flags().StringVar(&subPath, "sub-path", "", "scan only this folder: a path under a library root, or an absolute one, which picks its library")
 	cmd.Flags().StringVar(&libraryPID, "library", "", "scan only the library with this pid")
 	cmd.Flags().BoolVar(&force, "force", false, "re-hash and re-parse every file, bypassing the incremental fast-path")
 	cmd.Flags().BoolVar(&full, "full", false, "alias for --force")
@@ -105,6 +105,7 @@ func renderScanResult(cmd *cobra.Command, g *globals, jobPID model.PID, t scan.R
 			SidecarsUpdated  int               `json:"sidecarsUpdated"`
 			Missing          int               `json:"missing"`
 			MissingHeld      int               `json:"missingHeld"`
+			PartsGone        int               `json:"partsGone"`
 			Skipped          int               `json:"skipped"`
 			Errored          int               `json:"errored"`
 			Copies           int               `json:"copies"`
@@ -122,7 +123,7 @@ func renderScanResult(cmd *cobra.Command, g *globals, jobPID model.PID, t scan.R
 			Created          map[string]string `json:"created"`
 		}{
 			string(jobPID), t.FilesSeen, t.AudioFiles, t.ItemsCreated, t.ItemsUpdated,
-			t.Relinked, t.Unchanged, t.SidecarsUpdated, t.Missing, t.MissingHeld, t.Skipped, t.Errored,
+			t.Relinked, t.Unchanged, t.SidecarsUpdated, t.Missing, t.MissingHeld, t.PartsGone, t.Skipped, t.Errored,
 			t.Copies, t.Reread, t.Promoted, t.Dropped, t.WalkErrors, t.Links, t.SubPathGone, t.SubPathLinked, t.RootUnreachable, unreachable,
 			nonNil(pidStrings(t.Converted)), nonNilMap(pidMapStrings(t.Absorbed)), nonNilMap(pidMapStrings(t.Created)),
 		})
@@ -144,6 +145,9 @@ func renderScanResult(cmd *cobra.Command, g *globals, jobPID model.PID, t scan.R
 	}
 	fmt.Fprintf(out(cmd), "  re-linked:    %d\n", t.Relinked)
 	fmt.Fprintf(out(cmd), "  missing:      %d\n", t.Missing)
+	if t.PartsGone > 0 {
+		fmt.Fprintf(out(cmd), "  parts gone:   %d (not found, while the rest of their book is there; the book stays)\n", t.PartsGone)
+	}
 	if t.Promoted > 0 {
 		fmt.Fprintf(out(cmd), "  promoted:     %d (alternates given a gone file's place)\n", t.Promoted)
 	}
@@ -192,23 +196,23 @@ func runLines(cmd *cobra.Command, runs []scan.Result, undone string) {
 		case r.RootUnreachable:
 			hint := ""
 			if r.RootReason == model.RootEmpty {
-				hint = "; run `" + reconcileCmd(r) + "` if the library was emptied on purpose"
+				hint = "; run `" + reconcileCmd(r.LibraryPID) + "` with no `waxbin watch` running if the library was emptied on purpose"
 			}
 			fmt.Fprintf(out(cmd), "  root:         %s is not reachable%s (nothing under it was %s%s)\n", r.LibraryName, reachText(r), undone, hint)
 		case r.MissingHeld > 0:
 			fmt.Fprintf(out(cmd), "  held:         %d files under %s were not found and are kept, since the scan read fewer than half "+
-				"of the files it knows there (run `%s` if they were deleted)\n", r.MissingHeld, r.LibraryName, reconcileCmd(r))
+				"of the files it knows there (run `%s` with no `waxbin watch` running if they were deleted)\n", r.MissingHeld, r.LibraryName, reconcileCmd(r.LibraryPID))
 		}
 	}
 }
 
-// reconcileCmd is the scan that marks what the survival gate held under r's library alone,
-// since one run over every library would mark another's unplugged drive empty too.
-func reconcileCmd(r scan.Result) string {
-	if r.LibraryPID == "" {
+// reconcileCmd is the scan that marks what the survival gate held under lib alone, since
+// one run over every library would mark another's unplugged drive empty too.
+func reconcileCmd(lib model.PID) string {
+	if lib == "" {
 		return "waxbin scan --reconcile-deletions"
 	}
-	return "waxbin scan --library " + string(r.LibraryPID) + " --reconcile-deletions"
+	return "waxbin scan --library " + string(lib) + " --reconcile-deletions"
 }
 
 // reachText says why a scan found a root out of reach, after a colon, or nothing for a

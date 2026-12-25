@@ -391,21 +391,31 @@ func explainMissingArt(cmd *cobra.Command, lib *waxbin.Library, et model.ArtEnti
 	if lockErr != nil || !locked {
 		return err
 	}
-	unlock := fmt.Sprintf("waxbin art unlock %s --type %s", pid, et)
 	rolePin, wholePin := artPinsStanding(cmd, lib, et, pid, r)
 	var hint string
 	switch {
 	case r == model.ArtRoleFront || !rolePin:
-		hint = "(" + unlock + ")"
+		hint = "(" + artUnlockCmd(et, pid, model.ArtRoleFront) + ")"
 	case !wholePin:
-		hint = fmt.Sprintf("(%s --role %s)", unlock, r)
+		hint = "(" + artUnlockCmd(et, pid, r) + ")"
 	default:
 		// Both, so both have to go, and the order does not matter.
-		hint = fmt.Sprintf("(%s --role %s)\n(%s)", unlock, r, unlock)
+		hint = "(" + artUnlockCmd(et, pid, r) + ")\n(" + artUnlockCmd(et, pid, model.ArtRoleFront) + ")"
 	}
 	return waxerr.New(waxerr.CodeNotFound, "art", fmt.Sprintf(
 		"no %s art for %s %s: the %s slot is locked with nothing attached\n%s",
 		r, et, pid, r, hint))
+}
+
+// artUnlockCmd is the command that releases the lock one art role answers to: a role's own,
+// or for the front cover the entity's whole art lock. The type is always spelled out, since
+// it defaults to track.
+func artUnlockCmd(et model.ArtEntity, pid model.PID, r model.ArtRole) string {
+	cmd := fmt.Sprintf("waxbin art unlock %s --type %s", pid, et)
+	if r != model.ArtRoleFront {
+		cmd += " --role " + string(r)
+	}
+	return cmd
 }
 
 // artPinsStanding reports which pins hold one slot: the role's own "art.<role>" row, and
@@ -598,8 +608,8 @@ func artLockLine(change model.ArtLockChange, lock bool, past string, et model.Ar
 	if !change.StillLocked {
 		return head + "\n"
 	}
-	return head + fmt.Sprintf("; the slot is still locked by the entity's whole art lock\n"+
-		"(waxbin art unlock %s --type %s)\n", pid, et)
+	return head + "; the slot is still locked by the entity's whole art lock\n" +
+		"(" + artUnlockCmd(et, pid, model.ArtRoleFront) + ")\n"
 }
 
 // parseArtLockRole parses the --role flag on `art lock`/`art unlock`, where verb is the
@@ -707,6 +717,9 @@ func newArtSetCmd(g *globals) *cobra.Command {
 				err = m.SetEntityArt(ctx(cmd), et, pid, r, raw, opts)
 			}
 			if err := surfaceWriteBack(cmd, err); err != nil {
+				if waxerr.Is(err, waxerr.CodeLocked) {
+					return withHint(err, "release it with `"+artUnlockCmd(et, pid, r)+"`, or override this one write with --force")
+				}
 				return err
 			}
 			view := struct {

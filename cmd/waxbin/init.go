@@ -58,7 +58,7 @@ func newInitCmd(g *globals) *cobra.Command {
 			for _, l := range roots {
 				fmt.Fprintf(out(cmd), "  %s  %s  [%s, %s, %s]\n", l.PID, l.DisplayRoot, l.Mode, l.MediaType(), l.Profile)
 			}
-			printPodcastLibraries(cmd, libs, "  ")
+			printPodcastLibraries(cmd, libs, "  ", nil)
 			return nil
 		},
 	}

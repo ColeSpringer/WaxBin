@@ -6,11 +6,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 
+	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/podcast"
+	"github.com/colespringer/waxbin/port"
 	"github.com/colespringer/waxbin/waxerr"
 )
 
@@ -24,11 +28,57 @@ func main() {
 	if err != nil {
 		// Cobra already prints the error; map it to a stable exit code.
 		fmt.Fprintln(os.Stderr, "waxbin: "+err.Error())
-		if hint := respelledPIDHint(err, os.Args[1:]); hint != "" {
-			fmt.Fprintln(os.Stderr, "waxbin: "+hint)
+		for _, hint := range []string{hintFor(err), respelledPIDHint(err, os.Args[1:])} {
+			if hint != "" {
+				fmt.Fprintln(os.Stderr, "waxbin: "+hint)
+			}
 		}
 		os.Exit(exitCodeFor(err))
 	}
+}
+
+// hinted is an error a command that met it knows how to mend, with how.
+type hinted struct {
+	error
+	hint string
+}
+
+func (h *hinted) Unwrap() error { return h.error }
+
+// withHint gives err the hint printed after it. A nil err stays nil, and one with no hint of
+// its own keeps the one its reason has.
+func withHint(err error, hint string) error {
+	if err == nil || hint == "" {
+		return err
+	}
+	return &hinted{err, hint}
+}
+
+// hintFor says which command mends what err refuses, "" when none does. The library words a
+// refusal for any host and gives it a reason, so the commands are named here, from that
+// reason or by the command that met it (withHint).
+func hintFor(err error) string {
+	if h, ok := errors.AsType[*hinted](err); ok {
+		return h.hint
+	}
+	switch waxerr.ReasonOf(err) {
+	case model.ReasonNotInitialized:
+		return "run `waxbin init` to make the catalog"
+	case model.ReasonStaleBaseline:
+		return "re-create the catalog with `waxbin db reset` and then `waxbin rebuild`"
+	case port.ReasonStaleBackup:
+		return "read what it still holds with `waxbin --db <backup> --read-only --allow-stale ...`"
+	case podcast.ReasonPasswordMissing:
+		return "run `waxbin podcast auth <podcast-pid> <user> --pass <password>`"
+	case waxbin.ReasonPodcastEpisode:
+		return "unfetch it with `waxbin podcast unfetch <episode-pid>`"
+	}
+	return ""
+}
+
+// hintForShow is hintFor what syncing show met, with the show's pid filled in.
+func hintForShow(err error, show model.PID) string {
+	return strings.ReplaceAll(hintFor(err), "<podcast-pid>", string(show))
 }
 
 // respelledPIDHint says how a pid among args should be spelled when a command found
