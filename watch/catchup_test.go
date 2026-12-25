@@ -10,6 +10,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/colespringer/waxbin/jobs"
+	"github.com/colespringer/waxbin/waxerr"
 )
 
 // quiet is a watcher's options with the scheduled rescans and root reads an hour away, so
@@ -21,6 +24,12 @@ func quiet(live bool, acts *activityLog) Options {
 	}
 	return o
 }
+
+// What ends a rescan before its end: a store that cannot write, and a host's cancel.
+var (
+	errStore    = waxerr.New(waxerr.CodeIO, "store.CreateJob", "database or disk is full")
+	errCanceled = waxerr.New(waxerr.CodeCanceled, "jobs.Run", "canceled on request").WithReason(jobs.ReasonCancelRequested)
+)
 
 // settled waits until the engine has rescanned n times, then a little more, so a rescan
 // owed twice would show, and until every goroutine waits. It runs in a synctest bubble,
@@ -265,6 +274,20 @@ func TestARootOwedTwiceIsRescannedOnce(t *testing.T) {
 	}
 }
 
+// TestOwingNothingLeavesNoRootOwed: a live session with nothing to owe its root, whose
+// source is refused as the watch starts, leaves the root off the owed list, where a root
+// owed for nothing would keep the main loop turning.
+func TestOwingNothingLeavesNoRootOwed(t *testing.T) {
+	t.Parallel()
+	root := Root{LibraryPID: "L1", Path: t.TempDir()}
+	eng := &mockEngine{}
+	w := newWatcher(eng, []Root{root}, Options{})
+	w.owe(root, "")
+	if drained := w.rescanOwed(context.Background()); !drained || eng.rescanCount() != 0 {
+		t.Errorf("drained %v after %d rescans, want nothing owed and nothing asked", drained, eng.rescanCount())
+	}
+}
+
 // TestTheStartSyncsSourcesAfterEveryRootsCatchUp: the sync at the start waits for every
 // root's catch-up, so a large root still arming is not held up behind the feed downloads
 // a small root's quick catch-up would otherwise set off.
@@ -339,5 +362,178 @@ func TestAStartWithNoRootsSyncsSourcesAtOnce(t *testing.T) {
 			defer eng.mu.Unlock()
 			return eng.syncs == 1
 		})
+	})
+}
+
+// TestACatchUpThatDidNotFinishKeepsTheRootsFolderAsks: a folder a busy lease put off is
+// read by a catch-up that runs to its end, and by no other: not by one the host's own scan
+// covers, which answers for the catch-up alone, nor by one canceled or failed partway. The
+// retry rescans the folder then. The catch-up itself is asked again only where the store
+// failed it, since a person canceled the one and the next try would fail as the other did.
+func TestACatchUpThatDidNotFinishKeepsTheRootsFolderAsks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		skip  bool
+		err   error
+		again bool
+	}{
+		{"skipped", true, nil, false},
+		{"canceled on request", false, errCanceled, false},
+		{"failed in the store", false, errStore, true},
+		{"failed for good", false, waxerr.New(waxerr.CodeInternal, "test", "panic"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				root := Root{LibraryPID: "L1", Path: t.TempDir()}
+				album := filepath.Join(root.Path, "Album")
+				tl := newTimeline()
+				folders, follows := 0, 0
+				eng := &mockEngine{asked: func(req Request) error {
+					tl.note(req)
+					switch {
+					case req.SubPath != "":
+						if folders++; folders == 1 {
+							return errBusy
+						}
+					case req.Trigger == TriggerFollow:
+						if follows++; follows == 1 {
+							return tc.err
+						}
+					}
+					return nil
+				}, skip: func(req Request) bool { return tc.skip && req.Trigger == TriggerFollow }}
+				w := newWatcher(eng, []Root{root}, Options{RootInterval: 10 * time.Second, FullRescanInterval: -1})
+				running(t, w)
+				time.Sleep(time.Second)
+				w.reqs <- rescanReq{root: root, subPath: album}
+				time.Sleep(time.Second)
+				w.owe(root, TriggerFollow)
+				time.Sleep(time.Hour)
+				want := []timedAsk{{0, "L1", "", TriggerInitial}, {time.Second, "L1", album, TriggerLive},
+					{2 * time.Second, "L1", "", TriggerFollow}, {11 * time.Second, "L1", album, TriggerLive}}
+				if tc.again {
+					want = append(want, timedAsk{11 * time.Second, "L1", "", TriggerFollow})
+				}
+				if got := tl.list(); !slices.Equal(got, want) {
+					t.Errorf("asks %+v, want %+v", got, want)
+				}
+			})
+		})
+	}
+}
+
+// TestTheStartWaitsOnACatchUpTheStoreFailed: a start's catch-up the store failed, its disk
+// full, say, is asked again until it runs, and the start's sync waits for it. One canceled
+// on request is let go, and the sync with it.
+func TestTheStartWaitsOnACatchUpTheStoreFailed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{"failed in the store", errStore, []string{"rescan L1 ", "rescan L1 ", "rescan L1 ", "sync"}},
+		{"canceled on request", errCanceled, []string{"rescan L1 ", "sync"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				tr := &trail{}
+				eng := &mockEngine{trail: tr}
+				eng.asked = func(Request) error {
+					if eng.rescanCount() < 2 {
+						return tc.err
+					}
+					return nil
+				}
+				w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: t.TempDir()}}, Options{RootInterval: 10 * time.Second,
+					FullRescanInterval: -1, SyncSources: true, SyncInterval: 2 * time.Hour})
+				running(t, w)
+				time.Sleep(time.Hour)
+				if got := tr.list(); !slices.Equal(got, tc.want) {
+					t.Errorf("trail %q, want %q", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// TestAFolderRescanTheStoreFailedHasItsRootAskedWhole: a folder whose rescan the store
+// failed is read once it can be, with its whole root, so many folders are one ask a try
+// while the failure lasts. One canceled on request is let go.
+func TestAFolderRescanTheStoreFailedHasItsRootAskedWhole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		err   error
+		again bool
+	}{{"failed in the store", errStore, true}, {"canceled on request", errCanceled, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				root := Root{LibraryPID: "L1", Path: t.TempDir()}
+				album := filepath.Join(root.Path, "Album")
+				tl := newTimeline()
+				eng := &mockEngine{asked: func(req Request) error {
+					tl.note(req)
+					if req.SubPath != "" {
+						return tc.err
+					}
+					return nil
+				}}
+				w := newWatcher(eng, []Root{root}, Options{RootInterval: 10 * time.Second, FullRescanInterval: -1})
+				running(t, w)
+				time.Sleep(time.Second)
+				w.reqs <- rescanReq{root: root, subPath: album}
+				time.Sleep(time.Hour)
+				want := []timedAsk{{0, "L1", "", TriggerInitial}, {time.Second, "L1", album, TriggerLive}}
+				if tc.again {
+					want = append(want, timedAsk{11 * time.Second, "L1", "", TriggerLive})
+				}
+				if got := tl.list(); !slices.Equal(got, want) {
+					t.Errorf("asks %+v, want %+v", got, want)
+				}
+			})
+		})
+	}
+}
+
+// TestASkippedAskIsAnsweredAndSaysNothing: an ask the host's own scan covers is not asked
+// again, a folder's as a whole root's, nor is what a busy lease had put off of it before.
+// It sends no heartbeat and runs no analyze, and holds up the start's sync no longer.
+func TestASkippedAskIsAnsweredAndSaysNothing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root := Root{LibraryPID: "L1", Path: t.TempDir()}
+		album := filepath.Join(root.Path, "Album")
+		tr := &trail{}
+		turned := false
+		eng := &mockEngine{trail: tr, changed: true, asked: func(Request) error {
+			if !turned {
+				turned = true
+				return errBusy
+			}
+			return nil
+		}, skip: func(Request) bool { return true }}
+		var acts activityLog
+		w := newWatcher(eng, []Root{root}, Options{RootInterval: 10 * time.Second, FullRescanInterval: -1,
+			Analyze: true, SyncSources: true, SyncInterval: time.Hour, Notify: acts.add})
+		running(t, w)
+		time.Sleep(time.Second)
+		w.owe(root, TriggerFollow)
+		time.Sleep(time.Second)
+		w.reqs <- rescanReq{root: root, subPath: album}
+		time.Sleep(time.Minute)
+		if got, want := tr.list(), []string{"rescan L1 ", "rescan L1 ", "sync", "rescan L1 " + album}; !slices.Equal(got, want) {
+			t.Errorf("trail %q, want the busy ask, each skipped one once and the start's sync: %q", got, want)
+		}
+		if got := eng.triggerLists()[1]; !slices.Equal(got, []Trigger{TriggerInitial, TriggerFollow}) {
+			t.Errorf("the skipped catch-up was asked for %q, want initial and follow", got)
+		}
+		if got := acts.list(); len(got) != 0 {
+			t.Errorf("heartbeats %+v, want none for a skipped ask", got)
+		}
 	})
 }

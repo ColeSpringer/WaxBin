@@ -103,8 +103,8 @@ func TestWatchSaysARootIsOutOfReach(t *testing.T) {
 		}
 		pid, _ := reach[0]["libraryPid"].(string)
 		why, _ := reach[0]["error"].(string)
-		if pid == "" || reach[0]["root"] != root || reach[0]["reachable"] != false || why == "" {
-			t.Errorf("reach event %v, want it to name the library and root, out of reach, and why", reach[0])
+		if pid == "" || reach[0]["root"] != root || reach[0]["reachable"] != false || reach[0]["reason"] != "gone" || why == "" {
+			t.Errorf("reach event %v, want it to name the library and root, out of reach as gone, and why", reach[0])
 		}
 	}
 }

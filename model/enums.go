@@ -62,6 +62,22 @@ func (t MediaType) Accepts(k Kind) bool {
 	}
 }
 
+// RootReason says why a scan or a watch found a library root out of reach.
+type RootReason string
+
+const (
+	// RootGone is a root that is not there, as a drive unmounted with its mount point.
+	RootGone RootReason = "gone"
+	// RootNoAnswer is a root whose check did not answer in time, as a network mount whose
+	// server is gone.
+	RootNoAnswer RootReason = "no-answer"
+	// RootUnreadable is a root that is not a folder, or that could not be read.
+	RootUnreadable RootReason = "unreadable"
+	// RootEmpty is a folder with nothing in it where the catalog knows files, which is how
+	// a mount point looks without its drive.
+	RootEmpty RootReason = "empty"
+)
+
 // SourceType is the acquisition origin of a show or item. For shows, it also selects
 // the provider used for sync and download. SourceLocal marks an item that was locally
 // scanned and therefore carries no acquisition row.

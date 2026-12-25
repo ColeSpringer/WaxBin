@@ -264,7 +264,7 @@ func TestSurvivalGateEmptyRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := scanAll(t, sc, lib, false)
-	if r.Missing != 0 || !r.RootUnreachable || r.RootReason != RootEmpty || r.MissingHeld != 2 {
+	if r.Missing != 0 || !r.RootUnreachable || r.RootReason != model.RootEmpty || r.MissingHeld != 2 {
 		t.Fatalf("empty-root rescan = %+v, want nothing marked, the root out of reach as empty, 2 held", r)
 	}
 	hint := "--library " + string(lib.PID) + " --reconcile-deletions"
@@ -483,17 +483,17 @@ func TestSurvivalGateSaysWhyTheRootIsOutOfReach(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		do   func(t *testing.T, sc *Scanner, root string)
-		want RootReason
+		want model.RootReason
 		is   func(error) bool // what OutOfReach's error says
 	}{
-		{"gone", func(t *testing.T, _ *Scanner, root string) { mustRename(t, root, root+".away") }, RootGone,
+		{"gone", func(t *testing.T, _ *Scanner, root string) { mustRename(t, root, root+".away") }, model.RootGone,
 			func(err error) bool { return errors.Is(err, fs.ErrNotExist) }},
 		{"no answer", func(t *testing.T, sc *Scanner, _ string) {
 			release := make(chan struct{})
 			t.Cleanup(func() { close(release) })
 			sc.roots = fsx.RootChecker{Stat: func(string) error { <-release; return nil }, Timeout: 10 * time.Millisecond}
-		}, RootNoAnswer, func(err error) bool { return errors.Is(err, fsx.ErrUnverified) }},
-		{"unreadable by the walk", func(_ *testing.T, sc *Scanner, root string) { unreadableAt(sc, root) }, RootUnreadable,
+		}, model.RootNoAnswer, func(err error) bool { return errors.Is(err, fsx.ErrUnverified) }},
+		{"unreadable by the walk", func(_ *testing.T, sc *Scanner, root string) { unreadableAt(sc, root) }, model.RootUnreadable,
 			func(err error) bool { return err != nil && strings.Contains(err.Error(), "permission denied") }},
 		{"gone by the end", func(t *testing.T, sc *Scanner, root string) {
 			if err := os.Remove(filepath.Join(root, "c.mp3")); err != nil {
@@ -504,7 +504,7 @@ func TestSurvivalGateSaysWhyTheRootIsOutOfReach(t *testing.T) {
 				mustRename(t, root, root+".away")
 				return err
 			}
-		}, RootGone, func(err error) bool { return errors.Is(err, fs.ErrNotExist) }},
+		}, model.RootGone, func(err error) bool { return errors.Is(err, fs.ErrNotExist) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -606,7 +606,7 @@ func TestARootThatStopsAnsweringAsTheWalkEndsHoldsItsRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.RootUnreachable || r.RootReason != RootNoAnswer || r.Missing != 0 {
+	if !r.RootUnreachable || r.RootReason != model.RootNoAnswer || r.Missing != 0 {
 		t.Errorf("scan = %+v, want the root out of reach for no answer and nothing marked", r)
 	}
 }
@@ -629,7 +629,7 @@ func TestASubPathScanOfAnEmptyRootMarksNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Missing != 0 || !r.RootUnreachable || r.RootReason != RootEmpty || r.MissingHeld != 3 {
+	if r.Missing != 0 || !r.RootUnreachable || r.RootReason != model.RootEmpty || r.MissingHeld != 3 {
 		t.Errorf("sub-path scan = %+v, want the root out of reach as empty, 3 held, nothing marked", r)
 	}
 	if s := itemStateByPID(t, st, aPID); s != string(model.StatePresent) {

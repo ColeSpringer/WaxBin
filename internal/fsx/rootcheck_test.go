@@ -14,6 +14,7 @@ import (
 
 	"github.com/colespringer/waxbin/internal/pathx"
 	"github.com/colespringer/waxbin/internal/testpath"
+	"github.com/colespringer/waxbin/model"
 )
 
 // TestRootUnreachableCtxReturnsOnTheDeadline: a stat the kernel holds answers
@@ -254,4 +255,35 @@ func TestRootCheckerHoldsReadsTheFolder(t *testing.T) {
 		close(release)
 		synctest.Wait()
 	})
+}
+
+// TestReasonOfNamesEachWayARootIsOutOfReach: what a check of a root answers names its
+// reason, a mount point without its drive apart from a folder that cannot be read, and a
+// root in reach none.
+func TestReasonOfNamesEachWayARootIsOutOfReach(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "music")
+	writeFile(t, file, "x")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	held := RootChecker{Stat: func(string) error { <-release; return nil }, Timeout: time.Millisecond}
+	denied := RootChecker{Stat: func(string) error { return fs.ErrPermission }}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want model.RootReason
+	}{
+		{"in reach", RootChecker{}.Holds(ctx, dir), ""},
+		{"not there", RootChecker{}.Check(ctx, filepath.Join(dir, "gone")), model.RootGone},
+		{"no answer in time", held.Check(ctx, filepath.Join(dir, "held")), model.RootNoAnswer},
+		{"empty", RootChecker{}.Holds(ctx, t.TempDir()), model.RootEmpty},
+		{"a file", RootChecker{}.Check(ctx, file), model.RootUnreadable},
+		{"no permission", denied.Check(ctx, filepath.Join(dir, "denied")), model.RootUnreadable},
+	} {
+		if got := ReasonOf(tc.err); got != tc.want {
+			t.Errorf("%s: ReasonOf(%v) = %q, want %q", tc.name, tc.err, got, tc.want)
+		}
+	}
 }

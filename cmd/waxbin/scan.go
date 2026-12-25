@@ -191,7 +191,7 @@ func runLines(cmd *cobra.Command, runs []scan.Result, undone string) {
 		switch {
 		case r.RootUnreachable:
 			hint := ""
-			if r.RootReason == scan.RootEmpty {
+			if r.RootReason == model.RootEmpty {
 				hint = "; run `" + reconcileCmd(r) + "` if the library was emptied on purpose"
 			}
 			fmt.Fprintf(out(cmd), "  root:         %s is not reachable%s (nothing under it was %s%s)\n", r.LibraryName, reachText(r), undone, hint)
@@ -215,19 +215,19 @@ func reconcileCmd(r scan.Result) string {
 // result that does not say.
 func reachText(r scan.Result) string {
 	switch r.RootReason {
-	case scan.RootGone:
+	case model.RootGone:
 		return ": it is not there"
-	case scan.RootNoAnswer:
+	case model.RootNoAnswer:
 		return ": it did not answer in time"
-	case scan.RootUnreadable:
+	case model.RootUnreadable:
 		return ": it cannot be read as a folder"
-	case scan.RootEmpty:
+	case model.RootEmpty:
 		return fmt.Sprintf(": its folder is empty where the catalog knows %d files, as a volume that is not mounted leaves it", r.MissingHeld)
 	}
 	return ""
 }
 
-// unreachableRoot is a root a scan could not reach, and why (scan.RootReason).
+// unreachableRoot is a root a scan could not reach, and why (model.RootReason).
 type unreachableRoot struct {
 	Root   string `json:"root"`
 	Reason string `json:"reason"`

@@ -242,7 +242,7 @@ func TestAnAbsentRootIsUnreachableToScanAndMarkMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := lib.Scan(ctx, waxbin.ScanRequest{})
-	if err != nil || !res.Total.RootUnreachable || res.Total.RootReason != scan.RootGone || res.Total.Missing != 0 {
+	if err != nil || !res.Total.RootUnreachable || res.Total.RootReason != model.RootGone || res.Total.Missing != 0 {
 		t.Fatalf("scan with the root away = %+v (err %v), want it unreachable as gone and nothing missing", res, err)
 	}
 	if _, err := lib.MarkMissing(ctx, pid, waxbin.MarkMissingOptions{}); !waxerr.Is(err, waxerr.CodeIO) {
@@ -299,7 +299,7 @@ func TestAScanSaysWhatTheGateHeldUnderEachRoot(t *testing.T) {
 	}
 	for _, r := range res.Runs {
 		empty := r.LibraryName == mount
-		if r.RootUnreachable != empty || empty != (r.RootReason == scan.RootEmpty) {
+		if r.RootUnreachable != empty || empty != (r.RootReason == model.RootEmpty) {
 			t.Errorf("%s: %+v, want only the mount point out of reach, as empty", r.LibraryName, r)
 		}
 	}

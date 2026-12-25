@@ -115,8 +115,8 @@ func (s *Scanner) noteReach(root string, err error) {
 }
 
 // outOfReach marks res's root out of reach for err's reason and notes it.
-func (s *Scanner) outOfReach(root string, err error, reason RootReason, res *Result) {
-	res.RootUnreachable, res.RootReason, res.RootErr = true, reason, err
+func (s *Scanner) outOfReach(root string, err error, res *Result) {
+	res.RootUnreachable, res.RootReason, res.RootErr = true, fsx.ReasonOf(err), err
 	s.noteReach(root, err)
 }
 
@@ -124,18 +124,7 @@ func (s *Scanner) outOfReach(root string, err error, reason RootReason, res *Res
 // files res.MissingHeld counts.
 func (s *Scanner) emptyRoot(root string, res *Result) {
 	s.outOfReach(root, fmt.Errorf("%w where the catalog knows %d files (a volume that is not mounted leaves it so); "+
-		"if the library was emptied on purpose, run `%s` with no `waxbin watch` running", fsx.ErrEmpty, res.MissingHeld, reconcileCmd(res.LibraryPID)), RootEmpty, res)
-}
-
-// reasonOf names why a root check or a read of the root failed.
-func reasonOf(err error) RootReason {
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return RootGone
-	case errors.Is(err, fsx.ErrUnverified):
-		return RootNoAnswer
-	}
-	return RootUnreadable
+		"if the library was emptied on purpose, run `%s` with no `waxbin watch` running", fsx.ErrEmpty, res.MissingHeld, reconcileCmd(res.LibraryPID)), res)
 }
 
 // gateCount is what the survival gate held a walked folder's files on: the files read,
@@ -293,9 +282,9 @@ type Result struct {
 	Links int
 	// SubPathGone says the sub-path asked for was not there, so the scan walked nothing
 	// and reconciled what the catalog held under it, unless the root stood empty
-	// (RootEmpty). SubPathLinked says it is reached through a link below the root, which
-	// the whole-library walk never follows, so the scan walked nothing and reconciled
-	// what the catalog held under it the same way.
+	// (model.RootEmpty). SubPathLinked says it is reached through a link below the root,
+	// which the whole-library walk never follows, so the scan walked nothing and
+	// reconciled what the catalog held under it the same way.
 	SubPathGone   bool
 	SubPathLinked bool
 	// RootUnreachable says the library root was not there, not a folder, not readable, or
@@ -304,12 +293,12 @@ type Result struct {
 	// which, and RootErr says it as the scan found it (a job's stored result leaves it
 	// out). An absent root is one walk error and is not walked at all.
 	RootUnreachable bool
-	RootReason      RootReason
+	RootReason      model.RootReason
 	RootErr         error `json:"-"`
 	// MissingHeld is the known files the scan did not find that the survival gate kept as
 	// they are, fewer than half of the known files having been read or the root standing
-	// empty (RootEmpty), and that a forced reconcile (Request.ForceReconcile) marks. A root
-	// out of reach otherwise holds none here, the scan not having looked.
+	// empty (model.RootEmpty), and that a forced reconcile (Request.ForceReconcile) marks.
+	// A root out of reach otherwise holds none here, the scan not having looked.
 	MissingHeld int
 
 	// LibraryPID and LibraryName name the library a scan walked, its pid and display
@@ -330,22 +319,6 @@ type Result struct {
 	Created   map[model.PID]model.PID
 }
 
-// RootReason says why a scan found its library root out of reach.
-type RootReason string
-
-const (
-	// RootGone is a root that is not there, as a drive unmounted with its mount point.
-	RootGone RootReason = "gone"
-	// RootNoAnswer is a root whose check did not answer in time, as a network mount whose
-	// server is gone.
-	RootNoAnswer RootReason = "no-answer"
-	// RootUnreadable is a root that is not a folder, or that could not be read.
-	RootUnreadable RootReason = "unreadable"
-	// RootEmpty is a folder with nothing in it where the catalog knows files, which is how
-	// a mount point looks without its drive.
-	RootEmpty RootReason = "empty"
-)
-
 // OutOfReach returns why the scan found its library root out of reach, nil when it
 // reached it, as a watch.Engine reports it: a root that is gone matches fs.ErrNotExist,
 // one that did not answer fsx.ErrUnverified, and one standing empty fsx.ErrEmpty, as a
@@ -358,11 +331,11 @@ func (r *Result) OutOfReach() error {
 		return r.RootErr
 	}
 	switch r.RootReason {
-	case RootGone:
+	case model.RootGone:
 		return &rootError{"the library root is not there", fs.ErrNotExist}
-	case RootNoAnswer:
+	case model.RootNoAnswer:
 		return &rootError{"the library root did not answer in time", fsx.ErrUnverified}
-	case RootEmpty:
+	case model.RootEmpty:
 		return &rootError{"the library root is empty where the catalog knows files", fsx.ErrEmpty}
 	}
 	return &rootError{"the library root could not be read", nil}
@@ -438,7 +411,7 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 		if ctx.Err() != nil {
 			return nil, waxerr.FromContext(op, ctx.Err(), waxerr.CodeIO)
 		}
-		s.outOfReach(root, err, reasonOf(err), res)
+		s.outOfReach(root, err, res)
 		res.WalkErrors = 1
 		if hb != nil {
 			_ = hb(1, "library root is not reachable")
@@ -521,7 +494,7 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 	walkErr := walk(walkRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if path == root {
-				s.outOfReach(root, err, reasonOf(err), res)
+				s.outOfReach(root, err, res)
 			} else {
 				s.log.Warn("walk entry", "path", path, "err", err)
 			}
@@ -723,17 +696,17 @@ func (s *Scanner) vanished(ctx context.Context, root, walkRoot string, sc *scanC
 			s.emptyRoot(root, res)
 			return nil, false
 		case err != nil:
-			s.outOfReach(root, err, reasonOf(err), res)
+			s.outOfReach(root, err, res)
 			return nil, false
 		}
 		unread = nil
 	case errors.Is(statErr, fs.ErrNotExist):
 		// The root went while the scan ran, as an unmounted drive does.
-		s.outOfReach(root, statErr, RootGone, res)
+		s.outOfReach(root, statErr, res)
 		return nil, false
 	case statErr != nil:
 		if walkRoot == root {
-			s.outOfReach(root, statErr, reasonOf(statErr), res)
+			s.outOfReach(root, statErr, res)
 		} else {
 			s.log.Warn("scan: sub-path unreadable, skipping deletion reconciliation", "path", walkRoot, "err", statErr)
 		}

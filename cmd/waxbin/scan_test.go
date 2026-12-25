@@ -99,7 +99,7 @@ func TestScanResultSaysNothingWasReconciledUnderAnEmptyRoot(t *testing.T) {
 	cmd := &cobra.Command{}
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
-	run := scan.Result{LibraryPID: "L1", LibraryName: "/mnt/usb", SubPathGone: true, RootUnreachable: true, RootReason: scan.RootEmpty, MissingHeld: 3}
+	run := scan.Result{LibraryPID: "L1", LibraryName: "/mnt/usb", SubPathGone: true, RootUnreachable: true, RootReason: model.RootEmpty, MissingHeld: 3}
 	if err := renderScanResult(cmd, &globals{}, "J1", run, []scan.Result{run}); err != nil {
 		t.Fatal(err)
 	}
@@ -116,8 +116,8 @@ func TestScanResultSaysNothingWasReconciledUnderAnEmptyRoot(t *testing.T) {
 func TestScanResultSaysTheRootWasUnreachable(t *testing.T) {
 	t.Parallel()
 	runs := []scan.Result{
-		{LibraryName: "/mnt/music", RootUnreachable: true, RootReason: scan.RootGone, WalkErrors: 1},
-		{LibraryPID: "L2", LibraryName: "/mnt/usb", RootUnreachable: true, RootReason: scan.RootEmpty, MissingHeld: 120},
+		{LibraryName: "/mnt/music", RootUnreachable: true, RootReason: model.RootGone, WalkErrors: 1},
+		{LibraryPID: "L2", LibraryName: "/mnt/usb", RootUnreachable: true, RootReason: model.RootEmpty, MissingHeld: 120},
 		{LibraryName: "/srv/books"},
 	}
 	render := func(asJSON bool) string {

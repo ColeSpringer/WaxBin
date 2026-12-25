@@ -125,8 +125,9 @@ func reachPrinter(cmd *cobra.Command, jsonOut bool) func(waxbin.WatchReach) {
 				LibraryPID string `json:"libraryPid"`
 				Root       string `json:"root"`
 				Reachable  bool   `json:"reachable"`
+				Reason     string `json:"reason,omitempty"`
 				Error      string `json:"error,omitempty"`
-			}{Event: "reach", LibraryPID: string(r.LibraryPID), Root: r.Root, Reachable: r.Reachable}
+			}{Event: "reach", LibraryPID: string(r.LibraryPID), Root: r.Root, Reachable: r.Reachable, Reason: string(r.Reason)}
 			if r.Err != nil {
 				ev.Error = r.Err.Error()
 			}

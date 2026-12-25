@@ -29,6 +29,7 @@ import (
 type mockEngine struct {
 	mu        sync.Mutex
 	rescans   []rescanCall
+	triggers  [][]Trigger // each rescan's Request.Triggers
 	analyzes  int
 	syncs     int
 	changed   bool
@@ -36,11 +37,13 @@ type mockEngine struct {
 	roots     []Root
 	rootsErr  error
 	away      map[model.PID]error
-	scanned   map[model.PID]time.Time
-	trail     *trail // notes each rescan, when set
+	scanned   map[model.PID][2]time.Time // began, ended
+	trail     *trail                     // notes each rescan, when set
 	// asked, when set, is called with each rescan as it begins, off the engine's lock; an
-	// error it returns is the rescan's answer.
+	// error it returns is the rescan's answer. skip, when set, says which rescans a scan
+	// of the host's own covers.
 	asked func(Request) error
+	skip  func(Request) bool
 }
 
 // trail records in order the adds of the fake sources and the rescans of the engine that
@@ -84,16 +87,21 @@ func (m *mockEngine) Rescan(ctx context.Context, req Request) (Outcome, error) {
 	defer m.mu.Unlock()
 	m.trail.note("rescan " + string(req.LibraryPID) + " " + req.SubPath)
 	m.rescans = append(m.rescans, rescanCall{req.LibraryPID, req.SubPath, req.Force, req.Trigger})
+	m.triggers = append(m.triggers, req.Triggers)
 	if err != nil {
 		return Outcome{}, err
+	}
+	if m.skip != nil && m.skip(req) {
+		return Outcome{Skipped: true}, nil
 	}
 	return Outcome{Changed: m.changed, OutOfReach: m.away[req.LibraryPID]}, m.rescanErr
 }
 
-func (m *mockEngine) Scanned(libPID model.PID) time.Time {
+func (m *mockEngine) Scanned(libPID model.PID) (began, ended time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.scanned[libPID]
+	span := m.scanned[libPID]
+	return span[0], span[1]
 }
 
 // setAway has the engine's scans of lib find its root out of reach for err, or reach it
@@ -107,14 +115,15 @@ func (m *mockEngine) setAway(lib model.PID, err error) {
 	m.away[lib] = err
 }
 
-// setScanned says another's whole scan of lib reached its root at t.
-func (m *mockEngine) setScanned(lib model.PID, t time.Time) {
+// setScanned says another's whole scan of lib, which began at began, reached its root and
+// ended now.
+func (m *mockEngine) setScanned(lib model.PID, began time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.scanned == nil {
-		m.scanned = map[model.PID]time.Time{}
+		m.scanned = map[model.PID][2]time.Time{}
 	}
-	m.scanned[lib] = t
+	m.scanned[lib] = [2]time.Time{began, time.Now()}
 }
 
 func (m *mockEngine) Analyze(ctx context.Context) error {
@@ -233,6 +242,13 @@ func (m *mockEngine) rescanList() []rescanCall {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.rescans)
+}
+
+// triggerLists is what each rescan was asked for, in the order they came.
+func (m *mockEngine) triggerLists() [][]Trigger {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.triggers)
 }
 
 // TestWatcherIdlesWithNoRoots: a watcher over an engine with no roots yet runs and waits,
@@ -500,7 +516,7 @@ func TestRescanReportsAnotherConflict(t *testing.T) {
 	root := Root{LibraryPID: "L1", Path: t.TempDir()}
 	w := newWatcher(eng, []Root{root}, Options{Interval: time.Hour, FullRescanInterval: -1})
 	w.log = slog.New(slog.NewTextHandler(&logs, nil))
-	if _, a := w.ask(context.Background(), root, Request{LibraryPID: "L1"}); a != askRan || logs.count("the podcast dir is a music root") != 1 {
+	if _, a := w.ask(context.Background(), root, Request{LibraryPID: "L1"}); a != askCut || logs.count("the podcast dir is a music root") != 1 {
 		t.Fatalf("conflict rescan = %v, logged:\n%s\nwant the conflict reported, not taken as busy", a, logs.buf.String())
 	}
 }

@@ -443,8 +443,8 @@ func TestWatchIdlesWhenItsLastRootIsRemoved(t *testing.T) {
 }
 
 // TestScannedStampsAWholeScanThatReachedTheRoot: Library.Scanned says when a library's
-// last whole scan that reached its root ended; a scan of a folder in it, and a scan that
-// found the root gone, leave it as it was.
+// last whole scan that reached its root began and ended; a scan of a folder in it, and a
+// scan that found the root gone, leave it as it was.
 func TestScannedStampsAWholeScanThatReachedTheRoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -457,32 +457,34 @@ func TestScannedStampsAWholeScanThatReachedTheRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid := model.UserLibraries(libs)[0].PID
-	if at := lib.Scanned(pid); !at.IsZero() {
-		t.Fatalf("Scanned before any scan = %v, want zero", at)
+	if began, ended := lib.Scanned(pid); !began.IsZero() || !ended.IsZero() {
+		t.Fatalf("Scanned before any scan = %v to %v, want zero", began, ended)
 	}
 	before := time.Now()
 	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
 		t.Fatalf("scan: %v", err)
 	}
-	at := lib.Scanned(pid)
-	if at.Before(before) {
-		t.Fatalf("Scanned after a whole scan = %v, want no earlier than %v", at, before)
+	began, ended := lib.Scanned(pid)
+	if began.Before(before) || ended.Before(began) || ended.After(time.Now()) {
+		t.Fatalf("Scanned after a whole scan = %v to %v, want it within the call that began at %v", began, ended, before)
+	}
+	asItWas := func(when string) {
+		t.Helper()
+		if b, e := lib.Scanned(pid); !b.Equal(began) || !e.Equal(ended) {
+			t.Errorf("Scanned after %s = %v to %v, want %v to %v as it was", when, b, e, began, ended)
+		}
 	}
 	if _, err := lib.Scan(ctx, waxbin.ScanRequest{LibraryPID: pid, SubPath: album}); err != nil {
 		t.Fatalf("scan of the album: %v", err)
 	}
-	if got := lib.Scanned(pid); !got.Equal(at) {
-		t.Errorf("Scanned after a folder's scan = %v, want %v as it was", got, at)
-	}
+	asItWas("a folder's scan")
 	if err := os.Rename(root, root+".away"); err != nil {
 		t.Fatal(err)
 	}
 	if res, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil || !res.Total.RootUnreachable {
 		t.Fatalf("scan with the root away = %+v (err %v), want it out of reach", res, err)
 	}
-	if got := lib.Scanned(pid); !got.Equal(at) {
-		t.Errorf("Scanned after a scan that found the root gone = %v, want %v as it was", got, at)
-	}
+	asItWas("a scan that found the root gone")
 }
 
 // renameSoon renames from to to, trying again for a while: a scan the watch runs can hold
@@ -550,6 +552,121 @@ func TestWatchTellsTheReachOfARootMovedAwayAndBack(t *testing.T) {
 	if w := words[1]; w.Root != root || w.LibraryPID == "" || !errors.Is(w.Err, fs.ErrNotExist) {
 		t.Errorf("the word for the root moved away = %+v, want it named and gone", w)
 	}
+}
+
+// reachWords is what a watch's OnReach has heard.
+type reachWords struct {
+	mu    sync.Mutex
+	words []waxbin.WatchReach
+}
+
+// watchReach runs a watch over lib that asks for nothing once its catch-up is done, and
+// waits for that, so what its OnReach hears after comes from the scans a test runs.
+func watchReach(t *testing.T, lib *waxbin.Library) *reachWords {
+	t.Helper()
+	l := &reachWords{}
+	caughtUp := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- lib.Watch(ctx, waxbin.WatchOptions{FullRescanInterval: -1,
+			OnActivity: func(waxbin.WatchActivity) {
+				select {
+				case caughtUp <- struct{}{}:
+				default:
+				}
+			},
+			OnReach: func(r waxbin.WatchReach) {
+				l.mu.Lock()
+				defer l.mu.Unlock()
+				l.words = append(l.words, r)
+			}})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; !waxerr.Is(err, waxerr.CodeCanceled) {
+			t.Errorf("watch exit = %v, want CodeCanceled", err)
+		}
+	})
+	select {
+	case <-caughtUp:
+	case <-time.After(4 * time.Second):
+		t.Fatal("the watch never caught its root up")
+	}
+	return l
+}
+
+// heard checks the words so far that name root by their reasons: "" for a root in reach. A
+// word for another root is passed over, since the watch reads its roots again in time.
+func (l *reachWords) heard(t *testing.T, when, root string, want ...model.RootReason) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var got []model.RootReason
+	for _, r := range l.words {
+		if r.Root != root {
+			continue
+		}
+		got = append(got, r.Reason)
+		if r.Reachable != (r.Reason == "") || r.LibraryPID == "" {
+			t.Errorf("%s: word %+v, want its library named, and a reason with a root out of reach alone", when, r)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s: OnReach heard %q of %s, want %q", when, got, root, want)
+	}
+}
+
+// TestAScanBesideAWatchReachesOnReach: a scan a host runs while a watch runs tells the
+// watch what it found of the root, so OnReach hears of a drive unplugged from its mount
+// point, whose empty folder passes a stat, as that scan ends, and hears it is back as the
+// next one does, with no look of the watch's own in between.
+func TestAScanBesideAWatchReachesOnReach(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	song, data := filepath.Join(root, "seed.mp3"), testaudio.BuildMP3WithAudio("Seed", "Artist", "Album", 1, testaudio.AudioWithSeed(9))
+	writeFile(t, song, data)
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+	watched := watchReach(t, lib)
+	if err := os.Remove(song); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil || res.Total.RootReason != model.RootEmpty {
+		t.Fatalf("scan of the emptied root = %+v (err %v), want it out of reach as empty", res, err)
+	}
+	watched.heard(t, "after a scan found the root empty", root, "", model.RootEmpty)
+	writeFile(t, song, data)
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatalf("scan of the root back: %v", err)
+	}
+	watched.heard(t, "after a scan found it back", root, "", model.RootEmpty, "")
+}
+
+// TestAScanAfterARelocateSaysNothingOfTheOldRoot: a drive back at another mount point is
+// relocated and scanned while a watch runs. Until the watch reads its roots again it holds
+// the old folder, which that scan did not read, so OnReach does not hear it is back.
+func TestAScanAfterARelocateSaysNothingOfTheOldRoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base := t.TempDir()
+	old, now := filepath.Join(base, "old"), filepath.Join(base, "new")
+	writeFile(t, filepath.Join(old, "seed.mp3"), testaudio.BuildMP3WithAudio("Seed", "Artist", "Album", 1, testaudio.AudioWithSeed(9)))
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), old)
+	watched := watchReach(t, lib)
+	renameSoon(t, old, now)
+	res, err := lib.Scan(ctx, waxbin.ScanRequest{})
+	if err != nil || res.Total.RootReason != model.RootGone {
+		t.Fatalf("scan of the root moved away = %+v (err %v), want it gone", res, err)
+	}
+	watched.heard(t, "after a scan found the old root gone", old, "", model.RootGone)
+	if err := lib.RelocateRoot(ctx, res.Total.LibraryPID, now); err != nil {
+		t.Fatalf("relocate: %v", err)
+	}
+	if res, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil || res.Total.RootUnreachable {
+		t.Fatalf("scan of the relocated root = %+v (err %v), want it in reach", res, err)
+	}
+	watched.heard(t, "after a scan of the new root", old, "", model.RootGone)
 }
 
 // TestWatchWithTheIntervalOffKeepsSyncing: with the scheduled rescans off a watch still

@@ -165,6 +165,7 @@ func (l *Library) scanLibraries(ctx context.Context, libs []*model.Library, req 
 		adoption = &scan.Adoption{}
 	}
 	for i, lib := range libs {
+		began := time.Now()
 		r, err := l.scanner.Scan(ctx, scan.Request{
 			Library: lib, SubPath: req.SubPath, Force: req.Force,
 			AdoptStampedPIDs: req.AdoptStampedPIDs, Adoption: adoption, ForceReconcile: req.ForceReconcile,
@@ -179,8 +180,9 @@ func (l *Library) scanLibraries(ctx context.Context, libs []*model.Library, req 
 			return err
 		}
 		if req.SubPath == "" && !r.RootUnreachable {
-			l.stampScanned(lib.PID)
+			l.stampScanned(lib.PID, began)
 		}
+		l.tellWatches(ctx, lib, req.SubPath, r, began)
 	}
 	if len(libs) == 1 {
 		run := out.Runs[0]
@@ -194,24 +196,28 @@ func (l *Library) scanLibraries(ctx context.Context, libs []*model.Library, req 
 	return nil
 }
 
+// scanSpan is when a scan began and ended.
+type scanSpan struct{ began, ended time.Time }
+
 // Scanned returns when the last whole scan of the library with pid that reached its root
-// ended, whoever ran it through this Library, zero when none has since it was opened. A
-// host running its own watch.Engine answers Engine.Scanned with it.
-func (l *Library) Scanned(pid model.PID) time.Time {
+// began and ended, whoever ran it through this Library, zero when none has since it was
+// opened. A host running its own watch.Engine answers Engine.Scanned with it.
+func (l *Library) Scanned(pid model.PID) (began, ended time.Time) {
 	l.scannedMu.Lock()
 	defer l.scannedMu.Unlock()
-	return l.scanned[pid]
+	span := l.scanned[pid]
+	return span.began, span.ended
 }
 
-// stampScanned notes that a whole scan of the library with pid reached its root and ended
-// now.
-func (l *Library) stampScanned(pid model.PID) {
+// stampScanned notes that a whole scan of the library with pid, begun at began, reached its
+// root and ended now.
+func (l *Library) stampScanned(pid model.PID, began time.Time) {
 	l.scannedMu.Lock()
 	defer l.scannedMu.Unlock()
 	if l.scanned == nil {
-		l.scanned = map[model.PID]time.Time{}
+		l.scanned = map[model.PID]scanSpan{}
 	}
-	l.scanned[pid] = time.Now()
+	l.scanned[pid] = scanSpan{began, time.Now()}
 }
 
 // libraryBeat maps library i of n's own progress onto its share of the whole run, so a

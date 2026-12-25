@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/colespringer/waxbin/internal/fsx"
+	"github.com/colespringer/waxbin/model"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -368,7 +369,7 @@ func TestAScheduledLookThatFindsARootBackAsksForFollow(t *testing.T) {
 
 // TestNoReachWordAfterRunReturns: a word a live unit notes as the watch stops, its look
 // done just before the end, reaches no hook once Run has returned, since a host may let go
-// of what the hook writes to then.
+// of what the hook writes to then. Nor does what a host's own scan found, reported after.
 func TestNoReachWordAfterRunReturns(t *testing.T) {
 	t.Parallel()
 	root := Root{LibraryPID: "L1", Path: t.TempDir()}
@@ -384,6 +385,7 @@ func TestNoReachWordAfterRunReturns(t *testing.T) {
 	gen := w.reach[root].gen // a look that began after the last scan's word
 	w.reachMu.Unlock()
 	w.noteReach(root, reachWord{err: fs.ErrNotExist, gen: gen})
+	w.Report(root, "", errEmptyRoot, time.Now())
 	if got := words.list(); len(got) != 1 {
 		t.Errorf("words %+v, want none after Run returned", got)
 	}
@@ -391,8 +393,7 @@ func TestNoReachWordAfterRunReturns(t *testing.T) {
 
 // TestABusyAskOfARootBackKeepsItsCatchUp: a full or scheduled rescan whose look finds a
 // root back, after an ask was turned away while it was not, keeps the root's follow for
-// the retry when a busy lease turns it away too, where the catch-up waited for the next
-// full cycle.
+// the retry when a busy lease turns it away too.
 func TestABusyAskOfARootBackKeepsItsCatchUp(t *testing.T) {
 	t.Parallel()
 	root := Root{LibraryPID: "L1", Path: t.TempDir()}
@@ -412,9 +413,9 @@ func TestABusyAskOfARootBackKeepsItsCatchUp(t *testing.T) {
 	w.retry(ctx)
 	for !w.rescanOwed(ctx) {
 	}
-	want := []rescanCall{{libPID: "L1", force: true, trigger: TriggerFollow}, {libPID: "L1", trigger: TriggerFollow}}
-	if got := eng.rescanList(); !slices.Equal(got, want) {
-		t.Errorf("rescans %+v, want the busy follow, then the follow again", got)
+	asks := []Trigger{TriggerFollow, TriggerFull}
+	if got := eng.triggerLists(); !slices.EqualFunc(got, [][]Trigger{asks, asks}, slices.Equal) {
+		t.Errorf("asks %q, want the busy one, then the same again", got)
 	}
 }
 
@@ -480,5 +481,265 @@ func TestARetryDoesNotWaitOnAHungRoot(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the retry waited on a root whose check does not answer")
+	}
+}
+
+// TestEachReachWordNamesItsReason: the Reach hook hears why a root is out of reach as a
+// reason a host can switch on, whether a check of it or a scan found it so, and none with
+// a root in reach.
+func TestEachReachWordNamesItsReason(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	held := fsx.RootChecker{Timeout: time.Millisecond, Stat: func(string) error { <-release; return nil }}
+	stat := func(answer error) fsx.RootChecker { return fsx.RootChecker{Stat: func(string) error { return answer }} }
+	for _, tc := range []struct {
+		name  string
+		check fsx.RootChecker
+		scan  error // what the catch-up's scan says of the root's reach
+		want  []model.RootReason
+	}{
+		{"gone", stat(fs.ErrNotExist), nil, []model.RootReason{model.RootGone}},
+		{"no answer", held, nil, []model.RootReason{model.RootNoAnswer}},
+		{"unreadable", stat(fs.ErrPermission), nil, []model.RootReason{model.RootUnreadable}},
+		{"empty, as a scan finds it", stat(nil), errEmptyRoot, []model.RootReason{"", model.RootEmpty}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := Root{LibraryPID: "L1", Path: t.TempDir()}
+			eng := &mockEngine{}
+			eng.setAway("L1", tc.scan)
+			var words reachLog
+			w := newWatcher(eng, []Root{root}, Options{Reach: words.add})
+			w.rootCheck = tc.check
+			w.owe(root, TriggerInitial)
+			w.rescanOwed(context.Background())
+			var got []model.RootReason
+			for _, r := range words.list() {
+				got = append(got, r.Reason)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("reasons %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAReportedEmptyRootIsHeldUntilItsFolderFills: a scan the watcher did not ask for that
+// finds a root standing empty, as a drive unplugged from its mount point leaves it, puts
+// the root out of reach at once, though a stat of it passes. It is looked at every
+// RootInterval, and once its folder holds something the hook hears it is back and the root
+// is caught up.
+func TestAReportedEmptyRootIsHeldUntilItsFolderFills(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root := Root{LibraryPID: "L1", Path: t.TempDir()}
+		tl := newTimeline()
+		eng := &mockEngine{asked: tl.ask}
+		var words reachLog
+		w := newWatcher(eng, []Root{root}, Options{RootInterval: 10 * time.Second, FullRescanInterval: -1, Reach: words.add})
+		running(t, w)
+		time.Sleep(5 * time.Second)
+		w.Report(root, "", errEmptyRoot, time.Now())
+		if got := words.list(); len(got) != 2 || got[1].Reachable || got[1].Reason != model.RootEmpty {
+			t.Fatalf("words %+v once the scan was reported, want in reach, then out of it for standing empty", got)
+		}
+		time.Sleep(22 * time.Second) // the looks at 15s and 25s find it empty still
+		writeFile(t, filepath.Join(root.Path, "song.mp3"))
+		time.Sleep(time.Minute) // the look at 35s finds it holding something
+		if got := words.states(); !slices.Equal(got, []bool{true, false, true}) {
+			t.Errorf("words %v, want in reach, out, back", got)
+		}
+		if got, want := tl.list(), []timedAsk{{0, "L1", "", TriggerInitial}, {35 * time.Second, "L1", "", TriggerFollow}}; !slices.Equal(got, want) {
+			t.Errorf("asks %+v, want %+v", got, want)
+		}
+	})
+}
+
+// TestAReportedScanThatFindsTheRootBack: a scan the watcher did not ask for that reaches a
+// root out of reach says it is back without waiting for the next look. One of a folder
+// owes the root the rest of its catch-up, and one of the whole library has just read it.
+func TestAReportedScanThatFindsTheRootBack(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, sub string
+		want      []timedAsk
+	}{
+		{"a folder", "Album", []timedAsk{{0, "L1", "", TriggerInitial}, {6 * time.Second, "L1", "", TriggerFollow}}},
+		{"the library", "", []timedAsk{{0, "L1", "", TriggerInitial}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				tl := newTimeline()
+				eng := &mockEngine{asked: tl.ask}
+				var words reachLog
+				root := Root{LibraryPID: "L1", Path: t.TempDir()}
+				w := newWatcher(eng, []Root{root}, Options{RootInterval: 10 * time.Second, FullRescanInterval: -1, Reach: words.add})
+				running(t, w)
+				time.Sleep(5 * time.Second)
+				w.Report(root, "", fs.ErrNotExist, time.Now())
+				time.Sleep(time.Second)
+				w.Report(root, tc.sub, nil, time.Now())
+				if got := words.states(); !slices.Equal(got, []bool{true, false, true}) {
+					t.Errorf("words %v once the second scan was reported, want in reach, out, back", got)
+				}
+				time.Sleep(time.Minute)
+				if got := tl.list(); !slices.Equal(got, tc.want) {
+					t.Errorf("asks %+v, want %+v", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// TestASkippedAskSaysNothingOfTheRootsReach: a host whose own scan covers an ask and finds
+// the root standing empty reports it and answers the ask skipped, which does not put the
+// root back in reach.
+func TestASkippedAskSaysNothingOfTheRootsReach(t *testing.T) {
+	t.Parallel()
+	root := Root{LibraryPID: "L1", Path: t.TempDir()}
+	var words reachLog
+	eng := &mockEngine{skip: func(Request) bool { return true }}
+	w := newWatcher(eng, []Root{root}, Options{Reach: words.add})
+	eng.asked = func(Request) error {
+		w.Report(root, "", errEmptyRoot, time.Now())
+		return nil
+	}
+	w.owe(root, TriggerInitial)
+	w.rescanOwed(context.Background())
+	if got := words.states(); !slices.Equal(got, []bool{true, false}) || w.inReach(root) {
+		t.Errorf("words %v, in reach %v; want the root left out of reach", got, w.inReach(root))
+	}
+}
+
+// TestAScanReachingTheRootDuringALookKeepsItsCatchUp: a look at a NAS slow to wake runs
+// out its time while a host's scan reaches the root. The scan's word stands, so what the
+// root was owed is asked, where refusing it left the root in reach with nothing to look at
+// it again.
+func TestAScanReachingTheRootDuringALookKeepsItsCatchUp(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root := Root{LibraryPID: "L1", Path: t.TempDir()}
+		tl := newTimeline()
+		eng := &mockEngine{asked: tl.ask}
+		var words reachLog
+		w := newWatcher(eng, []Root{root}, Options{RootInterval: 10 * time.Second, FullRescanInterval: -1, Reach: words.add})
+		w.rootCheck = fsx.RootChecker{Stat: func(string) error { time.Sleep(fsx.RootCheckTimeout + time.Second); return nil }}
+		running(t, w)
+		time.Sleep(4 * time.Second)
+		w.Report(root, "Album", nil, time.Now())
+		time.Sleep(time.Hour)
+		if got, want := tl.list(), []timedAsk{{fsx.RootCheckTimeout, "L1", "", TriggerInitial}}; !slices.Equal(got, want) {
+			t.Errorf("asks %+v, want %+v", got, want)
+		}
+		if got := words.states(); !slices.Equal(got, []bool{true}) {
+			t.Errorf("words %v, want the scan's alone", got)
+		}
+	})
+}
+
+// TestAWholeScanAnswersWhatARootMissedBeforeItBegan: a host scans a NAS whole that did not
+// answer before, and the root is back. A folder's ask turned away before that scan began is
+// answered by it, and one turned away while it ran may name a folder it had read already,
+// so the root is caught up. That holds whether the host reports the scan or only says when
+// it ran (Engine.Scanned), which the next look reads.
+func TestAWholeScanAnswersWhatARootMissedBeforeItBegan(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		during, reported bool
+		follow           time.Duration // when the root is caught up, 0 for never
+	}{
+		{"reported, turned away before", false, true, 0},
+		{"reported, turned away while it ran", true, true, 5 * time.Second},
+		{"looked up, turned away before", false, false, 0},
+		{"looked up, turned away while it ran", true, false, 11 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				root := Root{LibraryPID: "L1", Path: t.TempDir()}
+				tl := newTimeline()
+				eng := &mockEngine{asked: tl.ask}
+				w := newWatcher(eng, []Root{root}, Options{RootInterval: 10 * time.Second, FullRescanInterval: -1})
+				running(t, w)
+				until := func(at time.Duration) { time.Sleep(at - time.Since(tl.start)) }
+				folder := rescanReq{root: root, subPath: filepath.Join(root.Path, "Album")}
+				until(time.Second)
+				w.Report(root, "", fsx.ErrUnverified, time.Now())
+				until(2 * time.Second)
+				if !tc.during {
+					w.reqs <- folder
+				}
+				until(3 * time.Second)
+				began := time.Now()
+				until(4 * time.Second)
+				if tc.during {
+					w.reqs <- folder
+				}
+				until(5 * time.Second)
+				if tc.reported {
+					w.Report(root, "", nil, began)
+				} else {
+					eng.setScanned("L1", began)
+				}
+				time.Sleep(time.Hour)
+				want := []timedAsk{{0, "L1", "", TriggerInitial}}
+				if tc.follow > 0 {
+					want = append(want, timedAsk{tc.follow, "L1", "", TriggerFollow})
+				}
+				if got := tl.list(); !slices.Equal(got, want) {
+					t.Errorf("asks %+v, want %+v", got, want)
+				}
+			})
+		})
+	}
+}
+
+// TestANewReasonIsToldAndNotWarnedOf: a root that stays out of reach for another reason, a
+// share that timed out and was then unmounted, say, has the hook hear each reason once,
+// while the log warns of the one outage.
+func TestANewReasonIsToldAndNotWarnedOf(t *testing.T) {
+	t.Parallel()
+	root := Root{LibraryPID: "L1", Path: t.TempDir()}
+	var words reachLog
+	var logs lockedBuffer
+	w := newWatcher(&mockEngine{}, []Root{root}, Options{Reach: words.add})
+	w.log = slog.New(slog.NewTextHandler(&logs, nil))
+	for _, err := range []error{fsx.ErrUnverified, fsx.ErrUnverified, fs.ErrNotExist, fs.ErrPermission, nil} {
+		w.rootCheck = fsx.RootChecker{Stat: func(string) error { return err }}
+		if _, got := w.look(context.Background(), root); !errors.Is(got, err) {
+			t.Fatalf("the look = %v, want %v", got, err)
+		}
+	}
+	var got []model.RootReason
+	for _, r := range words.list() {
+		got = append(got, r.Reason)
+	}
+	if want := []model.RootReason{model.RootNoAnswer, model.RootGone, model.RootUnreadable, ""}; !slices.Equal(got, want) {
+		t.Errorf("reasons %q, want %q", got, want)
+	}
+	if n := logs.count("library root is not reachable"); n != 1 {
+		t.Errorf("the outage was logged %d times, want once:\n%s", n, logs.buf.String())
+	}
+}
+
+// TestARootThatLeavesDuringItsLookIsNotAsked: a library removed while a look waits on its
+// dead mount is not asked for once the look fails.
+func TestARootThatLeavesDuringItsLookIsNotAsked(t *testing.T) {
+	t.Parallel()
+	root := Root{LibraryPID: "L1", Path: t.TempDir()}
+	eng := &mockEngine{}
+	w := newWatcher(eng, []Root{root}, Options{})
+	w.noteReach(root, reachWord{}) // in reach until now
+	w.rootCheck = fsx.RootChecker{Stat: func(string) error {
+		w.setRoots(nil)
+		return fs.ErrNotExist
+	}}
+	w.owe(root, TriggerInitial)
+	w.rescanOwed(context.Background())
+	if got := eng.rescanList(); len(got) != 0 {
+		t.Errorf("asked %+v of a library that was removed", got)
 	}
 }

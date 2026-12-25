@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/colespringer/waxbin"
+	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/scan"
 	"github.com/spf13/cobra"
 )
@@ -33,7 +34,7 @@ func TestRebuildResultSaysWhyARootWasOutOfReach(t *testing.T) {
 	t.Parallel()
 	b, err := json.Marshal(scanResultJSON(&waxbin.ScanResult{
 		Total: scan.Result{RootUnreachable: true, MissingHeld: 3},
-		Runs:  []scan.Result{{LibraryName: "/mnt/music", RootUnreachable: true, RootReason: scan.RootEmpty, MissingHeld: 3}},
+		Runs:  []scan.Result{{LibraryName: "/mnt/music", RootUnreachable: true, RootReason: model.RootEmpty, MissingHeld: 3}},
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +57,7 @@ func TestRebuildResultSaysWhatTheGateHeld(t *testing.T) {
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
 	res := &waxbin.ScanResult{Total: scan.Result{RootUnreachable: true, MissingHeld: 10}, Runs: []scan.Result{
-		{LibraryPID: "L1", LibraryName: "/mnt/usb", RootUnreachable: true, RootReason: scan.RootEmpty, MissingHeld: 3},
+		{LibraryPID: "L1", LibraryName: "/mnt/usb", RootUnreachable: true, RootReason: model.RootEmpty, MissingHeld: 3},
 		{LibraryPID: "L2", LibraryName: "/srv/music", MissingHeld: 7},
 	}}
 	if err := renderRebuildResult(cmd, &globals{}, res); err != nil {

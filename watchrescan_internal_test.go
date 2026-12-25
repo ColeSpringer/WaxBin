@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/colespringer/waxbin/config"
 	"github.com/colespringer/waxbin/internal/testaudio"
@@ -118,5 +120,76 @@ func TestWatchRescanReportsWhatACanceledScanChanged(t *testing.T) {
 	out, err := (&watchEngine{lib: lib}).Rescan(ctx, watch.Request{LibraryPID: libs[0].PID})
 	if !out.Changed || waxerr.ReasonOf(err) != jobs.ReasonCancelRequested {
 		t.Errorf("rescan changed = %v (err %v), want the change beside the cancel", out.Changed, err)
+	}
+}
+
+// TestAWatchIsNotToldOfTheScanItAskedFor: a watch has the scan it asked for as the answer,
+// so that scan is not told to it as another's is, and a watch that ended is told nothing.
+func TestAWatchIsNotToldOfTheScanItAskedFor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	lib, err := openSeeded(t, ctx, Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"),
+		Roots: []config.Root{{Path: root, Mode: model.ModeInPlace}}})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = lib.Close() })
+	song := filepath.Join(root, "1.mp3")
+	writeRaw(t, song, testaudio.BuildMP3WithAudio("Song", "Band", "One", 1, testaudio.AudioWithSeed(4)))
+	var away atomic.Int32
+	caughtUp := make(chan struct{}, 1)
+	watchCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		done <- lib.Watch(watchCtx, WatchOptions{FullRescanInterval: -1,
+			OnActivity: func(WatchActivity) {
+				select {
+				case caughtUp <- struct{}{}:
+				default:
+				}
+			},
+			OnReach: func(r WatchReach) {
+				if !r.Reachable {
+					away.Add(1)
+				}
+			}})
+	}()
+	select {
+	case <-caughtUp:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watch never caught its root up")
+	}
+	var engine *watchEngine
+	lib.watchesMu.Lock()
+	for e := range lib.watches {
+		engine = e
+	}
+	lib.watchesMu.Unlock()
+	libs, err := lib.Libraries(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(song); err != nil {
+		t.Fatal(err)
+	}
+	out, err := engine.Rescan(ctx, watch.Request{LibraryPID: libs[0].PID})
+	if err != nil || out.OutOfReach == nil {
+		t.Fatalf("rescan of the emptied root = %+v (err %v), want it out of reach", out, err)
+	}
+	if n := away.Load(); n != 0 {
+		t.Errorf("the watch was told %d times what its own ask answers", n)
+	}
+	if _, err := lib.Scan(ctx, ScanRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := away.Load(); n != 1 {
+		t.Errorf("the watch heard of another's scan %d times, want once", n)
+	}
+	stop()
+	<-done
+	if n := len(lib.watches); n != 0 {
+		t.Errorf("%d watches are still told of scans after the last ended", n)
 	}
 }

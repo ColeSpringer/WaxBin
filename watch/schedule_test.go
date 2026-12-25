@@ -295,21 +295,32 @@ func TestTheStartSyncIsNotHeldByARootOutOfReach(t *testing.T) {
 	})
 }
 
-// TestAWholeAskCarriesWhatTheRootWasOwed: a scheduled or full rescan that answers what a
-// root was owed, or kept after a busy lease, asks for that when it is the stronger, so a
-// root the retry found back is still caught up for follow when the due timer wins the
-// race to it.
+// TestAWholeAskCarriesWhatTheRootWasOwed: a whole rescan answers everything its root was
+// owed, or kept for after a busy lease, and names each, the strongest first, so a root the
+// retry found back is still caught up for follow when the due timer wins the race to it,
+// and a host can tell a plain catch-up from one that events were lost in.
 func TestAWholeAskCarriesWhatTheRootWasOwed(t *testing.T) {
 	t.Parallel()
+	owed := func(w *Watcher, ctx context.Context) { w.rescanOwed(ctx) }
 	for _, tc := range []struct {
 		name string
 		pass func(*Watcher, context.Context)
 		owe  func(*Watcher, Root)
 		want rescanCall
+		all  []Trigger
 	}{
-		{"scheduled, owed follow", (*Watcher).rescanDue, func(w *Watcher, r Root) { w.owe(r, TriggerFollow) }, rescanCall{libPID: "L1", trigger: TriggerFollow}},
-		{"scheduled, kept initial", (*Watcher).rescanDue, func(w *Watcher, r Root) { w.keep(r, TriggerInitial) }, rescanCall{libPID: "L1", trigger: TriggerInitial}},
-		{"full, owed follow", (*Watcher).rescanFull, func(w *Watcher, r Root) { w.owe(r, TriggerFollow) }, rescanCall{libPID: "L1", force: true, trigger: TriggerFollow}},
+		{"scheduled, owed follow", (*Watcher).rescanDue, func(w *Watcher, r Root) { w.owe(r, TriggerFollow) },
+			rescanCall{libPID: "L1", trigger: TriggerFollow}, []Trigger{TriggerFollow, TriggerScheduled}},
+		{"scheduled, kept initial", (*Watcher).rescanDue, func(w *Watcher, r Root) { w.keep(r, setOf(TriggerInitial)) },
+			rescanCall{libPID: "L1", trigger: TriggerInitial}, []Trigger{TriggerInitial, TriggerScheduled}},
+		{"scheduled, owed live", (*Watcher).rescanDue, func(w *Watcher, r Root) { w.owe(r, TriggerLive) },
+			rescanCall{libPID: "L1", trigger: TriggerScheduled}, []Trigger{TriggerScheduled, TriggerLive}},
+		{"full, owed follow", (*Watcher).rescanFull, func(w *Watcher, r Root) { w.owe(r, TriggerFollow) },
+			rescanCall{libPID: "L1", force: true, trigger: TriggerFollow}, []Trigger{TriggerFollow, TriggerFull}},
+		{"owed live, kept initial", owed, func(w *Watcher, r Root) { w.keep(r, setOf(TriggerInitial)); w.owe(r, TriggerLive) },
+			rescanCall{libPID: "L1", trigger: TriggerInitial}, []Trigger{TriggerInitial, TriggerLive}},
+		{"owed live, then follow", owed, func(w *Watcher, r Root) { w.owe(r, TriggerLive); w.owe(r, TriggerFollow) },
+			rescanCall{libPID: "L1", trigger: TriggerFollow}, []Trigger{TriggerFollow, TriggerLive}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -323,9 +334,160 @@ func TestAWholeAskCarriesWhatTheRootWasOwed(t *testing.T) {
 			if got := eng.rescanList(); !slices.Equal(got, []rescanCall{tc.want}) {
 				t.Errorf("rescans %+v, want %+v", got, tc.want)
 			}
+			if got := eng.triggerLists(); !slices.EqualFunc(got, [][]Trigger{tc.all}, slices.Equal) {
+				t.Errorf("triggers %q, want %q", got, tc.all)
+			}
 			if got := acts.list(); !slices.Equal(got, []Activity{{Trigger: tc.want.trigger}}) {
 				t.Errorf("heartbeats %+v, want one for %s", got, tc.want.trigger)
 			}
+		})
+	}
+}
+
+// TestABurstDuringAPutOffCatchUpIsNamedBesideIt: a catch-up a busy lease put off, as an
+// import running while the watcher starts does, and the folders that import went on to
+// change, more than are kept one by one, reach the engine as one ask that names both.
+func TestABurstDuringAPutOffCatchUpIsNamedBesideIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root := Root{LibraryPID: "L1", Path: t.TempDir()}
+		var busy atomic.Bool
+		busy.Store(true)
+		eng := &mockEngine{asked: func(Request) error {
+			if busy.Load() {
+				return errBusy
+			}
+			return nil
+		}}
+		w := newWatcher(eng, []Root{root}, Options{RootInterval: 10 * time.Second, FullRescanInterval: -1})
+		running(t, w)
+		time.Sleep(time.Second)
+		for i := range maxKeptDirs + 1 {
+			w.reqs <- rescanReq{root: root, subPath: filepath.Join(root.Path, fmt.Sprintf("Album %03d", i))}
+		}
+		time.Sleep(time.Second)
+		busy.Store(false)
+		before := eng.rescanCount()
+		time.Sleep(10 * time.Second)
+		if got := eng.triggerLists()[before:]; !slices.EqualFunc(got, [][]Trigger{{TriggerInitial, TriggerLive}}, slices.Equal) {
+			t.Errorf("asks after the retry %q, want one for initial and live", got)
+		}
+		if got := eng.triggerLists()[1]; !slices.Equal(got, []Trigger{TriggerLive}) {
+			t.Errorf("a folder's ask names %q, want live", got)
+		}
+	})
+}
+
+// TestABusyAskIsKeptButForTheSchedule: a busy lease keeps what a whole rescan was for, the
+// full-content one included, since only another as thorough would answer it. The scheduled
+// one is let go: the job that holds the lease may be the scan that makes it needless, which
+// the schedule's next look finds out.
+func TestABusyAskIsKeptButForTheSchedule(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		pass func(*Watcher, context.Context)
+		owed bool
+		want [][]Trigger
+	}{
+		{"scheduled", (*Watcher).rescanDue, false, [][]Trigger{{TriggerScheduled}}},
+		{"scheduled, owed live", (*Watcher).rescanDue, true, [][]Trigger{{TriggerScheduled, TriggerLive}, {TriggerLive}}},
+		{"full", (*Watcher).rescanFull, false, [][]Trigger{{TriggerFull}, {TriggerFull}}},
+		{"full, owed live", (*Watcher).rescanFull, true, [][]Trigger{{TriggerFull, TriggerLive}, {TriggerFull, TriggerLive}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := Root{LibraryPID: "L1", Path: t.TempDir()}
+			turned := false
+			eng := &mockEngine{asked: func(Request) error {
+				if !turned {
+					turned = true
+					return errBusy
+				}
+				return nil
+			}}
+			w := newWatcher(eng, []Root{root}, Options{Interval: time.Minute})
+			w.sched[root] = &rootSched{last: time.Now().Add(-time.Hour)}
+			if tc.owed {
+				w.owe(root, TriggerLive)
+			}
+			ctx := context.Background()
+			tc.pass(w, ctx)
+			w.retry(ctx)
+			for !w.rescanOwed(ctx) {
+			}
+			if got := eng.triggerLists(); !slices.EqualFunc(got, tc.want, slices.Equal) {
+				t.Errorf("asks %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAFullRescanABusyLeasePutOffRunsOnceItIsFree: an import running as the full-content
+// rescan comes due puts it off until the import is done, not to the next cycle hours away,
+// and it is then the forced rescan it was, with the analyze pass that follows one.
+func TestAFullRescanABusyLeasePutOffRunsOnceItIsFree(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		tl := newTimeline()
+		tr := &trail{}
+		eng := &mockEngine{trail: tr, asked: func(req Request) error {
+			tl.note(req)
+			if req.Force && time.Since(tl.start) < time.Hour+15*time.Second {
+				return errBusy
+			}
+			return nil
+		}}
+		w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: t.TempDir()}}, Options{RootInterval: 10 * time.Second, FullRescanInterval: time.Hour, Analyze: true})
+		running(t, w)
+		time.Sleep(90 * time.Minute)
+		want := []timedAsk{{0, "L1", "", TriggerInitial}, {time.Hour, "L1", "", TriggerFull},
+			{time.Hour + 10*time.Second, "L1", "", TriggerFull}, {time.Hour + 20*time.Second, "L1", "", TriggerFull}}
+		if got := tl.list(); !slices.Equal(got, want) {
+			t.Errorf("asks %+v, want %+v", got, want)
+		}
+		if got := eng.rescanList(); !got[len(got)-1].force {
+			t.Errorf("the rescan put off ran as %+v, want it forced", got[len(got)-1])
+		}
+		if got := tr.list(); got[len(got)-1] != "analyze" {
+			t.Errorf("trail %q, want an analyze pass after the full rescan", got)
+		}
+	})
+}
+
+// TestAScheduledAskThatNeverRunsIsAskedOnceAnInterval: a scheduled rescan the host keeps
+// skipping, the store keeps failing or a person keeps canceling is asked again an Interval
+// after each try, not at once.
+func TestAScheduledAskThatNeverRunsIsAskedOnceAnInterval(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		skip bool
+		err  error
+	}{{"skipped", true, nil}, {"failed in the store", false, errStore}, {"canceled on request", false, errCanceled}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				tl := newTimeline()
+				eng := &mockEngine{asked: func(req Request) error {
+					tl.note(req)
+					if len(tl.list()) > 10 {
+						time.Sleep(time.Hour) // a loop asking without a wait never lets the clock move
+					}
+					if req.Trigger == TriggerScheduled {
+						return tc.err
+					}
+					return nil
+				}, skip: func(req Request) bool { return tc.skip && req.Trigger == TriggerScheduled }}
+				w := newWatcher(eng, []Root{{LibraryPID: "L1", Path: t.TempDir()}}, Options{Interval: time.Minute, RootInterval: 10 * time.Second, FullRescanInterval: -1})
+				running(t, w)
+				time.Sleep(3*time.Minute + 30*time.Second)
+				want := []timedAsk{{0, "L1", "", TriggerInitial}, {time.Minute, "L1", "", TriggerScheduled},
+					{2 * time.Minute, "L1", "", TriggerScheduled}, {3 * time.Minute, "L1", "", TriggerScheduled}}
+				if got := tl.list(); !slices.Equal(got, want) {
+					t.Errorf("asks %+v, want %+v", got, want)
+				}
+			})
 		})
 	}
 }

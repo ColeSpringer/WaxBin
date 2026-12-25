@@ -160,10 +160,15 @@ type Library struct {
 	fpcalc    string
 	fpcalcErr error
 
-	// scanned holds when each library's last whole scan that reached its root ended
-	// (Scanned).
+	// scanned holds when each library's last whole scan that reached its root began and
+	// ended (Scanned).
 	scannedMu sync.Mutex
-	scanned   map[model.PID]time.Time
+	scanned   map[model.PID]scanSpan
+
+	// watches holds the watches running (Watch), each told what the scans run here find of
+	// its roots (tellWatches).
+	watchesMu sync.Mutex
+	watches   map[*watchEngine]*watch.Watcher
 }
 
 // Open opens (creating if needed) the catalog and wires the subsystems. A
@@ -1468,7 +1473,10 @@ type WatchReach struct {
 	LibraryPID model.PID
 	Root       string
 	Reachable  bool
-	Err        error // why the root is out of reach; nil when Reachable
+	// Reason and Err say why the root is out of reach, Err in words; both are empty when
+	// Reachable.
+	Reason model.RootReason
+	Err    error
 }
 
 // WatchOptions configures a foreground watch (see watch.Options).
@@ -1486,8 +1494,10 @@ type WatchOptions struct {
 	SyncSources        bool
 	// OnActivity, when set, is called after each cycle for a CLI heartbeat.
 	OnActivity func(WatchActivity)
-	// OnReach, when set, is told a root's reach when it is first known and each time it
-	// changes, one word at a time; it must not block.
+	// OnReach, when set, is told a root's reach when it is first known and each time it, or
+	// the reason a root is out of reach, changes, one word at a time. A Scan of this Library
+	// that finds a root out of reach, or back, runs it before Scan returns, so it must not
+	// block, run a scan or take a lock its host holds around one.
 	OnReach func(WatchReach)
 }
 
@@ -1507,6 +1517,9 @@ type WatchOptions struct {
 // tree is armed or released then too. A watch of every library starts with none
 // registered and waits for one. A watch of one library refuses a pid that names none, and
 // stops once that library is removed, returning CodeNotFound.
+//
+// A scan run through this Library while it watches tells the watch what it found of each
+// root, so OnReach hears of a drive that scan found unplugged, or back, as the scan ends.
 func (l *Library) Watch(ctx context.Context, opts WatchOptions) error {
 	if l.ReadOnly() {
 		return waxerr.New(waxerr.CodeUnsupported, "Library.Watch", "watch requires a read-write library")
@@ -1523,10 +1536,11 @@ func (l *Library) Watch(ctx context.Context, opts WatchOptions) error {
 	var reach func(watch.Reach)
 	if opts.OnReach != nil {
 		reach = func(r watch.Reach) {
-			opts.OnReach(WatchReach{LibraryPID: r.Root.LibraryPID, Root: r.Root.Path, Reachable: r.Reachable, Err: r.Err})
+			opts.OnReach(WatchReach{LibraryPID: r.Root.LibraryPID, Root: r.Root.Path, Reachable: r.Reachable, Reason: r.Reason, Err: r.Err})
 		}
 	}
-	w := watch.New(&watchEngine{lib: l, libPID: opts.LibraryPID}, watch.Options{
+	e := &watchEngine{lib: l, libPID: opts.LibraryPID}
+	w := watch.New(e, watch.Options{
 		Interval:           opts.Interval,
 		FullRescanInterval: opts.FullRescanInterval,
 		SyncInterval:       opts.SyncInterval,
@@ -1538,7 +1552,35 @@ func (l *Library) Watch(ctx context.Context, opts WatchOptions) error {
 		Notify:             notify,
 		Reach:              reach,
 	}, l.log)
+	l.watchesMu.Lock()
+	if l.watches == nil {
+		l.watches = map[*watchEngine]*watch.Watcher{}
+	}
+	l.watches[e] = w
+	l.watchesMu.Unlock()
+	defer func() {
+		l.watchesMu.Lock()
+		delete(l.watches, e)
+		l.watchesMu.Unlock()
+	}()
 	return w.Run(ctx)
+}
+
+// askedBy keys, in a scan's context, the watch that asked for it.
+type askedBy struct{}
+
+// tellWatches tells the running watches whether a scan of lib, or of subPath in it, that
+// began at began reached the root, but for the one that asked for the scan, which has it as
+// the answer.
+func (l *Library) tellWatches(ctx context.Context, lib *model.Library, subPath string, r *scan.Result, began time.Time) {
+	l.watchesMu.Lock()
+	watches := maps.Clone(l.watches)
+	l.watchesMu.Unlock()
+	for e, w := range watches {
+		if ctx.Value(askedBy{}) != e {
+			w.Report(watchRoot(lib), subPath, r.OutOfReach(), began)
+		}
+	}
 }
 
 // watchEngine adapts the facade to the watch.Engine port, so the watch package need
@@ -1574,13 +1616,17 @@ func (e *watchEngine) Roots(ctx context.Context) ([]watch.Root, error) {
 func watchRoots(libs []*model.Library) []watch.Root {
 	roots := make([]watch.Root, 0, len(libs))
 	for _, lib := range libs {
-		roots = append(roots, watch.Root{LibraryPID: lib.PID, Path: string(lib.Root)})
+		roots = append(roots, watchRoot(lib))
 	}
 	return roots
 }
 
+func watchRoot(lib *model.Library) watch.Root {
+	return watch.Root{LibraryPID: lib.PID, Path: string(lib.Root)}
+}
+
 func (e *watchEngine) Rescan(ctx context.Context, req watch.Request) (watch.Outcome, error) {
-	res, err := e.lib.Scan(ctx, ScanRequest{LibraryPID: req.LibraryPID, SubPath: req.SubPath, Force: req.Force})
+	res, err := e.lib.Scan(context.WithValue(ctx, askedBy{}, e), ScanRequest{LibraryPID: req.LibraryPID, SubPath: req.SubPath, Force: req.Force})
 	if res == nil {
 		return watch.Outcome{}, err
 	}
@@ -1591,7 +1637,9 @@ func (e *watchEngine) Rescan(ctx context.Context, req watch.Request) (watch.Outc
 	return watch.Outcome{Changed: res.Total.Changed(), OutOfReach: res.Total.OutOfReach()}, err
 }
 
-func (e *watchEngine) Scanned(libPID model.PID) time.Time { return e.lib.Scanned(libPID) }
+func (e *watchEngine) Scanned(libPID model.PID) (began, ended time.Time) {
+	return e.lib.Scanned(libPID)
+}
 
 func (e *watchEngine) Analyze(ctx context.Context) error {
 	_, err := e.lib.Analyze(ctx, AnalyzeOptions{})

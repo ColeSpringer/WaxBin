@@ -289,9 +289,7 @@ func (u *liveRoot) run(ctx context.Context) {
 			if !unopened {
 				// What a restart owes cannot wait for an arm that may be long in coming,
 				// and the session that opens at last owes the root after its arm.
-				if trigger != "" {
-					w.owe(u.root, trigger)
-				}
+				w.owe(u.root, trigger)
 				trigger = TriggerFollow
 				w.log.Warn("watch: live events unavailable; they are tried again later", hint("root", u.path, "err", err)...)
 				unopened = true
@@ -524,7 +522,7 @@ func (u *liveRoot) arm(ctx context.Context, lw *liveWatch, trigger Trigger) bool
 	u.begun.Store(true)
 	if !u.caughtUp.Load() {
 		u.catchUp()
-	} else if trigger != "" && lw.watched(u.path) {
+	} else if lw.watched(u.path) {
 		w.owe(u.root, trigger)
 	}
 	switch {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/colespringer/waxbin/internal/pathx"
+	"github.com/colespringer/waxbin/model"
 )
 
 // RootCheckTimeout bounds how long a root check waits: a stat of a network mount whose
@@ -26,6 +27,21 @@ var ErrUnverified = errors.New("root check timed out")
 // ErrEmpty is Holds's answer for a folder with nothing in it but litter, which is how a
 // mount point looks without its drive.
 var ErrEmpty = errors.New("the folder is empty")
+
+// ReasonOf names why a check of a root, or a read of it, failed with err; "" for nil.
+func ReasonOf(err error) model.RootReason {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, fs.ErrNotExist):
+		return model.RootGone
+	case errors.Is(err, ErrUnverified):
+		return model.RootNoAnswer
+	case errors.Is(err, ErrEmpty):
+		return model.RootEmpty
+	}
+	return model.RootUnreadable
+}
 
 // RootChecker runs RootUnreachable bounded in time. Its zero value stats with
 // RootUnreachable and waits RootCheckTimeout; Stat and Timeout replace either, and Eval
