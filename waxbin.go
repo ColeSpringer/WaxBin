@@ -3051,7 +3051,7 @@ func (l *Library) reanchorBookIdentity(ctx context.Context, itemPID, filePID mod
 		l.log.Warn("book re-anchor file lookup", "item", itemPID, "err", err)
 		return
 	}
-	fm, err := meta.NewReader().Inspect(ctx, string(file.Path))
+	fm, err := meta.NewReader().ReadTags(ctx, string(file.Path))
 	if err != nil {
 		l.log.Warn("book re-anchor read", "item", itemPID, "err", err)
 		return

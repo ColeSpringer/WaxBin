@@ -3,8 +3,8 @@ module github.com/colespringer/waxbin
 go 1.26.0
 
 require (
-	github.com/colespringer/waxflow v0.0.0-20261213001029-6ddab6013769
-	github.com/colespringer/waxlabel v1.13.1
+	github.com/colespringer/waxflow v0.0.0-20261224151604-a9e259607574
+	github.com/colespringer/waxlabel v1.15.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gofrs/flock v0.13.1
 	github.com/oklog/ulid/v2 v2.1.2

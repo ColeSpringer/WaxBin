@@ -24,18 +24,17 @@ import (
 // analyze.effectiveVersion's comment asks (does loudness.AnalysisVersion move?) is asked
 // rather than skipped; update the table once it is answered.
 //
-// The 6ddab60 bump moved two. wmalossless-dec-2 and wmavoice-dec-2 end a file cut short
-// at its last whole frame or superframe where they failed, and wmavoice-dec-2 resumes
-// after a damaged packet; the whole files tried decode to the same samples. Files that failed
-// were never stamped and are retried anyway, so neither move stales a measurement;
-// loudness.AnalysisVersion moved to 5 for the demuxers (see there).
+// The a9e2596 bump moved AAC's two. aac-dec-4 and aac-hedec-3 play noise bands at the energy
+// the stream states, which moved every AAC file tried that codes them (ffmpeg's encoder does
+// unless told not to), an fdk one by 0.9 LU, and play on past a damaged frame that ended the
+// decode. loudness.AnalysisVersion moved to 6 for them and for the demuxers.
 var decoderVersions = map[string]string{
 	"pcm":         "pcm-1",
 	"flac":        "flac-dec-2",
 	"mp3":         "mp3-dec-1",
 	"alac":        "alac-dec-1",
-	"aac-lc":      "aac-dec-3",
-	"he-aac":      "aac-hedec-2",
+	"aac-lc":      "aac-dec-4",
+	"he-aac":      "aac-hedec-3",
 	"wavpack":     "wavpack-dec-1",
 	"ape":         "ape-dec-1",
 	"wma":         "wma-dec-3",
@@ -72,22 +71,24 @@ func TestWaxFlowDecoderVersionsPinned(t *testing.T) {
 
 // demuxerVersions pins each WaxFlow input's demuxer version, which a demuxer bumps when
 // it delivers other samples for an unchanged file (another trim, another track). The
-// decoder pins cannot see that: the 6ddab60 bump's stale measurements, a chained Ogg
-// file read to its first link and an MP3 of joined streams to its first, were the Ogg
-// and MPEG demuxers'. Demuxers carry a version from that bump on.
+// decoder pins cannot see that. The a9e2596 bump moved five, and two stale a measurement:
+// mpa-demux-7 reads joined MP3s whose parts end in an mp3gain tag or an odd ID3v1 tag past
+// the first of them, and flacn-demux-4 gives a FLAC with a speaker mask its own layout,
+// which loudness weighs channels by. The Matroska, Ogg and MP4 moves (exact Vorbis seeks,
+// links listed, sound track tags) left every whole file tried as it was.
 var demuxerVersions = map[string]string{
-	"flac":     "flacn-demux-3",
+	"flac":     "flacn-demux-4",
 	"wav":      "riff-demux-2",
 	"aiff":     "aiff-demux-2",
-	"ogg":      "ogg-demux-6",
-	"mp4":      "mp4-demux-6",
-	"mka":      "mka-demux-4",
+	"ogg":      "ogg-demux-7",
+	"mp4":      "mp4-demux-7",
+	"mka":      "mka-demux-7",
 	"adts":     "adts-demux-3",
 	"ape":      "apen-demux-3",
 	"wavpack":  "wv-demux-4",
 	"wma":      "asf-demux-6",
 	"musepack": "mpc-demux-4",
-	"mp3":      "mpa-demux-5",
+	"mp3":      "mpa-demux-7",
 }
 
 func TestWaxFlowDemuxerVersionsPinned(t *testing.T) {

@@ -376,20 +376,19 @@ func TestFastPathReadsATrackInAnAudiobookLibrary(t *testing.T) {
 	}
 }
 
-// inspectingReader counts full reads apart from tag-only ones.
-type inspectingReader struct {
-	inner           *meta.Adapter
-	reads, inspects int
+// fullReadCounter counts full reads, leaving tags-only ones out.
+type fullReadCounter struct {
+	inner *meta.Adapter
+	reads int
 }
 
-func (r *inspectingReader) Read(ctx context.Context, path string) (*meta.FileMeta, error) {
+func (r *fullReadCounter) Read(ctx context.Context, path string) (*meta.FileMeta, error) {
 	r.reads++
 	return r.inner.Read(ctx, path)
 }
 
-func (r *inspectingReader) Inspect(ctx context.Context, path string) (*meta.FileMeta, error) {
-	r.inspects++
-	return r.inner.Inspect(ctx, path)
+func (r *fullReadCounter) ReadTags(ctx context.Context, path string) (*meta.FileMeta, error) {
+	return r.inner.ReadTags(ctx, path)
 }
 
 // TestUntaggedBooksInAnAuthorFolderStayApart: files with no album whose names are not part
@@ -443,7 +442,7 @@ func TestNewBookDoesNotRereadItsSiblings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ensure lib: %v", err)
 	}
-	r := &inspectingReader{inner: meta.NewReader()}
+	r := &fullReadCounter{inner: meta.NewReader()}
 	sc := New(st, r, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	for i, title := range []string{"Alpha", "Beta", "Gamma", "Delta", "Epsilon"} {
 		writeUnder(t, root, "Author/"+title+".mp3", testaudio.MP3Spec{Title: title, Artist: "Author", Album: title,
@@ -618,7 +617,7 @@ func TestFolderSettleSkipsPartsAlreadyIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ensure lib: %v", err)
 	}
-	r := &inspectingReader{inner: meta.NewReader()}
+	r := &fullReadCounter{inner: meta.NewReader()}
 	sc := New(st, r, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	for i := 1; i <= 2; i++ {
 		writeUnder(t, root, "Author/Tome/0"+string(rune('0'+i))+".mp3", testaudio.MP3Spec{Title: "Chapter " + string(rune('0'+i)),

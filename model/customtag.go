@@ -1,6 +1,7 @@
 package model
 
 import (
+	"maps"
 	"slices"
 	"strings"
 )
@@ -86,6 +87,46 @@ var reservedTagKeys = map[string]bool{
 	TagWaxbinItemPID: true,
 }
 
+// fileStampTagKeys are what tools leave about the file they wrote, reserved because it says
+// nothing of the work and would put an "isom" or a "SoundHandler" in every converted file's
+// tags: a leveler's figures, an encoder's settings, what ffmpeg carries off the file it
+// converts, and the statistics of a Matroska track. It is the list WaxLabel's copy leaves out
+// (tag.Key.DescribesOwnAudio), which the tag library keeps to itself; meta checks these
+// against it.
+var fileStampTagKeys = map[string]bool{
+	// mp3gain, metaflac, loudgain and the Opus header's companions, beside REPLAYGAIN_*.
+	"MP3GAIN_MINMAX": true, "MP3GAIN_ALBUM_MINMAX": true, "MP3GAIN_UNDO": true,
+	"REPLAYGAIN_REFERENCE_LOUDNESS": true, "REPLAYGAIN_TRACK_RANGE": true, "REPLAYGAIN_ALBUM_RANGE": true,
+	"R128_TRACK_GAIN": true, "R128_ALBUM_GAIN": true,
+	// How it was encoded, as opusenc, flac, dBpoweramp, foobar2000, Mp3tag, Picard and
+	// Matroska name that, and the length an ID3 tag states.
+	"ENCODER_OPTIONS": true, "WAVEFORMATEXTENSIBLE_CHANNEL_MASK": true, "ENCODER SETTINGS": true,
+	"ENCODERSETTINGS": true, "ENCODER_SETTINGS": true, "ENCODING SETTINGS": true, "ENCODING_SETTINGS": true,
+	"ENCODED BY": true, "TLEN": true,
+	// An MP4's container and iTunes' encode, off a file ffmpeg converted.
+	"MAJOR_BRAND": true, "MINOR_VERSION": true, "COMPATIBLE_BRANDS": true, "HANDLER_NAME": true, "VENDOR_ID": true,
+	"COM.ANDROID.VERSION": true, "ITUNSMPB": true, "ITUNNORM": true, "ENCODING PARAMS": true, "ENCODING_PARAMS": true,
+	// Windows' WMA encoders.
+	"MEDIAFOUNDATIONVERSION": true, "ISVBR": true, "WMFSDKVERSION": true, "WMFSDKNEEDED": true,
+	"DEVICECONFORMANCETEMPLATE": true, "WMADRCPEAKREFERENCE": true, "WMADRCPEAKTARGET": true,
+	"WMADRCAVERAGEREFERENCE": true, "WMADRCAVERAGETARGET": true, "WM/WMADRCPEAKREFERENCE": true,
+	"WM/WMADRCPEAKTARGET": true, "WM/WMADRCAVERAGEREFERENCE": true, "WM/WMADRCAVERAGETARGET": true,
+	// mkvmerge's and MakeMKV's track statistics, plain and in the language older ones gave
+	// them. MakeMKV's SOURCE_ID is one only so: the plain name is an acquisition's.
+	"BPS": true, "DURATION": true, "NUMBER_OF_FRAMES": true, "NUMBER_OF_BYTES": true,
+	"_STATISTICS_TAGS": true, "_STATISTICS_WRITING_APP": true, "_STATISTICS_WRITING_DATE_UTC": true,
+	"BPS-ENG": true, "DURATION-ENG": true, "NUMBER_OF_FRAMES-ENG": true, "NUMBER_OF_BYTES-ENG": true,
+	"_STATISTICS_TAGS-ENG": true, "_STATISTICS_WRITING_APP-ENG": true, "_STATISTICS_WRITING_DATE_UTC-ENG": true,
+	"SOURCE_ID-ENG": true,
+}
+
+// IsFileStampTagKey reports whether key (canonical uppercase) is reserved because it
+// describes the file and not the work.
+func IsFileStampTagKey(key string) bool { return fileStampTagKeys[key] }
+
+// FileStampTagKeys returns the keys IsFileStampTagKey knows, sorted.
+func FileStampTagKeys() []string { return slices.Sorted(maps.Keys(fileStampTagKeys)) }
+
 // retargetedTagKeys are the custom keys a tag write lands on another field on every format:
 // the tag library reads each as another spelling of one of its own (YEAR is the recording
 // date, MUSICBRAINZ_ALBUMSTATUS is RELEASESTATUS) and writes it there. They stay unreserved
@@ -142,21 +183,24 @@ func BookOwnedTagKeys() []string {
 }
 
 // IsReservedTagKey reports whether key (canonical uppercase) is one WaxBin owns through
-// another surface, so it may not be used as a custom tag. It is the single source of
-// truth shared by the scan-time custom-tag collector (which skips these) and the
-// SetItemTags edit (which rejects them).
-func IsReservedTagKey(key string) bool { return reservedTagKeys[key] }
+// another surface or that describes the file alone (FileStampTagKeys), so it may not be
+// used as a custom tag. It is the single source of truth shared by the scan-time
+// custom-tag collector (which skips these) and the SetItemTags edit (which rejects them).
+func IsReservedTagKey(key string) bool { return reservedTagKeys[key] || fileStampTagKeys[key] }
 
 // ReservedTagKeys returns the reserved keys in sorted order, for the callers that
 // need the whole set rather than one lookup: the store names it in SQL to sweep the
 // "tag.<KEY>" provenance rows a newly reserved key stranded.
 func ReservedTagKeys() []string {
-	out := make([]string, 0, len(reservedTagKeys))
-	for k := range reservedTagKeys {
-		out = append(out, k)
-	}
-	slices.Sort(out)
-	return out
+	return slices.Sorted(func(yield func(string) bool) {
+		for _, keys := range []map[string]bool{reservedTagKeys, fileStampTagKeys} {
+			for k := range keys {
+				if !yield(k) {
+					return
+				}
+			}
+		}
+	})
 }
 
 // CanonicalTagKey normalizes a tag key to its canonical uppercase-ASCII form and

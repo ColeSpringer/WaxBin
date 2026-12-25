@@ -1,19 +1,25 @@
 package meta
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/colespringer/waxbin/art"
+	"github.com/colespringer/waxbin/decode"
 	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
@@ -31,6 +37,7 @@ func NewReader() *Adapter { return &Adapter{} }
 
 var _ Reader = (*Adapter)(nil)
 var _ Inspector = (*Adapter)(nil)
+var _ TagReader = (*Adapter)(nil)
 
 // fileSource adapts an *os.File to waxlabel.ReaderAtSized (positioned reads plus
 // a fixed size), so one open file feeds both the parse and the essence hash.
@@ -47,17 +54,32 @@ func (s *fileSource) Size() int64                             { return s.size }
 // carries no hashable essence yields a populated FileMeta with an empty
 // EssenceHash (the scanner falls back to the content hash).
 func (a *Adapter) Read(ctx context.Context, path string) (*FileMeta, error) {
-	return a.read(ctx, path, "meta.Read", true)
+	return a.read(ctx, path, "meta.Read", readAll)
 }
 
-// Inspect is Read without the essence hash, which is a read of the whole audio
-// region. The audit's corrupt-audio probe wants the parse verdict and the
+// Inspect is Read without the essence hash, which is a read of the whole audio region,
+// or the walk (walkAudio), so a file whose audio runs on has the parse's length and no
+// unplayed_audio. The audit's corrupt-audio probe wants the parse verdict and the
 // diagnostics, not the identity, and it goes on to decode the audio anyway.
 func (a *Adapter) Inspect(ctx context.Context, path string) (*FileMeta, error) {
-	return a.read(ctx, path, "meta.Inspect", false)
+	return a.read(ctx, path, "meta.Inspect", readParse)
 }
 
-func (a *Adapter) read(ctx context.Context, path, op string, hashEssence bool) (*FileMeta, error) {
+// ReadTags reads path's tags and none of its audio (TagReader).
+func (a *Adapter) ReadTags(ctx context.Context, path string) (*FileMeta, error) {
+	return a.read(ctx, path, "meta.ReadTags", readTags)
+}
+
+// readDepth is how much of a file a read takes in.
+type readDepth int
+
+const (
+	readTags  readDepth = iota // the tags alone
+	readParse                  // and what a parse says of the audio
+	readAll                    // and the essence hash
+)
+
+func (a *Adapter) read(ctx context.Context, path, op string, depth readDepth) (*FileMeta, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -69,7 +91,11 @@ func (a *Adapter) read(ctx context.Context, path, op string, hashEssence bool) (
 	}
 	src := &fileSource{f: f, size: st.Size()}
 
-	doc, err := waxlabel.Parse(ctx, src)
+	var opts []waxlabel.ParseOption
+	if depth == readTags {
+		opts = append(opts, waxlabel.WithUnmeasuredAudio())
+	}
+	doc, err := waxlabel.Parse(ctx, src, opts...)
 	if err != nil {
 		// Unsupported formats are still cataloged with a filename-derived title and
 		// content-hash essence. Other parse failures propagate so corrupted files
@@ -121,8 +147,16 @@ func (a *Adapter) read(ctx context.Context, path, op string, hashEssence bool) (
 	fm.Tags.BookSignal = bookSignal(fields, path)
 	fm.Diagnostics = append(fm.Diagnostics, audioDiagnostics(doc)...)
 
-	if !hashEssence {
+	if depth != readAll {
 		return fm, nil
+	}
+	if audioRunsOn(doc) {
+		if err := walkAudio(ctx, path, src, doc, fm); err != nil {
+			return nil, waxerr.FromContext(op, err, waxerr.CodeIO)
+		}
+		if fm.EssenceHash != "" {
+			return fm, nil
+		}
 	}
 	// HashAudioEssence covers encoded packets plus decoder-critical config, making
 	// it stable across retags. Files with no audio frames fall back to the content
@@ -142,6 +176,178 @@ func (a *Adapter) read(ctx context.Context, path, op string, hashEssence bool) (
 	}
 
 	return fm, nil
+}
+
+// audioRunsOn reports whether a file's audio may go on past where the parse ended or
+// measured it: an MP3, raw AAC or Ogg file with bytes behind the stream, or joined from
+// several. The library reports the tags between joined streams as trailing bytes too.
+func audioRunsOn(doc *waxlabel.Document) bool {
+	switch doc.Format() {
+	case waxlabel.FormatMP3, waxlabel.FormatAAC, waxlabel.FormatOggVorbis, waxlabel.FormatOggOpus, waxlabel.FormatOggFLAC:
+		return slices.ContainsFunc(doc.Warnings(), func(w waxlabel.Warning) bool {
+			return w.Code == waxlabel.WarnTrailingBytes || w.Code == waxlabel.WarnChainedStream
+		})
+	}
+	return false
+}
+
+// walkAudio settles what doc, the parse of the file at path, leaves open where its audio runs
+// on (audioRunsOn): from the library's own parts and from decode.Walk its length, its digest
+// where the parse fell short, the chapters its joined streams make, and whether some of it
+// does not play. Audio the decoder does not read, or passes over where the library did not,
+// keeps what that found of it. A read that fails is an error, since the catalog would keep
+// what it missed.
+func walkAudio(ctx context.Context, path string, src *fileSource, doc *waxlabel.Document, fm *FileMeta) error {
+	ext, err := decode.Walk(ctx, path)
+	switch {
+	case errors.Is(err, decode.ErrUnsupported) || waxerr.Is(err, waxerr.CodeInvalid):
+		return nil
+	case err != nil:
+		return err
+	case ext.DurationMS == 0:
+		return nil // it settled no length to hold the parse's against
+	}
+	// Where the parse fell short of the streams the decoder found, those are the parts: each is
+	// read alone, where the library can read all of the rest for each of its own. Short of the
+	// middle of the last one, the parse ended where that starts or sooner.
+	parts := ext.Joined
+	if n := len(parts); n == 0 || 2*fm.Tags.DurationMS >= parts[n-1].StartMS+ext.DurationMS {
+		var length time.Duration
+		if parts, length, err = libraryParts(ctx, src, doc); err != nil {
+			return err
+		}
+		fm.Tags.DurationMS = length.Milliseconds()
+	}
+	if len(parts) > 1 {
+		if fm.EssenceHash, err = joinedEssence(ctx, src, parts); err != nil {
+			return err
+		}
+	}
+	unplayed := func(detail string) {
+		fm.Diagnostics = append(fm.Diagnostics, model.FileDiagnostic{
+			Code: model.DiagUnplayedAudio, Severity: model.SeverityWarn, Detail: detail})
+	}
+	parsed := fm.Tags.DurationMS
+	switch {
+	case ext.UnplayedBytes > 0:
+		unplayed(fmt.Sprintf("the file goes on for %d bytes in a stream of another codec or format, which does not play", ext.UnplayedBytes))
+		fm.Tags.DurationMS = ext.DurationMS
+	case ext.DurationMS+walkShortMS < parsed:
+		// WaxFlow plays a joined MP3 as far as a stream of another sample rate or channel
+		// count, or one that ends inside a frame, where ffmpeg plays it all.
+		span := func(ms int64) time.Duration { return (time.Duration(ms) * time.Millisecond).Round(time.Second) }
+		unplayed(fmt.Sprintf("only %s of its %s of audio decodes, as happens where one of the files joined into it ends inside a frame or has another sample rate or channel count",
+			span(ext.DurationMS), span(parsed)))
+		return nil
+	default:
+		fm.Tags.DurationMS = max(parsed, ext.DurationMS)
+	}
+	// Streams with no tags of their own say nothing of chapters.
+	if !slices.ContainsFunc(ext.Joined, func(j decode.JoinedStream) bool { return j.Tagged }) {
+		return nil
+	}
+	if segments, err := recordedSegments(src, ext.Joined[len(ext.Joined)-1]); err != nil || segments {
+		return err
+	}
+	for i, j := range ext.Joined {
+		title, err := streamTitle(ctx, io.NewSectionReader(src, j.Offset, j.Size))
+		if err != nil {
+			return err
+		}
+		fm.Joined = append(fm.Joined, model.Chapter{Position: i, Title: title, FileStartMS: j.StartMS})
+	}
+	return nil
+}
+
+// walkShortMS is how far short of the parse's length a walk's may fall and still be of the
+// same audio: well under a chapter, where the two agree to the millisecond on whole files.
+const walkShortMS = 500
+
+// hlsTimestamp owns the ID3 PRIV frame each packed audio segment of an HLS stream opens on
+// (RFC 8216 section 3.4).
+const hlsTimestamp = "com.apple.streaming.transportStreamTimestamp"
+
+// recordedSegments reports whether last, the last of a file's joined streams, is a segment of
+// a recorded HLS stream, as they all are then. A station can name the song or the ad on every
+// one (iHeart does, each ten seconds), so tags alone do not tell them from chapters, and a
+// tagger can have written over the first one's.
+func recordedSegments(src io.ReaderAt, last decode.JoinedStream) (bool, error) {
+	head := make([]byte, min(last.Size, 4<<10))
+	if _, err := src.ReadAt(head, last.Offset); err != nil && err != io.EOF {
+		return false, err
+	}
+	return bytes.Contains(head, []byte(hlsTimestamp)), nil
+}
+
+// maxParts bounds the parts libraryParts lists, since the parse of each can read all of what
+// is left of the file. Few files have more than two.
+const maxParts = 9
+
+// libraryParts lists the parts the tag library reads a file in, and how long they play
+// together. doc is the parse of the first. The library can end an MP3 or raw AAC file at a
+// torn frame, which a joined download that broke off or a gap in a recording leaves, and at a
+// stream of another sample rate, and to it the rest is a file of its own. A tag or junk is no
+// part.
+func libraryParts(ctx context.Context, src waxlabel.ReaderAtSized, doc *waxlabel.Document) (parts []decode.JoinedStream, length time.Duration, err error) {
+	for at := int64(0); err == nil && at < src.Size() && len(parts) < maxParts; {
+		part := decode.JoinedStream{StartMS: length.Milliseconds(), Offset: at, Size: src.Size() - at}
+		// The file's blocks in order, what the library left behind the audio among them.
+		if blocks := doc.Native().Describe(); len(blocks) > 0 && blocks[len(blocks)-1].Kind == "trailing bytes" {
+			part.Size -= int64(blocks[len(blocks)-1].Size)
+		}
+		parts, length = append(parts, part), length+doc.Properties().Duration()
+		if at += part.Size; at < src.Size() {
+			doc, err = waxlabel.Parse(ctx, io.NewSectionReader(src, at, src.Size()-at))
+		}
+	}
+	return parts, length, readFailure(err)
+}
+
+// joinedEssence is the audio digest of a file whose parse read only the first of its joined
+// streams, made of each one's own: the library's would stand for the part it read, and a
+// book would pass for a copy of its first chapter. It is named for the library's extent, so
+// a bump that renames that renames this too. It is "" where a stream has no digest, which
+// leaves the library's.
+func joinedEssence(ctx context.Context, src io.ReaderAt, streams []decode.JoinedStream) (string, error) {
+	h, extent := sha256.New(), ""
+	for _, s := range streams {
+		part := io.NewSectionReader(src, s.Offset, s.Size)
+		doc, err := waxlabel.Parse(ctx, part)
+		if err != nil {
+			return "", readFailure(err)
+		}
+		dig, err := doc.HashAudioEssence(ctx, waxlabel.WithHashSource(part))
+		if err != nil {
+			return "", readFailure(err)
+		}
+		h.Write(dig.Sum)
+		extent = dig.ExtentVersion
+	}
+	return "sha256/joined-" + extent + ":" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// streamTitle is the title the tags of one joined stream give, "" for none or a stream the
+// tag library does not read.
+func streamTitle(ctx context.Context, src *io.SectionReader) (string, error) {
+	doc, err := waxlabel.Parse(ctx, src, waxlabel.WithUnmeasuredAudio())
+	if err != nil {
+		return "", readFailure(err)
+	}
+	t := model.Tags{Title: strings.TrimSpace(doc.Fields().Title)}
+	applyLegacyFallback(&t, doc)
+	return t.Title, nil
+}
+
+// readFailure returns err unless it is the tag library's verdict on the bytes it read, which
+// says nothing went wrong reading them.
+func readFailure(err error) error {
+	for _, verdict := range []error{wlerr.ErrInvalidData, wlerr.ErrUnsupportedFormat, wlerr.ErrChainedStream,
+		wlerr.ErrSizeTooLarge, wlerr.ErrTooDeep} {
+		if errors.Is(err, verdict) {
+			return nil
+		}
+	}
+	return err
 }
 
 // tagsFromDoc projects a WaxLabel Document into WaxBin's Tags, normalizing codec

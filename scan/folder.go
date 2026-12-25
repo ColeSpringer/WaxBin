@@ -141,7 +141,7 @@ func (s *Scanner) names(ctx context.Context, sc *scanCtx, album string, b *model
 	primary := string(b.Primary)
 	tagged, ok := sc.albums[primary]
 	if !ok {
-		if fm, err := s.inspect(ctx, primary); err == nil {
+		if fm, err := meta.ReadTags(ctx, s.reader, primary); err == nil {
 			tagged = strings.TrimSpace(fm.Tags.Album)
 		}
 		if sc.albums == nil {
@@ -312,20 +312,12 @@ func (s *Scanner) folderCatalog(ctx context.Context, lib *model.Library, root, f
 // of a one-part book's file the first time it is asked.
 func (s *Scanner) strong(ctx context.Context, b *folderBook) bool {
 	if b.probe != "" {
-		if fm, err := s.inspect(ctx, b.probe); err == nil && fm.Tags.BookSignal == model.BookTagSignal {
+		if fm, err := meta.ReadTags(ctx, s.reader, b.probe); err == nil && fm.Tags.BookSignal == model.BookTagSignal {
 			b.strong = true
 		}
 		b.probe = ""
 	}
 	return b.strong
-}
-
-// inspect reads a file's tags without hashing its audio when the reader can.
-func (s *Scanner) inspect(ctx context.Context, path string) (*meta.FileMeta, error) {
-	if in, ok := s.reader.(meta.Inspector); ok {
-		return in.Inspect(ctx, path)
-	}
-	return s.reader.Read(ctx, path)
 }
 
 // leaveFolders settles each folder the walk has left for good, which is each open folder
@@ -412,7 +404,7 @@ func (s *Scanner) settleFolder(ctx context.Context, lib *model.Library, root, wa
 		if u.known.KindLocked || read[u.known.ItemPID] {
 			continue
 		}
-		fm, err := s.inspect(ctx, u.path)
+		fm, err := meta.ReadTags(ctx, s.reader, u.path)
 		if err != nil {
 			continue
 		}

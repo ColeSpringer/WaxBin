@@ -1575,7 +1575,7 @@ func TestReadFoldsFormatLabels(t *testing.T) {
 		{"a.mpc", "musepack", "musepack", testaudio.Fixture(t, "ref-2s-sv7.mpc"), 44100, 2, 0, 2000},
 		{"a.mp+", "musepack", "musepack", testaudio.Fixture(t, "ref-2s-sv8-chapters.mpc"), 44100, 1, 0, 2000},
 		{"lossless.wma", "asf", "wma lossless", testaudio.Fixture(t, "lossless-s16.wma"), 44100, 2, 16, 184},
-		{"pro.wma", "asf", "wma", testaudio.Fixture(t, "pro-s16.wma"), 44100, 2, 16, 417},
+		{"pro.wma", "asf", "wma", testaudio.Fixture(t, "pro-s16.wma"), 44100, 2, 16, 371},
 		{"voice.wma", "asf", "wma", testaudio.Fixture(t, "voice-mono.wma"), 16000, 1, 16, 1000},
 		// Named .mp3, as Layer II usually is; 1.8 reads the Layer II header, so the
 		// codec is no longer folded onto mp3.

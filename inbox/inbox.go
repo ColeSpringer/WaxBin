@@ -600,7 +600,7 @@ func (p *pictures) note(ctx context.Context, store Store, img *model.ArtImage) k
 // KeptCover reads the cover the file at path states with nothing beside it (scan.FileCover)
 // from its tags alone, as the catalog would keep it (Store.KeptArt with scale), nil for none.
 func (s *Service) KeptCover(ctx context.Context, path string, scale bool) (*model.ArtImage, error) {
-	fm, err := s.inspect(ctx, path)
+	fm, err := s.readTags(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -656,7 +656,7 @@ func coversOf(files []*staged, actions []Action, all bool) []Cover {
 // its title alone takes for all of them, so files that disagree still key one book.
 func (s *Service) unitAuthor(ctx context.Context, paths []string) string {
 	for _, path := range paths {
-		fm, err := s.inspect(ctx, path)
+		fm, err := s.readTags(ctx, path)
 		if err != nil {
 			continue
 		}
@@ -667,12 +667,9 @@ func (s *Service) unitAuthor(ctx context.Context, paths []string) string {
 	return ""
 }
 
-// inspect reads a file's tags, leaving its essence unread where the reader can.
-func (s *Service) inspect(ctx context.Context, path string) (*meta.FileMeta, error) {
-	if in, ok := s.reader.(meta.Inspector); ok {
-		return in.Inspect(ctx, path)
-	}
-	return s.reader.Read(ctx, path)
+// readTags reads a file's tags, leaving its audio unread where the reader can.
+func (s *Service) readTags(ctx context.Context, path string) (*meta.FileMeta, error) {
+	return meta.ReadTags(ctx, s.reader, path)
 }
 
 // resolveLibrary picks the managed library a file targets. When a Route is set it is
@@ -763,7 +760,7 @@ func (s *Service) classify(ctx context.Context, req Request, path string, keep *
 
 	read := s.reader.Read
 	if !keep.readsAudio() {
-		read = s.inspect
+		read = s.readTags
 	}
 	fm, err := read(ctx, path)
 	if err != nil {

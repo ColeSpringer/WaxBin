@@ -248,7 +248,7 @@ func (s *Service) catalogNumbers(ctx context.Context, view *model.ItemView, part
 		t, ok := titles[i]
 		if !ok {
 			if audio[i] != nil && !gone(i) {
-				fm, err := s.inspect(ctx, string(audio[i].Path))
+				fm, err := s.readTags(ctx, string(audio[i].Path))
 				if err != nil {
 					s.log.Warn("import: reading the title of a part of the book a staged file joins", "part", parts[i].DisplayPath, "err", err)
 				} else {

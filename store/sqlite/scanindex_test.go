@@ -333,16 +333,19 @@ func TestUpdateFileStateIfUnchanged(t *testing.T) {
 
 func TestChapterSourceRank(t *testing.T) {
 	t.Parallel()
-	// podcast_url outranks embedded (the episode contract); embedded outranks cue;
-	// synthetic is lowest of the named sources.
+	// podcast_url outranks embedded (the episode contract); embedded outranks cue; cue
+	// outranks joined streams; synthetic is lowest of the named sources.
 	if !(chapterSourceRank("podcast_url") < chapterSourceRank("embedded")) {
 		t.Error("podcast_url must outrank embedded")
 	}
 	if !(chapterSourceRank("embedded") < chapterSourceRank("cue")) {
 		t.Error("embedded must outrank cue")
 	}
-	if !(chapterSourceRank("cue") < chapterSourceRank("synthetic")) {
-		t.Error("cue must outrank synthetic")
+	if !(chapterSourceRank("cue") < chapterSourceRank("joined")) {
+		t.Error("cue must outrank joined")
+	}
+	if !(chapterSourceRank("joined") < chapterSourceRank("synthetic")) {
+		t.Error("joined must outrank synthetic")
 	}
 }
 

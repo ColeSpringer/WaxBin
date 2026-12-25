@@ -129,9 +129,9 @@ type PutScannedBookInput struct {
 	// none so multi-file books still navigate by part.
 	Chapters []Chapter
 	// ChapterSource records where Chapters came from: "embedded" (audio tags), "cue"
-	// (a sibling .cue sidecar), or "synthetic" (a synthesized single chapter). It sets
-	// the chapter rows' source so embedded chapters stay authoritative over cue ones.
-	// Empty defaults to "embedded".
+	// (a sibling .cue sidecar), "joined" (the streams joined end to end into the file),
+	// or "synthetic" (a synthesized single chapter). It sets the chapter rows' source so
+	// embedded chapters stay authoritative over cue ones. Empty defaults to "embedded".
 	ChapterSource string
 	// CoverArt is the book's cover image (embedded or directory), or nil, NoCover says
 	// the scan looked and found none, TagsUnread that it could not read the tags,

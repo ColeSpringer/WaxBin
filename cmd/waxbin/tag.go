@@ -34,7 +34,8 @@ func newTagCmd(g *globals) *cobra.Command {
 			"uppercase (KEY and key are one tag). A tag records user provenance and, by default, " +
 			"locks the tag against a scan re-deriving it.\n\n" +
 			"A key WaxBin maps through the scalar, credit, or entity edit surface (title, artist, isrc, " +
-			"barcode, a contributor role, ...) is reserved and rejected; use that surface instead.\n\n" +
+			"barcode, a contributor role, ...) is reserved and rejected; use that surface instead. So is one " +
+			"tools leave about the file rather than the work (ENCODERSETTINGS, MAJOR_BRAND, BPS, ...).\n\n" +
 			"--write-back also writes the tags into the item's file(s), every part of a book included, " +
 			"each file rewritten once for all the keys it takes. With it, a spelling the tag library writes onto another field " +
 			"(YEAR, TRACK, ALBUM_ARTIST, ...) is refused, and so is a key whose file's own format would " +

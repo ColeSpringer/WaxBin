@@ -79,13 +79,14 @@ CREATE INDEX book_isbn_key ON book(isbn_key);
 -- means "until the next chapter or end of file". file_id is NULL for the rows an
 -- episode keeps on its item (its feed chapters), whose offsets are the episode's own.
 --
--- source is the origin of a chapter row: embedded (audio tags), cue (external
--- .cue/chapter file), podcast_url (Podcasting-2.0 chapters JSON), or synthetic
--- (the scanner's whole-file placeholder for a part with no real chapters). A
--- re-scan replaces only the rows for the source it is writing, and precedence
--- ranks sources on read, so a poorer source cannot clobber a richer one.
--- Writers always set it explicitly; there is deliberately no DEFAULT, so a
--- writer that forgets it fails loudly instead of silently mislabeling the row.
+-- source is the origin of a chapter row: user (a curated list), embedded (audio
+-- tags), cue (external .cue/chapter file), joined (the streams joined end to end
+-- into a file, as concatenated chapters are), podcast_url (Podcasting-2.0 chapters
+-- JSON), or synthetic (the scanner's whole-file placeholder for a part with no real
+-- chapters). A scan of the file replaces every source's rows but the user's, and any
+-- other writer its own source's alone; precedence ranks sources on read. Writers
+-- always set it explicitly; there is deliberately no DEFAULT, so a writer that
+-- forgets it fails loudly instead of silently mislabeling the row.
 CREATE TABLE chapter (
   id           INTEGER PRIMARY KEY,
   book_item_id INTEGER NOT NULL REFERENCES playable_item(id) ON DELETE CASCADE,
@@ -94,7 +95,7 @@ CREATE TABLE chapter (
   title        TEXT    NOT NULL DEFAULT '',
   start_ms     INTEGER NOT NULL DEFAULT 0,
   end_ms       INTEGER NOT NULL DEFAULT 0,
-  source       TEXT    NOT NULL              -- embedded|cue|podcast_url|synthetic
+  source       TEXT    NOT NULL              -- user|embedded|cue|joined|podcast_url|synthetic
 );
 -- One seek finds an item's rows of one file, or its own rows (file_id IS NULL); the item
 -- alone is its prefix.

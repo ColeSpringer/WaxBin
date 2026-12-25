@@ -5,6 +5,7 @@ import (
 	"context"
 	"image"
 	"image/png"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -151,6 +152,37 @@ func TestRetargetedTagKeysMatchWaxLabel(t *testing.T) {
 		if model.IsRetargetedTagKey(k) {
 			t.Errorf("model.IsRetargetedTagKey(%q) = true, want false", k)
 		}
+	}
+}
+
+// TestFileStampsAreNoCustomTags: every key model holds back as a file stamp is one WaxLabel
+// says describes the file and not the work, so none is a tag a user would miss, and a file
+// as ffmpeg converts one from an MP4 reads with the tags a person gave it alone.
+func TestFileStampsAreNoCustomTags(t *testing.T) {
+	t.Parallel()
+	stamps := model.FileStampTagKeys()
+	if len(stamps) == 0 {
+		t.Fatal("no file stamps")
+	}
+	for _, k := range stamps {
+		if !tag.Key(k).DescribesOwnAudio() {
+			t.Errorf("%s is reserved as a file stamp, and WaxLabel copies it as metadata of the work", k)
+		}
+		if canon, ok := model.CanonicalTagKey(k); !ok || canon != k || !model.IsReservedTagKey(k) {
+			t.Errorf("%s: canonical %q, reserved %v; want itself, reserved", k, canon, model.IsReservedTagKey(k))
+		}
+	}
+	p := writeTemp(t, "converted.mp3", testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: "Video", TXXX: []testaudio.TXXXFrame{
+		{Desc: "major_brand", Value: "isom"}, {Desc: "minor_version", Value: "512"}, {Desc: "compatible_brands", Value: "isomiso2avc1mp41"},
+		{Desc: "handler_name", Value: "SoundHandler"}, {Desc: "BPS-eng", Value: "128000"}, {Desc: "_STATISTICS_TAGS-eng", Value: "BPS DURATION"},
+		{Desc: "MP3GAIN_MINMAX", Value: "089,179"}, {Desc: "R128_TRACK_GAIN", Value: "-1280"}, {Desc: "MOOD", Value: "calm"},
+	}}))
+	fm, err := NewReader().Read(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string][]string{"MOOD": {"calm"}}; !maps.EqualFunc(fm.Tags.Custom, want, slices.Equal) {
+		t.Errorf("custom tags = %v, want %v", fm.Tags.Custom, want)
 	}
 }
 

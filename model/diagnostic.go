@@ -82,16 +82,20 @@ const (
 	// again with write-back pays it, with force past a lock the first edit set.
 	DiagTagWriteOwed DiagnosticCode = "tag_write_owed"
 	// DiagCorruptAudio marks audio that is truncated, has no frames, or would not
-	// decode cleanly. Two writers record it. The scan's half comes from the tag parse
-	// and is format-partial: its signals exist for MP3, AAC, AIFF, MP4, WAV, and a FLAC
-	// whose STREAMINFO states its length, and not for Opus, Vorbis, or Matroska. The
-	// analyze half comes from the analyze pass's decodes, so it covers every format
-	// WaxFlow decodes (a truncated Opus surfaces once analyze has run): a warning when
-	// the read worked around damage, an error when the decode failed on it. It
-	// describes the audio analyze read, and reads as absent once the file changes. Until
-	// analyze has read a file the code proves nothing when it does not fire, so its
+	// decode cleanly. Two writers record it. The scan's half comes from the tag parse,
+	// which names a file cut short in every format it reads and sees no damage inside the
+	// coded audio. The analyze half comes from the analyze pass's decodes, which do: a
+	// warning when the read worked around damage, an error when the decode failed on it.
+	// It describes the audio analyze read, and reads as absent once the file changes.
+	// Until analyze has read a file the code proves nothing when it does not fire, so its
 	// absence is not evidence of health.
 	DiagCorruptAudio DiagnosticCode = "corrupt_audio"
+	// DiagUnplayedAudio marks a file with sound audio the decoder does not play: an Ogg rip of
+	// a station that changed its codec, whose length is what plays, or chapters joined into one
+	// MP3 of which one ends inside a frame or has another sample rate or channel count, whose
+	// length is all of them. Loudness, waveform and fingerprint cover what does play. Detail
+	// says how much is left out. It is the scan origin's, at Warn.
+	DiagUnplayedAudio DiagnosticCode = "unplayed_audio"
 	// DiagSortNameFallback marks a file whose empty display fields were filled from its
 	// sort tags (an iTunes file carrying only sonm, soar and soal) or whose number came
 	// from its file name. It also names a sort value left unused because it was the
@@ -167,8 +171,8 @@ func (c DiagnosticCode) Valid() bool {
 	switch c {
 	case DiagUnsupportedFormat, DiagLegacyOnlyTags, DiagLyricsPartial, DiagSidecarSkipped,
 		DiagCueTrackDropped, DiagTagWriteLost, DiagTagWriteUnsynced, DiagTagWriteOwed,
-		DiagCorruptAudio, DiagSortNameFallback, DiagFingerprintFallback, DiagDuplicateCopy,
-		DiagAlternateEncoding:
+		DiagCorruptAudio, DiagUnplayedAudio, DiagSortNameFallback, DiagFingerprintFallback,
+		DiagDuplicateCopy, DiagAlternateEncoding:
 		return true
 	default:
 		return false

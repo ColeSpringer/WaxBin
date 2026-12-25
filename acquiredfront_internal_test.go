@@ -15,7 +15,7 @@ import (
 	"github.com/colespringer/waxbin/model"
 )
 
-// tagsOnlyReader serves Inspect and fails the test on Read, the read that takes the audio.
+// tagsOnlyReader serves ReadTags and fails the test on Read, the read that takes the audio.
 type tagsOnlyReader struct {
 	t    *testing.T
 	read *meta.Adapter
@@ -26,12 +26,12 @@ func (r tagsOnlyReader) Read(_ context.Context, path string) (*meta.FileMeta, er
 	return nil, errors.New("the audio is not to be read")
 }
 
-func (r tagsOnlyReader) Inspect(ctx context.Context, path string) (*meta.FileMeta, error) {
-	return r.read.Inspect(ctx, path)
+func (r tagsOnlyReader) ReadTags(ctx context.Context, path string) (*meta.FileMeta, error) {
+	return r.read.ReadTags(ctx, path)
 }
 
 // TestAUnitsFrontFromItsTagsReadsNoAudio: AcquiredUnitFront reads each file of an album or a
-// book through Inspect alone, never through Read, which hashes the audio.
+// book through ReadTags alone, never through Read, which reads the audio.
 func TestAUnitsFrontFromItsTagsReadsNoAudio(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -68,7 +68,7 @@ func TestAUnitsFrontFromItsTagsReadsNoAudio(t *testing.T) {
 // countingReader reads through the real reader and counts the reads of each kind.
 type countingReader struct {
 	read            *meta.Adapter
-	reads, inspects int
+	reads, tagReads int
 }
 
 func (r *countingReader) Read(ctx context.Context, path string) (*meta.FileMeta, error) {
@@ -76,9 +76,9 @@ func (r *countingReader) Read(ctx context.Context, path string) (*meta.FileMeta,
 	return r.read.Read(ctx, path)
 }
 
-func (r *countingReader) Inspect(ctx context.Context, path string) (*meta.FileMeta, error) {
-	r.inspects++
-	return r.read.Inspect(ctx, path)
+func (r *countingReader) ReadTags(ctx context.Context, path string) (*meta.FileMeta, error) {
+	r.tagReads++
+	return r.read.ReadTags(ctx, path)
 }
 
 // TestAOneFileImportReadsItsFileOnce: ImportAcquired, whose answer carries no front, reads
@@ -102,7 +102,7 @@ func TestAOneFileImportReadsItsFileOnce(t *testing.T) {
 	if _, err := lib.ImportAcquired(ctx, AcquiredFile{Path: path}, model.KindTrack, AcquiredMeta{}); err != nil {
 		t.Fatalf("ImportAcquired: %v", err)
 	}
-	if r.reads != 1 || r.inspects != 0 {
-		t.Errorf("ImportAcquired read the file %d times and inspected it %d times, want one read", r.reads, r.inspects)
+	if r.reads != 1 || r.tagReads != 0 {
+		t.Errorf("ImportAcquired read the file %d times and its tags alone %d times, want one read", r.reads, r.tagReads)
 	}
 }

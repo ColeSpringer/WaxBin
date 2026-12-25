@@ -1,7 +1,8 @@
 // Package meta reads catalog metadata, cheap audio properties, and the
 // tag-independent audio-essence hash without decoding PCM. It adapts WaxLabel,
 // which parses tags, artwork, chapters, lyrics, and essence digests for supported
-// containers. PCM decoding belongs to the analyze pass.
+// containers, and asks decode.Walk about a file of joined streams or one whose audio
+// goes on past where that parse ends it. PCM decoding belongs to the analyze pass.
 package meta
 
 import (
@@ -33,6 +34,13 @@ type FileMeta struct {
 	// rebuild-only hint for restoring the backing item's original PID; identity stays
 	// essence-first (the tag is copyable), so the store adopts it only when unambiguous.
 	ItemPIDHint string
+	// Joined is the chapters the streams joined end to end into the file make, as chapters
+	// concatenated into one MP3 are: one for each stream, titled by the stream's own tags
+	// (empty where it has no title) and open-ended. It is nil for a file of one stream, where
+	// the streams have no tags of their own, for the segments of a recorded HLS stream, and
+	// where the decoder passes some of the streams over. Read alone fills it. The scanner
+	// gives them to a book with no chapters of its own.
+	Joined []model.Chapter
 	// Diagnostics are observations about the file worth persisting (an unsupported
 	// container, truncated audio, a legacy-only tag fallback). They are born here,
 	// like Lyrics, rather than in the scanner from an os.Stat like an AuxObservation,
@@ -54,11 +62,27 @@ type Reader interface {
 	Read(ctx context.Context, path string) (*FileMeta, error)
 }
 
-// Inspector is the parse-only half of Reader: the same parse and diagnostics with the
-// essence hash skipped, for a caller that wants a verdict on the file rather than its
-// identity.
+// Inspector is the parse-only half of Reader: the same parse and its diagnostics with the
+// essence hash and the walk for audio that runs on skipped, for a caller that wants a
+// verdict on the file rather than its identity.
 type Inspector interface {
 	Inspect(ctx context.Context, path string) (*FileMeta, error)
+}
+
+// TagReader is the half of Reader that leaves the audio alone, for a caller that wants
+// tags, pictures, chapters or lyrics: Tags.DurationMS and Bitrate read 0, EssenceHash is
+// empty, and damage to the audio may go unreported. A file whose length only its frames
+// tell (an MP3 with no VBR header, raw AAC, WMA) is read whole by the other two.
+type TagReader interface {
+	ReadTags(ctx context.Context, path string) (*FileMeta, error)
+}
+
+// ReadTags reads path's tags through r, leaving the audio alone where r can (TagReader).
+func ReadTags(ctx context.Context, r Reader, path string) (*FileMeta, error) {
+	if tr, ok := r.(TagReader); ok {
+		return tr.ReadTags(ctx, path)
+	}
+	return r.Read(ctx, path)
 }
 
 // normalizeCodec folds WaxLabel's canonical codec name to WaxBin's lowercase

@@ -27,7 +27,8 @@ import (
 // tag. A key is normalized to canonical uppercase, so KEY and key are one tag, and a key
 // given twice is CodeInvalid. A reserved key (one WaxBin owns through the scalar, credit,
 // or identifier APIs) is rejected with CodeInvalid so the caller reaches for the right
-// surface instead, and so is a key the scanner reads into a book field
+// surface instead, as is one that describes the file alone, which the next scan would drop
+// (model.FileStampTagKeys), and so is a key the scanner reads into a book field
 // (model.BookOwnedTagField) when the item is a book, since a custom value under it would
 // reach the file and shadow the field. A locked tag is refused with CodeLocked unless
 // force is set. Any refusal refuses the whole call, before anything changes.
@@ -49,6 +50,10 @@ func (s *Store) SetItemTags(ctx context.Context, itemPID model.PID, edits []mode
 		canon, ok := model.CanonicalTagKey(e.Key)
 		if !ok {
 			return nil, waxerr.New(waxerr.CodeInvalid, op, "invalid tag key: "+e.Key)
+		}
+		if model.IsFileStampTagKey(canon) {
+			return nil, waxerr.New(waxerr.CodeInvalid, op,
+				"tag key "+canon+" is reserved; it describes a file, not the item")
 		}
 		if model.IsReservedTagKey(canon) {
 			return nil, waxerr.New(waxerr.CodeInvalid, op,

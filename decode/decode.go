@@ -4,9 +4,10 @@
 // analyze pass is the only path that decodes PCM, for loudness, waveforms, and
 // fingerprinting.
 //
-// Scanning imports this package for Probe alone. Probe reads container headers
-// and decodes nothing, and the scanner calls it only for a file whose tags no
-// parser could read, so cataloging is still tag and essence work at I/O speed.
+// Scanning reaches this package for Probe and Walk alone, and neither decodes. Probe
+// reads container headers, for a file whose tags no parser could read, and Walk reads
+// frame headers, for one whose audio runs on past where its tag parser ended it or is
+// several streams joined, so cataloging is still tag and essence work at I/O speed.
 // Anything here that decodes PCM stays out of the scan path.
 //
 // Decoding is unconditional and universal: every container WaxBin can tag-read,

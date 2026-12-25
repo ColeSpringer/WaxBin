@@ -855,6 +855,7 @@ func TestSetItemTagsRefusesTheWholeBatch(t *testing.T) {
 		code  waxerr.Code
 	}{
 		{"a reserved key", []model.TagEdit{{Key: "MOOD", Values: []string{"x"}}, {Key: "artist", Values: []string{"x"}}}, waxerr.CodeInvalid},
+		{"a file's stamp", []model.TagEdit{{Key: "MOOD", Values: []string{"x"}}, {Key: "major_brand", Values: []string{"isom"}}}, waxerr.CodeInvalid},
 		{"a locked key", []model.TagEdit{{Key: "MOOD", Values: []string{"x"}}, {Key: "LOCKED", Values: []string{"y"}}}, waxerr.CodeLocked},
 		{"a key given twice", []model.TagEdit{{Key: "MOOD", Values: []string{"x"}}, {Key: "mood", Values: []string{"y"}}}, waxerr.CodeInvalid},
 		{"no keys", nil, waxerr.CodeInvalid},

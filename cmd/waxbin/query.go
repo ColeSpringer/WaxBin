@@ -372,6 +372,10 @@ func tagField(flag, key string) (string, error) {
 	if !ok {
 		return "", waxerr.New(waxerr.CodeInvalid, "query", flag+" has an invalid tag key: "+key)
 	}
+	if model.IsFileStampTagKey(canon) {
+		return "", waxerr.New(waxerr.CodeInvalid, "query",
+			flag+": tag key "+canon+" describes a file, not an item, and is not kept")
+	}
 	if model.IsReservedTagKey(canon) {
 		return "", waxerr.New(waxerr.CodeInvalid, "query",
 			flag+": tag key "+canon+" is reserved (WaxBin owns it), not a custom tag")

@@ -65,8 +65,9 @@ func newDiagnosticsCmd(g *globals) *cobra.Command {
 			"write-back (replaygain), edits, the enrichment write-back, and the analyze pass's " +
 			"decode (analyze): unsupported formats, dropped cue tracks, unsynced tags, edited " +
 			"values not yet written to the file (tag_write_owed, one row per value), names filled from " +
-			"sort tags or file names, damaged audio, files fpcalc could not fingerprint, copies and " +
-			"other encodings attached to an item (duplicate_copy, alternate_encoding), and the rest, " +
+			"sort tags or file names, damaged audio, audio that does not play (unplayed_audio), files " +
+			"fpcalc could not fingerprint, copies and other encodings attached to an item " +
+			"(duplicate_copy, alternate_encoding), and the rest, " +
 			"filtered by writer, code, severity, library, file, or item. An owed value names who set it " +
 			"(user, enrichment and its provider, normalize, ...), which --source and --exclude-source filter by. " +
 			"`list` prints the rows; `summary` prints grouped counts, most severe first.",

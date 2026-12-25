@@ -195,8 +195,8 @@ func (r *heldReader) Read(ctx context.Context, path string) (*meta.FileMeta, err
 	return r.look(r.read.Read(ctx, path))
 }
 
-func (r *heldReader) Inspect(ctx context.Context, path string) (*meta.FileMeta, error) {
-	return r.look(r.read.Inspect(ctx, path))
+func (r *heldReader) ReadTags(ctx context.Context, path string) (*meta.FileMeta, error) {
+	return r.look(r.read.ReadTags(ctx, path))
 }
 
 // TestPlanningAUnitLetsGoOfThePicturesItRead: a unit is planned, exactly or from its tags
@@ -236,9 +236,9 @@ func (r *pathsReader) Read(ctx context.Context, path string) (*meta.FileMeta, er
 	return r.read.Read(ctx, path)
 }
 
-func (r *pathsReader) Inspect(ctx context.Context, path string) (*meta.FileMeta, error) {
+func (r *pathsReader) ReadTags(ctx context.Context, path string) (*meta.FileMeta, error) {
 	r.paths = append(r.paths, path)
-	return r.read.Inspect(ctx, path)
+	return r.read.ReadTags(ctx, path)
 }
 
 // TestCoversReadNoFileOfTheLibrary: a part downloaded again, at the place a part of a standing

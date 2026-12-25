@@ -5,7 +5,8 @@
 //
 // The one call into decode is decode.Probe, for a file whose container no tag
 // parser covers. It reads that container's header so the row carries a real
-// duration and sample rate instead of zeroes, and it decodes nothing.
+// duration and sample rate instead of zeroes, and it decodes nothing, as the walk
+// the reader asks decode for of a file of joined streams does not either.
 package scan
 
 import (
@@ -1295,10 +1296,13 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 		bin.Withdraw = sc.withdraw
 		bookKey = bin.Item.IdentityKey
 		// With no embedded chapters, a sibling .cue fills them (marked source='cue' so
-		// embedded chapters still win). Its observation was recorded above whether or not
-		// it yielded any; apply the chapters only when it did.
-		if len(cueChapters) > 0 {
+		// embedded chapters still win), its observation recorded above whether or not it
+		// yielded any. With neither, a file of joined streams has a chapter for each.
+		switch {
+		case len(cueChapters) > 0:
 			bin.Chapters, bin.ChapterSource = cueChapters, "cue"
+		case len(tags.Chapters) == 0 && len(fm.Joined) > 0:
+			bin.Chapters, bin.ChapterSource = fm.Joined, "joined"
 		}
 		bin.AuxObservations, bin.NoCover, bin.TagsUnread, bin.PlaceholderCover = aux, noCover, tagsUnread, sc.placeholder
 		bin.SidecarCover = sidecar

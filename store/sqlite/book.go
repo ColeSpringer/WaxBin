@@ -1302,9 +1302,10 @@ func refreshAllISBNKeysTx(ctx context.Context, tx *sql.Tx) (int, error) {
 // chapterSourceRank orders chapter sources by precedence (lower wins). A remote
 // podcast:chapters JSON is richest and outranks embedded chapters (the documented
 // episode contract); for books (which never carry podcast_url) embedded chapters are
-// authoritative over an external .cue, and a synthesized single chapter ranks below
-// a real source. One ordering serves both kinds because their source sets are
-// disjoint (books: embedded/cue/synthetic; episodes: podcast_url).
+// authoritative over an external .cue, which is over the streams joined into the file,
+// and a synthesized single chapter ranks below a real source. One ordering serves both
+// kinds because their source sets are disjoint (books: embedded/cue/joined/synthetic;
+// episodes: podcast_url).
 // These literals are not model.ProvenanceSource: they name a derivation method, which
 // is what the ranking is over, so unifying the two vocabularies would break it.
 func chapterSourceRank(source string) int {
@@ -1319,7 +1320,7 @@ func chapterSourceRank(source string) int {
 }
 
 // chapterSourcesByRank lists the derived chapter sources, the one a file shows first.
-var chapterSourcesByRank = []string{"podcast_url", "embedded", "cue", "synthetic"}
+var chapterSourcesByRank = []string{"podcast_url", "embedded", "cue", "joined", "synthetic"}
 
 // chapterRankSQL is chapterSourceRank for a derived source column, for a statement to
 // order by.

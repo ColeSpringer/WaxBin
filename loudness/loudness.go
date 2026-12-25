@@ -49,11 +49,18 @@ const ReferenceLUFS = -18.0
 // MP3 had no decoder, so fpcalc hosts stamped them with a fingerprint and no measurement.
 // A WMA file cut short now reads the superframes its last packet holds whole.
 //
+// Version 6 is for what the WaxFlow bump to a9e2596 decodes differently. The noise bands of
+// AAC, which ffmpeg's encoder codes unless told not to and fdk's at low bit rates, played at
+// the wrong energy: a file from fdk measured 0.9 LU quiet. An MP3 of joined chapters whose
+// files each end in an mp3gain tag, or in an ID3v1 tag Debian's id3v2 wrote, was measured to
+// the end of the first and stamped. And a FLAC of 2.1, 3.1 or 4.0 that names its speakers was
+// weighed as the layout FLAC assumes for its channel count, up to 0.4 LU off.
+//
 // It is not a cheap way to re-measure. The analyze pass has no measure-only path
 // and PutAnalysis rewrites the fingerprint and its index terms on every store, so
 // any bump here re-runs the whole pipeline. It is bumped because it names what
 // went stale.
-const AnalysisVersion = 5
+const AnalysisVersion = 6
 
 // Result is a track's measured loudness.
 type Result struct {
