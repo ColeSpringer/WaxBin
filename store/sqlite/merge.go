@@ -109,19 +109,19 @@ const (
 	mergeAsAlias
 )
 
-// mergeEntityTx performs one merge inside the caller's transaction. The loser's folds go
-// to the survivor whatever the basis. Only mergeAsAlias folds the loser's own key into it:
-// an item or credit edit landing on a taken key said what those items are, not that the old
-// name is an alias, a scan carrying a moved album's drained row onto its new one leaves a
-// key naming a folder the files left, and an mbid clear leaves a key naming the id the
+// mergeEntityTx performs one merge inside the caller's transaction. The loser's folds go to
+// the survivor, but for an artist merged by its items. Only mergeAsAlias folds the loser's own
+// key into it: an item or credit edit landing on a taken key said what those items are, not
+// that the old name is an alias, a scan carrying a moved album's drained row onto its new one
+// leaves a key naming a folder the files left, and an mbid clear leaves a key naming the id the
 // files are losing.
 //
-// An artist merged by its items (mergeByItems) leaves its identity behind: the survivor
-// takes the loser's references, stars, kept spellings and hand curation, but not its id or
-// the id's curation row, its identity marker, an alias of its name, or what enrichment
-// matched on the id, so only a picture a hand set or a lock holds moves. The items were
-// credited to an artist that stands, which the loser's id does not name. The other types
-// merge under an item edit as under the entity's own move.
+// An artist merged by its items (mergeByItems) leaves its identity behind: the survivor takes
+// the loser's references, stars, kept spellings and hand curation, but not its folds
+// (leaveOldNamesTx), its id or the id's curation row, its identity marker, an alias of its
+// name, or what enrichment matched on the id, so only a picture a hand set or a lock holds
+// moves. The items were credited to an artist that stands, which the loser's id does not name.
+// The other types merge under an item edit as under the entity's own move.
 func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table string, survivorPID, loserPID model.PID, basis mergeBasis) (*model.MergeReport, error) {
 	const op = "store.MergeEntities"
 	rep := &model.MergeReport{EntityType: et, Survivor: survivorPID, Loser: loserPID}
@@ -141,6 +141,9 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 		}
 		if _, err := tx.ExecContext(ctx,
 			"DELETE FROM entity_curation WHERE entity_type = 'artist' AND entity_id = ? AND field = 'mbid'", lid); err != nil {
+			return nil, err
+		}
+		if err := leaveOldNamesTx(ctx, tx, lid); err != nil {
 			return nil, err
 		}
 	}
@@ -296,7 +299,7 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 	if gainedMBID {
 		switch et {
 		case model.MergeAlbum:
-			if err := deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, sid); err != nil {
+			if err := albumEvidenceLandedTx(ctx, tx, sid); err != nil {
 				return nil, err
 			}
 		case model.MergeArtist:
@@ -364,6 +367,11 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 
 	if err := follow.owe(ctx, tx, et, sid); err != nil {
 		return nil, err
+	}
+	if et == model.MergeArtist && !leaveIdentity {
+		if err := oweMergedArtistIDTx(ctx, tx, sid, credited); err != nil {
+			return nil, err
+		}
 	}
 
 	// Per-item deltas for every re-pointed item, then the entity update + loser delete.
@@ -838,12 +846,12 @@ func carryAlbumValuesTx(ctx context.Context, tx *sql.Tx, sid, lid int64) ([]carr
 		}
 	}
 	if newEvidence {
-		// A value the release matcher or the art walk asks by, which neither had for this
-		// album (fillAlbumIdentifiersTx).
+		// A value the release matcher and the art and fields walks ask by, which none had for
+		// this album (fillAlbumIdentifiersTx).
 		if err := clearUnmatchedAlbumMarkerTx(ctx, tx, sid); err != nil {
 			return nil, err
 		}
-		if err := deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, sid); err != nil {
+		if err := albumEvidenceLandedTx(ctx, tx, sid); err != nil {
 			return nil, err
 		}
 	}

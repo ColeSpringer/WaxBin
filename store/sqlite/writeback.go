@@ -171,9 +171,10 @@ func (s *Store) EntityMemberFiles(ctx context.Context, et model.MergeEntity, ent
 	return out, nil
 }
 
-// MemberFiles returns the primary and alternate files of the given items, each file once.
-// It is EntityMemberFiles over a member list an edit read before it moved anything, so the
-// fan reaches those members wherever a clear took them, and no one else's files.
+// MemberFiles returns the files of the given items, each file once: the parts of a book too,
+// and the alternates of either. It is EntityMemberFiles over a member list an edit read before
+// it moved anything, so the fan reaches those members wherever a clear took them, and no one
+// else's files.
 func (s *Store) MemberFiles(ctx context.Context, items []model.PID) ([]model.ItemFileRef, error) {
 	const op = "store.MemberFiles"
 	var out []model.ItemFileRef
@@ -181,7 +182,7 @@ func (s *Store) MemberFiles(ctx context.Context, items []model.PID) ([]model.Ite
 	err := chunkSlice(uniquePIDs(items), idBatchSize, func(chunk []model.PID) error {
 		rows, err := s.rdb().QueryContext(ctx, `SELECT f.pid, f.path, f.display_path, itf.position, `+fileFactCols+`
 			FROM playable_item pi
-			JOIN item_file itf ON itf.item_id = pi.id AND itf.role IN ('primary', 'alternate')
+			JOIN item_file itf ON itf.item_id = pi.id
 			JOIN file f ON f.id = itf.file_id
 			WHERE pi.pid IN `+inArray+` ORDER BY pi.id, itf.position, f.id`, pidArray(chunk))
 		if err != nil {

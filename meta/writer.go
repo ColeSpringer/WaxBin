@@ -47,9 +47,8 @@ type TagEdit struct {
 	Book bool
 	// people, set by CreditEdit, are the people Values name.
 	people []string
-	// credit, set by CreditIDsClear, holds a clear back from a file whose credit already
-	// names these people.
-	credit *creditNames
+	// credited, set by Credited.Edit, makes this the edit of the lists beside a credit.
+	credited *Credited
 }
 
 // CreditEdit is the edit that credits names on a track under key, a role's (RoleTagKey), or
@@ -57,29 +56,6 @@ type TagEdit struct {
 // ("feat."), as the catalog keeps the display it shows.
 func CreditEdit(key string, names []string) TagEdit {
 	return TagEdit{Key: key, Values: CreditTagValues(key, names), people: names}
-}
-
-// creditNames is the people a credit names, under its catalog field, and for each the match
-// keys the catalog knows that artist by.
-type creditNames struct {
-	field string
-	names []string
-	known [][]string
-}
-
-// CreditIDsClear is the edit clearing the MusicBrainz ids a file lists beside its artist
-// credit (field "artist") or album artist credit ("album_artist"), applied only where the
-// credit the file states before the write names other people than names. The file pairs
-// its ids with its names by position, so a credit rewritten to name others would hand them
-// to whoever it names now, while a respelling keeps them. known is the match keys the
-// catalog knows each of names by (Catalog.ArtistSpellings), nil for none: a name merged into
-// another is the same artist. ok is false for another field.
-func CreditIDsClear(field string, names []string, known [][]string) (TagEdit, bool) {
-	key := map[string]string{"artist": ArtistIDTagKey, "album_artist": AlbumArtistIDTagKey}[field]
-	if key == "" {
-		return TagEdit{}, false
-	}
-	return TagEdit{Key: key, credit: &creditNames{field: field, names: names, known: known}}, true
 }
 
 // fieldTagKeys maps a catalog metadata field name to its canonical WaxLabel tag key.
@@ -351,9 +327,8 @@ const BookSeriesTagKey = string(tag.Grouping)
 // the row holding it in its mbid column, so the entity keeps its row though its key does
 // not move. Its write is all of the member files or none (the caller's check), since a
 // catalog rebuilt from a half-written album would key the tagged members apart from the
-// rest. An artist's id stays in the catalog: a file's artist ids are one positional list
-// over the whole credit, which a reader drops when its length disagrees with the names,
-// so one artist's id can land only where every co-credited artist has one.
+// rest. An artist's id has no tag of its own: a file lists it beside each credit that names the
+// artist, with one for everybody else named there (Credited.Relist).
 //
 // An album's media stays DB-only, for a reason that is about the tag rather than
 // identity: MEDIA is a per-medium tag while the fan-out writes one value to every member
@@ -410,6 +385,9 @@ type WriteResult struct {
 	// ReleaseIDs is set by a write that named the tags of the release or its group: the ids
 	// a read finds in the file once the write is in.
 	ReleaseIDs *model.ReleaseIDs
+	// Credits is what the write did to the lists beside each credit it was given (Credited),
+	// and for one that changed nothing what the file lists there.
+	Credits []model.CreditWrite
 }
 
 // unrepresentedCodes are the WaxLabel warning codes that mean the write was lossy:
@@ -600,11 +578,16 @@ func (w *Writer) Apply(ctx context.Context, path string, edits []TagEdit, opts .
 	if len(edits) == 0 && o.outputGain == nil {
 		return &WriteResult{Changed: false}, nil
 	}
-	res, err := writeTags(ctx, "meta.Writer.Apply", path, applyEdits(edits, o), nil)
-	if err != nil || !res.Changed || !slices.ContainsFunc(edits, namesRelease) {
-		return res, err
+	var credits []model.CreditWrite
+	res, err := writeTags(ctx, "meta.Writer.Apply", path, applyEdits(edits, o, &credits), nil)
+	if err != nil {
+		return nil, err
 	}
-	doc, err := waxlabel.ParseFile(ctx, path)
+	res.Credits = credits
+	if !res.Changed || !slices.ContainsFunc(edits, namesRelease) {
+		return res, nil
+	}
+	doc, err := waxlabel.ParseFile(ctx, path, waxlabel.WithUnmeasuredAudio())
 	if err != nil {
 		// The bytes are in, and the next scan reads what they say.
 		return res, nil
@@ -631,7 +614,7 @@ func (w *Writer) Check(ctx context.Context, path string, edits []TagEdit) (lost 
 	if err := Replaceable(path); err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	_, warnings, err := prepareTags(ctx, op, path, applyEdits(edits, applyOptions{}), nil)
+	_, warnings, err := prepareTags(ctx, op, path, applyEdits(edits, applyOptions{}, nil), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -652,16 +635,22 @@ func FormRefused(err error) bool {
 		errors.Is(err, wlerr.ErrChainedStream) || errors.Is(err, wlerr.ErrUnalignedStream)
 }
 
-// applyEdits records Apply's edits on a parsed file.
-func applyEdits(edits []TagEdit, o applyOptions) func(*waxlabel.Document, *waxlabel.Editor) {
-	return func(doc *waxlabel.Document, ed *waxlabel.Editor) {
-		// Read before any edit lands, since the edits rewrite the credits it compares with.
-		var stated map[string][]string
-		if slices.ContainsFunc(edits, func(e TagEdit) bool { return e.credit != nil }) {
-			stated = statedCredits(doc)
+// applyEdits records Apply's edits on a parsed file, and in credits, when it is set, what they
+// do to the lists beside its credits.
+func applyEdits(edits []TagEdit, o applyOptions, credits *[]model.CreditWrite) tagEditor {
+	return func(doc *waxlabel.Document, ed *waxlabel.Editor) error {
+		// What the edits leave a tag holding, for the ones that change it.
+		left := map[tag.Key][]string{}
+		set := func(k tag.Key, values ...string) {
+			ed.Set(k, values...)
+			left[k] = values
+		}
+		clear := func(k tag.Key) {
+			ed.Clear(k)
+			left[k] = nil
 		}
 		for _, e := range edits {
-			if e.credit != nil && e.credit.sameAs(stated[e.credit.field]) {
+			if e.credited != nil {
 				continue
 			}
 			k := waxlabel.ResolveAlias(tag.Key(e.Key))
@@ -670,11 +659,11 @@ func applyEdits(edits []TagEdit, o applyOptions) func(*waxlabel.Document, *waxla
 			case len(e.people) > 0 && slices.Equal(creditedIn(k, held), e.people):
 			case len(e.Values) == 1 && readsAs(k, readFrom(doc, k, held), e):
 			case len(e.Values) == 1 && len(held) > 1 && keptApart(k, e.Book):
-				ed.Set(k, trimAll(strings.Split(e.Values[0], ";"))...)
+				set(k, trimAll(strings.Split(e.Values[0], ";"))...)
 			case e.Book && k == tag.Album && len(e.Values) == 1:
-				ed.Set(k, keepAbridged(e.Values[0], first(held)))
+				set(k, keepAbridged(e.Values[0], first(held)))
 			case len(e.Values) > 0:
-				ed.Set(k, e.Values...)
+				set(k, e.Values...)
 			case len(e.Drop) > 0:
 				kept := slices.DeleteFunc(slices.Clone(held), func(v string) bool {
 					return slices.ContainsFunc(e.Drop, func(d string) bool {
@@ -684,17 +673,36 @@ func applyEdits(edits []TagEdit, o applyOptions) func(*waxlabel.Document, *waxla
 				switch {
 				case len(kept) == len(held):
 				case len(kept) == 0:
-					ed.Clear(k)
+					clear(k)
 				default:
-					ed.Set(k, kept...)
+					set(k, kept...)
 				}
 			default:
-				ed.Clear(k)
+				clear(k)
+			}
+		}
+		for _, e := range edits {
+			c := e.credited
+			if c == nil {
+				continue
+			}
+			was := creditIn(doc, c.Field, c.Book)
+			values, changed := left[creditTags[c.Field].credit]
+			if !changed {
+				values = was.values
+			}
+			w, err := c.apply(ed, was, creditIn(doc, model.OtherCredit(c.Field), c.Book), trimAll(values))
+			if err != nil {
+				return err
+			}
+			if credits != nil {
+				*credits = append(*credits, w)
 			}
 		}
 		if o.outputGain != nil {
 			ed.SetOutputGain(*o.outputGain)
 		}
+		return nil
 	}
 }
 
@@ -766,16 +774,6 @@ func keepAbridged(title, held string) string {
 	return title + " " + marker
 }
 
-// statedCredits is the people a file's artist and album artist credits name.
-func statedCredits(doc *waxlabel.Document) map[string][]string {
-	out := map[string][]string{}
-	for field, k := range map[string]tag.Key{"artist": tag.Artist, "album_artist": tag.AlbumArtist} {
-		held, _ := doc.Get(k)
-		out[field] = creditedIn(k, held)
-	}
-	return out
-}
-
 // creditedIn is the people a track's file credits in the values held under k, read as a scan
 // reads them: an artist or album artist by a value each, one value and every other role split.
 func creditedIn(k tag.Key, held []string) []string {
@@ -786,21 +784,6 @@ func creditedIn(k tag.Key, held []string) []string {
 		return held
 	}
 	return identity.SplitPerformerCredit(first(held))
-}
-
-// sameAs reports whether a file's credit names the same people in the same order: each by the
-// match key of the name, or one the catalog knows that artist by.
-func (c *creditNames) sameAs(stated []string) bool {
-	if len(stated) != len(c.names) {
-		return false
-	}
-	for i, name := range stated {
-		key := identity.MatchKey(name)
-		if key != identity.MatchKey(c.names[i]) && (i >= len(c.known) || !slices.Contains(c.known[i], key)) {
-			return false
-		}
-	}
-	return true
 }
 
 // ErrNotCustomTag is the cause of an ApplyCustomTags refusal that no later write-back
@@ -920,7 +903,7 @@ func (b *badValue) Error() string { return b.err.Error() }
 func applyCustomTags(ctx context.Context, op, path string, edits []TagEdit, commit bool) (res *WriteResult, refused, err error) {
 	held := make(map[string][]string, len(edits))
 	var parsed, judged bool
-	edit := func(doc *waxlabel.Document, ed *waxlabel.Editor) {
+	edit := func(doc *waxlabel.Document, ed *waxlabel.Editor) error {
 		parsed = true
 		for _, e := range edits {
 			k := tag.Key(e.Key)
@@ -931,6 +914,7 @@ func applyCustomTags(ctx context.Context, op, path string, edits []TagEdit, comm
 				ed.Set(k, e.Values...)
 			}
 		}
+		return nil
 	}
 	check := func(plan *waxlabel.Plan, warnings []model.TagWriteWarning) ([]model.TagWriteWarning, error) {
 		judged = true
@@ -1025,17 +1009,23 @@ func withLostWarning(warnings []model.TagWriteWarning, key string) []model.TagWr
 	})
 }
 
+// tagEditor records a write's edits on a parsed file. An error is of the caller's own making and
+// leaves the file as it was.
+type tagEditor func(*waxlabel.Document, *waxlabel.Editor) error
+
 // prepareTags parses the file at path, records edit on it, and prepares the
 // essence-verified rewrite, letting check (when set) judge the plan and its warnings.
 // Nothing is written: the audio is read and verified only when the plan is executed.
-func prepareTags(ctx context.Context, op, path string, edit func(*waxlabel.Document, *waxlabel.Editor),
+func prepareTags(ctx context.Context, op, path string, edit tagEditor,
 	check func(*waxlabel.Plan, []model.TagWriteWarning) ([]model.TagWriteWarning, error)) (*waxlabel.Plan, []model.TagWriteWarning, error) {
 	doc, err := waxlabel.ParseFile(ctx, path)
 	if err != nil {
 		return nil, nil, waxerr.Classifyf(writeCode(err, waxerr.CodeInvalid), op, err, "parsing %s for tag write", path)
 	}
 	ed := doc.Edit()
-	edit(doc, ed)
+	if err := edit(doc, ed); err != nil {
+		return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
 
 	// Verify essence: the rewrite re-hashes the audio it copies and fails the write
 	// if it differs, so a tag edit can never mutate audio.
@@ -1058,7 +1048,7 @@ func prepareTags(ctx context.Context, op, path string, edit func(*waxlabel.Docum
 
 // writeTags is the write both Apply and ApplyCustomTags make: prepareTags, then the commit
 // unless the plan is a no-op.
-func writeTags(ctx context.Context, op, path string, edit func(*waxlabel.Document, *waxlabel.Editor),
+func writeTags(ctx context.Context, op, path string, edit tagEditor,
 	check func(*waxlabel.Plan, []model.TagWriteWarning) ([]model.TagWriteWarning, error)) (*WriteResult, error) {
 	plan, warnings, err := prepareTags(ctx, op, path, edit, check)
 	if err != nil {

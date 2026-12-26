@@ -526,7 +526,8 @@ func allFilesInSet(ctx context.Context, tx *sql.Tx, itemID int64, missing map[in
 // match means the writer's read is still current and the row is updated (so the next
 // scan's stat matches and the fast-path skips re-hashing WaxBin's own write); a
 // mismatch means a concurrent scan/move already touched the file, so the update is
-// skipped and left for the next scan to reconcile. essence_hash is left untouched: a
+// skipped and left for the next scan to reconcile, but for what the write did to the
+// lists beside the file's credits (in.Credits). essence_hash is left untouched: a
 // tag edit does not alter audio essence, so item identity is preserved.
 func (s *Store) UpdateFileStateIfUnchanged(ctx context.Context, in model.FileStateUpdate) (bool, error) {
 	const op = "store.UpdateFileStateIfUnchanged"
@@ -555,6 +556,11 @@ func (s *Store) UpdateFileStateIfUnchanged(ctx context.Context, in model.FileSta
 		}
 		n, err := res.RowsAffected()
 		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		// By the new hash, which is also what a scan that read the written file ahead of this
+		// left in the row.
+		if err := settleCreditWritesTx(ctx, tx, in.FilePID, in.NewContentHash, in.Credits); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if n > 0 {

@@ -46,9 +46,11 @@ func TestDoctorPrintsEnrichmentPhases(t *testing.T) {
 	}
 }
 
-// TestDoctorPrintsLyricsCoverage: the lyrics line counts every track holding lyrics,
-// whatever supplied them, and the tracks a lookup found none for.
-func TestDoctorPrintsLyricsCoverage(t *testing.T) {
+// TestDoctorPrintsHowFarEnrichmentGot: the enrichment line counts what was looked up out of
+// what a pass can look up, here the artist and not yet the album's group. The lyrics line
+// counts every track holding lyrics, whatever supplied them, and the tracks a lookup found
+// none for.
+func TestDoctorPrintsHowFarEnrichmentGot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	root := t.TempDir()
@@ -99,7 +101,7 @@ func TestDoctorPrintsLyricsCoverage(t *testing.T) {
 	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
 		t.Fatalf("scan: %v", err)
 	}
-	if _, err := lib.Enrich(ctx, waxbin.EnrichOptions{}); err != nil {
+	if _, err := lib.Enrich(ctx, waxbin.EnrichOptions{Phases: []model.EnrichPhase{model.EnrichPhaseArtist, model.EnrichPhaseLyrics}}); err != nil {
 		t.Fatalf("enrich: %v", err)
 	}
 	if err := lib.Close(); err != nil {
@@ -114,8 +116,13 @@ func TestDoctorPrintsLyricsCoverage(t *testing.T) {
 	if err := cmd.ExecuteContext(ctx); err != nil {
 		t.Fatalf("doctor: %v", err)
 	}
-	if want := "\nlyrics:         1 of 2 tracks (1 looked up, none found)\n"; !strings.Contains(stdout.String(), want) {
-		t.Errorf("doctor output lacks %q:\n%s", strings.TrimSpace(want), stdout.String())
+	for _, want := range []string{
+		"\nenrichment:     enabled (1 of 2 entities looked up, 0 matched)\n",
+		"\nlyrics:         1 of 2 tracks (1 looked up, none found)\n",
+	} {
+		if want = strings.Replace(want, "enabled", enabledLabel(false), 1); !strings.Contains(stdout.String(), want) {
+			t.Errorf("doctor output lacks %q:\n%s", strings.TrimSpace(want), stdout.String())
+		}
 	}
 }
 

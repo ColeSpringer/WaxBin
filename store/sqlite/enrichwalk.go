@@ -53,10 +53,9 @@ func notNamed(rule *query.Compiled, id string) string {
 
 // phaseWalk returns one phase's walk under opts, scoped to ids when they are not nil, the
 // art backfills asking about slots. Under an exclusion rule the WHERE ends with a term
-// true when an item the rule does not name holds the entity: a track crediting the artist
-// or an item it contributes to, a track of one of the group's albums, a live member of the
-// album (one with none is walked as before), or the item itself. Last, so the rule is
-// judged on the candidates a page reaches and nothing else.
+// true when a live item the rule does not name holds the entity: a track crediting the artist
+// or an item it contributes to, a track of one of the group's albums or of the album, or the
+// item itself. Last, so the rule is judged on the candidates a page reaches and nothing else.
 //
 // The item walks write +pi.kind to keep the planner off the kind index: read through it,
 // every page sorted the whole kind before taking its hundred.
@@ -74,9 +73,9 @@ func phaseWalk(p model.EnrichPhase, opts model.EnrichQueueOptions, ids []int64, 
 		}
 		w = enrichWalk{from: "artist a", id: "a.id", where: enrichBacksFilter(enrichArtistBacksItems, ids) + ` AND ` + due}
 		outside = func(c *query.Compiled) (string, []any) {
-			return `(EXISTS (SELECT 1 FROM track t WHERE (t.artist_id = a.id OR t.album_artist_id = a.id)
+			return `(EXISTS (SELECT 1 FROM track t ` + liveMembers + ` WHERE (t.artist_id = a.id OR t.album_artist_id = a.id)
 		AND ` + notNamed(c, "t.item_id") + `)
-	OR EXISTS (SELECT 1 FROM item_contributor ic WHERE ic.artist_id = a.id
+	OR EXISTS (SELECT 1 FROM item_contributor ic ` + liveCredits + ` WHERE ic.artist_id = a.id
 		AND ` + notNamed(c, "ic.item_id") + `))`, slices.Concat(c.Args, c.Args)
 		}
 	case model.EnrichPhaseReleaseGroup, model.EnrichPhaseGroupArt:
@@ -86,14 +85,14 @@ func phaseWalk(p model.EnrichPhase, opts model.EnrichQueueOptions, ids []int64, 
 		}
 		w = enrichWalk{from: "release_group rg", id: "rg.id", where: enrichBacksFilter(enrichRGBacksItems, ids) + ` AND ` + due}
 		outside = func(c *query.Compiled) (string, []any) {
-			return `EXISTS (SELECT 1 FROM album al JOIN track t ON t.album_id = al.id
+			return `EXISTS (SELECT 1 FROM album al JOIN track t ON t.album_id = al.id ` + liveMembers + `
 		WHERE al.release_group_id = rg.id AND ` + notNamed(c, "t.item_id") + `)`, c.Args
 		}
 	case model.EnrichPhaseAlbumRelease, model.EnrichPhaseAlbumArt, model.EnrichPhaseAlbumFields:
 		switch p {
 		case model.EnrichPhaseAlbumRelease:
 			w = enrichWalk{from: "album al JOIN release_group rg ON rg.id = al.release_group_id", id: "al.id",
-				where: `(al.mbid IS NULL OR al.mbid = '') AND rg.mbid IS NOT NULL AND rg.mbid <> ''
+				where: enrichBacksFilter(enrichAlbumBacksItems, ids) + ` AND (al.mbid IS NULL OR al.mbid = '') AND rg.mbid IS NOT NULL AND rg.mbid <> ''
 		  AND ` + albumMatchEvidencePredicate("al") + `
 		  AND ` + notEnriched(model.EnrichAlbumType, "al.id", opts)}
 		case model.EnrichPhaseAlbumArt:
@@ -106,14 +105,13 @@ func phaseWalk(p model.EnrichPhase, opts model.EnrichQueueOptions, ids []int64, 
 		  AND ` + notEnriched(enrichEntityAlbumFields, "al.id", opts)}
 		}
 		outside = func(c *query.Compiled) (string, []any) {
-			return `(EXISTS (SELECT 1 FROM track t ` + liveMembers + ` WHERE t.album_id = al.id
-		AND ` + notNamed(c, "t.item_id") + `)
-	OR NOT EXISTS (SELECT 1 FROM track t ` + liveMembers + ` WHERE t.album_id = al.id))`, c.Args
+			return `EXISTS (SELECT 1 FROM track t ` + liveMembers + ` WHERE t.album_id = al.id
+		AND ` + notNamed(c, "t.item_id") + `)`, c.Args
 		}
 	case model.EnrichPhaseBook:
-		w = enrichWalk{from: "book b", id: "b.item_id",
-			where: `b.mbid IS NOT NULL AND b.mbid <> '' AND ` + notEnriched(model.EnrichBookType, "b.item_id", opts)}
-		outside = item("b.item_id")
+		w = enrichWalk{from: "book bk JOIN playable_item pi ON pi.id = bk.item_id", id: "bk.item_id",
+			where: enrichBacksFilter(enrichBookLive, ids) + ` AND bk.mbid IS NOT NULL AND bk.mbid <> '' AND ` + notEnriched(model.EnrichBookType, "bk.item_id", opts)}
+		outside = item("bk.item_id")
 	case model.EnrichPhaseLyrics:
 		w = enrichWalk{from: "playable_item pi JOIN track t ON t.item_id = pi.id", id: "pi.id",
 			where: lyricsNeededPredicate + `

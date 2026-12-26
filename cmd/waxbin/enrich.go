@@ -33,8 +33,8 @@ func newEnrichCmd(g *globals) *cobra.Command {
 			"aliases/relations, genres for untagged items (merged with community genres from " +
 			"ListenBrainz), release-group cover art from the Cover Art Archive, and lyrics for " +
 			"tracks that have none from LRCLIB. It is lock-respecting (never overwriting a " +
-			"tagged or user-locked field), records the provider behind each value, and degrades " +
-			"gracefully offline. The MusicBrainz passes and the key-free built-ins need a " +
+			"tagged or user-locked field) and records the provider behind each value. " +
+			"The MusicBrainz passes and the key-free built-ins need a " +
 			"contact (config enrichment.contact or WAXBIN_ENRICH_CONTACT); an injected " +
 			"provider's own passes run without one. The optional AcoustID fallback " +
 			"additionally needs an API key, and asks by a file's Chromaprint analysis or, for a " +
@@ -67,6 +67,13 @@ func newEnrichCmd(g *globals) *cobra.Command {
 			"failing three times in a row is left out for the rest of the run with the slots it " +
 			"serves recorded as misses, a target only it could answer is left for the next run, " +
 			"and a phase with no provider left stalls and is reported.\n\n" +
+			"A MusicBrainz too busy to answer is asked again for up to half a minute a lookup, " +
+			"and one target can take several. A target it still says nothing about, or that it " +
+			"cannot be reached for, is reported as unanswered and left as it was: one that was " +
+			"never looked up is asked about first by the next pass, and one that --force, " +
+			"--force-phase, --item or --entity asks about again has to be forced again. After " +
+			"three of them in a row the artist, release-group, album-release and book phases " +
+			"stall and the rest of the run goes on, offline too.\n\n" +
 			"--item or --entity (mutually exclusive) scope the pass to one item's or entity's " +
 			"targets: a track's artist, album artist, release group, album (its release " +
 			"match, fields and art) and lyrics, a book's contributors and identifiers, or " +
@@ -249,6 +256,10 @@ func renderEnrichResult(cmd *cobra.Command, g *globals, res *waxbin.EnrichResult
 	// the release match's own browse, which are owed and asked again on later passes.
 	if r.Deferred > 0 {
 		fmt.Fprintf(w, "deferred:       %d left queued for the next pass\n", r.Deferred)
+	}
+	// These are in no line above: MusicBrainz said nothing about them, so nothing was recorded.
+	if r.Unanswered > 0 {
+		fmt.Fprintf(w, "unanswered:     %d MusicBrainz gave no answer about, left as they were\n", r.Unanswered)
 	}
 	// A stalled phase stopped short of its targets, so the lines above undercount what
 	// is still owed there.

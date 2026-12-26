@@ -83,7 +83,7 @@ func TestBookFieldTagKeys(t *testing.T) {
 
 // TestEntityFieldTagKey pins the entity-curation field fan-out keys, per entity type, and
 // that model.EntityFieldWritable, which decides what an entity edit owes its member
-// files, names the same fields.
+// files, names the same fields and an artist's id, which is written beside the credits.
 func TestEntityFieldTagKey(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -103,8 +103,8 @@ func TestEntityFieldTagKey(t *testing.T) {
 		{model.MergeAlbum, "media", "", false},
 		{model.MergeArtist, "sort", "ARTISTSORT", true},
 		// An album's and a group's id fan, since a scan joins the row holding the id in its
-		// column. An artist's stays DB-only: the file's artist ids are one list over the
-		// whole credit. A release group's sort and type stay DB-only too.
+		// column. An artist's has no tag of its own: a file lists it with everybody else's in
+		// the credit. A release group's sort and type stay DB-only.
 		{model.MergeAlbum, "mbid", "MUSICBRAINZ_ALBUMID", true},
 		{model.MergeReleaseGroup, "mbid", "MUSICBRAINZ_RELEASEGROUPID", true},
 		{model.MergeArtist, "mbid", "", false},
@@ -116,8 +116,9 @@ func TestEntityFieldTagKey(t *testing.T) {
 		if got != c.want || ok != c.ok {
 			t.Errorf("EntityFieldTagKey(%s, %q) = %q, %v; want %q, %v", c.et, c.field, got, ok, c.want, c.ok)
 		}
-		if w := model.EntityFieldWritable(c.et, c.field); w != c.ok {
-			t.Errorf("model.EntityFieldWritable(%s, %q) = %v, want %v", c.et, c.field, w, c.ok)
+		listed := c.et == model.MergeArtist && c.field == "mbid"
+		if w := model.EntityFieldWritable(c.et, c.field); w != (c.ok || listed) {
+			t.Errorf("model.EntityFieldWritable(%s, %q) = %v, want %v", c.et, c.field, w, c.ok || listed)
 		}
 	}
 }

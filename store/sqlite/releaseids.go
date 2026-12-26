@@ -509,5 +509,5 @@ func restateIDTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64
 	if err := clearEntityMarkerTx(ctx, tx, string(et), id); err != nil || et != model.MergeAlbum {
 		return err
 	}
-	return deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, id)
+	return albumEvidenceLandedTx(ctx, tx, id)
 }

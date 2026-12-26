@@ -121,6 +121,9 @@ type PutScannedBookInput struct {
 	File      File
 	Item      PlayableItem // Kind=KindBook, IdentityKey=identity.BookKey(...)
 	Book      Book         // subtype fields
+	// MBArtistIDs and MBAlbumArtistIDs are the ids the file lists beside its artist and its
+	// album artist, of which Book.AuthorMBIDs are those beside its authors.
+	MBArtistIDs, MBAlbumArtistIDs []string
 	// Position orders this file among the book's parts (from disc/track tags, else
 	// 0; the read path falls back to rel-path order for unnumbered parts).
 	Position int
@@ -686,6 +689,9 @@ type FileStateUpdate struct {
 	// what they name from then on. The file's songs stay on their albums, though the ids may
 	// have been what found them.
 	ReleaseIDs *ReleaseIDs
+	// Credits is what the write did to the lists the file keeps beside its artist credits.
+	// They are recorded for a file read since the write too, whose row the update leaves.
+	Credits []CreditWrite
 }
 
 // ReleaseIDs are the MusicBrainz release and release group a file's tags name, each empty
@@ -809,10 +815,14 @@ type Catalog interface {
 	// CreditList returns the names behind the display of a credit that was stated name by
 	// name, nil where splitting the display gives them. text is the display.
 	CreditList(ctx context.Context, itemPID PID, role ContributorRole, text string) ([]string, error)
-	// ArtistSpellings returns, for each name, the match keys of the artist it names: the
-	// artist's own and each spelling a merge folded into it. A name no artist answers to has
-	// none.
-	ArtistSpellings(ctx context.Context, names []string) ([][]string, error)
+	// CreditArtists returns each name as the artist it files under, by itself for a name no
+	// artist has.
+	CreditArtists(ctx context.Context, names []string) ([]CreditArtist, error)
+	// FileCredits returns what earlier tag writes took off a file's lists beside its artist
+	// credits, and SettleCreditWrites records what one that changed nothing found there. A
+	// write that changed the file has them recorded with its new state (FileStateUpdate).
+	FileCredits(ctx context.Context, filePID PID) (FileCredits, error)
+	SettleCreditWrites(ctx context.Context, filePID PID, contentHash string, writes []CreditWrite) error
 	// SettleTagWriteOwed clears a file's DiagTagWriteOwed rows for fields, once a write
 	// landed them.
 	SettleTagWriteOwed(ctx context.Context, filePID PID, fields []string) error

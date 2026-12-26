@@ -210,7 +210,7 @@ CREATE TABLE file_diagnostic (
   -- Who set the value an owed tag write carries (an attribution's source and provider).
   source   TEXT    NOT NULL DEFAULT '',
   provider TEXT    NOT NULL DEFAULT '',
-  -- What paying an owed release id takes off the file's tag: the ids a clear took back,
+  -- What paying an owed id takes off the file's tag: the ids a clear took back,
   -- one per line, or '*' for every value. Empty on every other row.
   strip    TEXT    NOT NULL DEFAULT '',
   PRIMARY KEY (file_id, origin, code, tag_key)

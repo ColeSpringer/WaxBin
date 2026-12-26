@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -518,5 +519,73 @@ func TestEditedCreditOfALongName(t *testing.T) {
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("two edits took %v", d)
+	}
+}
+
+// TestNameSetIn: a list of names gives the people of a credit's text where the text names some of
+// them and nobody else, whatever marks stand between them, each as the text spells it.
+func TestNameSetIn(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		text  string
+		names []string
+		want  []string
+	}{
+		{"Alpha & Beta", []string{"Alpha", "Beta"}, []string{"Alpha", "Beta"}},
+		{"Alpha, Beta and Gamma", []string{"Alpha", "Beta", "Gamma"}, []string{"Alpha", "Beta", "Gamma"}},
+		{"Beta feat. Alpha", []string{"Alpha", "Beta"}, []string{"Beta", "Alpha"}},
+		{"Beyoncé", []string{"Beyonce", "Jay-Z"}, []string{"Beyoncé"}},
+		{"Tyler, The Creator & Beta", []string{"Tyler, The Creator", "Beta"}, []string{"Tyler, The Creator", "Beta"}},
+		{"Earth, Wind & Fire", []string{"Earth, Wind & Fire", "Earth"}, []string{"Earth, Wind & Fire"}},
+		{"Florence and the Machine", []string{"Florence and the Machine"}, []string{"Florence and the Machine"}},
+		{"Alpha & Delta", []string{"Alpha", "Beta"}, nil},
+		{"Gamma", []string{"Alpha"}, nil},
+		{"", []string{"Alpha"}, nil},
+		{"Alpha", nil, nil},
+	} {
+		if got := NameSetOf(c.names).In(c.text); !slices.Equal(got, c.want) {
+			t.Errorf("%q in %q = %q, want %q", c.names, c.text, got, c.want)
+		}
+	}
+}
+
+// TestCreditParts divides a credit at every mark a display puts between people.
+func TestCreditParts(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string][]string{
+		"Alpha & Beta":            {"Alpha", "Beta"},
+		"Alpha, Beta feat. Gamma": {"Alpha", "Beta", "Gamma"},
+		"Alpha":                   {"Alpha"},
+		"":                        nil,
+	} {
+		if got := CreditParts(text); !slices.Equal(got, want) {
+			t.Errorf("CreditParts(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+// TestCreditIDs: a file lists an id for each person of a credit in its order, and they are
+// paired with whatever names as many: the credit as read, the whole text for a single id, the
+// names one by one, or the parts of the text. Ids that nothing matches in number pair with nobody.
+func TestCreditIDs(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name             string
+		text             string
+		names, each, ids []string
+		want             map[string]string
+	}{
+		{"one each", "Alpha feat. Beta", []string{"Alpha", "Beta"}, nil, []string{"a", "b"}, map[string]string{"alpha": "a", "beta": "b"}},
+		{"one for a text read as two", "AC / DC", []string{"AC", "DC"}, nil, []string{"a"}, map[string]string{"ac dc": "a"}},
+		{"the names one by one", "Alpha presents Beta", []string{"Alpha presents Beta"}, []string{"Alpha", "Beta"}, []string{"a", "b"}, map[string]string{"alpha": "a", "beta": "b"}},
+		{"the parts of the text", "Alpha & Beta", []string{"Alpha & Beta"}, nil, []string{"a", "b"}, map[string]string{"alpha": "a", "beta": "b"}},
+		{"one given up", "Alpha feat. Beta", []string{"Alpha", "Beta"}, nil, []string{"", "b"}, map[string]string{"beta": "b"}},
+		{"too many", "Alpha", []string{"Alpha"}, nil, []string{"a", "b"}, nil},
+		{"none", "Alpha", []string{"Alpha"}, nil, nil, nil},
+		{"no credit", "", nil, nil, []string{"a"}, nil},
+	} {
+		if got := CreditIDs(c.text, c.names, c.each, c.ids); !maps.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }

@@ -43,16 +43,16 @@ locked id in place of the file's where the track's album holds one
 a forced rescan included, and its cost has not been measured. The random sequences cannot
 vouch for it either: their last rescan ignores locks, which rightly moves the songs.
 
-## Six long mixes of merges, matches, renames and retags end in a catalog that a rescan changes
+## Seven long mixes of merges, matches, renames and retags end in a catalog that a rescan changes
 
 A small library is put through ten to fourteen random steps: edits with write-back,
 merges, organizes, MusicBrainz ids set and cleared, renames, folders renamed or retagged
 by hand, and another program writing release ids into files. Then one file has a comment
 written by another program and is read alone, and after that every file is read again
 with its entities resolved afresh. Neither read should move a song or rename an album.
-Two of 3,000 sequences that include the outside tagger still do, and four of 1,600 that
-do not. The harness that runs them is not in the repo, so each is written out here. None
-is understood yet beyond the step it first shows at.
+Three of 3,460 sequences that include the outside tagger still do, and four of 2,130 that
+do not. The harness that runs them is not in the repo, so each is written out here. Only
+the last is understood beyond the step it first shows at.
 
 Files sit in folders `f0`, `f1` and `f2` and are titled by their names. Release NN is
 `6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2fNN` and its group
@@ -187,3 +187,31 @@ a change on disk followed by a scan.
    set the id of f0-0's album to 7aa release 00
    rename the folder of f2-0 by hand
    ```
+
+7. With the outside tagger. A rescan after the last step moves `f1-0` to the album `f1-1`
+   went to.
+
+   ```
+   f0-0             artist Alpha, album artists Beta and The X, album Hits, release 00
+   f0-1             artist Beta, album artists Beta and The X, album Hits, release 00
+   f1-0             artists AC/DC and AC/DC, album artist Tyler, The Creator, album One
+   f1-1             artist Tyler, The Creator, album artist Tyler, The Creator, album One
+   f2-0             artist AC/DC, album artist AC/DC, album Hits
+
+   merge the album of f1-0 into that of f2-0
+   organize f0-1 alone, then f0-0 alone
+   edit f0-0 and f0-1 together: album artist "Beta, Tyler, The Creator"
+   set the id of f1-1's album to release 01
+   send f0-1's artist, album and album artist back as they are
+   set the id of f2-0's release group to 7aa group 02
+   set the id of f2-0's album to 7aa release 02
+   another program gives f2-0 release 00 and no group
+   retag f1-1 alone by hand: album Two
+   ```
+
+   The id given to the album by hand went into every file of it, those of `f1` included.
+   When the other program gave `f2-0` another release the album followed its own song to
+   that one, and the two merged songs stayed with it by their fold, their files still
+   naming the first. `f1-1` then left for an album of its own, keyed on the release its
+   file names, and `f1-0` names the same one. What is not decided is whose word holds
+   `f1-0`: the merge, which put it with the album, or its file, which puts it with `f1-1`.

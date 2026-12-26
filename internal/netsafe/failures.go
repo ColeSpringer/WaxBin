@@ -2,6 +2,7 @@ package netsafe
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/colespringer/waxbin/waxerr"
 )
@@ -20,10 +21,12 @@ const (
 // StatusError is an answer whose status is not 2xx. Host is the scheme and host that
 // answered. LoginOrigin is set on a 401 or 403 from a host outside the origin of a login
 // the request carried, which was not sent there: it is that origin's scheme and host.
+// RetryAfter is how long the answer asked to be left alone, 0 when it did not say.
 type StatusError struct {
 	Status      int
 	Host        string
 	LoginOrigin string
+	RetryAfter  time.Duration
 }
 
 func (e *StatusError) Error() string {

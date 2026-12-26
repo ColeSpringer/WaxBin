@@ -2,6 +2,7 @@ package organize
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -10,8 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/internal/fsx"
+	"github.com/colespringer/waxbin/internal/testaudio"
 	"github.com/colespringer/waxbin/internal/testcatalog"
+	"github.com/colespringer/waxbin/meta"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/store/sqlite"
 )
@@ -392,6 +396,9 @@ func TestACancelAfterTheMoveStillCommitsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
+	if err := st.PutFileDiagnostics(context.Background(), res.FilePID, model.OriginOrganize, []model.FileDiagnostic{{Code: model.DiagTagWriteLost, Detail: "an earlier organize's"}}); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	plan := &Plan{Actions: []Action{{FilePID: res.FilePID, ItemPID: res.ItemPID, Src: src, SrcBytes: []byte(src), Dst: dst, Root: root}}}
@@ -401,5 +408,97 @@ func TestACancelAfterTheMoveStillCommitsIt(t *testing.T) {
 	}
 	if f, err := st.FileByPath(context.Background(), []byte(dst)); err != nil || f.PID != res.FilePID {
 		t.Fatalf("file at the destination = %+v (err %v), want the catalog to follow the move", f, err)
+	}
+	if ds, err := st.FileDiagnostics(context.Background(), model.DiagnosticFilter{FilePID: res.FilePID}); err != nil || len(ds) != 0 {
+		t.Errorf("said of the file: %+v (err %v), want what an earlier organize said gone", ds, err)
+	}
+}
+
+// stuckCatalog fails the named half of every move's record.
+type stuckCatalog struct {
+	*sqlite.Store
+	step string
+}
+
+func (c stuckCatalog) PlanMove(ctx context.Context, in model.RelocateInput) (model.PID, error) {
+	if c.step == "plan" {
+		return "", errors.New("the catalog is busy")
+	}
+	return c.Store.PlanMove(ctx, in)
+}
+
+func (c stuckCatalog) CommitMove(ctx context.Context, jpid model.PID, in model.RelocateInput) error {
+	if c.step == "commit" {
+		return errors.New("the catalog is busy")
+	}
+	return c.Store.CommitMove(ctx, jpid, in)
+}
+
+// TestARetagIsRecordedWhateverBecomesOfTheMove: an organize writes a file's tags and moves it.
+// Where the move cannot be planned or recorded, the catalog still has the file as the tags left
+// it, and what they took off its lists of ids.
+func TestARetagIsRecordedWhateverBecomesOfTheMove(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"plan", "commit"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st, err := sqlite.Open(ctx, sqlite.OpenOptions{Path: testcatalog.Seed(t, filepath.Join(t.TempDir(), "c.db")), Owner: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+			root := t.TempDir()
+			src, dst := filepath.Join(root, "Song.mp3"), filepath.Join(root, "Gamma", "Song.mp3")
+			if err := os.WriteFile(src, testaudio.BuildMP3("Song", "Alpha", "One", 1), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			const alphaID, betaID = "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1", "b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2"
+			w := meta.NewWriter()
+			tagged, err := w.Apply(ctx, src, []meta.TagEdit{{Key: "ALBUMARTIST", Values: []string{"Alpha & Beta"}}, {Key: meta.AlbumArtistIDTagKey, Values: []string{alphaID, betaID}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lib, err := st.EnsureLibrary(ctx, &model.Library{Root: []byte(root), DisplayRoot: root, Mode: model.ModeManaged, Profile: "waxbin-native"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := st.PutScannedTrack(ctx, model.PutScannedTrackInput{
+				LibraryID: lib.ID,
+				File: model.File{Path: []byte(src), DisplayPath: src, RelPath: []byte("Song.mp3"), Kind: model.FileAudio, Size: tagged.Size,
+					MTimeNS: tagged.MTimeNS, ContentHash: tagged.ContentHash, EssenceHash: "e", ScanState: model.ScanIndexed},
+				Item:  model.PlayableItem{Kind: model.KindTrack, State: model.StatePresent, Title: "Song", IdentityKey: "essence:e"},
+				Track: model.Track{Artist: "Alpha", AlbumArtist: "Alpha & Beta", MBAlbumArtistIDs: []string{alphaID, betaID}, Album: "One", TrackNo: 1},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{"album_artist": "Gamma"}, model.Attribution{Source: model.SourceUser}, model.LockOff, false); err != nil {
+				t.Fatal(err)
+			}
+			plan := &Plan{TagWrite: true, Actions: []Action{{FilePID: res.FilePID, ItemPID: res.ItemPID, Src: src, SrcBytes: []byte(src), Dst: dst, RelDst: filepath.Join("Gamma", "Song.mp3"), Root: root,
+				TagFields: []TagField{{Field: "album_artist", Key: "ALBUMARTIST", Value: "Gamma"}}}}}
+			rep, _ := New(stuckCatalog{st, step}, w, slog.New(slog.NewTextHandler(io.Discard, nil))).Execute(ctx, plan, "", nil)
+			if rep == nil || rep.Errored != 1 {
+				t.Fatalf("report = %+v, want the one error", rep)
+			}
+			at := src
+			if step == "commit" {
+				at = dst // on disk, for the next open to record
+			}
+			hash, err := identity.ContentHash(at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f, err := st.FileByPID(ctx, res.FilePID); err != nil || hash == tagged.ContentHash || f.ContentHash != hash {
+				t.Errorf("content hash = %s (err %v), was %s; want the retagged file's %s", f.ContentHash, err, tagged.ContentHash, hash)
+			}
+			if owed, err := st.FileDiagnostics(ctx, model.DiagnosticFilter{FilePID: res.FilePID, Code: model.DiagTagWriteOwed}); err != nil || len(owed) != 0 {
+				t.Errorf("owed = %+v (err %v), want nothing the file has", owed, err)
+			}
+			if of, err := st.FileCredits(ctx, res.FilePID); err != nil || len(of.Taken["album_artist"]) != 1 {
+				t.Errorf("taken off the file = %+v (err %v), want the album artist's ids", of.Taken, err)
+			}
+		})
 	}
 }

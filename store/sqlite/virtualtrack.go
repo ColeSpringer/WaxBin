@@ -72,7 +72,7 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 		if err := resolveKeys(); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		fileID, filePID, _, priorEssence, err := s.resolveScannedFile(ctx, tx, in.LibraryID, in.File, accept, now, res)
+		fileID, filePID, _, priorEssence, err := s.resolveScannedFile(ctx, tx, in.LibraryID, in.File, artistIDLists{}, accept, now, res)
 		if err != nil {
 			return err
 		}

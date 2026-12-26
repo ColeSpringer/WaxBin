@@ -30,9 +30,12 @@ type DoctorReport struct {
 	LoudnessCount    int // files with a stored ReplayGain measurement
 	PodcastCount     int // subscribed feeds
 
-	// Enrichment coverage: entities looked up, and how many a provider matched.
-	EnrichedEntities int
-	EnrichedMatched  int
+	// Enrichment coverage under the library's exclusion: of the artists, the release groups
+	// and the books with a release id that a pass looks up, how many it has, and how many of
+	// those matched (EnrichmentCoverage).
+	EnrichableEntities int
+	EnrichedEntities   int
+	EnrichedMatched    int
 	// Lyrics coverage over the present tracks the library's enrichment exclusion leaves
 	// in: how many hold lyrics from any source, and how many have none because a lookup
 	// answered that there are none (EnrichmentCoverage). TracksExcluded counts the present
@@ -143,6 +146,7 @@ func (l *Library) Doctor(ctx context.Context) (*DoctorReport, error) {
 	if err != nil {
 		return nil, err
 	}
+	rep.EnrichableEntities = cov.ArtistsTotal + cov.ReleaseGroupsTotal + cov.BooksTotal
 	rep.EnrichedEntities = cov.Artists + cov.ReleaseGroups + cov.Books
 	rep.EnrichedMatched = cov.Matched
 	rep.TrackCount = cov.Tracks

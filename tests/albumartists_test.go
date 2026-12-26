@@ -122,22 +122,23 @@ func TestBothAlbumArtistsAFileStates(t *testing.T) {
 
 // TestAnEditedAlbumArtistReplacesTheWholeCredit: an edit shows both album artists, so what it
 // says is the whole of the credit. The file takes text as it was typed and names a value
-// each, so one song read again on its own stays on the album. The ids go with a credit that
-// names other people.
+// each, so one song read again on its own stays on the album. An album artist the credit still
+// names keeps their id, where everybody it names has one.
 func TestAnEditedAlbumArtistReplacesTheWholeCredit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, c := range []struct {
 		name, sent, shown string
 		names, stated     []string
+		ids               []string
 		edit              func(j jointAlbum, sent string, names []string) error
 	}{
-		{"the field to one name", "Delta", "Delta", []string{"Delta"}, []string{"Delta"}, nil},
-		{"the field to the first alone", "Alpha", "Alpha", []string{"Alpha"}, []string{"Alpha"}, nil},
-		{"the field to two names", "Alpha; Delta", "Alpha; Delta", []string{"Alpha", "Delta"}, []string{"Alpha; Delta"}, nil},
-		{"the same two typed apart", "Alpha; Beta", "Alpha; Beta", []string{"Alpha", "Beta"}, []string{"Alpha; Beta"}, nil},
-		{"one name where it stands", "Delta, Beta", "Delta, Beta", []string{"Delta", "Beta"}, []string{"Delta", "Beta"}, nil},
-		{"the credit to two names", "", "Beta, Delta", []string{"Beta", "Delta"}, []string{"Beta", "Delta"}, func(j jointAlbum, _ string, names []string) error {
+		{"the field to one name", "Delta", "Delta", []string{"Delta"}, []string{"Delta"}, nil, nil},
+		{"the field to the first alone", "Alpha", "Alpha", []string{"Alpha"}, []string{"Alpha"}, []string{alphaMBID}, nil},
+		{"the field to two names", "Alpha; Delta", "Alpha; Delta", []string{"Alpha", "Delta"}, []string{"Alpha; Delta"}, nil, nil},
+		{"the same two typed apart", "Alpha; Beta", "Alpha; Beta", []string{"Alpha", "Beta"}, []string{"Alpha; Beta"}, []string{alphaMBID, betaMBID}, nil},
+		{"one name where it stands", "Delta, Beta", "Delta, Beta", []string{"Delta", "Beta"}, []string{"Delta", "Beta"}, nil, nil},
+		{"the credit to two names", "", "Beta, Delta", []string{"Beta", "Delta"}, []string{"Beta", "Delta"}, nil, func(j jointAlbum, _ string, names []string) error {
 			for _, pid := range j.items {
 				if _, _, err := j.lib.SetCredits(ctx, pid, model.RoleAlbumArtist, names, waxbin.CreditEditOptions{Lock: model.LockOff, WriteBack: true}); err != nil {
 					return err
@@ -159,19 +160,15 @@ func TestAnEditedAlbumArtistReplacesTheWholeCredit(t *testing.T) {
 			if err := edit(j, c.sent, c.names); err != nil {
 				t.Fatalf("edit: %v", err)
 			}
-			var ids []string
-			if slices.Equal(c.names, []string{"Alpha", "Beta"}) {
-				ids = []string{alphaMBID, betaMBID}
-			}
-			j.want(t, ctx, "edited", c.shown, c.names, c.stated, ids)
+			j.want(t, ctx, "edited", c.shown, c.names, c.stated, c.ids)
 			if got := catalogScalar[string](t, ctx, j.db, "SELECT a.name FROM release_group rg JOIN artist a ON a.id = rg.primary_artist_id"); got != c.names[0] {
 				t.Errorf("the album is filed under %q, want %q", got, c.names[0])
 			}
 			tagFile(t, ctx, j.files[0], [][]string{{"COMMENT", "retagged elsewhere"}})
 			scanLib(t, ctx, j.lib)
-			j.want(t, ctx, "with one song read again", c.shown, c.names, c.stated, ids)
+			j.want(t, ctx, "with one song read again", c.shown, c.names, c.stated, c.ids)
 			j.rescan(t, ctx)
-			j.want(t, ctx, "after a rescan", c.shown, c.names, c.stated, ids)
+			j.want(t, ctx, "after a rescan", c.shown, c.names, c.stated, c.ids)
 		})
 	}
 }

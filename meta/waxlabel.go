@@ -395,8 +395,8 @@ func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 		MBID:             strings.TrimSpace(fields.MusicBrainz.RecordingID),
 		MBReleaseID:      strings.TrimSpace(fields.MusicBrainz.ReleaseID),
 		MBReleaseGroupID: strings.TrimSpace(fields.MusicBrainz.ReleaseGroupID),
-		MBArtistIDs:      trimAll(fields.MusicBrainz.ArtistID),
-		MBAlbumArtistIDs: trimAll(fields.MusicBrainz.AlbumArtistID),
+		MBArtistIDs:      splitIDList(fields.MusicBrainz.ArtistID),
+		MBAlbumArtistIDs: splitIDList(fields.MusicBrainz.AlbumArtistID),
 
 		Container:  normalizeContainer(props.Container),
 		Codec:      normalizeCodec(at.Codec),

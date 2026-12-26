@@ -120,13 +120,22 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 			"fans the values that round-trip through a scan across the entity's member files' " +
 			"on-disk tags: an album's MUSICBRAINZ_ALBUMID, BARCODE, LABEL, CATALOGNUMBER, " +
 			"RELEASECOUNTRY, and ALBUMSORT, a release group's MUSICBRAINZ_RELEASEGROUPID, and an " +
-			"artist's ARTISTSORT. An id goes on every member file or none: when one of them is " +
+			"artist's ARTISTSORT and id. An album's or a release group's id goes on every member " +
+			"file or none: when one of them is " +
 			"in a read-only library, off disk, or shared, it is held from all of them and stays " +
 			"owed, and the same edit with --write-back writes it once they can take it, with " +
 			"--force while the field is locked. A value edited to what the entity already holds " +
 			"changes nothing in the catalog, so repeating an edit with --write-back is how a " +
-			"value it left owed reaches the files. A release group's sort and type, an artist's " +
-			"mbid, and an album's media stay catalog-only.\n\n" +
+			"value it left owed reaches the files. A release group's sort and type and an " +
+			"album's media stay catalog-only.\n\n" +
+			"An artist's mbid goes into every file that names the artist as its artist or album " +
+			"artist, a guest included, in MUSICBRAINZ_ARTISTID or MUSICBRAINZ_ALBUMARTISTID. A " +
+			"file lists an id there for everybody it credits or for nobody, so one that also " +
+			"credits somebody whose id is not known is left as it is and named, and takes both " +
+			"once that artist's id is set. A clear takes the id off the files that list it, and " +
+			"with it the ids of the others such a file credits, which go back once the artist has " +
+			"one again. A file that comes to credit the artist later without the id owes it, and " +
+			"the same edit with --write-back writes it.\n\n" +
 			"Moving an artist's or a release group's mbid, a clear or a correction, takes back " +
 			"what enrichment matched on the old id (an artist's alternate names, relations and " +
 			"fetched pictures) and queues the entity to be looked up again. An artist cleared " +
@@ -191,15 +200,19 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 				Merges      []entityMergeView `json:"merges,omitempty"`
 				MovedAlbums []string          `json:"movedAlbums,omitempty"`
 				StripsOwed  int               `json:"stripsOwed,omitempty"`
+				Written     int               `json:"written,omitempty"`
 			}{Type: string(et), PID: pid, Fields: len(edits)}
 			if rep == nil {
 				return reply(cmd, g, view, fmt.Sprintf("edited %d field(s) on %s %s\n", len(edits), et, pid))
 			}
 			view.MergedInto, view.Merges = rep.MergedInto, entityMergeViews(rep.Merges)
-			view.MovedAlbums, view.StripsOwed = pidStrings(rep.MovedAlbums), rep.StripsOwed
+			view.MovedAlbums, view.StripsOwed, view.Written = pidStrings(rep.MovedAlbums), rep.StripsOwed, rep.Written
 			text := fmt.Sprintf("edited %d field(s) on %s %s\n", len(edits), et, pid)
 			if rep.MergedInto != "" {
 				text = fmt.Sprintf("cleared the mbid; %s %s merged into %s\n", et, pid, rep.MergedInto)
+			}
+			if writeBack {
+				text += fmt.Sprintf("%d file(s) written\n", rep.Written)
 			}
 			return reply(cmd, g, view, text+mergeLines(pid, rep.Merges)+movedLines(rep.MovedAlbums))
 		},
@@ -429,22 +442,25 @@ func renameDurabilityWarning(writeBack bool, err error) string {
 	return ""
 }
 
-// entityClearDurabilityWarning returns the caveat to print after an album or release-group
-// mbid clear, or "" when there is none. The chain the members resolve onto comes from the
-// ids in their files, so a clear those files still name is undone by the next scan that
-// re-resolves them. The caveat follows the member files that still owe the clear's strip
-// once the call is done (EntityEditReport.StripsOwed), so a clear that took nothing back
-// and left nothing owed, or one its write-back paid, gets none. So does any other edit, and
-// an artist clear, which re-keys nothing.
+// entityClearDurabilityWarning returns the caveat to print after an mbid clear, or "" when
+// there is none. A scan reads the ids in the files, so a clear those files still name is
+// undone by the next one that re-resolves them. The caveat follows the files that still owe the
+// clear's strip once the call is done (EntityEditReport.StripsOwed), so a clear that took
+// nothing back and left nothing owed, or one its write-back paid, gets none. So does any other
+// edit.
 func entityClearDurabilityWarning(et model.MergeEntity, edits map[string]string, writeBack bool, rep *model.EntityEditReport) string {
-	if et != model.MergeAlbum && et != model.MergeReleaseGroup {
-		return ""
-	}
 	if v, ok := edits["mbid"]; !ok || strings.TrimSpace(v) != "" {
 		return ""
 	}
 	if rep == nil || rep.StripsOwed == 0 {
 		return ""
+	}
+	if et == model.MergeArtist {
+		said := "%d file(s) still list the id beside the artist. "
+		if writeBack {
+			said = "the id did not come off %d file(s) listing it beside the artist. "
+		}
+		return fmt.Sprintf("warning: "+said+"Repeat this clear with --write-back to take it off, adding --force while the field is locked.", rep.StripsOwed)
 	}
 	if !writeBack {
 		return fmt.Sprintf("warning: %d member file(s) still name the id, so the linkage returns on their "+

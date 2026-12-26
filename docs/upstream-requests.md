@@ -67,6 +67,25 @@ torn frame as `corrupt_audio`.
 `TestACutFirstChapterHidesTheRest` (`meta/audio_test.go`) fails when WaxLabel reads
 these whole.
 
+**A list of MusicBrainz ids an ID3v2.3 tag joins in one value is read as one value.**
+ID3v2.3 has no separator for a frame of several values, so taggers join them with a mark
+of their own: Picard with "/" unless told otherwise, "; " being what its manual suggests,
+and beets with "/". A song crediting two artists then holds
+`TXXX:MusicBrainz Artist Id` as `<id>/<id>`, which `MusicBrainz.ArtistID` gives as one id
+that is none, beside two names. Anyone pairing ids with names by position is one id
+short, or takes the two artists for one.
+
+Wanted: the keys that list ids (`MUSICBRAINZ_ARTISTID`, `MUSICBRAINZ_ALBUMARTISTID`) read
+apart at "/" and ";" from an ID3v2.3 tag, where every part is an id. No id holds either
+mark.
+
+Shipped workaround: `meta` takes the value apart itself (`splitIDList`), in its reader and
+where its writer reads what a file lists.
+
+`TestReadsArtistIDsJoinedInOneValue` (`meta/creditlists_test.go`) holds the workaround to
+it. It does not fail when WaxLabel reads them apart: `splitIDList` then has nothing to do
+and can go.
+
 ## WaxFlow
 
 **Of MP3s joined end to end, the ones with another channel count or sample rate

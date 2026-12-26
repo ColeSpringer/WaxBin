@@ -120,10 +120,13 @@ const (
 )
 
 // The DiagTagWriteOwed keys other than an item field or a credit: the item's front cover,
-// its acquisition, an album's front cover, and the two MusicBrainz release ids, which a
-// detach or an mbid clear takes off the files naming them and a user's set puts on them,
-// owed as well to a file that joins the album later without them. An entity value written to member
-// files is keyed "<entity>.<field>" ("album.label", "artist.sort").
+// its acquisition, an album's front cover, and the MusicBrainz ids. A detach or an mbid clear
+// takes the two release ids off the files naming them and a user's set puts them on, owed as
+// well to a file that joins the album later without them. An artist's id somebody edited is owed
+// to each file that credits the artist and does not list it, one that comes to credit them later
+// included, and one taken back to each still listing it. A copy of a song goes by whom its own
+// tags credit. An entity value written to member files is keyed "<entity>.<field>"
+// ("album.label", "artist.sort").
 //
 // An owed release id taken off by a detach or a clear records what its payment strips
 // (OwedStrip), so it can be paid any time later. The album or release group the file sits
@@ -137,10 +140,11 @@ const (
 	OwedAlbumArt         = "album.art"
 	OwedAlbumMBID        = "album.mbid"
 	OwedReleaseGroupMBID = "release_group.mbid"
+	OwedArtistMBID       = "artist.mbid"
 )
 
-// OwedStrip is what paying an owed release id takes off a file's tag: every value it
-// holds (All, a detach's), or the ids a clear took back.
+// OwedStrip is what paying an owed id takes off a file's tag: every value it holds (All, a
+// detach's), or the ids a clear took back.
 type OwedStrip struct {
 	All bool
 	IDs []string

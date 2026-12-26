@@ -2167,6 +2167,27 @@ func TestServeProxiedEditEntityNamesMovedAlbums(t *testing.T) {
 	}
 }
 
+// TestServeProxiedArtistIDSaysWhatItWrote: an artist's id set through a server is written there,
+// and the answer counts the files it went into and names the one it could not.
+func TestServeProxiedArtistIDSaysWhatItWrote(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, db, sock := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db"), testsock.Path(t)
+	for i, artist := range []string{"Alpha", "Alpha feat. Delta"} {
+		writeCreditedSong(t, ctx, filepath.Join(root, artist, "song.mp3"), artist, artist, byte(i+1), []string{artist}, nil)
+	}
+	openServed(t, ctx, db, root, sock)
+	c := dialWhenReady(t, sock)
+	res, err := c.EditEntity(ctx, model.MergeArtist, artistPIDByName(t, ctx, db, "Alpha"), map[string]string{"mbid": gammaMBID},
+		true, model.Attribution{Source: model.SourceUser}, model.LockOn, false)
+	if err != nil {
+		t.Fatalf("proxied edit: %v", err)
+	}
+	if res.Written != 1 || len(res.WriteBackFailures) != 1 || res.WriteBackFailures[0].Key != meta.ArtistIDTagKey || !strings.Contains(res.WriteBackFailures[0].Reason, "Delta") {
+		t.Errorf("result = %+v, want one file written and Delta's reported", res)
+	}
+}
+
 // TestServeAcquisitionCuration runs both acquisition verbs end to end over the socket:
 // the correction, the clear's default lock, and the CodeLocked refusal surviving the
 // wire so the CLI's exit code matches a local run.

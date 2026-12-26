@@ -228,7 +228,11 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 			}
 			rep.ClearedIDs = held.ids()
 		}
-		if strips || slices.ContainsFunc(fields, func(f string) bool { return model.EntityFieldWritable(entityType, f) }) {
+		// An artist's id goes beside each of the two credits, a guest's place in them included.
+		artistID := entityType == model.MergeArtist && edited
+		if strips || slices.ContainsFunc(fields, func(f string) bool {
+			return model.EntityFieldWritable(entityType, f) && !(artistID && f == "mbid")
+		}) {
 			if rep.MemberPIDs, err = entityMemberPIDsTx(ctx, tx, entityType, entityID, op); err != nil {
 				return err
 			}
@@ -236,6 +240,11 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		prior, err := entityPriorValuesTx(ctx, tx, entityType, table, entityID, fields)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if artistID {
+			if rep.CreditedPIDs, err = artistIDPIDsTx(ctx, tx, entityID, normMBID(prior["mbid"])); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 		}
 		// moved reports a field the edit changes. An album's or a group's clear changes the
 		// id when it takes one back, which the key can hold with the column empty.
@@ -250,7 +259,7 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		}
 		var owed []string
 		for _, f := range fields {
-			if model.EntityFieldWritable(entityType, f) && moved(f) && !(f == "mbid" && strips) {
+			if model.EntityFieldWritable(entityType, f) && moved(f) && !(f == "mbid" && (strips || artistID)) {
 				owed = append(owed, string(entityType)+"."+f)
 			}
 		}
@@ -301,13 +310,13 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		}
 		// Re-queues an album a past pass failed to match, as the scan top-up does; a
 		// matched marker is left alone. The art rung's marker goes with it, matched or
-		// not, since that walk keys on the identifier just edited. See
-		// fillAlbumIdentifiersTx.
+		// not, since that walk keys on the identifier just edited, and so does a fields
+		// lookup nobody answered. See fillAlbumIdentifiersTx.
 		if newEvidence {
 			if err := clearUnmatchedAlbumMarkerTx(ctx, tx, entityID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if err := deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, entityID); err != nil {
+			if err := albumEvidenceLandedTx(ctx, tx, entityID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
@@ -339,12 +348,23 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 			case model.MergeArtist:
 				err = artistIDMovedTx(ctx, tx, entityID)
 			case model.MergeAlbum:
-				err = deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, entityID)
+				err = albumEvidenceLandedTx(ctx, tx, entityID)
 				if err == nil {
 					err = clearEnrichmentArtTx(ctx, tx, model.ArtAlbum, entityID)
 				}
 			}
 			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
+		// An artist's id is owed to their files from the edit on, one the catalog held already
+		// included.
+		if artistID {
+			gone := ""
+			if moved("mbid") {
+				gone = normMBID(prior["mbid"])
+			}
+			if err := oweArtistIDTx(ctx, tx, entityID, gone, attr); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}

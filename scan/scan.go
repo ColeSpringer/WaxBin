@@ -1282,6 +1282,9 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 				bin.Item.IdentityKey = asg.book.Key
 			}
 			bin.Assigned, bin.Stated = &model.AssignedPlace{Position: asg.position, Total: asg.total, Encoding: asg.encoding}, stated
+			if !slices.Equal(stated.Authors, bin.Book.Authors) {
+				bin.Book.AuthorMBIDs = nil // of the authors its tags name
+			}
 		}
 		bin.Withdraw = sc.withdraw
 		bookKey = bin.Item.IdentityKey
@@ -1549,9 +1552,14 @@ func bookInput(libraryID int64, file model.File, tags model.Tags, essenceHash st
 	}
 
 	authorSort := firstNonEmpty(tags.AlbumArtistSort, tags.ArtistSort)
+	authorIDs := tags.MBAlbumArtistIDs
+	if strings.TrimSpace(tags.AlbumArtist) == "" {
+		authorIDs = tags.MBArtistIDs // the tag the authors came from (BookAuthor)
+	}
 	return model.PutScannedBookInput{
-		LibraryID: libraryID,
-		File:      file,
+		LibraryID:   libraryID,
+		File:        file,
+		MBArtistIDs: tags.MBArtistIDs, MBAlbumArtistIDs: tags.MBAlbumArtistIDs,
 		Item: model.PlayableItem{
 			Kind:        model.KindBook,
 			State:       model.StatePresent,
@@ -1560,19 +1568,20 @@ func bookInput(libraryID int64, file model.File, tags model.Tags, essenceHash st
 			IdentityKey: key,
 		},
 		Book: model.Book{
-			Subtitle:   tags.Subtitle,
-			Author:     author,
-			AuthorSort: authorSort,
-			Authors:    authors,
-			Narrators:  tags.Narrators,
-			Narrator:   identity.JoinCredits(tags.Narrators),
-			Series:     tags.Series,
-			SeriesSeq:  tags.SeriesSeq,
-			Year:       tags.Year,
-			Publisher:  tags.Publisher,
-			ASIN:       tags.ASIN,
-			ISBN:       tags.ISBN,
-			Edition:    tags.Edition,
+			Subtitle:    tags.Subtitle,
+			Author:      author,
+			AuthorSort:  authorSort,
+			Authors:     authors,
+			AuthorMBIDs: authorIDs,
+			Narrators:   tags.Narrators,
+			Narrator:    identity.JoinCredits(tags.Narrators),
+			Series:      tags.Series,
+			SeriesSeq:   tags.SeriesSeq,
+			Year:        tags.Year,
+			Publisher:   tags.Publisher,
+			ASIN:        tags.ASIN,
+			ISBN:        tags.ISBN,
+			Edition:     tags.Edition,
 			// Stored unvalidated like track.mbid: a scan mirrors what the file says.
 			// It is also what gates the book arm of enrichment.
 			MBID:        strings.TrimSpace(tags.MBReleaseID),

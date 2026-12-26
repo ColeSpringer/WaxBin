@@ -55,7 +55,7 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 		// An assignment holds the identity of the book that stands under its key, never of an
 		// item the file's old row hands the put below (a rekinded track, a kept book).
 		heldIdentity := in.Assigned != nil && key.id != 0
-		fileID, filePID, priorMS, priorEssence, err := s.resolveScannedFile(ctx, tx, in.LibraryID, in.File, key.accept(), now, res)
+		fileID, filePID, priorMS, priorEssence, err := s.resolveScannedFile(ctx, tx, in.LibraryID, in.File, listsOf(in.MBArtistIDs, in.MBAlbumArtistIDs), key.accept(), now, res)
 		if err != nil {
 			return err
 		}
@@ -509,13 +509,13 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 // on its timeline ends, and the essence it held, which the book path's keep and
 // assignment rules read and a rip's tracks re-key from when the same audio arrives under a
 // new digest (essenceRekeyed).
-func (s *Store) resolveScannedFile(ctx context.Context, tx *sql.Tx, libraryID int64, file model.File, accept map[int64]bool, now int64, res *model.ScanItemResult) (int64, model.PID, int64, string, error) {
+func (s *Store) resolveScannedFile(ctx context.Context, tx *sql.Tx, libraryID int64, file model.File, ids artistIDLists, accept map[int64]bool, now int64, res *model.ScanItemResult) (int64, model.PID, int64, string, error) {
 	if existing, err := fileByPathTx(ctx, tx, file.Path); err != nil {
 		return 0, "", 0, "", err
 	} else if existing != nil {
 		res.ContentChanged = existing.ContentHash != file.ContentHash
 		res.FactsChanged = factsMoved(existing, file)
-		if err := updateFileRow(ctx, tx, existing.ID, file, now); err != nil {
+		if err := updateFileRow(ctx, tx, existing.ID, file, ids, res.ContentChanged, now); err != nil {
 			return 0, "", 0, "", err
 		}
 		return existing.ID, existing.PID, existing.DurationMS, existing.EssenceHash, nil
@@ -530,7 +530,7 @@ func (s *Store) resolveScannedFile(ctx context.Context, tx *sql.Tx, libraryID in
 			res.RelinkedFrom = string(relink.Path)
 			res.ContentChanged = relink.ContentHash != file.ContentHash
 			res.FactsChanged = factsMoved(relink, file)
-			if err := updateFileRow(ctx, tx, relink.ID, file, now); err != nil {
+			if err := updateFileRow(ctx, tx, relink.ID, file, ids, res.ContentChanged, now); err != nil {
 				return 0, "", 0, "", err
 			}
 			if err := renameCopyDetailsTx(ctx, tx, relink.ID, relink.DisplayPath, file.DisplayPath); err != nil {
@@ -541,7 +541,7 @@ func (s *Store) resolveScannedFile(ctx context.Context, tx *sql.Tx, libraryID in
 	}
 	res.FileCreated = true
 	pid := model.NewPID()
-	id, err := insertFileRow(ctx, tx, libraryID, pid, file, now)
+	id, err := insertFileRow(ctx, tx, libraryID, pid, file, ids, now)
 	if err != nil {
 		return 0, "", 0, "", err
 	}
@@ -578,6 +578,15 @@ func upsertBook(ctx context.Context, tx *sql.Tx, itemID int64, b model.Book, aff
 	if b.Narrator == "" {
 		b.Narrator = identity.JoinCredits(b.Narrators)
 	}
+	// A pass looks a book up by its release id, so one given another is asked about afresh, and
+	// its fields by any of the three, so a lookup nobody answered is asked again once it gains
+	// one.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM entity_enrichment WHERE entity_id = ?1 AND entity_type IN (?2, ?3)
+		AND EXISTS (SELECT 1 FROM book WHERE item_id = ?1 AND CASE entity_type WHEN ?2 THEN COALESCE(mbid, '') <> ?4 COLLATE NOCASE
+			ELSE matched = 0 AND (?4 <> '' AND COALESCE(mbid, '') <> ?4 COLLATE NOCASE OR ?5 <> '' AND asin <> ?5 OR ?6 <> '' AND isbn <> ?6) END)`,
+		itemID, model.EnrichBookType, enrichEntityFields, b.MBID, b.ASIN, b.ISBN); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO book
 		(item_id, subtitle, author, author_sort, author_sort_key, author_id, narrator, series_id, series_seq,
 		 series_seq_sort, year, publisher, asin, isbn, isbn_key, edition, abridged, description, genre, mbid,
@@ -598,6 +607,9 @@ func upsertBook(ctx context.Context, tx *sql.Tx, itemID int64, b model.Book, aff
 		nullStr(b.MBID), nullInt(b.TrackTotal)); err != nil {
 		return err
 	}
+	if err := settleArtistIDsOwedTx(ctx, tx, itemID); err != nil {
+		return err
+	}
 	if err := syncItemGenres(ctx, tx, itemID, b.Genres, b.Genre); err != nil {
 		return err
 	}
@@ -606,6 +618,7 @@ func upsertBook(ctx context.Context, tx *sql.Tx, itemID int64, b model.Book, aff
 
 // resolveContributors replaces an item's role-tagged contributors from the book's
 // author/narrator/translator/editor lists, creating each person's artist entity.
+// An author with no MusicBrainz id takes the one the file lists beside them (resolveArtist).
 // It returns the primary (first) author's artist id for the book row. Both the old
 // and the new contributor artists are recorded in affected so a retag that swaps an
 // author refreshes both rollups.
@@ -626,10 +639,11 @@ func resolveContributors(ctx context.Context, tx *sql.Tx, itemID int64, b model.
 		return 0, err
 	}
 
-	add := func(names []string, role model.ContributorRole) (int64, error) {
+	add := func(names, ids []string, role model.ContributorRole) (int64, error) {
 		var firstID int64
+		ids = model.CreditMBIDs(names, ids)
 		for pos, name := range names {
-			aid, err := resolveArtist(ctx, tx, name, "", affected)
+			aid, err := resolveArtist(ctx, tx, name, ids[pos], affected)
 			if err != nil {
 				return 0, err
 			}
@@ -653,17 +667,17 @@ func resolveContributors(ctx context.Context, tx *sql.Tx, itemID int64, b model.
 	if len(authors) == 0 && b.Author != "" {
 		authors = []string{b.Author}
 	}
-	authorID, err := add(authors, model.RoleAuthor)
+	authorID, err := add(authors, b.AuthorMBIDs, model.RoleAuthor)
 	if err != nil {
 		return 0, err
 	}
-	if _, err := add(b.Narrators, model.RoleNarrator); err != nil {
+	if _, err := add(b.Narrators, nil, model.RoleNarrator); err != nil {
 		return 0, err
 	}
-	if _, err := add(b.Translators, model.RoleTranslator); err != nil {
+	if _, err := add(b.Translators, nil, model.RoleTranslator); err != nil {
 		return 0, err
 	}
-	if _, err := add(b.Editors, model.RoleEditor); err != nil {
+	if _, err := add(b.Editors, nil, model.RoleEditor); err != nil {
 		return 0, err
 	}
 	return authorID, nil
@@ -1135,9 +1149,17 @@ func (s *Store) attachBookCopyTx(ctx context.Context, tx *sql.Tx, in model.PutSc
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	res.SidecarsChanged = front
+	authors := fileBook.Authors
+	if len(authors) == 0 {
+		authors = identity.SplitCredits(fileBook.Author)
+	}
+	names, err := readCopyTagsTx(ctx, tx, authors, slices.Concat(in.MBArtistIDs, in.MBAlbumArtistIDs))
+	if err != nil {
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
 	if err := settleOwedByScanTx(ctx, tx, fileID, itemID, scanSettle{
 		isBook: true, fileTitle: fileTitle, title: title, fileBook: fileBook,
-		preserveLocks: in.PreserveLocks, derived: in.Derived, cover: seen.pic, fileTags: in.CustomTags,
+		preserveLocks: in.PreserveLocks, derived: in.Derived, cover: seen.pic, fileTags: in.CustomTags, copyTags: names,
 	}); err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}

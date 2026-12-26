@@ -51,7 +51,8 @@ func IsEntityEditField(et MergeEntity, field string) bool {
 
 // EntityFieldWritable reports whether an entity field's value is written into its member
 // files' tags by a write-back: an album's sort, barcode, label, catalog number, country
-// and mbid, a release group's mbid, and an artist's sort. The rest stay in the catalog.
+// and mbid, a release group's mbid, and an artist's sort and mbid. The rest stay in the
+// catalog.
 func EntityFieldWritable(et MergeEntity, field string) bool {
 	switch et {
 	case MergeAlbum:
@@ -62,7 +63,7 @@ func EntityFieldWritable(et MergeEntity, field string) bool {
 	case MergeReleaseGroup:
 		return field == "mbid"
 	case MergeArtist:
-		return field == "sort"
+		return field == "sort" || field == "mbid"
 	}
 	return false
 }
@@ -94,28 +95,34 @@ func ValidReleaseGroupType(s string) bool { return releaseGroupTypes[s] }
 // MemberPIDs is the items the edit fans onto, as it found them under the entity before any
 // write: an album's or a release group's tracks, and the tracks an artist is the primary
 // artist of. Write-back writes their files and no others, wherever a clear took them. It is
-// read only for an edit with something a file carries, and for every album or group
-// clear, since the files may owe an earlier clear's strip. ClearedIDs is the MusicBrainz
-// ids an album's or a release group's mbid clear took back: the column's, and the one its
-// key was anchored on where that was another; it is empty for a clear that found no id.
-// The clear records on each member file's owed row those of them the file can name, and
-// write-back strips what those rows hold, leaving any other id a file names, such as one a
-// merge brought in. A file names the key's id, which member tags gave, and a column id
-// where a write put it: enrichment's tag write, or the write-back of a hand set. Like
-// EntityRenameReport.MemberEdits, neither is carried on the wire.
+// read only for an edit with something a file carries, and for every album or group clear,
+// since the files may owe an earlier clear's strip. CreditedPIDs is the items whose files an
+// edit of an artist's id reaches: the ones crediting the artist in either credit, a guest's
+// place included, and the ones whose file lists the id the artist had.
 //
-// StripsOwed is how many of those member files still owe the strip of the id an album's or
-// a release group's mbid clear takes back, this clear's or an earlier one's, once the call
-// is done, write-back included. A file naming none of the ids never owes one, and neither
-// does a file several items share or a cue rip's: a rip's tracks take no release id from
-// it. Library.EditEntity fills it, for a clear alone.
+// ClearedIDs is the MusicBrainz ids an album's or a release group's mbid clear took back: the
+// column's, and the one its key was anchored on where that was another; it is empty for a
+// clear that found no id. The clear records on each member file's owed row those of them the
+// file can name, and write-back strips what those rows hold, leaving any other id a file
+// names, such as one a merge brought in. A file names the key's id, which member tags gave,
+// and a column id where a write put it: enrichment's tag write, or the write-back of a hand
+// set. Like EntityRenameReport.MemberEdits, none of the three is carried on the wire.
+//
+// StripsOwed is how many of those files still owe the strip of the id an mbid clear takes back,
+// this clear's or an earlier one's, once the call is done, write-back included. A file naming
+// none of the ids never owes one, and neither does a file several items share or a cue rip's: a
+// rip's tracks take no id from it. Written is how many files the write-back rewrote, each once;
+// one that held every value already is not. Library.EditEntity fills both, StripsOwed for a
+// clear alone.
 type EntityEditReport struct {
-	MergedInto  PID
-	Merges      []EntityMerge
-	MovedAlbums []PID
-	MemberPIDs  []PID
-	ClearedIDs  []string
-	StripsOwed  int
+	MergedInto   PID
+	Merges       []EntityMerge
+	MovedAlbums  []PID
+	MemberPIDs   []PID
+	CreditedPIDs []PID
+	ClearedIDs   []string
+	StripsOwed   int
+	Written      int
 }
 
 // EntityRenamable reports whether an entity type can be renamed, which means it has

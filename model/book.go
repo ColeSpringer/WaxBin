@@ -10,6 +10,7 @@ type Book struct {
 	Author      string   // primary author display
 	AuthorSort  string   // the primary author's sort spelling as stated, "" when none
 	Authors     []string // all authors, primary first (role=author contributors)
+	AuthorMBIDs []string // the MusicBrainz ids a file lists beside its authors, set for a scan alone
 	Narrators   []string // narrators (role=narrator contributors)
 	Narrator    string   // joined narrator display
 	Translators []string

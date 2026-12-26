@@ -97,7 +97,7 @@ func formatOwedStrip(s model.OwedStrip) string {
 	return strings.Join(s.IDs, "\n")
 }
 
-// noteOwedStripTx owes key (an Owed release id) on the files as noteOwedTx does, and adds
+// noteOwedStripTx owes key (an Owed id) on the files as noteOwedTx does, and adds
 // strip to what each row's payment takes off the file. The row says the file names an id
 // the catalog gave up, which tells a strip from a set; a later plain note (a set, a merge
 // owing the survivor's id) puts the set's sentence back and keeps the strip.
@@ -454,6 +454,7 @@ type scanSettle struct {
 	acquisitionRecorded bool                // the put recorded an acquisition from the tags
 	fileTags            map[string][]string // the file's custom tags
 	tagsReplaced        []string            // the custom tag keys the put took from this file
+	copyTags            copyTags            // of a copy, whose tags are its own
 }
 
 // settleOwedByScanTx clears the owed rows a scan put pays. A row goes from this file once
@@ -470,14 +471,30 @@ type scanSettle struct {
 // which undoes a clear; an album or release-group id goes when the file names the one the
 // item now sits under, which a re-resolving scan restores after a clear or a detach. A
 // custom tag goes from this file when the file's values are the catalog's, and from
-// every file once the put replaced the catalog's values with the file's. An entity's
+// every file once the put replaced the catalog's values with the file's. An artist's id goes
+// once the file lists it and none taken back, and is owed by a file that comes to credit the
+// artist without it (settleArtistIDOwedTx). An entity's other
 // identifiers and sort and an album's cover are never re-derived by a scan, so only the
 // write-back that lands them pays those; an item that moves off the entity drops them
 // (dropLeftEntityOwedTx).
 func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s scanSettle) error {
 	owed, err := owedFieldsTx(ctx, tx, fileID)
-	if err != nil || len(owed) == 0 {
+	if err != nil {
 		return err
+	}
+	artistIDs := slices.Contains(owed, model.OwedArtistMBID)
+	if !artistIDs {
+		if err := tx.QueryRowContext(ctx, "SELECT "+editedIDCredited, itemID).Scan(&artistIDs); err != nil {
+			return err
+		}
+	}
+	if artistIDs {
+		if err := settleArtistIDOwedTx(ctx, tx, fileID, s.copyTags); err != nil {
+			return err
+		}
+	}
+	if len(owed) == 0 {
+		return nil
 	}
 	var here, everywhere []string
 	var locked map[string]bool

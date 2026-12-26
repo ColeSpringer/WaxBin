@@ -637,6 +637,9 @@ func bookFieldSilent(col string, b model.Book, derived []string) bool {
 func copyBookField(b *model.Book, cur model.Book, field string) {
 	switch field {
 	case "author":
+		if !foldedNamesEqual(b.Authors, cur.Authors) {
+			b.AuthorMBIDs = nil // the file's authors' and not these
+		}
 		b.Authors, b.Author, b.AuthorSort = cur.Authors, cur.Author, cur.AuthorSort
 	case "author_sort":
 		b.AuthorSort = cur.AuthorSort

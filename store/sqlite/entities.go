@@ -164,6 +164,9 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, itemID 
 	if err := dropLeftEntityOwedTx(ctx, tx, itemID, "artist", priorArtistID, artistID); err != nil {
 		return err
 	}
+	if err := settleArtistIDsOwedTx(ctx, tx, itemID); err != nil {
+		return err
+	}
 	// A read says which ids the file carries; a move without one owes them outright.
 	if fileID != 0 {
 		if err := idsFollowTrackTx(ctx, tx, itemID, fileID, &tr, bothIDs); err != nil {
@@ -183,7 +186,8 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, itemID 
 // values ("album.label", "artist.sort") from an item's files once the item sits on another
 // one and the one it left still stands: those files owe it nothing more. An entity merged
 // into the new one is the same identity carried over, so its rows stay, and so do the
-// release ids, which are what still ties a file to the album it left. resolved is the id
+// release ids, which are what still ties a file to the album it left, and the artist ids, which
+// go by everybody the item credits (settleArtistIDsOwedTx). resolved is the id
 // the resolve linked, so an item it left where it was costs nothing to check; a re-key
 // reconcile can still repoint the album after it, which the probe reads.
 func dropLeftEntityOwedTx(ctx context.Context, tx *sql.Tx, itemID int64, entity string, prior sql.NullInt64, resolved int64) error {
@@ -198,9 +202,9 @@ func dropLeftEntityOwedTx(ctx context.Context, tx *sql.Tx, itemID int64, entity 
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM file_diagnostic
 		WHERE file_id IN (SELECT file_id FROM item_file WHERE item_id = ?) AND origin = ? AND code = ?
-		AND substr(tag_key, 1, ?) = ? AND tag_key NOT IN (?, ?)`,
+		AND substr(tag_key, 1, ?) = ? AND tag_key NOT IN (?, ?, ?)`,
 		itemID, string(model.OriginEdit), string(model.DiagTagWriteOwed), len(entity)+1, entity+".",
-		model.OwedAlbumMBID, model.OwedReleaseGroupMBID)
+		model.OwedAlbumMBID, model.OwedReleaseGroupMBID, model.OwedArtistMBID)
 	return err
 }
 
@@ -800,9 +804,9 @@ func resolveArtist(ctx context.Context, tx *sql.Tx, name, mbid string, affected 
 	}
 	mbid = normMBID(mbid)
 	var id int64
-	var pid, cur string
+	var cur string
 	err := tx.QueryRowContext(ctx,
-		"SELECT id, pid, COALESCE(mbid,'') FROM artist WHERE match_key = ?", mk).Scan(&id, &pid, &cur)
+		"SELECT id, COALESCE(mbid,'') FROM artist WHERE match_key = ?", mk).Scan(&id, &cur)
 	if errors.Is(err, sql.ErrNoRows) {
 		// A spelling a merge retired resolves to the artist it folded into.
 		folded, ferr := foldedEntityTx(ctx, tx, model.MergeArtist, mk)
@@ -810,7 +814,7 @@ func resolveArtist(ctx context.Context, tx *sql.Tx, name, mbid string, affected 
 			return 0, ferr
 		}
 		if folded != 0 {
-			err = tx.QueryRowContext(ctx, "SELECT id, pid, COALESCE(mbid,'') FROM artist WHERE id = ?", folded).Scan(&id, &pid, &cur)
+			err = tx.QueryRowContext(ctx, "SELECT id, COALESCE(mbid,'') FROM artist WHERE id = ?", folded).Scan(&id, &cur)
 		}
 	}
 	if err == nil {
@@ -820,20 +824,7 @@ func resolveArtist(ctx context.Context, tx *sql.Tx, name, mbid string, affected 
 		if cur != "" || mbid == "" {
 			return id, nil
 		}
-		wrote, err := fillEntityFieldTx(ctx, tx, model.MergeArtist, "artist", "mbid", id, mbid)
-		if err != nil {
-			return 0, err
-		}
-		// Only a real write emits a delta, so a no-op rescan stays change_log-silent.
-		// A Picard retag is the most common way an id lands on an artist that already
-		// took a name-keyed art no-match, so the marker is re-opened here too.
-		if wrote {
-			if err := artistMBIDLandedTx(ctx, tx, id); err != nil {
-				return 0, err
-			}
-			return id, appendChange(ctx, tx, "artist", model.PID(pid), model.OpUpdate)
-		}
-		return id, nil
+		return id, fillArtistIDTx(ctx, tx, id, mbid)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
@@ -851,6 +842,25 @@ func resolveArtist(ctx context.Context, tx *sql.Tx, name, mbid string, affected 
 	}
 	affected.created("artist", id)
 	return id, appendChange(ctx, tx, "artist", newPID, model.OpCreate)
+}
+
+// fillArtistIDTx gives an artist with no id the one a file lists beside its name, unless a lock
+// holds it without. Only a real write emits a delta, so a no-op rescan stays change_log-silent.
+// A Picard retag is the most common way an id lands on an artist that already took a name-keyed
+// art no-match, so the marker is re-opened here too.
+func fillArtistIDTx(ctx context.Context, tx *sql.Tx, id int64, mbid string) error {
+	wrote, err := fillEntityFieldTx(ctx, tx, model.MergeArtist, "artist", "mbid", id, normMBID(mbid))
+	if err != nil || !wrote {
+		return err
+	}
+	if err := artistMBIDLandedTx(ctx, tx, id); err != nil {
+		return err
+	}
+	var pid string
+	if err := tx.QueryRowContext(ctx, "SELECT pid FROM artist WHERE id = ?", id).Scan(&pid); err != nil {
+		return err
+	}
+	return appendChange(ctx, tx, "artist", model.PID(pid), model.OpUpdate)
 }
 
 // resolveReleaseGroup finds-or-creates a release group by its identity key, adopting a
@@ -1178,10 +1188,10 @@ func fillAlbumIdentifiersTx(ctx context.Context, tx *sql.Tx, id int64, pid model
 		if err := clearUnmatchedAlbumMarkerTx(ctx, tx, id); err != nil {
 			return err
 		}
-		// A landed identifier is new evidence for the art rung too, which walks by
+		// A landed identifier is new evidence for the art and fields rungs too, which ask by
 		// identifier and may have asked while the album carried none. Media and country
-		// over-clear it, costing one re-ask, the same tolerance the curation sites take.
-		if err := deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, id); err != nil {
+		// over-clear them, costing one re-ask, the same tolerance the curation sites take.
+		if err := albumEvidenceLandedTx(ctx, tx, id); err != nil {
 			return err
 		}
 	}

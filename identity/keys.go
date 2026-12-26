@@ -255,6 +255,73 @@ func CreditNameSpans(display string, keys map[string]bool) []CreditSpan {
 	return divideCredit(display, creditMarkRe).names(keys)
 }
 
+// NameSet is a list of names to find in the text of credits.
+type NameSet struct {
+	keys  map[string]bool
+	sizes []int
+}
+
+// NameSetOf is the set of names, by their match keys.
+func NameSetOf(names []string) NameSet {
+	keys := make(map[string]bool, len(names))
+	for _, n := range names {
+		keys[MatchKey(n)] = true
+	}
+	return NameSet{keys, wordCounts(maps.Keys(keys))}
+}
+
+// In returns the people of a credit's text as it spells them, where it names some of the set and
+// nobody else, and nil otherwise. It knows them by their match keys, so any mark may stand
+// between two of them, a comma or "&" included.
+func (s NameSet) In(text string) []string {
+	c := divideCredit(text, creditMarkRe)
+	var out []string
+	for i := 0; i < len(c.parts); {
+		end := c.name(i, s.sizes, func(key string) bool { return s.keys[key] })
+		if end == i {
+			return nil
+		}
+		out = append(out, c.span(i, end).Name)
+		i = end
+	}
+	return out
+}
+
+// CreditParts takes a credit's text apart at every mark that may stand between two people. It
+// makes two of "Simon & Garfunkel", so it is only for a caller who knows how many there are.
+func CreditParts(text string) []string {
+	var out []string
+	for _, sp := range spansBetween(creditMarkRe, text) {
+		out = append(out, sp.Name)
+	}
+	return out
+}
+
+// CreditPeople is the people a file lists n ids for beside a credit. There is one for each of
+// them in the credit's order, so they are whatever it says comes to as many: names, the credit
+// as a scan reads it, text, the one artist a single id makes of it, each, the names one by one,
+// or the parts of text ("Alpha & Beta" beside two). It is nil where nothing does.
+func CreditPeople(text string, names, each []string, n int) []string {
+	for _, people := range [][]string{names, {text}, each, CreditParts(text)} {
+		if n > 0 && len(people) == n && !slices.Contains(people, "") {
+			return people
+		}
+	}
+	return nil
+}
+
+// CreditIDs pairs the ids a file lists beside a credit with its people (CreditPeople), by match
+// key. An id of "" stands for none.
+func CreditIDs(text string, names, each, ids []string) map[string]string {
+	out := map[string]string{}
+	for i, name := range CreditPeople(text, names, each, len(ids)) {
+		if ids[i] != "" {
+			out[MatchKey(name)] = ids[i]
+		}
+	}
+	return out
+}
+
 // creditCommaRe is the mark JoinCredits puts between names, with or without the space a
 // person typing it leaves.
 var creditCommaRe = regexp.MustCompile(`\s*,\s*`)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -268,6 +269,40 @@ func TestTooLargeTellsAnOversizedBody(t *testing.T) {
 	if TooLarge(err) || !waxerr.Is(err, waxerr.CodeIO) || !errors.As(err, &status) || status.Status != http.StatusForbidden ||
 		err.Error() != "netsafe.Do: "+srv.URL+" returned HTTP 403" {
 		t.Errorf("refused status = %v (too large %v), want a CodeIO status error naming the host", err, TooLarge(err))
+	}
+}
+
+// TestARefusalSaysHowLongToWait: a status error carries the wait its answer named in
+// Retry-After, in seconds or as a date read against the answer's own clock, and 0 for none,
+// one already over or one that does not read.
+func TestARefusalSaysHowLongToWait(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	at := time.Date(2019, 3, 4, 5, 6, 7, 0, time.UTC) // a server whose clock is years behind
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Date", at.Format(http.TimeFormat))
+		if v := r.URL.Query().Get("after"); v != "" {
+			w.Header().Set("Retry-After", v)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	c := New(Policy{})
+	for after, want := range map[string]time.Duration{
+		"": 0, "5": 5 * time.Second, " 12 ": 12 * time.Second, "0": 0, "-5": 0, "soon": 0,
+		at.Add(40 * time.Second).Format(http.TimeFormat): 40 * time.Second,
+		at.Add(-time.Hour).Format(http.TimeFormat):       0,
+		"99999999999999999999":                           math.MaxInt64 / time.Second * time.Second,
+	} {
+		_, err := c.Do(ctx, Request{URL: srv.URL + "/?after=" + url.QueryEscape(after)})
+		var status *StatusError
+		if !errors.As(err, &status) || status.RetryAfter != want {
+			t.Errorf("Retry-After %q: %v with a wait of %v, want %v", after, err, status, want)
+		}
+	}
+	var status *StatusError
+	if _, _, err := c.Stream(ctx, Request{URL: srv.URL + "/?after=7"}, io.Discard, 0); !errors.As(err, &status) || status.RetryAfter != 7*time.Second {
+		t.Errorf("a refused stream = %v with %+v, want a wait of 7s", err, status)
 	}
 }
 

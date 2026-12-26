@@ -1030,7 +1030,7 @@ func (s *Store) AttachEpisodeFile(ctx context.Context, in model.AttachEpisodeFil
 
 		now := nowNS()
 		pid := model.NewPID()
-		fileID, err := insertFileRow(ctx, tx, in.LibraryID, pid, in.File, now)
+		fileID, err := insertFileRow(ctx, tx, in.LibraryID, pid, in.File, artistIDLists{}, now)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}

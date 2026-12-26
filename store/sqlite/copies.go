@@ -698,9 +698,15 @@ func (s *Store) attachCopyTx(ctx context.Context, tx *sql.Tx, in model.PutScanne
 	if err := idsFollowTrackTx(ctx, tx, itemID, fileID, &fileTrack, bothIDs); err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
+	artists, artistIDs := creditNames(fileTrack.Artist, fileTrack.Artists, fileTrack.MBArtistIDs)
+	albumArtists, albumArtistIDs := creditNames(fileTrack.AlbumArtist, fileTrack.AlbumArtists, fileTrack.MBAlbumArtistIDs)
+	names, err := readCopyTagsTx(ctx, tx, slices.Concat(artists, albumArtists), slices.Concat(artistIDs, albumArtistIDs))
+	if err != nil {
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
 	if err := settleOwedByScanTx(ctx, tx, fileID, itemID, scanSettle{
 		fileTitle: fileTitle, title: curTitle, fileTrack: fileTrack, track: cur,
-		preserveLocks: in.PreserveLocks, derived: in.Derived, cover: seen.pic, fileTags: in.CustomTags,
+		preserveLocks: in.PreserveLocks, derived: in.Derived, cover: seen.pic, fileTags: in.CustomTags, copyTags: names,
 	}); err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}

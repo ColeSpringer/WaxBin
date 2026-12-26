@@ -184,6 +184,16 @@ func acoustService(srv *httptest.Server, st Store, bin string) *Service {
 	}
 }
 
+// resolveByFingerprint is what the fallback finds for target, where AcoustID is up.
+func resolveByFingerprint(t *testing.T, s *Service, st *runState, target model.EnrichTarget) string {
+	t.Helper()
+	got, failed := s.acoustResolveReleaseGroup(context.Background(), st, target)
+	if failed {
+		t.Errorf("the lookup of %s failed", target.FilePath)
+	}
+	return got
+}
+
 // TestAcoustIDKeepsAPartialFpcalcRead: a read error fpcalc reports after fingerprinting
 // the span it was asked for still makes the lookup, with that fingerprint, while one that
 // stopped well short of the file's duration makes none.
@@ -198,7 +208,7 @@ func TestAcoustIDKeepsAPartialFpcalcRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return acoustService(srv, nil, bin).acoustResolveReleaseGroup(context.Background(), &runState{},
+		return resolveByFingerprint(t, acoustService(srv, nil, bin), &runState{},
 			model.EnrichTarget{FilePath: "song.flac", DurationSec: 300}), want
 	}
 
@@ -219,7 +229,7 @@ func TestAcoustIDUsesTheStoredVectorWithoutFpcalc(t *testing.T) {
 	bin, runs := testfpcalc.WriteLogged(t, "", "ERROR: should not run", 2)
 	_, stored := rawVector("0", 948)
 	st := vectorStore{vec: stored, analysis: fingerprint.ChromaprintAlgoVersion}
-	got := acoustService(srv, st, bin).acoustResolveReleaseGroup(context.Background(), &runState{},
+	got := resolveByFingerprint(t, acoustService(srv, st, bin), &runState{},
 		model.EnrichTarget{FilePID: "file", FilePath: "song.flac", DurationSec: 300})
 	if got != "rg-mbid" || len(*asked) != 1 {
 		t.Fatalf("resolved %q after asking %q, want rg-mbid from the stored vector", got, *asked)
@@ -244,7 +254,7 @@ func TestAcoustIDRunsFpcalcOnceForAnUnanalyzedFile(t *testing.T) {
 	out, vec := rawVector("300.4", 948)
 	bin, runs := testfpcalc.WriteLogged(t, out, "", 0)
 	st := vectorStore{err: waxerr.New(waxerr.CodeNotFound, "test", "file not analyzed")}
-	got := acoustService(srv, st, bin).acoustResolveReleaseGroup(context.Background(), &runState{},
+	got := resolveByFingerprint(t, acoustService(srv, st, bin), &runState{},
 		model.EnrichTarget{FilePID: "file", FilePath: "song.flac", DurationSec: 300})
 	want, err := fingerprint.EncodeCompressed(vec, fingerprint.ChromaprintAlgorithmDefault)
 	if err != nil {
@@ -267,7 +277,7 @@ func TestAcoustIDSkipsAPureGoVector(t *testing.T) {
 	bin, runs := testfpcalc.WriteLogged(t, out, "", 0)
 	_, pureGo := rawVector("0", 500)
 	st := vectorStore{vec: pureGo, analysis: fingerprint.AlgoVersion}
-	acoustService(srv, st, bin).acoustResolveReleaseGroup(context.Background(), &runState{},
+	resolveByFingerprint(t, acoustService(srv, st, bin), &runState{},
 		model.EnrichTarget{FilePID: "file", FilePath: "song.flac", DurationSec: 300})
 	want, err := fingerprint.EncodeCompressed(vec, fingerprint.ChromaprintAlgorithmDefault)
 	if err != nil {
@@ -297,7 +307,7 @@ func TestAcoustIDSkipsAnEmptyFingerprint(t *testing.T) {
 		{"fpcalc", vectorStore{err: waxerr.New(waxerr.CodeNotFound, "test", "file not analyzed")}, fresh, freshRuns, 1},
 	} {
 		st := &runState{}
-		got := acoustService(srv, c.st, c.bin).acoustResolveReleaseGroup(context.Background(), st,
+		got := resolveByFingerprint(t, acoustService(srv, c.st, c.bin), st,
 			model.EnrichTarget{FilePID: "file", FilePath: "short.flac", DurationSec: 1})
 		if got != "" || len(*asked) != 0 || st.acoustOff {
 			t.Errorf("%s: resolved %q after asking %q, fallback off %v; want no lookup and the fallback on", c.name, got, *asked, st.acoustOff)
@@ -320,12 +330,12 @@ func TestAcoustIDNeedsNoFpcalcForAStoredVector(t *testing.T) {
 		t.Fatal("the fallback is off without fpcalc, want it on for stored vectors")
 	}
 	st := &runState{}
-	if got := s.acoustResolveReleaseGroup(context.Background(), st,
+	if got := resolveByFingerprint(t, s, st,
 		model.EnrichTarget{FilePID: "file", FilePath: "song.flac", DurationSec: 300}); got != "rg-mbid" || len(*asked) != 1 {
 		t.Fatalf("resolved %q after asking %q, want rg-mbid from the stored vector", got, *asked)
 	}
 	s = acoustService(srv, vectorStore{err: waxerr.New(waxerr.CodeNotFound, "test", "file not analyzed")}, "")
-	if got := s.acoustResolveReleaseGroup(context.Background(), st,
+	if got := resolveByFingerprint(t, s, st,
 		model.EnrichTarget{FilePID: "other", FilePath: "other.flac", DurationSec: 300}); got != "" || len(*asked) != 1 || st.acoustOff {
 		t.Errorf("an unanalyzed file without fpcalc resolved %q after asking %q (fallback off %v), want it skipped", got, *asked, st.acoustOff)
 	}

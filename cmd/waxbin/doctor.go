@@ -43,8 +43,8 @@ func newDoctorCmd(g *globals) *cobra.Command {
 			fmt.Fprintf(w, "fingerprints:   %d\n", rep.FingerprintCount)
 			fmt.Fprintf(w, "replaygain:     %d\n", rep.LoudnessCount)
 			fmt.Fprintf(w, "podcasts:       %d\n", rep.PodcastCount)
-			fmt.Fprintf(w, "enrichment:     %s (%d entities, %d matched)\n",
-				enabledLabel(rep.EnrichmentEnabled), rep.EnrichedEntities, rep.EnrichedMatched)
+			fmt.Fprintf(w, "enrichment:     %s (%d of %d entities looked up, %d matched)\n",
+				enabledLabel(rep.EnrichmentEnabled), rep.EnrichedEntities, rep.EnrichableEntities, rep.EnrichedMatched)
 			if len(rep.EnrichmentPhases) > 0 {
 				fmt.Fprintf(w, "                phases: %s\n", phaseKeys(rep.EnrichmentPhases))
 			}

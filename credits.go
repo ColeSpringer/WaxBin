@@ -84,11 +84,11 @@ func (l *Library) SetCredits(ctx context.Context, itemPID model.PID, role model.
 // artist that holds the new name leaves its identity behind (see EditItemsFields).
 //
 // Write-back is per entry and best-effort, mirroring each stored credit into the backing
-// files' tags exactly as SetCredits does, and clearing the MusicBrainz artist ids a file
-// lists beside a performing credit that now names other people: a failure lands in the result's
-// WriteBackErrors rather than failing the batch. A book translator or editor credit has
-// no round-trippable tag, so it is refused there and stays DB-only, which also means an
-// in-place rename on those roles is durable through the credit lock alone.
+// files' tags exactly as SetCredits does, with the lists a file keeps beside its artist and
+// album artist (EditFields): a failure lands in the result's WriteBackErrors rather than
+// failing the batch. A book translator or editor credit has no round-trippable tag, so it is
+// refused there and stays DB-only, which also means an in-place rename on those roles is
+// durable through the credit lock alone.
 func (l *Library) SetCreditsBatch(ctx context.Context, edits []model.ItemCreditEdit, opts CreditEditOptions) (*CreditBatchResult, error) {
 	res, err := l.store.SetItemCreditsBatch(ctx, edits, opts.Attribution(), opts.Lock, opts.Force, opts.SkipLocked)
 	if err != nil {

@@ -247,8 +247,8 @@ func (l *Library) writeBackPicture(ctx context.Context, op string, refPID model.
 	}
 	wbErr := &WriteBackError{ItemPID: refPID, Edits: edits}
 	if err := l.writeBackFiles(ctx, op, model.OriginEdit, files, wbErr, nil, []string{owed},
-		func(w *meta.Writer, path string) (fileWrite, error) {
-			res, err := w.ApplyPicture(ctx, path, pedit)
+		func(w *meta.Writer, f *model.File) (fileWrite, error) {
+			res, err := w.ApplyPicture(ctx, string(f.Path), pedit)
 			return fileWrite{res: res, picture: true}, err
 		}); err != nil {
 		return err
@@ -348,8 +348,8 @@ func (l *Library) SetItemTags(ctx context.Context, itemPID model.PID, edits []mo
 		writes[i] = meta.TagEdit{Key: t.Key, Values: model.CleanTagValues(edits[i].Values)}
 		settles[i] = model.TagLockField(t.Key)
 	}
-	err = l.writeBackItem(ctx, op, itemPID, settles, func(w *meta.Writer, path string) (fileWrite, error) {
-		wr, err := w.ApplyCustomTags(ctx, path, writes)
+	err = l.writeBackItem(ctx, op, itemPID, settles, func(w *meta.Writer, f *model.File) (fileWrite, error) {
+		wr, err := w.ApplyCustomTags(ctx, string(f.Path), writes)
 		if err != nil {
 			return fileWrite{}, err
 		}

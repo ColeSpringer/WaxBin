@@ -37,8 +37,8 @@ func newCreditCmd(g *globals) *cobra.Command {
 			"that lock with the field it fills. A track's album goes where its album_artist credit says, " +
 			"or its artist credit when it names no album artist. --write-back also mirrors the credit " +
 			"into the file's on-disk tag (a track's music role, or a book's author/narrator across its " +
-			"parts), and an artist or album_artist credit naming other people clears the MusicBrainz ids " +
-			"the file lists beside it.\n\n" +
+			"parts). The MusicBrainz ids a file lists beside its artist or album artist go with the people " +
+			"credited: what a credit to others takes off comes back once the same people are credited again.\n\n" +
 			"--batch sets several credits instead: a JSON array of {\"itemPid\": ..., \"role\": " +
 			"..., \"names\": [...]} entries (\"-\" reads stdin), applied in one atomic catalog " +
 			"transaction. One item may appear under two roles, but not twice under one role. It " +

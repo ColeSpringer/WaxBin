@@ -5,8 +5,8 @@
 // cannot resolve. Enrichment is MBID-first, provenance-aware, and lock-respecting:
 // it never overwrites a tagged or user-locked field, only fills gaps and adds
 // entity data. Responses are cached so a re-run, or an offline run, reuses prior
-// answers instead of re-hitting a rate-limited API. It requires no bundled dataset
-// and degrades gracefully when a provider is unreachable.
+// answers instead of re-hitting a rate-limited API. It requires no bundled dataset,
+// and a provider that is unreachable costs a pass its own phases and no other.
 //
 // Beside the MusicBrainz spine sit the port phases, each running with or without a
 // MusicBrainz contact when some provider serves its capability at its rung: the three
@@ -281,7 +281,8 @@ const (
 	// targets after the trip are settled on what the live providers say, with the slots
 	// the tripped provider serves recorded as a miss so they fall due at the retry
 	// window; a target whose open slots only it served is passed over unmarked, and a
-	// phase left with no live provider ends its sweep. The next run starts clean.
+	// phase left with no live provider ends its sweep. MusicBrainz is held to the same count,
+	// with nothing recorded of the targets it left unanswered. The next run starts clean.
 	providerTripAfter = 3
 	// owedLookupWindow bounds how long a lookup stays owed when no pass asks it again: its
 	// slot was filled some other way, so no queue selects it, or every pass since found
@@ -362,7 +363,7 @@ func New(store Store, cfg Config, log *slog.Logger) *Service {
 		cfg:    cfg,
 		log:    log,
 		fpcalc: cfg.FpcalcPath,
-		mb:     &musicBrainz{client: client, baseURL: baseOr(cfg.MusicBrainzBaseURL, defaultMBBaseURL), cache: c},
+		mb:     &musicBrainz{client: client, baseURL: baseOr(cfg.MusicBrainzBaseURL, defaultMBBaseURL), cache: c, log: log, patience: busyPatience},
 		aid:    &acoustID{client: client, baseURL: baseOr(cfg.AcoustIDBaseURL, defaultAcoustBaseURL), key: cfg.AcoustIDKey},
 	}
 
@@ -588,9 +589,16 @@ type Result struct {
 	// against --limit like every walked target, since each spent a real request; this says
 	// how much of the run is waiting on a lookup to succeed.
 	Deferred int
+	// Unanswered counts the targets a MusicBrainz phase walked and MusicBrainz gave no answer
+	// about: a lookup of the target found it busy for half a minute on end, broken or out of
+	// reach, or it refuses this client. They keep whatever marker they had, so a target
+	// nothing has asked about yet heads the next pass, and one a forced or scoped run asked
+	// about again keeps what an earlier pass settled until it is forced again. They are in no
+	// phase's figures and count against --limit, since each spent a request.
+	Unanswered int
 	// Stalled names the phases whose sweep ended early because every provider serving
-	// them had dropped out of the pass. Their remaining targets were not walked and keep
-	// whatever marker they had, as a --limit cutoff leaves them.
+	// them had dropped out of the pass, MusicBrainz for its own four. Their remaining targets
+	// were not walked and keep whatever marker they had, as a --limit cutoff leaves them.
 	Stalled []model.EnrichPhase
 
 	// ArtFetched counts front covers gathered and handed to the store, not covers
@@ -637,11 +645,11 @@ type Result struct {
 	Reach *model.EnrichScope `json:"-"`
 }
 
-// total counts the entities a run has processed, one term per phase. Every phase that
-// can run must appear, since this is both the --limit tally and the heartbeat's
-// numerator against CountEntitiesNeedingEnrichment.
+// total counts the entities a run has walked, one term per phase and the unanswered ones.
+// Every phase that can run must appear, since this is both the --limit tally and the
+// heartbeat's numerator against CountEntitiesNeedingEnrichment.
 func (r *Result) total() int {
-	return r.ArtistsEnriched + r.ReleaseGroupsEnriched + r.AlbumsSearched +
+	return r.Unanswered + r.ArtistsEnriched + r.ReleaseGroupsEnriched + r.AlbumsSearched +
 		r.GroupArtEnriched + r.ArtistArtEnriched + r.AlbumArtEnriched + r.BooksEnriched +
 		r.LyricsEnriched + r.TrackFieldsEnriched + r.BookFieldsEnriched + r.AlbumFieldsEnriched
 }
@@ -654,11 +662,12 @@ type Heartbeat func(progress float64, msg string) error
 // independently and marked, so an interrupted run resumes where it left off. A miss
 // marks the entity looked-up-with-no-match and continues, and a provider failure
 // applies what the other providers answered and records the lookup as owed, asked again
-// on later passes after their new targets; a MusicBrainz network failure (offline,
-// cancellation) aborts with the
-// underlying error rather than hammering an unreachable service. A scoped run
-// (RunOptions.Scope) walks only the scoped targets through the same pipeline,
-// provenance and markers included, and implies force.
+// on later passes after their new targets. A target MusicBrainz gives no answer about is
+// left as it was (Result.Unanswered), and three of those in a row put MusicBrainz out of the
+// pass: its phases stall, the others run, and the run succeeds, offline included. A run ends
+// with an error when it is canceled or the catalog fails. A scoped run (RunOptions.Scope)
+// walks only the scoped targets through the same pipeline, provenance and markers
+// included, and implies force.
 func (s *Service) Run(ctx context.Context, opts RunOptions, hb Heartbeat) (*Result, error) {
 	const op = "enrich.Run"
 	res := &Result{}
@@ -686,7 +695,9 @@ func (s *Service) Run(ctx context.Context, opts RunOptions, hb Heartbeat) (*Resu
 	if err := checkPhasesBuilt(s.phaseKeys(providers), opts.Phases, op); err != nil {
 		return res, err
 	}
+	mb := *s.mb
 	st := &runState{
+		mb:              &mb,
 		providers:       providers,
 		failures:        map[string]int{},
 		tripped:         map[string]bool{},
@@ -830,7 +841,7 @@ func (s *Service) Run(ctx context.Context, opts RunOptions, hb Heartbeat) (*Resu
 	}
 	st.forcing = false
 	if hb != nil {
-		_ = hb(1, "enriched "+strconv.Itoa(res.total())+" entities")
+		_ = hb(1, "enriched "+strconv.Itoa(res.total()-res.Unanswered)+" entities")
 	}
 	return res, nil
 }
@@ -862,7 +873,7 @@ func (s *Service) phases(st *runState, res *Result, scope *model.EnrichScope) []
 	var phases []phase
 	if identityRuns(artistIDs) {
 		phases = append(phases, phase{
-			key: model.EnrichPhaseArtist, enriched: &res.ArtistsEnriched, matched: &res.ArtistsMatched, reach: &res.Reach.ArtistIDs,
+			key: model.EnrichPhaseArtist, spine: true, enriched: &res.ArtistsEnriched, matched: &res.ArtistsMatched, reach: &res.Reach.ArtistIDs,
 			fetch: func(ctx context.Context, q model.EnrichQueueOptions, after int64, lim int) ([]model.EnrichTarget, error) {
 				return s.store.ArtistsNeedingEnrichment(ctx, q, after, lim, artistIDs)
 			},
@@ -873,7 +884,7 @@ func (s *Service) phases(st *runState, res *Result, scope *model.EnrichScope) []
 	}
 	if identityRuns(rgIDs) {
 		phases = append(phases, phase{
-			key: model.EnrichPhaseReleaseGroup, enriched: &res.ReleaseGroupsEnriched, matched: &res.ReleaseGroupsMatched, reach: &res.Reach.ReleaseGroupIDs,
+			key: model.EnrichPhaseReleaseGroup, spine: true, enriched: &res.ReleaseGroupsEnriched, matched: &res.ReleaseGroupsMatched, reach: &res.Reach.ReleaseGroupIDs,
 			fetch: func(ctx context.Context, q model.EnrichQueueOptions, after int64, lim int) ([]model.EnrichTarget, error) {
 				return s.store.ReleaseGroupsNeedingEnrichment(ctx, q, after, lim, s.acoustEnabled(), rgIDs)
 			},
@@ -888,7 +899,7 @@ func (s *Service) phases(st *runState, res *Result, scope *model.EnrichScope) []
 	// albums unqueued until the next pass.
 	if s.cfg.MatchReleases && identityRuns(albumIDs) {
 		phases = append(phases, phase{
-			key: model.EnrichPhaseAlbumRelease, enriched: &res.AlbumsSearched, matched: &res.AlbumsMatched, reach: &res.Reach.AlbumIDs,
+			key: model.EnrichPhaseAlbumRelease, spine: true, enriched: &res.AlbumsSearched, matched: &res.AlbumsMatched, reach: &res.Reach.AlbumIDs,
 			fetch: func(ctx context.Context, q model.EnrichQueueOptions, after int64, lim int) ([]model.EnrichTarget, error) {
 				return s.store.AlbumsNeedingReleaseMatch(ctx, q, after, lim, albumIDs)
 			},
@@ -969,7 +980,7 @@ func (s *Service) phases(st *runState, res *Result, scope *model.EnrichScope) []
 	}
 	if identityRuns(bookIDs) {
 		phases = append(phases, phase{
-			key: model.EnrichPhaseBook, enriched: &res.BooksEnriched, matched: &res.BooksMatched, reach: &res.Reach.BookItemIDs,
+			key: model.EnrichPhaseBook, spine: true, enriched: &res.BooksEnriched, matched: &res.BooksMatched, reach: &res.Reach.BookItemIDs,
 			fetch: func(ctx context.Context, q model.EnrichQueueOptions, after int64, lim int) ([]model.EnrichTarget, error) {
 				return s.store.BooksNeedingEnrichment(ctx, q, after, lim, bookIDs)
 			},
@@ -1147,15 +1158,17 @@ func phaseRequirement(p model.EnrichPhase) string {
 }
 
 // runState is per-run mutable state, allocated fresh each Run so the Service stays
-// safe for concurrent callers (no shared field is mutated). providers is the pass's
-// provider list, read once at its start; force bypasses cached provider reads; acoustOff
-// is set when the AcoustID fallback hits a (usually permanent) error, disabling it for
-// the rest of the run.
+// safe for concurrent callers (no shared field is mutated). mb is the run's own MusicBrainz
+// client, which counts its answers; providers is the pass's provider list, read once at its
+// start; force bypasses cached provider reads; acoustOff is set when the AcoustID fallback
+// hits a (usually permanent) error, disabling it for the rest of the run.
 type runState struct {
+	mb        *musicBrainz
 	providers []Provider
 	// failures counts each provider's consecutive failures this run, by name, and tripped
-	// holds the providers that reached providerTripAfter and are out of the pass. stalled
-	// holds the phases whose sweep ended for want of a live provider.
+	// holds the providers that reached providerTripAfter and are out of the pass, MusicBrainz
+	// among them under its own name. stalled holds the phases whose sweep ended for want of a
+	// live provider.
 	failures  map[string]int
 	tripped   map[string]bool
 	stalled   map[model.EnrichPhase]bool
@@ -1265,12 +1278,14 @@ type phase struct {
 	reach    *[]int64
 	fetch    func(ctx context.Context, q model.EnrichQueueOptions, afterID int64, limit int) ([]model.EnrichTarget, error)
 	enrich   func(ctx context.Context, t model.EnrichTarget) (outcome, error)
+	// spine marks a phase that asks MusicBrainz about every target, which stalls once
+	// MusicBrainz is out of the pass.
+	spine bool
 	// rung and caps are what a port phase needs a live provider for: runSweep stalls
-	// the phase once no provider in the pass serves caps at rung. An identity phase
-	// leaves caps zero and never stalls. need narrows caps to what one target's open
-	// slots call for, in the phase whose capabilities split between its slots, and
-	// runSweep passes over a target no live provider can answer the way a stall leaves
-	// the rest: not asked, counted, marked or heartbeaten.
+	// the phase once no provider in the pass serves caps at rung. need narrows caps to what
+	// one target's open slots call for, in the phase whose capabilities split between its
+	// slots, and runSweep passes over a target no live provider can answer the way a stall
+	// leaves the rest: not asked, counted, marked or heartbeaten.
 	rung TargetType
 	caps Capability
 	need func(model.EnrichTarget) Capability
@@ -1302,11 +1317,11 @@ type shortfall struct {
 }
 
 // runSweep walks one sweep of one phase in keyset pages, enriching each target. It is
-// the one loop behind artists, release groups, and books. A MusicBrainz or cancellation
-// error aborts; a per-entity miss is marked by the enrich callback, a provider failure
-// leaves the lookup owed, and the walk continues either way. The phase counters are
-// pointers into the Result, and the retry and deferral tallies are the Result's own,
-// since they span every phase.
+// the one loop behind every phase. A store or cancellation error aborts; a per-entity miss
+// is marked by the enrich callback, a provider failure leaves the lookup owed, a target
+// MusicBrainz gave no answer about is left alone, and the walk continues either way. The
+// phase counters are pointers into the Result, and the retry, deferral and unanswered tallies
+// are the Result's own, since they span every phase.
 func (s *Service) runSweep(ctx context.Context, st *runState, p phase, res *Result, q model.EnrichQueueOptions,
 	beat func(string) error, remaining func() int, limitReached func() bool) error {
 	var afterID int64
@@ -1326,15 +1341,30 @@ func (s *Service) runSweep(ctx context.Context, st *runState, p phase, res *Resu
 			if err := ctx.Err(); err != nil {
 				return waxerr.FromContext("enrich.Run", err, waxerr.CodeCanceled)
 			}
-			if p.caps != 0 && !st.live(p.rung, p.caps) {
+			if p.spine && st.tripped[ProviderMusicBrainz] || p.caps != 0 && !st.live(p.rung, p.caps) {
 				return s.stall(st, p, res, beat)
 			}
 			if p.need != nil && !st.live(p.rung, p.need(t)) {
 				continue
 			}
+			answers := st.mb.answers
 			o, err := p.enrich(ctx, t)
+			if isUnanswered(err) {
+				s.log.Warn("enrichment: no answer from MusicBrainz; leaving the target as it was",
+					"phase", p.key, "target", t.PID, "err", err)
+				res.Unanswered++
+				s.countFailure(st, ProviderMusicBrainz)
+				if err := beat("unanswered " + p.key.Label() + " " + t.Name); err != nil {
+					return err
+				}
+				continue
+			}
 			if err != nil {
-				return err // MusicBrainz/cancel: abort rather than mark or hammer
+				return err
+			}
+			// What the cache answered says nothing of the server.
+			if st.mb.answers > answers {
+				delete(st.failures, ProviderMusicBrainz)
 			}
 			(*p.enriched)++
 			if o.matched {
@@ -1369,13 +1399,16 @@ func (s *Service) runSweep(ctx context.Context, st *runState, p phase, res *Resu
 func (s *Service) stall(st *runState, p phase, res *Result, beat func(string) error) error {
 	st.stalled[p.key] = true
 	res.Stalled = append(res.Stalled, p.key)
-	var out []string
-	for _, q := range st.providers {
-		if st.tripped[q.Name()] && capabilitiesAt(q, p.rung).Has(p.caps) {
-			out = append(out, q.Name())
+	names := ProviderMusicBrainz
+	if !p.spine {
+		var out []string
+		for _, q := range st.providers {
+			if st.tripped[q.Name()] && capabilitiesAt(q, p.rung).Has(p.caps) {
+				out = append(out, q.Name())
+			}
 		}
+		names = strings.Join(out, ", ")
 	}
-	names := strings.Join(out, ", ")
 	s.log.Warn("enrichment phase stalled; every provider serving it is out of this pass", "phase", p.key, "providers", names)
 	return beat("stalled " + p.key.Label() + ": " + names + " out of this pass")
 }
@@ -1413,11 +1446,12 @@ func (s *Service) enrichArtist(ctx context.Context, st *runState, t model.Enrich
 
 // resolveArtist looks up an artist by MBID, or searches by name when it has none, and
 // reports whether the answer came from the search. A CodeNotFound on an MBID lookup (a
-// stale/wrong id) degrades to a name search (searchArtist itself returns no match for an
-// empty/symbol-only name).
+// stale/wrong id) degrades to a name search, and so does an id that is none, which a scan
+// stores as the tag has it (searchArtist itself returns no match for an empty/symbol-only
+// name).
 func (s *Service) resolveArtist(ctx context.Context, st *runState, t model.EnrichTarget) (*mbArtist, bool, error) {
-	if t.MBID != "" {
-		a, err := s.mb.lookupArtist(ctx, st.forced(), t.MBID)
+	if model.IsMBID(t.MBID) {
+		a, err := st.mb.lookupArtist(ctx, st.forced(), t.MBID)
 		if err == nil {
 			return a, false, nil
 		}
@@ -1425,7 +1459,7 @@ func (s *Service) resolveArtist(ctx context.Context, st *runState, t model.Enric
 			return nil, false, err
 		}
 	}
-	a, err := s.mb.searchArtist(ctx, st.forced(), t.Name)
+	a, err := st.mb.searchArtist(ctx, st.forced(), t.Name)
 	return a, true, err
 }
 
@@ -1444,20 +1478,23 @@ func (s *Service) resolveArtist(ctx context.Context, st *runState, t model.Enric
 // A genre provider that failed, or was out of the pass, defers a group that found no
 // genre: MBID, type and whatever landed are applied, and the lookup is recorded as owed
 // rather than settled, since a settled identity is not walked again and nothing else
-// asks about its genres. MusicBrainz already answered, so the re-walk on a later pass
-// reads its cache, the applies are fill-when-empty no-ops, and only the rider is really
-// re-asked. This is the one rung where a tripped provider defers rather than settles on
-// the live ones. During a rider outage that costs one cache read, one marker write and
-// one heartbeat per group walked; the owed sweep runs after every phase's new targets, so
-// the re-walks never hold up newer work. The pass that next asks the rider settles the
-// group whatever the rider answers.
+// asks about its genres. A group nothing resolved is owed the same way when the AcoustID
+// fallback failed on it or was out of the run. MusicBrainz already answered, so the re-walk
+// on a later pass reads its cache, the applies are fill-when-empty no-ops, and only the
+// rider is really re-asked. This is the one rung where a tripped provider defers rather than
+// settles on the live ones. During a rider outage that costs one cache read, one marker
+// write and one heartbeat per group walked; the owed sweep runs after every phase's new
+// targets, so the re-walks never hold up newer work. The pass that next asks the rider
+// settles the group whatever the rider answers.
 func (s *Service) enrichReleaseGroup(ctx context.Context, st *runState, res *Result, t model.EnrichTarget) (outcome, error) {
 	enr := model.ReleaseGroupEnrichment{ReleaseGroupID: t.ID, PID: t.PID}
-	rg, err := s.resolveReleaseGroup(ctx, st, t)
+	rg, fingerprint, err := s.resolveReleaseGroup(ctx, st, t)
 	if err != nil {
 		return outcome{}, err
 	}
-	if rg != nil {
+	if rg == nil {
+		enr.Incomplete, enr.Unasked = st.owes(fingerprint.incomplete), fingerprint.unasked
+	} else {
 		enr.Matched = true
 		enr.MBID = rg.ID
 		enr.Type = mapReleaseGroupType(rg.PrimaryType, rg.SecondaryTypes)
@@ -1498,37 +1535,40 @@ func (s *Service) enrichReleaseGroup(ctx context.Context, st *runState, res *Res
 }
 
 // resolveReleaseGroup applies the resolution ladder: MBID lookup, text search, then
-// AcoustID (when enabled and not disabled this run) via a representative file's
-// fingerprint.
-func (s *Service) resolveReleaseGroup(ctx context.Context, st *runState, t model.EnrichTarget) (*mbReleaseGroup, error) {
-	if t.MBID != "" {
-		rg, err := s.mb.lookupReleaseGroup(ctx, st.forced(), t.MBID)
+// AcoustID (when enabled) via a representative file's fingerprint. The shortfall is the
+// fingerprint rung's, for a group nothing resolved: AcoustID failed on it, or had failed
+// earlier in the run and was not asked.
+func (s *Service) resolveReleaseGroup(ctx context.Context, st *runState, t model.EnrichTarget) (*mbReleaseGroup, shortfall, error) {
+	if model.IsMBID(t.MBID) {
+		rg, err := st.mb.lookupReleaseGroup(ctx, st.forced(), t.MBID)
 		if err == nil {
-			return rg, nil
+			return rg, shortfall{}, nil
 		}
 		if !waxerr.Is(err, waxerr.CodeNotFound) {
-			return nil, err
+			return nil, shortfall{}, err
 		}
 	}
 	if t.Name != "" {
-		rg, err := s.mb.searchReleaseGroup(ctx, st.forced(), t.Name, t.ArtistName)
-		if err != nil {
-			return nil, err
-		}
-		if rg != nil {
-			return rg, nil
+		rg, err := st.mb.searchReleaseGroup(ctx, st.forced(), t.Name, t.ArtistName)
+		if err != nil || rg != nil {
+			return rg, shortfall{}, err
 		}
 	}
-	if s.acoustEnabled() && !st.acoustOff && t.FilePath != "" {
-		if mbid := s.acoustResolveReleaseGroup(ctx, st, t); mbid != "" {
-			rg, err := s.mb.lookupReleaseGroup(ctx, st.forced(), mbid)
-			if err != nil && !waxerr.Is(err, waxerr.CodeNotFound) {
-				return nil, err
-			}
-			return rg, nil
-		}
+	if !s.acoustEnabled() || t.FilePath == "" {
+		return nil, shortfall{}, nil
 	}
-	return nil, nil
+	if st.acoustOff {
+		return nil, shortfall{unasked: true}, nil
+	}
+	mbid, failed := s.acoustResolveReleaseGroup(ctx, st, t)
+	if mbid == "" {
+		return nil, shortfall{incomplete: failed}, nil
+	}
+	rg, err := st.mb.lookupReleaseGroup(ctx, st.forced(), mbid)
+	if waxerr.Is(err, waxerr.CodeNotFound) {
+		return nil, shortfall{}, nil
+	}
+	return rg, shortfall{}, err
 }
 
 // acoustResolveReleaseGroup asks AcoustID for a release-group MBID by the fingerprint of a
@@ -1536,23 +1576,23 @@ func (s *Service) resolveReleaseGroup(ctx context.Context, st *runState, t model
 // had is skipped, and a read error fpcalc reports after fingerprinting the span asked for
 // is not one. An AcoustID error (a bad or expired key, a quota, or an endpoint problem
 // usually recurs for every file) disables the fallback for the rest of the run instead of
-// retrying. It never aborts the pass, since AcoustID is an optional resolver layered on
-// top of MusicBrainz.
-func (s *Service) acoustResolveReleaseGroup(ctx context.Context, st *runState, t model.EnrichTarget) string {
+// retrying, and failed reports it. It never aborts the pass, since AcoustID is an optional
+// resolver layered on top of MusicBrainz.
+func (s *Service) acoustResolveReleaseGroup(ctx context.Context, st *runState, t model.EnrichTarget) (mbid string, failed bool) {
 	fp, durSec, ok := s.acoustFingerprint(ctx, t)
 	if !ok {
-		return ""
+		return "", false
 	}
 	m, err := s.aid.lookup(ctx, fp, durSec)
 	if err != nil {
 		s.log.Warn("acoustid lookup failed; disabling the fallback for this run", "err", err)
 		st.acoustOff = true
-		return ""
+		return "", true
 	}
 	if m == nil {
-		return ""
+		return "", false
 	}
-	return m.ReleaseGroupMBID
+	return m.ReleaseGroupMBID, false
 }
 
 // acoustFingerprint is the compressed fingerprint and duration AcoustID is asked about for
@@ -1900,7 +1940,7 @@ type albumMatch struct {
 // evidence is MEDIA=FLAC would spend a request to discover it has nothing to say.
 func (s *Service) matchAlbumRelease(ctx context.Context, st *runState, t model.EnrichTarget) (albumMatch, error) {
 	if spellings := barcodeSpellings(t.Barcode); len(spellings) > 0 {
-		byBarcode, err := s.mb.searchReleaseByIdentifier(ctx, st.forced(), t.ReleaseGroupMBID, "barcode", spellings)
+		byBarcode, err := st.mb.searchReleaseByIdentifier(ctx, st.forced(), t.ReleaseGroupMBID, "barcode", spellings)
 		if err != nil {
 			return albumMatch{}, err
 		}
@@ -1909,7 +1949,7 @@ func (s *Service) matchAlbumRelease(ctx context.Context, st *runState, t model.E
 		}
 	}
 	if cat := strings.TrimSpace(t.CatalogNumber); cat != "" {
-		byCatNo, err := s.mb.searchReleaseByIdentifier(ctx, st.forced(), t.ReleaseGroupMBID, "catno", []string{cat})
+		byCatNo, err := st.mb.searchReleaseByIdentifier(ctx, st.forced(), t.ReleaseGroupMBID, "catno", []string{cat})
 		if err != nil {
 			return albumMatch{}, err
 		}
@@ -1934,7 +1974,7 @@ func (s *Service) matchAlbumRelease(ctx context.Context, st *runState, t model.E
 	if attempted && !usable && !refresh {
 		return albumMatch{Skip: true}, nil
 	}
-	group, ok, err := s.mb.releaseEditions(ctx, refresh, t.ReleaseGroupMBID)
+	group, ok, err := st.mb.releaseEditions(ctx, refresh, t.ReleaseGroupMBID)
 	if err != nil {
 		return albumMatch{}, err
 	}
@@ -1951,12 +1991,12 @@ func (s *Service) matchAlbumRelease(ctx context.Context, st *runState, t model.E
 
 // enrichBook resolves an audiobook against a MusicBrainz release and applies its
 // external identifiers and publisher. It matches only by an explicit release MBID,
-// since audiobook text search throws too many false positives. Returns whether a
-// provider matched.
+// since audiobook text search throws too many false positives; one that is no MBID is a miss,
+// which correcting it re-opens. Returns whether a provider matched.
 func (s *Service) enrichBook(ctx context.Context, st *runState, t model.EnrichTarget) (outcome, error) {
 	enr := model.BookEnrichment{BookItemID: t.ID, PID: t.PID}
-	if t.MBID != "" {
-		r, err := s.mb.lookupRelease(ctx, st.forced(), t.MBID)
+	if model.IsMBID(t.MBID) {
+		r, err := st.mb.lookupRelease(ctx, st.forced(), t.MBID)
 		if err != nil && !waxerr.Is(err, waxerr.CodeNotFound) {
 			return outcome{}, err
 		}
@@ -2441,8 +2481,7 @@ func auxArtRoles(art map[model.ArtRole]*model.ArtImage) map[model.ArtRole]*model
 // callProvider runs one candidate-provider lookup under a soft per-provider timeout so
 // a slow optional provider cannot stall the pass. An error is logged and returned for
 // the caller's gather to count as a shortfall, which leaves the lookup owed rather
-// than marked. Only the identity spine (mb/aid) aborts a run; every port provider is
-// optional. Run cancellation still propagates, because the next store write (or the
+// than marked. Run cancellation still propagates, because the next store write (or the
 // runSweep loop's context check) observes it.
 func (s *Service) callProvider(ctx context.Context, st *runState, p Provider, req Request) (*Candidate, error) {
 	cctx, cancel := context.WithTimeout(ctx, providerTimeout)
@@ -2454,16 +2493,22 @@ func (s *Service) callProvider(ctx context.Context, st *runState, p Provider, re
 			return nil, err
 		}
 		s.log.Warn("enrich provider failed", "provider", p.Name(), "target", req.Type, "err", err)
-		st.failures[p.Name()]++
-		if st.failures[p.Name()] == providerTripAfter {
-			st.tripped[p.Name()] = true
-			s.log.Warn("enrich provider failed "+strconv.Itoa(providerTripAfter)+" times in a row; leaving it out for the rest of this pass",
-				"provider", p.Name())
-		}
+		s.countFailure(st, p.Name())
 		return nil, err
 	}
 	delete(st.failures, p.Name())
 	return cand, nil
+}
+
+// countFailure counts one more failure in a row of the provider named, which drops out of the
+// pass at providerTripAfter.
+func (s *Service) countFailure(st *runState, name string) {
+	st.failures[name]++
+	if st.failures[name] == providerTripAfter {
+		st.tripped[name] = true
+		s.log.Warn("enrich provider failed "+strconv.Itoa(providerTripAfter)+" times in a row; leaving it out for the rest of this pass",
+			"provider", name)
+	}
 }
 
 // artSlots reports which art vacancies the providers in a pass's list could actually
@@ -2544,8 +2589,7 @@ func hasCapabilityAt(providers []Provider, t TargetType, c Capability) bool {
 	return false
 }
 
-// Coverage reports how many entities have been enriched, for doctor, its track figures
-// leaving out the tracks exclude names.
+// Coverage reports how far enrichment has got under exclude, for doctor.
 func (s *Service) Coverage(ctx context.Context, exclude *query.Query) (model.EnrichmentCoverage, error) {
 	return s.store.EnrichmentCoverage(ctx, exclude)
 }

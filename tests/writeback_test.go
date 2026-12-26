@@ -88,11 +88,17 @@ func TestEditEntityWriteBackFanOut(t *testing.T) {
 	}
 	albumPID := albumPIDByTitle(t, ctx, db, "Night Moves")
 
-	if _, err := lib.EditEntity(ctx, model.MergeAlbum, albumPID, map[string]string{
-		"barcode": "0123456789012",
-		"sort":    "Night Moves, The",
-	}, waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn}); err != nil {
-		t.Fatalf("entity edit write-back: %v", err)
+	for _, want := range []int{2, 0} {
+		rep, err := lib.EditEntity(ctx, model.MergeAlbum, albumPID, map[string]string{
+			"barcode": "0123456789012",
+			"sort":    "Night Moves, The",
+		}, waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: true})
+		if err != nil {
+			t.Fatalf("entity edit write-back: %v", err)
+		}
+		if rep.Written != want {
+			t.Errorf("files written = %d, want %d", rep.Written, want)
+		}
 	}
 
 	r := meta.NewReader()
@@ -3149,11 +3155,12 @@ func TestAStripLandingUnderAHandSetIDLeavesItOwed(t *testing.T) {
 }
 
 // TestARecreditWriteBackStripsTheFilesArtistIDs: an edit with write-back that credits a
-// file's artist to other people clears the artist ids the file lists beside the names it
+// file's artist to other people takes off the artist ids the file lists beside the names it
 // writes, since the file pairs them with its names by position, and a rescan reading it
 // again lands no id on whoever the credit names now. That holds for a catalog-only edit paid
 // later by the same edit with write-back, when the catalog already names the new people. A
-// respelling names the same people and keeps them.
+// respelling names the same people and keeps them. Credited back to the artist, the file lists
+// the ids again and the artist holds one.
 func TestARecreditWriteBackStripsTheFilesArtistIDs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -3215,9 +3222,26 @@ func TestARecreditWriteBackStripsTheFilesArtistIDs(t *testing.T) {
 			if c.kept {
 				want = alphaID
 			}
-			if got := catalogScalar[string](t, ctx, db, `SELECT COALESCE(a.mbid, '') FROM track t
-				JOIN artist a ON a.id = t.artist_id JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?`, string(pid)); got != want {
+			artistID := func() string {
+				return catalogScalar[string](t, ctx, db, `SELECT COALESCE(a.mbid, '') FROM track t
+				JOIN artist a ON a.id = t.artist_id JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?`, string(pid))
+			}
+			if got := artistID(); got != want {
 				t.Errorf("artist id after the rescan = %q, want %q", got, want)
+			}
+			back := map[string]string{"artist": "Alpha"}
+			if !c.credit {
+				back["album_artist"] = "Alpha"
+			}
+			if err := lib.EditFields(ctx, pid, back, waxbin.EditOptions{Lock: model.LockOn, Force: true, WriteBack: true}); err != nil {
+				t.Fatalf("credit it back: %v", err)
+			}
+			if fm, err = meta.NewReader().Read(ctx, src); err != nil {
+				t.Fatalf("read tags: %v", err)
+			}
+			ids, all := append(slices.Clone(fm.Tags.MBArtistIDs), fm.Tags.MBAlbumArtistIDs...), slices.Repeat([]string{alphaID}, len(back))
+			if !slices.Equal(ids, all) || artistID() != alphaID {
+				t.Errorf("credited back: ids on disk %q and the artist's %q, want %q in each", ids, artistID(), alphaID)
 			}
 		})
 	}

@@ -3,9 +3,13 @@ package enrich
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/internal/netsafe"
@@ -15,11 +19,33 @@ import (
 // musicBrainz wraps the MusicBrainz web service v2. Lookups are MBID-first; a
 // text search is the fallback when an entity has no MBID yet. Responses are JSON.
 // The mandatory contact User-Agent and the 1 req/sec pacing are applied by the
-// shared netsafe client the Service builds.
+// shared netsafe client the Service builds. A run works on a copy of the Service's.
 type musicBrainz struct {
 	client  *netsafe.Client
 	baseURL string // e.g. https://musicbrainz.org/ws/2
 	cache   cache
+	log     *slog.Logger
+	// patience is how long one lookup goes on asking a server that is too busy to answer.
+	patience time.Duration
+	// answers counts the requests the server answered, a "no such thing" among them.
+	answers int
+}
+
+// busyPatience is patience as New sets it. MusicBrainz sheds load by turning requests away
+// with a 503, on a bad evening two in three of them.
+const busyPatience = 30 * time.Second
+
+// unansweredError marks a request MusicBrainz gave no answer to, so its caller can tell a
+// server that is busy, broken, out of reach or refusing this client from a fact about what was
+// asked, and from a store failure of the same class.
+type unansweredError struct{ err error }
+
+func (e *unansweredError) Error() string { return e.err.Error() }
+func (e *unansweredError) Unwrap() error { return e.err }
+
+func isUnanswered(err error) bool {
+	_, ok := errors.AsType[*unansweredError](err)
+	return ok
 }
 
 // mbGenres is the MusicBrainz genre entry in the provider list. It is a position rather
@@ -161,8 +187,8 @@ func (m *musicBrainz) lookupArtist(ctx context.Context, force bool, mbid string)
 	return &a, nil
 }
 
-// searchArtist finds an artist by name. It returns (nil, nil) when no hit clears
-// the score threshold and matches the normalized name, so a weak search never
+// searchArtist finds an artist by name. It returns (nil, nil) when no hit that still
+// exists clears the score threshold and matches the normalized name, so a weak search never
 // mis-resolves; a name that normalizes to empty (symbol-only) is not searched, so
 // it cannot match another empty-normalizing name's MBID.
 func (m *musicBrainz) searchArtist(ctx context.Context, force bool, name string) (*mbArtist, error) {
@@ -172,14 +198,18 @@ func (m *musicBrainz) searchArtist(ctx context.Context, force bool, name string)
 	}
 	q := `artist:"` + escapeLucene(name) + `"`
 	var res artistSearchResult
-	if err := m.get(ctx, force, "mb:artist-search:"+want,
+	if err := m.search(ctx, force, "mb:artist-search:"+want,
 		"/artist?query="+url.QueryEscape(q)+"&limit=5&fmt=json", &res); err != nil {
 		return nil, err
 	}
 	for i := range res.Artists {
 		a := &res.Artists[i]
-		if a.Score >= minMatchScore && identity.MatchKey(a.Name) == want {
-			return m.lookupArtist(ctx, force, a.ID)
+		if a.Score < minMatchScore || identity.MatchKey(a.Name) != want {
+			continue
+		}
+		// The index runs behind the database, so a hit can be an artist removed since.
+		if hit, err := m.lookupArtist(ctx, force, a.ID); !waxerr.Is(err, waxerr.CodeNotFound) {
+			return hit, err
 		}
 	}
 	return nil, nil
@@ -210,7 +240,7 @@ func (m *musicBrainz) searchReleaseGroup(ctx context.Context, force bool, title,
 		q += ` AND artist:"` + escapeLucene(artist) + `"`
 	}
 	var res releaseGroupSearchResult
-	if err := m.get(ctx, force, "mb:rg-search:"+wantArtist+"\x1f"+wantTitle,
+	if err := m.search(ctx, force, "mb:rg-search:"+wantArtist+"\x1f"+wantTitle,
 		"/release-group?query="+url.QueryEscape(q)+"&limit=5&fmt=json", &res); err != nil {
 		return nil, err
 	}
@@ -222,7 +252,10 @@ func (m *musicBrainz) searchReleaseGroup(ctx context.Context, force bool, title,
 		if wantArtist != "" && identity.MatchKey(releaseGroupArtistName(rg)) != wantArtist {
 			continue // title matches but the artist does not: not this release group
 		}
-		return m.lookupReleaseGroup(ctx, force, rg.ID)
+		// Passed over where the group is gone, as in searchArtist.
+		if hit, err := m.lookupReleaseGroup(ctx, force, rg.ID); !waxerr.Is(err, waxerr.CodeNotFound) {
+			return hit, err
+		}
 	}
 	return nil, nil
 }
@@ -258,7 +291,7 @@ func (m *musicBrainz) searchReleaseByIdentifier(ctx context.Context, force bool,
 	}
 	q := "rgid:" + rgMBID + " AND (" + strings.Join(terms, " OR ") + ")"
 	var res releaseSearchResult
-	if err := m.get(ctx, force, "mb:release-ident:"+rgMBID+"\x1f"+field+"\x1f"+strings.Join(values, "|"),
+	if err := m.search(ctx, force, "mb:release-ident:"+rgMBID+"\x1f"+field+"\x1f"+strings.Join(values, "|"),
 		"/release?query="+url.QueryEscape(q)+"&limit=25&fmt=json", &res); err != nil {
 		return nil, err
 	}
@@ -275,10 +308,25 @@ func (m *musicBrainz) lookupRelease(ctx context.Context, force bool, mbid string
 	return &r, nil
 }
 
+// search is get for a query. A query that finds nothing is answered with an empty list, so a
+// 404 to one comes from whatever stands at the address and is no answer, and one refused as
+// malformed finds nothing.
+func (m *musicBrainz) search(ctx context.Context, force bool, cacheKey, pathAndQuery string, out any) error {
+	err := m.get(ctx, force, cacheKey, pathAndQuery, out)
+	if !waxerr.Is(err, waxerr.CodeNotFound) {
+		return err
+	}
+	if se, ok := errors.AsType[*netsafe.StatusError](err); ok && se.Status == http.StatusBadRequest {
+		return nil
+	}
+	return &unansweredError{err}
+}
+
 // get issues a GET against the web service, cached by key. A non-forced call reads
 // the cache first (so a re-run or an offline run reuses prior answers); a forced
 // call bypasses the read but still refreshes the cache. A 404 is reported as
-// CodeNotFound so callers can treat "no such entity" as no match.
+// CodeNotFound so callers can treat "no such entity" as no match, and so is a lookup the
+// server calls malformed.
 func (m *musicBrainz) get(ctx context.Context, force bool, cacheKey, pathAndQuery string, out any) error {
 	if !force {
 		if payload, ok, err := m.cache.get(ctx, cacheKey); err != nil {
@@ -304,19 +352,65 @@ func (m *musicBrainz) get(ctx context.Context, force bool, cacheKey, pathAndQuer
 // Validating by unmarshaling first is load-bearing: the MIME allow-list permits
 // application/octet-stream, so a 2xx-but-garbage body would otherwise be cached and
 // wedge every non-forced resume until --force.
+//
+// A server too busy to answer (429, 503) is asked again after the wait it named, or at the
+// client's pace when it named none, for as long as patience allows. The 404 and the 400 are
+// answers, about what was asked: there is no such thing, or there can be none. Any other
+// failure is an unansweredError, a refusal of the client (401, 403, 407) as much as a 500 or
+// a dropped connection.
 func (m *musicBrainz) fetchJSON(ctx context.Context, pathAndQuery string, out any) ([]byte, error) {
 	const op = "enrich.musicbrainz"
-	resp, err := m.client.Do(ctx, netsafe.Request{
-		URL:        m.baseURL + pathAndQuery,
-		AcceptMIME: jsonMIME,
-	})
-	if err != nil {
-		return nil, err
+	until := time.Now().Add(m.patience)
+	for {
+		resp, err := m.client.Do(ctx, netsafe.Request{
+			URL:        m.baseURL + pathAndQuery,
+			AcceptMIME: jsonMIME,
+		})
+		if err == nil {
+			if err = json.Unmarshal(resp.Body, out); err != nil {
+				return nil, &unansweredError{waxerr.Wrapf(waxerr.CodeInvalid, op, err, "parsing %s", pathAndQuery)}
+			}
+			m.answers++
+			return resp.Body, nil
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		refused, ok := errors.AsType[*netsafe.StatusError](err)
+		if !ok {
+			return nil, &unansweredError{err}
+		}
+		switch refused.Status {
+		case http.StatusNotFound:
+			m.answers++
+			return nil, err
+		case http.StatusBadRequest:
+			m.answers++
+			m.log.Warn("enrichment: MusicBrainz calls a lookup malformed; taking it as finding nothing", "lookup", pathAndQuery)
+			return nil, waxerr.Classify(waxerr.CodeNotFound, op, err)
+		case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+			if time.Now().Add(refused.RetryAfter).After(until) {
+				return nil, &unansweredError{err}
+			}
+			if err := wait(ctx, refused.RetryAfter); err != nil {
+				return nil, waxerr.FromContext(op, err, waxerr.CodeCanceled)
+			}
+		default:
+			return nil, &unansweredError{err}
+		}
 	}
-	if err := json.Unmarshal(resp.Body, out); err != nil {
-		return nil, waxerr.Wrapf(waxerr.CodeInvalid, op, err, "parsing %s", pathAndQuery)
+}
+
+// wait sleeps for d, or until ctx ends, whose error it then returns.
+func wait(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return ctx.Err()
 	}
-	return resp.Body, nil
 }
 
 // maxGroupReleases caps how many editions the edition tier enumerates. Media and country
@@ -351,7 +445,7 @@ type releaseBrowseResult struct {
 // transient: it is never cached, and it reports ok=false so the caller leaves the album
 // unmarked and a later run retries it. Caching alone would not be enough, because the
 // no-match marker the caller writes would keep the album out of the queue anyway. A page
-// error propagates and aborts the pass, marking nothing.
+// that goes unanswered propagates, marking nothing.
 //
 // rgMBID must be a validated UUID, the contract searchReleaseByIdentifier states;
 // enrichAlbumRelease checks model.IsMBID before either is reached.

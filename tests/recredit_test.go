@@ -43,13 +43,18 @@ func someBandMB(t *testing.T) *httptest.Server {
 // credited to Some Band is matched to that band by name, and the review credits it to the
 // channel that uploaded it, an artist that stands, or to a name no artist holds. Either way
 // the artist the download is credited to carries none of Some Band's identity, and a pass
-// after the revert, which finds nobody under the new name, leaves it so.
+// after the revert, which finds nobody under the new name, leaves it so. Credited to Some Band
+// again, a renamed artist is that band with its match, and a band that was left to nobody is
+// matched by the next pass.
 func TestAReviewRevertLeavesTheMatchBehind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, c := range []struct{ name, to string }{
-		{"onto the standing channel artist", "The Channel"},
-		{"onto a free name", "My Upload"},
+	for _, c := range []struct {
+		name, to string
+		back     []string // Some Band's id once it is credited again, and after a pass
+	}{
+		{"onto the standing channel artist", "The Channel", []string{"", "sb-mbid"}},
+		{"onto a free name", "My Upload", []string{"sb-mbid"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -96,6 +101,18 @@ func TestAReviewRevertLeavesTheMatchBehind(t *testing.T) {
 			if info.Name != c.to || info.MBID != "" || len(info.Aliases) != 0 {
 				t.Errorf("the download's artist = %q with id %q and aliases %q, want %s with neither",
 					info.Name, info.MBID, info.Aliases, c.to)
+			}
+
+			if err := lib.EditFields(ctx, item, map[string]string{"artist": "Some Band"}, waxbin.EditOptions{Lock: model.LockOn, Force: true, WriteBack: true}); err != nil {
+				t.Fatalf("credit the band again: %v", err)
+			}
+			for _, want := range c.back {
+				if got := artistIDs(t, ctx, db, "Some Band")["Some Band"]; got != want {
+					t.Errorf("Some Band's id = %q, want %q", got, want)
+				}
+				if _, err := lib.Enrich(ctx, artistsOnly); err != nil {
+					t.Fatalf("enrich after the credit went back: %v", err)
+				}
 			}
 		})
 	}

@@ -1414,12 +1414,10 @@ func (o *Organizer) respelled(ctx context.Context, plan *Plan, from, to string) 
 }
 
 // apply optionally re-tags the source (before the move, so a tag-write failure
-// aborts the action cleanly with the file still in place), journals the move as
-// 'planned', performs it on disk, then commits the catalog update as 'committed'
-// plus a paired file-state update recording the re-tag's new hash/mtime. If the
-// move fails, it marks the journal row 'rolled_back' unless the move left a copy behind
-// (abortMove), and records the re-tag at the un-moved source so the catalog reflects
-// the bytes on disk.
+// aborts the action cleanly with the file still in place) and records its new
+// hash/mtime, journals the move as 'planned', performs it on disk, then commits the
+// catalog update as 'committed'. If the move fails, it marks the journal row
+// 'rolled_back' unless the move left a copy behind (abortMove).
 func (o *Organizer) apply(ctx context.Context, plan *Plan, a *Action, jobPID model.PID, rep *Report, sp *fsx.Speller) error {
 	in := model.RelocateInput{
 		FilePID:        a.FilePID,
@@ -1439,7 +1437,8 @@ func (o *Organizer) apply(ctx context.Context, plan *Plan, a *Action, jobPID mod
 		return err
 	}
 	var retag *meta.WriteResult
-	var prevSize, prevMtime int64
+	// Once the file is written or moved, the catalog follows whatever the run's context does.
+	settle := context.WithoutCancel(ctx)
 	if len(edits) > 0 && o.writer != nil {
 		// The file's current size/mtime anchor the post-retag optimistic update. If it
 		// cannot be read, abort BEFORE touching the file rather than proceed with a
@@ -1448,79 +1447,37 @@ func (o *Organizer) apply(ctx context.Context, plan *Plan, a *Action, jobPID mod
 		if ferr != nil {
 			return ferr
 		}
-		prevSize, prevMtime = f.Size, f.MTimeNS
 		res, err := o.writer.Apply(ctx, a.Src, edits)
 		if err != nil {
 			return err
 		}
 		retag = res
+		o.settleRetag(settle, a, f, retag)
 	}
 
 	jpid, err := o.cat.PlanMove(ctx, in)
 	if err != nil {
 		return err
 	}
-	// Once the file moves, the catalog follows whatever the run's context does.
-	settle := context.WithoutCancel(ctx)
 	if err := o.mover(sp, a.Src, a.Dst); err != nil {
 		o.abortMove(settle, jpid, err)
-		// The retag succeeded but the move did not: record the new bytes at the
-		// un-moved source so the next scan does not re-hash it, then surface the move error.
-		o.recordRetag(settle, a.FilePID, prevSize, prevMtime, retag)
 		return err
 	}
 	if err := o.cat.CommitMove(settle, jpid, in); err != nil {
 		return err
 	}
-	// CommitMove updated only the path; record the re-tag's new size/mtime/hash and
-	// stamp organize provenance for the fields we wrote.
-	o.recordRetag(settle, a.FilePID, prevSize, prevMtime, retag)
-	// Collected before the Changed gate. A write whose only effect was a value the
-	// format could not store leaves the bytes unchanged, so it reports Changed=false
-	// while being the case most worth surfacing.
-	lost := o.noteUnrepresented(ctx, a, retag, rep)
-	if retag == nil {
-		return nil
-	}
-	var landed []string
-	for _, tf := range a.TagFields {
-		if lost[tf.Key] {
-			// The value did not land, so stamping organize provenance would name
-			// organize as the source of a value the file does not hold. That source is
-			// read by `waxbin provenance <pid>`, and skipping the stamp keeps the
-			// display truthful. It gates nothing else, since enrichment never reads
-			// source and never writes these fields.
-			continue
-		}
-		if !tf.Substitute {
-			landed = append(landed, tf.Field)
-		}
-		// A cleared total names no value organize set, so it leaves no stamp.
-		if !retag.Changed || tf.Value == "" {
-			continue
-		}
-		if err := o.cat.SetFieldProvenance(ctx, a.ItemPID, tf.Field, model.Attribution{Source: model.SourceOrganize}, tf.Value, false); err != nil {
-			o.log.Warn("organize provenance stamp", "item", a.ItemPID, "field", tf.Field, "err", err)
-		}
-	}
-	// The file now carries what the catalog holds for these fields, so an edit of one of
-	// them is no longer owed to it.
-	if err := o.cat.SettleTagWriteOwed(ctx, a.FilePID, landed); err != nil {
-		o.log.Warn("organize owed settle", "item", a.ItemPID, "err", err)
-	}
+	o.noteUnrepresented(settle, a, retag, rep)
 	return nil
 }
 
 // noteUnrepresented appends a report warning for every tag value the write-back
-// reported as not landing, and returns the set of affected on-disk tag keys so the
-// caller can withhold their provenance stamp.
+// reported as not landing, and records each on the file.
 //
 // It records a warning even when the warning matches no TagField. WAXBIN_ITEM_PID is
 // not a TagField and a keyless warning matches nothing, so filtering to the planned
 // fields would let a dropped PID stamp fail in silence, and rebuild-by-PID depends on
 // that stamp. The writer carries benign warnings through, but they gate nothing here.
-func (o *Organizer) noteUnrepresented(ctx context.Context, a *Action, retag *meta.WriteResult, rep *Report) map[string]bool {
-	var lost map[string]bool
+func (o *Organizer) noteUnrepresented(ctx context.Context, a *Action, retag *meta.WriteResult, rep *Report) {
 	var diags []model.FileDiagnostic
 	// retag is nil when the profile writes no tags. That is a reason to reach the
 	// replace below with an empty set, not a reason to skip it.
@@ -1533,12 +1490,6 @@ func (o *Organizer) noteUnrepresented(ctx context.Context, a *Action, retag *met
 					o.log.Warn("organize tag post-write", "path", a.Dst, "warning", w.Message)
 				}
 				continue
-			}
-			if w.Key != "" {
-				if lost == nil {
-					lost = make(map[string]bool, len(retag.Warnings))
-				}
-				lost[w.Key] = true
 			}
 			// The file has moved by now, so report where it actually lives: that is the
 			// path the user would act on.
@@ -1561,7 +1512,6 @@ func (o *Organizer) noteUnrepresented(ctx context.Context, a *Action, retag *met
 	if err := o.cat.PutFileDiagnostics(ctx, a.FilePID, model.OriginOrganize, meta.MergeKeylessDiagnostics(diags)); err != nil {
 		o.log.Warn("organize diagnostics", "file", a.FilePID, "err", err)
 	}
-	return lost
 }
 
 // buildEdits assembles the on-disk tag edits for an action: the planned metadata
@@ -1582,16 +1532,12 @@ func (o *Organizer) buildEdits(ctx context.Context, plan *Plan, a *Action) ([]me
 				e.Values, names = []string{tf.Value}, identity.SplitPerformerCredit(tf.Value)
 			}
 			edits = append(edits, e)
-			// The album artist written may name other people than the file does, whose ids
-			// would then land on it when the file is read again.
 			if tf.Field == "album_artist" && tf.Value != "" {
-				known, err := o.cat.ArtistSpellings(ctx, names)
+				lists, err := o.creditLists(ctx, a, names)
 				if err != nil {
 					return nil, err
 				}
-				if c, ok := meta.CreditIDsClear(tf.Field, names, known); ok {
-					edits = append(edits, c)
-				}
+				edits = append(edits, lists)
 			}
 		}
 	}
@@ -1601,22 +1547,73 @@ func (o *Organizer) buildEdits(ctx context.Context, plan *Plan, a *Action) ([]me
 	return edits, nil
 }
 
-// recordRetag updates the file row's size/mtime/content_hash to the re-tagged
-// values, only if the stored size/mtime still match what we read before the write
-// (optimistic concurrency). A no-op or absent re-tag does nothing.
-func (o *Organizer) recordRetag(ctx context.Context, filePID model.PID, prevSize, prevMtime int64, retag *meta.WriteResult) {
-	if retag == nil || !retag.Changed {
-		return
+// creditLists is the edit taking the lists a file keeps beside its album artist along to the
+// people written there.
+func (o *Organizer) creditLists(ctx context.Context, a *Action, names []string) (meta.TagEdit, error) {
+	const field = "album_artist"
+	c := meta.Credited{Field: field, Lookup: func(name string) (model.CreditArtist, error) {
+		as, err := o.cat.CreditArtists(ctx, []string{name})
+		if err != nil {
+			return model.CreditArtist{}, err
+		}
+		return as[0], nil
+	}}
+	var err error
+	if c.Artists, err = o.cat.CreditArtists(ctx, names); err != nil {
+		return meta.TagEdit{}, err
 	}
-	if _, err := o.cat.UpdateFileStateIfUnchanged(ctx, model.FileStateUpdate{
-		FilePID:         filePID,
-		ExpectedSize:    prevSize,
-		ExpectedMTimeNS: prevMtime,
-		NewSize:         retag.Size,
-		NewMTimeNS:      retag.MTimeNS,
-		NewContentHash:  retag.ContentHash,
-	}); err != nil {
-		o.log.Warn("organize file-state update after retag", "file", filePID, "err", err)
+	of, err := o.cat.FileCredits(ctx, a.FilePID)
+	if err != nil {
+		return meta.TagEdit{}, err
+	}
+	c.Taken, c.Beside, c.GaveUp = of.Taken[field], of.Taken[model.OtherCredit(field)], of.GaveUp
+	c.KeepEach, err = o.cat.IsFieldLocked(ctx, a.ItemPID, model.TagLockField(model.CreditListTagKey(field)))
+	return c.Edit(), err
+}
+
+// settleRetag records what a re-tag of a file, read as f before it, did, by file and so
+// wherever the move after it leaves the file: the new size/mtime/content_hash, only if the
+// stored size/mtime still match f's (optimistic concurrency), and for each field written
+// organize as the source of its value and nothing owed any more.
+func (o *Organizer) settleRetag(ctx context.Context, a *Action, f *model.File, retag *meta.WriteResult) {
+	if retag.Changed {
+		if _, err := o.cat.UpdateFileStateIfUnchanged(ctx, model.FileStateUpdate{
+			FilePID:         f.PID,
+			ExpectedSize:    f.Size,
+			ExpectedMTimeNS: f.MTimeNS,
+			NewSize:         retag.Size,
+			NewMTimeNS:      retag.MTimeNS,
+			NewContentHash:  retag.ContentHash,
+			Credits:         retag.Credits,
+		}); err != nil {
+			o.log.Warn("organize file-state update after retag", "file", f.PID, "err", err)
+		}
+	}
+	var landed []string
+	for _, tf := range a.TagFields {
+		if slices.ContainsFunc(retag.Warnings, func(w model.TagWriteWarning) bool { return w.Unrepresented && w.Key == tf.Key }) {
+			// The value did not land, so stamping organize provenance would name
+			// organize as the source of a value the file does not hold. That source is
+			// read by `waxbin provenance <pid>`, and skipping the stamp keeps the
+			// display truthful. It gates nothing else, since enrichment never reads
+			// source and never writes these fields.
+			continue
+		}
+		if !tf.Substitute {
+			landed = append(landed, tf.Field)
+		}
+		// A cleared total names no value organize set, so it leaves no stamp.
+		if !retag.Changed || tf.Value == "" {
+			continue
+		}
+		if err := o.cat.SetFieldProvenance(ctx, a.ItemPID, tf.Field, model.Attribution{Source: model.SourceOrganize}, tf.Value, false); err != nil {
+			o.log.Warn("organize provenance stamp", "item", a.ItemPID, "field", tf.Field, "err", err)
+		}
+	}
+	// The file now carries what the catalog holds for these fields, so an edit of one of
+	// them is no longer owed to it.
+	if err := o.cat.SettleTagWriteOwed(ctx, a.FilePID, landed); err != nil {
+		o.log.Warn("organize owed settle", "item", a.ItemPID, "err", err)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"net/url"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -205,7 +207,7 @@ func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 		out.NotModified = true
 		return out, nil
 	}
-	if err := checkStatus(resp.StatusCode, op, cmp.Or(out.FinalURL, r.URL), r.Credentials); err != nil {
+	if err := checkStatus(resp, op, cmp.Or(out.FinalURL, r.URL), r.Credentials); err != nil {
 		return nil, err
 	}
 	if err := validateMIME(mediaTypes(resp.Header.Get("Content-Type")), r, op); err != nil {
@@ -261,7 +263,7 @@ func (c *Client) Stream(ctx context.Context, r Request, dst io.Writer, maxBytes 
 		out.NotModified = true
 		return out, 0, nil
 	}
-	if err := checkStatus(resp.StatusCode, op, final, r.Credentials); err != nil {
+	if err := checkStatus(resp, op, final, r.Credentials); err != nil {
 		return nil, 0, err
 	}
 	if err := validateMIME(mediaTypes(resp.Header.Get("Content-Type")), r, op); err != nil {
@@ -584,7 +586,8 @@ func mediaTypes(header string) []string {
 
 // checkStatus rejects a non-2xx response from rawURL. A refusal of a request that had a
 // login it did not send there says where the login goes.
-func checkStatus(status int, op, rawURL string, login *Credentials) error {
+func checkStatus(resp *http.Response, op, rawURL string, login *Credentials) error {
+	status := resp.StatusCode
 	if status >= 200 && status < 300 {
 		return nil
 	}
@@ -592,7 +595,7 @@ func checkStatus(status int, op, rawURL string, login *Credentials) error {
 	if status == http.StatusNotFound {
 		code = waxerr.CodeNotFound
 	}
-	se := &StatusError{Status: status, Host: ShownHost(rawURL)}
+	se := &StatusError{Status: status, Host: ShownHost(rawURL), RetryAfter: retryAfter(resp.Header)}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		o, ok := originOf(cmp.Or(login, &Credentials{}).Origin)
 		hop, hok := originOf(rawURL)
@@ -601,6 +604,24 @@ func checkStatus(status int, op, rawURL string, login *Credentials) error {
 		}
 	}
 	return &waxerr.Error{Code: code, Op: op, Err: se, Reason: ReasonHTTPStatus}
+}
+
+// retryAfter is the wait a Retry-After header names, in seconds or as a date. A date is read
+// against the answer's own Date, so neither side's clock being off matters.
+func retryAfter(h http.Header) time.Duration {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+		return time.Duration(min(max(secs, 0), int64(math.MaxInt64/time.Second))) * time.Second
+	}
+	until, err := http.ParseTime(v)
+	if err != nil {
+		return 0
+	}
+	now, err := http.ParseTime(h.Get("Date"))
+	if err != nil {
+		now = time.Now()
+	}
+	return max(until.Sub(now), 0)
 }
 
 // TooLarge reports whether err is a response body over the byte cap. That is the same

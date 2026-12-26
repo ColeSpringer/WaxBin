@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -89,8 +90,8 @@ func TestEntityStarRateArgValidation(t *testing.T) {
 	}
 }
 
-// TestEntityClearDurabilityWarning: the caveat rides on an album or release-group mbid
-// clear alone, and on whether member files still owe its strip once the call is done
+// TestEntityClearDurabilityWarning: the caveat rides on an mbid clear alone, and on whether
+// files still owe its strip once the call is done
 // (EntityEditReport.StripsOwed), not on whether --write-back was asked for. A clear that
 // took nothing back and left nothing owed, as on an album that never had an id, says
 // nothing.
@@ -113,9 +114,10 @@ func TestEntityClearDurabilityWarning(t *testing.T) {
 		{"failed strip", model.MergeAlbum, clear, true, owed, "the strip did not reach 2 member file(s)"},
 		{"failed strip names the repeat", model.MergeAlbum, clear, true, owed, "Repeat this clear with --write-back"},
 		{"release group without write-back", model.MergeReleaseGroup, clear, false, owed, "--force while the field is locked"},
-		// An artist mbid clear re-keys nothing, and a set is not a clear, so neither is
-		// the gesture the caveat is about.
-		{"artist clear", model.MergeArtist, clear, false, owed, ""},
+		{"artist", model.MergeArtist, clear, false, owed, "2 file(s) still list the id beside the artist. Repeat this clear with --write-back"},
+		{"artist whose files refused", model.MergeArtist, clear, true, owed, "did not come off 2 file(s)"},
+		{"artist, nothing owed", model.MergeArtist, clear, false, none, ""},
+		// A set is not a clear, so it is not the gesture the caveat is about.
 		{"mbid set", model.MergeAlbum, map[string]string{"mbid": "  " + strings.Repeat("a", 8) + "  "}, false, owed, ""},
 		{"other field", model.MergeAlbum, map[string]string{"label": ""}, false, owed, ""},
 	} {
@@ -186,6 +188,53 @@ func TestAClearOfAnIDNoFileNamesSaysNothing(t *testing.T) {
 	run("entity", "edit", "album", album, "--set", "mbid="+id, "--force")
 	if _, stderr := run("entity", "edit", "album", album, "--set", "mbid=", "--force"); strings.Contains(stderr, "warning") {
 		t.Errorf("clear printed %q, want no warning", stderr)
+	}
+}
+
+// TestEntityEditWritesAnArtistsID: `entity edit artist --write-back` puts the id in the files
+// and says how many it wrote, and a clear without it says how many still list the id.
+func TestEntityEditWritesAnArtistsID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+	for i, artist := range []string{"Alpha", "Beta feat. Alpha"} {
+		writeAsset(t, filepath.Join(root, "song"+strconv.Itoa(i)+".mp3"), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+			Title: "Song" + strconv.Itoa(i), Artist: artist, Album: "One", Track: i + 1, Audio: testaudio.AudioWithSeed(byte(81 + i))}))
+	}
+	lib := openCLILib(t, ctx, db, root, false)
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := lib.EntityPage(ctx, read.EntityArtist, "", 0)
+	if err != nil || len(page.Entities) != 2 {
+		t.Fatalf("artists = %+v (err %v), want 2", page, err)
+	}
+	alpha := string(page.Entities[0].PID)
+	if err := lib.Close(); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, string) {
+		t.Helper()
+		cmd := newRootCmd(&globals{})
+		var stdout, stderr bytes.Buffer
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+		cmd.SetArgs(append([]string{"--db", db, "--root", root + ":managed:waxbin-native", "entity", "edit", "artist", alpha, "--set"}, args...))
+		if err := cmd.ExecuteContext(ctx); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return stdout.String(), stderr.String()
+	}
+	const id = "72727272-7272-7272-7272-727272727272"
+	out, stderr := run("mbid="+id, "--write-back")
+	if !strings.Contains(out, "1 file(s) written") || !strings.Contains(stderr, "MUSICBRAINZ_ARTISTID") || !strings.Contains(stderr, "Beta") {
+		t.Errorf("set printed %q and %q, want one file written and the other reported with Beta", out, stderr)
+	}
+	if out, stderr = run("mbid=", "--force", "--json"); !strings.Contains(out, `"stripsOwed": 1`) || strings.Contains(out, "written") || !strings.Contains(stderr, "1 file(s) still list the id") {
+		t.Errorf("clear printed %q and %q, want one file still listing the id", out, stderr)
+	}
+	if out, stderr = run("mbid=", "--force", "--write-back", "--json"); !strings.Contains(out, `"written": 1`) || strings.Contains(out, "stripsOwed") || stderr != "" {
+		t.Errorf("clear with write-back printed %q and %q, want the file written and nothing owed", out, stderr)
 	}
 }
 

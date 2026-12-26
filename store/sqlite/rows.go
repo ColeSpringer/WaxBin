@@ -431,16 +431,16 @@ func fileByPathDB(ctx context.Context, q queryer, path []byte) (*model.File, err
 	return f, err
 }
 
-func insertFileRow(ctx context.Context, tx *sql.Tx, libraryID int64, pid model.PID, f model.File, now int64) (int64, error) {
+func insertFileRow(ctx context.Context, tx *sql.Tx, libraryID int64, pid model.PID, f model.File, ids artistIDLists, now int64) (int64, error) {
 	r, err := tx.ExecContext(ctx, `INSERT INTO file
 		(pid, library_id, path, display_path, rel_path, kind, size, mtime_ns,
 		 content_hash, essence_hash, container, codec, duration_ms, bitrate,
-		 sample_rate, channels, bit_depth, scan_state, first_seen, last_seen)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 sample_rate, channels, bit_depth, scan_state, artist_mbids, album_artist_mbids, first_seen, last_seen)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		string(pid), libraryID, f.Path, f.DisplayPath, f.RelPath, string(f.Kind), f.Size, f.MTimeNS,
 		f.ContentHash, nullStr(f.EssenceHash), nullStr(f.Container), nullStr(f.Codec),
 		nullInt64(f.DurationMS), nullInt(f.Bitrate), nullInt(f.SampleRate), nullInt(f.Channels),
-		nullInt(f.BitDepth), scanStateOr(f.ScanState), now, now)
+		nullInt(f.BitDepth), scanStateOr(f.ScanState), ids.artist, ids.albumArtist, now, now)
 	if err != nil {
 		return 0, err
 	}
@@ -455,17 +455,24 @@ func insertFileRow(ctx context.Context, tx *sql.Tx, libraryID int64, pid model.P
 
 // updateFileRow refreshes a file's mutable columns (including path, so it serves
 // both the rescan/retag and the essence re-link paths). library_id is left
-// unchanged.
-func updateFileRow(ctx context.Context, tx *sql.Tx, id int64, f model.File, now int64) error {
+// unchanged. changed says the read found other bytes than the row's, which ends what the
+// catalog remembers of the tags it wrote.
+func updateFileRow(ctx context.Context, tx *sql.Tx, id int64, f model.File, ids artistIDLists, changed bool, now int64) error {
+	if changed {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM file_credit_taken WHERE file_id = ?", id); err != nil {
+			return err
+		}
+	}
 	_, err := tx.ExecContext(ctx, `UPDATE file SET
 		path=?, display_path=?, rel_path=?, kind=?, size=?, mtime_ns=?,
 		content_hash=?, essence_hash=?, container=?, codec=?, duration_ms=?,
-		bitrate=?, sample_rate=?, channels=?, bit_depth=?, scan_state=?, last_seen=?
+		bitrate=?, sample_rate=?, channels=?, bit_depth=?, scan_state=?,
+		artist_mbids=?, album_artist_mbids=?, last_seen=?
 		WHERE id=?`,
 		f.Path, f.DisplayPath, f.RelPath, string(f.Kind), f.Size, f.MTimeNS,
 		f.ContentHash, nullStr(f.EssenceHash), nullStr(f.Container), nullStr(f.Codec),
 		nullInt64(f.DurationMS), nullInt(f.Bitrate), nullInt(f.SampleRate), nullInt(f.Channels),
-		nullInt(f.BitDepth), scanStateOr(f.ScanState), now, id)
+		nullInt(f.BitDepth), scanStateOr(f.ScanState), ids.artist, ids.albumArtist, now, id)
 	return err
 }
 
@@ -693,6 +700,13 @@ func upsertItem(ctx context.Context, tx *sql.Tx, log logger, item model.Playable
 }
 
 func upsertTrack(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track) error {
+	// A song's fields are asked for by its two ids, so a lookup nobody answered is asked again
+	// once it gains one.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM entity_enrichment WHERE entity_id = ?1 AND entity_type = ?2 AND matched = 0
+		AND EXISTS (SELECT 1 FROM track WHERE item_id = ?1 AND (?3 <> '' AND COALESCE(isrc, '') <> ?3 OR ?4 <> '' AND COALESCE(mbid, '') <> ?4 COLLATE NOCASE))`,
+		itemID, enrichEntityFields, tr.ISRC, tr.MBID); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO track
 		(item_id, artist, artist_sort, artist_sort_key, album, album_sort, album_artist, album_artist_sort,
 		 composer, composer_sort, composer_sort_key, comment, track_no, track_total, disc_no, disc_total,

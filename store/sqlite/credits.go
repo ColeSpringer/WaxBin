@@ -226,6 +226,13 @@ func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []mode
 		if err := fileCreditedTracksTx(ctx, tx, s.log, entries, before, affected); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
+		for _, e := range entries {
+			if filingRole(e.role) || e.role == model.RoleAuthor {
+				if err := settleArtistIDsOwedTx(ctx, tx, e.itemID); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+			}
+		}
 		if !affected.empty() {
 			if err := maintainRollupsTx(ctx, tx, affected, nowNS()); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -676,35 +683,6 @@ func (s *Store) CreditList(ctx context.Context, itemPID model.PID, role model.Co
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	return names, nil
-}
-
-// ArtistSpellings returns, for each name, the match keys of the artist it names: the artist's
-// own and each spelling a merge folded into it. A name no artist answers to has none.
-func (s *Store) ArtistSpellings(ctx context.Context, names []string) ([][]string, error) {
-	const op = "store.ArtistSpellings"
-	out := make([][]string, len(names))
-	for i, name := range names {
-		rows, err := s.rdb().QueryContext(ctx, `WITH a(pid, key) AS (SELECT pid, match_key FROM artist WHERE match_key = ?1
-				UNION ALL SELECT ar.pid, ar.match_key FROM entity_fold ef JOIN artist ar ON ar.pid = ef.entity_pid
-				WHERE ef.entity_type = 'artist' AND ef.key = ?1 LIMIT 1)
-			SELECT key FROM a UNION SELECT ef.key FROM entity_fold ef JOIN a ON a.pid = ef.entity_pid WHERE ef.entity_type = 'artist'`,
-			identity.MatchKey(name))
-		if err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-		for rows.Next() {
-			var key string
-			if err := rows.Scan(&key); err != nil {
-				rows.Close()
-				return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
-			}
-			out[i] = append(out[i], key)
-		}
-		if err := rows.Close(); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-	}
-	return out, nil
 }
 
 // filingRole reports a role a track files under: its artist or its album artist, whose

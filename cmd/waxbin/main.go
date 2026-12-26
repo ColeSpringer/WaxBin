@@ -6,10 +6,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/model"
@@ -20,7 +23,7 @@ import (
 
 func main() {
 	g := &globals{}
-	err := newRootCmd(g).Execute()
+	err := newRootCmd(g).ExecuteContext(interruptible())
 	// Close out any maintenance-mode hand-off before exiting, so a server this
 	// command borrowed the lock from is returned to service (runs after the
 	// command's deferred Close released the lock).
@@ -35,6 +38,18 @@ func main() {
 		}
 		os.Exit(exitCodeFor(err))
 	}
+}
+
+// interruptible is the context the commands run under. The first Ctrl-C or SIGTERM cancels it, so
+// a command stops with what it did on record, its job ended and the catalog closed. The next one
+// ends the process wherever it is.
+func interruptible() context.Context {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, func() {
+		stop()
+		fmt.Fprintln(os.Stderr, "waxbin: stopping; press Ctrl-C again to quit at once")
+	})
+	return ctx
 }
 
 // hinted is an error a command that met it knows how to mend, with how.
@@ -113,6 +128,9 @@ const (
 )
 
 func exitCodeFor(err error) int {
+	if errors.Is(err, context.Canceled) {
+		return exitCanceled // a lookup the cancel cut off reads as an I/O error
+	}
 	switch waxerr.CodeOf(err) {
 	case waxerr.CodeInvalid:
 		return exitUsage

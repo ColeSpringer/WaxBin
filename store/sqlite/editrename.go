@@ -1079,9 +1079,10 @@ func contributorRefsTx(ctx context.Context, tx *sql.Tx, artistID int64) ([]contr
 // resolveArtist's on-hit behavior). A respelling keeps everything. A rename of the entity
 // itself keeps its id and the old spelling as an alias on either branch, preserving
 // identity being the point. An item or credit edit (mergeByItems) said who those items are
-// credited to instead, so the artist keeps no alias of the name they left and gives up
-// what was matched on it unless a hand set its id (giveUpUnheldIdentityTx); the pid, stars
-// and hand curation stay.
+// credited to instead, so the artist keeps no alias of the name they left and is parted from
+// who it was under it, until they are credited back (leaveIdentityTx); the pid, stars and
+// hand curation stay. One of the artist's own names, by a merge or a rename that locked,
+// credits nobody else, so an edit to it is the artist's own rename.
 // Only the key-move branch deletes the artist's unmatched enrichment marker, the same rule
 // as the RG step: artist resolution text-searches by name, and MatchKey folds exactly what
 // that search is insensitive to, so a same-key respelling is by construction not new
@@ -1106,7 +1107,17 @@ func renameArtistTx(ctx context.Context, tx *sql.Tx, id int64, curName, curKey, 
 		return err
 	}
 	if basis == mergeByItems {
-		err = giveUpUnheldIdentityTx(ctx, tx, id)
+		var own bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM entity_fold WHERE entity_type = 'artist' AND key = ? AND entity_pid = ?)",
+			newKey, pid).Scan(&own); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if own {
+			basis = mergeAsAlias
+		}
+	}
+	if basis == mergeByItems {
+		err = leaveIdentityTx(ctx, tx, id, model.PID(pid), curKey, newKey)
 	} else {
 		err = keepArtistSpellingTx(ctx, tx, id, curName)
 	}
@@ -1120,36 +1131,88 @@ func renameArtistTx(ctx context.Context, tx *sql.Tx, id int64, curName, curKey, 
 	if err := renameFoldsTx(ctx, tx, model.MergeArtist, curKey, newKey, model.PID(pid), basis == mergeAsAlias, foldSpelling{name: curName}); err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
+	// Who it was there before is not who it is now that it has the name.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM artist_left WHERE artist_id = ? AND key = ?", id, newKey); err != nil {
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
 	return finishArtistRenameTx(ctx, tx, id, pid, true, affected, op)
 }
 
-// giveUpUnheldIdentityTx takes back from an artist an item edit renames in place what was
-// matched on it (artistIDMovedTx), and clears its id with the id's curation row, unless a
-// hand holds the id: a user's row naming the id the artist holds, or a lock on the field.
-// An artist with no id gives up what a provider found by its old name, and a lock holding
-// its id empty stays.
-func giveUpUnheldIdentityTx(ctx context.Context, tx *sql.Tx, id int64) error {
+// leaveIdentityTx parts an artist an item edit renames in place from who it was under curKey,
+// the name its items left, and remembers that (artist_left). What was matched on the artist
+// goes (artistIDMovedTx) and its id with the id's curation row, unless a hand holds the id: a
+// user's row naming it, or a lock on the field. A lock holding the id empty stays. None of its
+// other names does (leaveOldNamesTx).
+//
+// Where newKey is a name it left that way before, its items are credited back, and it is who
+// it was there. An id given since was for whoever they were credited to meanwhile, whoever
+// holds it, and gives way to the one the artist had. Its other names come back, but for one
+// that names another artist by now.
+func leaveIdentityTx(ctx context.Context, tx *sql.Tx, id int64, pid model.PID, curKey, newKey string) error {
 	var mbid string
 	var held bool
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(a.mbid, ''), `+userIDSetOn("artist", "a")+` OR EXISTS (
-			SELECT 1 FROM entity_curation ec WHERE ec.entity_type = 'artist' AND ec.entity_id = a.id
-			AND ec.field = 'mbid' AND ec.locked = 1)
-		FROM artist a WHERE a.id = ?`, id).Scan(&mbid, &held); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(a.mbid, ''), "+idHeldByHand("artist", "a")+" FROM artist a WHERE a.id = ?", id).Scan(&mbid, &held); err != nil {
 		return err
 	}
-	if mbid != "" && held {
+	var was struct{ mbid, folds, spellings string }
+	err := tx.QueryRowContext(ctx, "SELECT mbid, folds, spellings FROM artist_left WHERE artist_id = ? AND key = ?", id, newKey).
+		Scan(&was.mbid, &was.folds, &was.spellings)
+	back := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO artist_left(artist_id, key, mbid, folds, spellings) VALUES (?1, ?2, ?3,
+			(SELECT json_group_object(key, name) FROM entity_fold WHERE entity_type = 'artist' AND entity_pid = ?4),
+			(SELECT json_group_array(name) FROM artist_alias WHERE artist_id = ?1 AND source = ''))`,
+		id, curKey, mbid, string(pid)); err != nil {
+		return err
+	}
+	if err := leaveOldNamesTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if mbid == "" || !held || back && mbid != was.mbid {
+		if mbid != "" || was.mbid != "" {
+			if _, err := tx.ExecContext(ctx, "UPDATE artist SET mbid = NULLIF(?, '') WHERE id = ?", was.mbid, id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx,
+				"DELETE FROM entity_curation WHERE entity_type = 'artist' AND entity_id = ? AND field = 'mbid'", id); err != nil {
+				return err
+			}
+		}
+		if err := artistIDMovedTx(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	if !back {
 		return nil
 	}
-	if mbid != "" {
-		if _, err := tx.ExecContext(ctx, "UPDATE artist SET mbid = NULL WHERE id = ?", id); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			"DELETE FROM entity_curation WHERE entity_type = 'artist' AND entity_id = ? AND field = 'mbid'", id); err != nil {
+	for _, q := range []struct {
+		stmt string
+		args []any
+	}{
+		{`INSERT OR IGNORE INTO entity_fold(entity_type, key, entity_pid, created_at, name)
+			SELECT 'artist', j.key, ?, ?, j.value FROM json_each(?) j WHERE NOT EXISTS (SELECT 1 FROM artist a WHERE a.match_key = j.key)`,
+			[]any{string(pid), nowNS(), was.folds}},
+		{"UPDATE artist_alias SET source = '' WHERE artist_id = ? AND source = 'carried' AND name IN (SELECT value FROM json_each(?))", []any{id, was.spellings}},
+	} {
+		if _, err := tx.ExecContext(ctx, q.stmt, q.args...); err != nil {
 			return err
 		}
 	}
-	return artistIDMovedTx(ctx, tx, id)
+	return nil
+}
+
+// leaveOldNamesTx parts an artist from the names merges and renames gave it, for an item or
+// credit edit that credits all of its items to another name. The folds go: a file spelling one of
+// them is by whom it says, and not by the artist of the new name. A kept spelling stays on the
+// artist, whose it was, and no longer says who the artist is.
+func leaveOldNamesTx(ctx context.Context, tx *sql.Tx, id int64) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM entity_fold WHERE entity_type = 'artist' AND entity_pid = (SELECT pid FROM artist WHERE id = ?)", id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE artist_alias SET source = 'carried' WHERE artist_id = ? AND source = ''", id)
+	return err
 }
 
 // finishArtistRenameTx is the shared tail of the two name-writing branches: sort
@@ -1327,8 +1390,8 @@ func queryInt64sTx(ctx context.Context, tx *sql.Tx, q string, args ...any) ([]in
 
 // queryColumnTx collects one column, draining and closing its cursor before returning so the
 // caller can keep using the same single-connection transaction.
-func queryColumnTx[T any](ctx context.Context, tx *sql.Tx, q string, args ...any) ([]T, error) {
-	rows, err := tx.QueryContext(ctx, q, args...)
+func queryColumnTx[T any](ctx context.Context, q queryer, query string, args ...any) ([]T, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

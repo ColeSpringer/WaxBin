@@ -62,13 +62,13 @@ type Provider interface {
 	// no-match (the entity was looked up and nothing was found). An error is a failed
 	// lookup, not a miss: the Service logs it, applies what the other providers answered,
 	// and records the lookup as owed, asked once more on a later pass after its new
-	// targets (only the identity spine aborts a run). A provider that fails three times
-	// in a row is left out for the rest of the pass, with the slots it serves recorded as
-	// misses on the targets after it. So a plain miss is a nil candidate, and so is an
-	// answer that is certain to come back the same for this target, like one too large
-	// to store; a response that could equally come from a service that is not answering,
-	// a refusal or an error page, is better returned as an error, which costs one more
-	// request where a wrong nil would settle a night's targets as misses.
+	// targets. A provider that fails three times in a row is left out for the rest of the
+	// pass, with the slots it serves recorded as misses on the targets after it. So a plain
+	// miss is a nil candidate, and so is an answer that is certain to come back the same for
+	// this target, like one too large to store; a response that could equally come from a
+	// service that is not answering, a refusal or an error page, is better returned as an
+	// error, which costs one more request where a wrong nil would settle a night's targets
+	// as misses.
 	Enrich(ctx context.Context, req Request) (*Candidate, error)
 }
 

@@ -769,7 +769,9 @@ type enrichView struct {
 	Retried int `json:"retried,omitempty"`
 	// Deferred is the share left queued for the next pass, omitted on a run where every
 	// lookup got an answer. Stalled names the phases that ran out of live providers.
-	Deferred          int      `json:"deferred,omitempty"`
+	Deferred int `json:"deferred,omitempty"`
+	// Unanswered is in no phase count above: MusicBrainz said nothing about these targets.
+	Unanswered        int      `json:"unanswered,omitempty"`
 	Stalled           []string `json:"stalled,omitempty"`
 	ArtFetched        int      `json:"artFetched"`
 	ArtReused         int      `json:"artReused,omitempty"`
@@ -798,6 +800,7 @@ func toEnrichView(r *waxbin.EnrichResult) enrichView {
 		AlbumFieldsEnriched: r.Result.AlbumFieldsEnriched, AlbumFieldsMatched: r.Result.AlbumFieldsMatched,
 		Retried:    r.Result.Retried,
 		Deferred:   r.Result.Deferred,
+		Unanswered: r.Result.Unanswered,
 		Stalled:    phaseStrings(r.Result.Stalled),
 		ArtFetched: r.Result.ArtFetched, ArtReused: r.Result.ArtReused,
 		AuxArtFetched: r.Result.AuxArtFetched,

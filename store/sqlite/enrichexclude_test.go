@@ -2,6 +2,8 @@ package sqlite_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -366,4 +368,377 @@ func TestCoverageLeavesOutTheTracksARuleNames(t *testing.T) {
 			ruled.Tracks, ruled.TracksWithLyrics, ruled.TracksLyricsAsked, ruled.TracksExcluded)
 	}
 	verifyClean(t, st)
+}
+
+// trashExclusionFile trashes the file exclusionTrack or exclusionBook put under essence.
+func trashExclusionFile(t *testing.T, st *sqlite.Store, db *sql.DB, essence string) {
+	t.Helper()
+	file := model.PID(scalarQueryStr(t, db, "SELECT pid FROM file WHERE essence_hash = ?", essence))
+	if _, err := st.TrashFile(context.Background(), model.TrashFileInput{
+		FilePID: file, TrashPath: []byte("/trash/" + essence), TrashDisplay: "/trash/" + essence}); err != nil {
+		t.Fatalf("trash %s: %v", essence, err)
+	}
+}
+
+// markIdentities records a match for every artist, release group and book of the catalog.
+func markIdentities(t *testing.T, st *sqlite.Store, db *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	for _, q := range []struct {
+		rows  string
+		apply func(id int64, pid model.PID) error
+	}{
+		{"SELECT id, pid FROM artist", func(id int64, pid model.PID) error {
+			return st.ApplyArtistEnrichment(ctx, model.ArtistEnrichment{ArtistID: id, PID: pid, Matched: true})
+		}},
+		{"SELECT id, pid FROM release_group", func(id int64, pid model.PID) error {
+			return st.ApplyReleaseGroupEnrichment(ctx, model.ReleaseGroupEnrichment{ReleaseGroupID: id, PID: pid, Matched: true})
+		}},
+		{"SELECT id, pid FROM playable_item WHERE kind = 'book'", func(id int64, pid model.PID) error {
+			return st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: id, PID: pid, Matched: true})
+		}},
+	} {
+		rows, err := db.Query(q.rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := map[int64]model.PID{}
+		for rows.Next() {
+			var id int64
+			var pid model.PID
+			if err := rows.Scan(&id, &pid); err != nil {
+				t.Fatal(err)
+			}
+			found[id] = pid
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatal(err)
+		}
+		for id, pid := range found {
+			if err := q.apply(id, pid); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// TestCoverageCountsWhatAPassWalks: the artists, release groups and books enriched, and their
+// totals, are the ones a pass under the rule walks. What only items it leaves out hold, what
+// only trashed items hold, an artist a retag left with nothing, and a book with no release id
+// are in neither figure, whatever marker an earlier pass left on them.
+func TestCoverageCountsWhatAPassWalks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, dbPath, lib := openStoreAt(t)
+	db := roConn(t, dbPath)
+	seedExclusionCatalog(t, st, lib.ID)
+	exclusionTrack(t, st, lib.ID, "gone", "ess-gone", "Gone", "Gone Artist", "Gone Album", "e5000000-0000-4000-8000-000000000005", "333", 1, nil)
+	exclusionBook(t, st, lib.ID, "ess-gb", "Gone Book", "Gone Author", "e6000000-0000-4000-8000-000000000006", nil)
+	exclusionBook(t, st, lib.ID, "ess-nb", "Untagged Book", "Real Author", "", nil)
+	type figures struct{ artists, artistsTotal, groups, groupsTotal, books, booksTotal, matched int }
+	check := func(step string, rule *query.Query, want figures) {
+		t.Helper()
+		c, err := st.EnrichmentCoverage(ctx, rule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := (figures{c.Artists, c.ArtistsTotal, c.ReleaseGroups, c.ReleaseGroupsTotal, c.Books, c.BooksTotal, c.Matched}); got != want {
+			t.Errorf("%s: %+v, want %+v", step, got, want)
+		}
+	}
+	check("nothing asked yet", nil, figures{0, 6, 0, 3, 0, 3, 0})
+	markIdentities(t, st, db)
+	check("everything asked", nil, figures{6, 6, 3, 3, 3, 3, 12})
+	check("everything asked, under the rule", excludeUnofficial(), figures{4, 4, 2, 2, 2, 2, 8})
+
+	trashExclusionFile(t, st, db, "ess-gone")
+	trashExclusionFile(t, st, db, "ess-gb")
+	check("a song and a book trashed", nil, figures{4, 4, 2, 2, 2, 2, 8})
+	check("a song and a book trashed, under the rule", excludeUnofficial(), figures{2, 2, 1, 1, 1, 1, 4})
+
+	exclusionTrack(t, st, lib.ID, "dl", "ess-dl", "Song", "Shared Band", "Song - Single", exclDownloadGroup, "111", 1, unofficialTags)
+	check("the download's artist retagged away", nil, figures{3, 3, 2, 2, 2, 2, 7})
+	real := model.PID(scalarQueryStr(t, db, "SELECT pid FROM playable_item WHERE title = 'Real Book'"))
+	if err := st.EditItemField(ctx, real, "mbid", "", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	check("a book's release id cleared", nil, figures{3, 3, 2, 2, 1, 1, 6})
+	exclusionTrack(t, st, lib.ID, "new", "ess-new", "New", "New Artist", "New Album", "", "", 1, nil)
+	check("a new song by a new artist", nil, figures{3, 4, 2, 3, 1, 1, 6})
+	verifyClean(t, st)
+}
+
+// TestWhatOnlyTrashHoldsIsNotAsked: no phase walks a trashed book or song, or an artist, group
+// or album nothing but trash holds. Under a rule that is judged on the live items alone, so an
+// artist of an excluded download and a trashed song is left out as the download is.
+func TestWhatOnlyTrashHoldsIsNotAsked(t *testing.T) {
+	t.Parallel()
+	st, dbPath, lib := openStoreAt(t)
+	db := roConn(t, dbPath)
+	seedExclusionCatalog(t, st, lib.ID)
+	exclusionTrack(t, st, lib.ID, "gone", "ess-gone", "Gone", "Gone Artist", "Gone Album", "e5000000-0000-4000-8000-000000000005", "333", 1, nil)
+	exclusionBook(t, st, lib.ID, "ess-gb", "Gone Book", "Gone Author", "e6000000-0000-4000-8000-000000000006", nil)
+	exclusionTrack(t, st, lib.ID, "dl", "ess-official", "Official", "Download Artist", "Song - Single", exclDownloadGroup, "111", 2, nil)
+	gone := []string{"Gone", "Gone Artist", "Gone Album", "Gone Book", "Gone Author"}
+	download := []string{"Download Artist", "Song - Single"}
+	walked := func(rule *query.Query) map[model.EnrichPhase][]string {
+		out := map[model.EnrichPhase][]string{}
+		for _, q := range exclusionQueues(st) {
+			out[q.phase] = targetNames(pageOut(t, q, model.EnrichQueueOptions{Sweep: model.SweepAll, Exclude: rule}))
+		}
+		return out
+	}
+	has := func(names, of []string) bool {
+		return slices.ContainsFunc(of, func(n string) bool { return slices.Contains(names, n) })
+	}
+	for phase, names := range walked(excludeUnofficial()) {
+		if !has(names, gone) {
+			t.Errorf("%s walks %v before the trash, want one of %v", phase, names, gone)
+		}
+		if named := phase != model.EnrichPhaseBook && phase != model.EnrichPhaseBookFields && phase != model.EnrichPhaseLyrics && phase != model.EnrichPhaseTrackFields; named != has(names, download) {
+			t.Errorf("%s under the rule walks %v, want the download's artist and album while an official song shares them", phase, names)
+		}
+	}
+	for _, essence := range []string{"ess-gone", "ess-gb", "ess-official"} {
+		trashExclusionFile(t, st, db, essence)
+	}
+	for phase, names := range walked(nil) {
+		if has(names, gone) {
+			t.Errorf("%s walks %v, want nothing only trash holds", phase, names)
+		}
+	}
+	for phase, names := range walked(excludeUnofficial()) {
+		if has(names, slices.Concat(gone, download)) {
+			t.Errorf("%s under the rule walks %v, want nothing only trash and downloads hold", phase, names)
+		}
+	}
+	verifyClean(t, st)
+}
+
+// TestABooksNewReleaseIDIsAskedAbout: a pass looks a book up by its release id, so one given
+// another id, by hand or by a retag, is asked about again whatever the first one found, and is
+// not counted as enriched until it was. One read again with the same id is left alone.
+func TestABooksNewReleaseIDIsAskedAbout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, dbPath, lib := openStoreAt(t)
+	db := roConn(t, dbPath)
+	const first, second, third = "e7000000-0000-4000-8000-000000000007", "e8000000-0000-4000-8000-000000000008", "e9000000-0000-4000-8000-000000000009"
+	exclusionBook(t, st, lib.ID, "ess-b", "Book", "Author", first, nil)
+	id := int64(scalarQueryInt(t, db, "SELECT id FROM playable_item WHERE title = 'Book'"))
+	pid := model.PID(scalarQueryStr(t, db, "SELECT pid FROM playable_item WHERE title = 'Book'"))
+	check := func(step string, enriched int, asked ...string) {
+		t.Helper()
+		ts, err := st.BooksNeedingEnrichment(ctx, model.EnrichQueueOptions{}, 0, 10, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, b := range ts {
+			ids = append(ids, b.MBID)
+		}
+		c, err := st.EnrichmentCoverage(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(ids, asked) || c.Books != enriched || c.BooksTotal != 1 {
+			t.Errorf("%s: asks about %q with %d of %d books enriched, want %q and %d of 1", step, ids, c.Books, c.BooksTotal, asked, enriched)
+		}
+	}
+	answer := func(matched bool) {
+		t.Helper()
+		if err := st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: id, PID: pid, Matched: matched}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("as scanned", 0, first)
+	answer(true)
+	check("matched", 1)
+	exclusionBook(t, st, lib.ID, "ess-b", "Book", "Author", strings.ToUpper(first), nil)
+	check("read again with the id in capitals", 1)
+	exclusionBook(t, st, lib.ID, "ess-b", "Book", "Author", second, nil)
+	check("retagged with another id", 0, second)
+	answer(false)
+	check("not found", 1)
+	if err := st.EditItemField(ctx, pid, "subtitle", "A Novel", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	check("another field edited", 1)
+	if err := st.EditItemField(ctx, pid, "mbid", third, model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	check("given another id by hand", 0, third)
+}
+
+// TestAnIDThatLandsReopensTheFieldsLookup: a fields provider is asked by an album's, a book's or a
+// song's identifiers, so a lookup that found nothing without one is asked again once it is there,
+// whoever brought it: a match, an edit or a retag. An answer some provider gave stands, and so
+// does a miss nothing new was learned about.
+func TestAnIDThatLandsReopensTheFieldsLookup(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const release, group = "ea000000-0000-4000-8000-00000000000a", "eb000000-0000-4000-8000-00000000000b"
+	user := model.Attribution{Source: model.SourceUser}
+	type catalog struct {
+		st              *sqlite.Store
+		lib             int64
+		album           int64
+		albumPID        model.PID
+		song, book      int64
+		songPID, bkPID  model.PID
+		track           model.PutScannedTrackInput
+		answer          func(matched bool)
+		matched         bool // what the last lookup of each was
+		albums, tr, bks func() int
+	}
+	open := func(t *testing.T) *catalog {
+		t.Helper()
+		st, dbPath, lib := openStoreAt(t)
+		db := roConn(t, dbPath)
+		c := &catalog{st: st, lib: lib.ID}
+		c.track = model.PutScannedTrackInput{
+			LibraryID: lib.ID,
+			File: model.File{Path: []byte("/lib/a/1.mp3"), DisplayPath: "/lib/a/1.mp3", RelPath: []byte("a/1.mp3"), Kind: model.FileAudio, Size: 100, MTimeNS: 1,
+				ContentHash: "c", EssenceHash: "e", ScanState: model.ScanIndexed},
+			Item:  model.PlayableItem{Kind: model.KindTrack, State: model.StatePresent, Title: "Song", IdentityKey: "essence:e"},
+			Track: model.Track{Artist: "Band", AlbumArtist: "Band", Album: "Album", MBReleaseGroupID: group},
+		}
+		if _, err := st.PutScannedTrack(ctx, c.track); err != nil {
+			t.Fatal(err)
+		}
+		exclusionBook(t, st, lib.ID, "ess-b", "Book", "Author", release, nil)
+		id := func(q string) (int64, model.PID) {
+			return int64(scalarQueryInt(t, db, "SELECT id FROM "+q)), model.PID(scalarQueryStr(t, db, "SELECT pid FROM "+q))
+		}
+		c.album, c.albumPID = id("album")
+		c.song, c.songPID = id("playable_item WHERE title = 'Song'")
+		c.book, c.bkPID = id("playable_item WHERE title = 'Book'")
+		c.answer = func(matched bool) {
+			t.Helper()
+			c.matched = matched
+			for _, err := range []error{
+				st.ApplyAlbumFields(ctx, model.AlbumFieldsEnrichment{AlbumID: c.album, PID: c.albumPID, Matched: matched, Provider: "p"}),
+				st.ApplyItemFields(ctx, model.ItemFieldsEnrichment{ItemID: c.song, PID: c.songPID, Matched: matched, Provider: "p"}),
+				st.ApplyItemFields(ctx, model.ItemFieldsEnrichment{ItemID: c.book, PID: c.bkPID, Matched: matched, Provider: "p"}),
+			} {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		count := func(ts []model.EnrichTarget, err error) int {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(ts)
+		}
+		c.albums = func() int { return count(st.AlbumsNeedingFields(ctx, model.EnrichQueueOptions{}, 0, 10, nil)) }
+		c.tr = func() int {
+			return count(st.ItemsNeedingFields(ctx, model.EnrichQueueOptions{}, 0, 10, model.KindTrack, nil))
+		}
+		c.bks = func() int {
+			return count(st.ItemsNeedingFields(ctx, model.EnrichQueueOptions{}, 0, 10, model.KindBook, nil))
+		}
+		return c
+	}
+	retag := func(c *catalog, f func(*model.Track)) error {
+		f(&c.track.Track)
+		c.track.File.ContentHash += "+"
+		_, err := c.st.PutScannedTrack(ctx, c.track)
+		return err
+	}
+	mergeInto := func(c *catalog, tr model.Track) error {
+		in := c.track
+		in.File.Path, in.File.DisplayPath, in.File.RelPath = []byte("/lib/b/1.mp3"), "/lib/b/1.mp3", []byte("b/1.mp3")
+		in.File.ContentHash, in.File.EssenceHash, in.Item.Title, in.Item.IdentityKey, in.Track = "d", "f", "Other", "essence:f", tr
+		res, err := c.st.PutScannedTrack(ctx, in)
+		if err != nil {
+			return err
+		}
+		it, err := c.st.ItemByPID(ctx, res.ItemPID)
+		if err != nil {
+			return err
+		}
+		_, err = c.st.MergeEntity(ctx, model.MergeAlbum, c.albumPID, it.AlbumPID)
+		return err
+	}
+	for _, tc := range []struct {
+		name  string
+		lands func(c *catalog) error
+		asked func(c *catalog) int
+		again bool
+	}{
+		{"an album matched to a release", func(c *catalog) error {
+			return c.st.ApplyAlbumReleaseMatch(ctx, model.AlbumReleaseMatch{AlbumID: c.album, PID: c.albumPID, Matched: true, MBID: release})
+		}, func(c *catalog) int { return c.albums() }, true},
+		{"an album matched to none", func(c *catalog) error {
+			return c.st.ApplyAlbumReleaseMatch(ctx, model.AlbumReleaseMatch{AlbumID: c.album, PID: c.albumPID})
+		}, func(c *catalog) int { return c.albums() }, false},
+		{"an album given its id", func(c *catalog) error {
+			_, err := c.st.EditEntityFields(ctx, model.MergeAlbum, c.albumPID, map[string]string{"mbid": release}, user, model.LockUnchanged, false)
+			return err
+		}, func(c *catalog) int { return c.albums() }, true},
+		{"an album given a barcode", func(c *catalog) error {
+			_, err := c.st.EditEntityFields(ctx, model.MergeAlbum, c.albumPID, map[string]string{"barcode": "0075992739429"}, user, model.LockUnchanged, false)
+			return err
+		}, func(c *catalog) int { return c.albums() }, true},
+		{"an album retagged with a catalog number", func(c *catalog) error {
+			return retag(c, func(tr *model.Track) { tr.CatalogNumber = "CAT 1" })
+		}, func(c *catalog) int { return c.albums() }, true},
+		{"an album whose files another program gave an id", func(c *catalog) error {
+			return retag(c, func(tr *model.Track) { tr.MBReleaseID = release })
+		}, func(c *catalog) int { return c.albums() }, true},
+		{"an album whose files another program gave another id", func(c *catalog) error {
+			if err := retag(c, func(tr *model.Track) { tr.MBReleaseID = release }); err != nil {
+				return err
+			}
+			c.answer(c.matched)
+			return retag(c, func(tr *model.Track) { tr.MBReleaseID = "ec000000-0000-4000-8000-00000000000c" })
+		}, func(c *catalog) int { return c.albums() }, true},
+		{"an album merged with one that has an id", func(c *catalog) error {
+			return mergeInto(c, model.Track{Artist: "Band", AlbumArtist: "Band", Album: "Album (Remaster)", MBReleaseID: release})
+		}, func(c *catalog) int { return c.albums() }, true},
+		{"an album merged with one that has a barcode", func(c *catalog) error {
+			return mergeInto(c, model.Track{Artist: "Band", AlbumArtist: "Band", Album: "Album (Remaster)", Barcode: "0075992739429"})
+		}, func(c *catalog) int { return c.albums() }, true},
+		{"an album merged with one that has neither", func(c *catalog) error {
+			return mergeInto(c, model.Track{Artist: "Band", AlbumArtist: "Band", Album: "Album (Remaster)"})
+		}, func(c *catalog) int { return c.albums() }, false},
+		{"an album's song retagged with a composer", func(c *catalog) error {
+			return retag(c, func(tr *model.Track) { tr.Composer = "Writer" })
+		}, func(c *catalog) int { return c.albums() }, false},
+		{"a book matched with an ASIN", func(c *catalog) error {
+			return c.st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: c.book, PID: c.bkPID, Matched: true, ASIN: "B000000001"})
+		}, func(c *catalog) int { return c.bks() }, true},
+		{"a book matched with a publisher alone", func(c *catalog) error {
+			return c.st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: c.book, PID: c.bkPID, Matched: true, Publisher: "House"})
+		}, func(c *catalog) int { return c.bks() }, false},
+		{"a book given an ASIN", func(c *catalog) error {
+			return c.st.EditItemField(ctx, c.bkPID, "asin", "B000000001", user, model.LockUnchanged, false)
+		}, func(c *catalog) int { return c.bks() }, true},
+		{"a book given a subtitle", func(c *catalog) error {
+			return c.st.EditItemField(ctx, c.bkPID, "subtitle", "A Novel", user, model.LockUnchanged, false)
+		}, func(c *catalog) int { return c.bks() }, false},
+		{"a song retagged with an ISRC", func(c *catalog) error {
+			return retag(c, func(tr *model.Track) { tr.ISRC = "USRC17607839" })
+		}, func(c *catalog) int { return c.tr() }, true},
+		{"a song retagged with a comment", func(c *catalog) error {
+			return retag(c, func(tr *model.Track) { tr.Comment = "hello" })
+		}, func(c *catalog) int { return c.tr() }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, matched := range []bool{false, true} {
+				c := open(t)
+				c.answer(matched)
+				if err := tc.lands(c); err != nil {
+					t.Fatal(err)
+				}
+				if again := tc.asked(c) == 1; again != (tc.again && !matched) {
+					t.Errorf("answered before %v: asked again %v, want %v", matched, again, tc.again && !matched)
+				}
+			}
+		})
+	}
 }

@@ -528,12 +528,14 @@ type EntityMerge struct {
 //
 // The report's member list and cleared ids are not carried: they steer the member-file
 // fan, which runs in the server's own process. StripsOwed counts the member files still
-// owing an mbid clear's strip once the call is done (model.EntityEditReport).
+// owing an mbid clear's strip once the call is done, and Written the files the write-back
+// rewrote (model.EntityEditReport).
 type EditEntityResult struct {
 	MergedInto        string             `json:"mergedInto,omitempty"`
 	Merges            []EntityMerge      `json:"merges,omitempty"`
 	MovedAlbums       []string           `json:"movedAlbums,omitempty"`
 	StripsOwed        int                `json:"stripsOwed,omitempty"`
+	Written           int                `json:"written,omitempty"`
 	WriteBackFailures []WriteBackFailure `json:"writeBackFailures,omitempty"`
 }
 

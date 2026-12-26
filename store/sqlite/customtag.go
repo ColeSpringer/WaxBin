@@ -56,8 +56,11 @@ func (s *Store) SetItemTags(ctx context.Context, itemPID model.PID, edits []mode
 				"tag key "+canon+" is reserved; it describes a file, not the item")
 		}
 		if model.IsReservedTagKey(canon) {
-			return nil, waxerr.New(waxerr.CodeInvalid, op,
-				"tag key "+canon+" is reserved; set the scalar field, credit or entity value it holds instead")
+			instead := "set the scalar field, credit or entity value it holds instead"
+			if canon == "MUSICBRAINZ_ARTISTID" || canon == "MUSICBRAINZ_ALBUMARTISTID" {
+				instead = "it lists the people the file credits: set the artist's MusicBrainz id, which a write-back puts in its place there"
+			}
+			return nil, waxerr.New(waxerr.CodeInvalid, op, "tag key "+canon+" is reserved; "+instead)
 		}
 		if seen[canon] {
 			return nil, waxerr.New(waxerr.CodeInvalid, op, "tag key "+canon+" is given twice")

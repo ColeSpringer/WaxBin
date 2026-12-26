@@ -91,6 +91,8 @@ func (l *Library) writeReplayGainRows(ctx context.Context, rows []model.ReplayGa
 			}
 			continue
 		}
+		// The file is as the write left it, so the catalog follows it whatever ctx does.
+		ctx := context.WithoutCancel(ctx)
 		// Recorded before the Changed gate: a value the format could not store leaves
 		// the bytes unchanged, so it reports as a no-op while being precisely the case
 		// the caller needs to hear about. This is also why the diagnostics go through
@@ -331,11 +333,17 @@ func (l *Library) writeEnrichmentRows(ctx context.Context, rows []model.Enriched
 			leftover[f.FilePID] = f
 		}
 	}
-	// Books re-anchor once per item, from the primary part, after every part is written.
-	// primaryOf is captured for every book seen rather than only for one that wrote,
-	// because the anchor must run even when the primary's own write failed.
-	primaryOf := map[model.PID]model.PID{}
-	var books []model.PID
+	// A book re-anchors once, from its primary part, which comes first, after the last of its
+	// parts, or where the pass is cut short among them. It does so even when the primary's own
+	// write failed: reanchorBookIdentity reads the file, so its key then stays as it is.
+	var book, primary model.PID
+	anchor := func() {
+		if book != "" {
+			l.reanchorBookIdentity(context.WithoutCancel(ctx), book, primary)
+			book = ""
+		}
+	}
+	defer anchor()
 	// A book whose primary part could not be written is abandoned mid-item: its
 	// remaining parts are skipped, and marked the way the primary was, so the next pass
 	// reopens the whole book together or leaves all of it alone. Writing them anyway
@@ -349,6 +357,9 @@ func (l *Library) writeEnrichmentRows(ctx context.Context, rows []model.Enriched
 	refused := map[model.PID]bool{}
 	readOnly := map[model.PID]bool{}
 	for _, r := range rows {
+		if r.ItemPID != book {
+			anchor()
+		}
 		if ctx.Err() != nil {
 			return c, ctx.Err()
 		}
@@ -378,10 +389,7 @@ func (l *Library) writeEnrichmentRows(ctx context.Context, rows []model.Enriched
 			// A book with nothing left to write is settled below without a rewrite, so
 			// re-reading its primary would only cost a parse.
 			if r.IsPrimary && len(r.Fields) > 0 {
-				if _, seen := primaryOf[r.ItemPID]; !seen {
-					primaryOf[r.ItemPID] = r.FilePID
-					books = append(books, r.ItemPID)
-				}
+				book, primary = r.ItemPID, r.FilePID
 			}
 		}
 		// The album's label and ids ride the row, so the one rewrite carries them and the
@@ -429,12 +437,6 @@ func (l *Library) writeEnrichmentRows(ctx context.Context, rows []model.Enriched
 				Detail: "skipped behind the book's primary part, which could not be written",
 			}
 		}
-	}
-	// Unconditional per book that wrote, like the edit write-back: reanchorBookIdentity
-	// re-reads the primary part, so a book whose write did not land recomputes its
-	// stored key and the re-key is a no-op.
-	for _, itemPID := range books {
-		l.reanchorBookIdentity(ctx, itemPID, primaryOf[itemPID])
 	}
 	err = l.writeEnrichmentAlbumFiles(ctx, w, leftover, held, &c)
 	c.idsHeld = len(c.heldIDs)
@@ -776,6 +778,7 @@ func (l *Library) writeEnrichmentFile(ctx context.Context, w *meta.Writer, r mod
 		}
 		return &d, nil
 	}
+	ctx = context.WithoutCancel(ctx) // the catalog follows the written file whatever ctx does
 	// The write landed, so what it carried is no longer owed to this file. A value the
 	// format could not store is reported below as lost instead, as the edit write-back does.
 	if err := l.store.SettleTagWriteOwed(ctx, r.FilePID, append(enrichmentOwedKeys(r), album.owed...)); err != nil {

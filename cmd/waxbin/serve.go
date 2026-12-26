@@ -2,8 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os/signal"
-	"syscall"
 
 	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/waxerr"
@@ -43,10 +41,8 @@ func newServeCmd(g *globals) *cobra.Command {
 			defer lib.Close()
 
 			// Serve until interrupted; a clean shutdown returns nil from Serve.
-			ctx, stop := signal.NotifyContext(ctx(cmd), syscall.SIGINT, syscall.SIGTERM)
-			defer stop()
 			fmt.Fprintf(errOut(cmd), "waxbin: serving on %s (Ctrl-C to stop)\n", socket)
-			return lib.Serve(ctx, socket)
+			return lib.Serve(ctx(cmd), socket)
 		},
 	}
 	cmd.Flags().StringVar(&socket, "socket", "", "unix socket path (default <db>.waxsock)")

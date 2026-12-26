@@ -142,6 +142,38 @@ func TestEnrichSummaryReportsDeferred(t *testing.T) {
 	}
 }
 
+// TestEnrichSummaryReportsUnanswered: a run MusicBrainz left without answers says how many
+// targets it left as they were, in the text summary and the JSON view, and says nothing of it
+// when there are none.
+func TestEnrichSummaryReportsUnanswered(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		n          int
+		line, json string
+	}{
+		{2, "unanswered:     2 MusicBrainz gave no answer about, left as they were\n", `"unanswered":2`},
+		{0, "", ""},
+	} {
+		res := &waxbin.EnrichResult{Result: enrich.Result{ArtistsEnriched: 3, Unanswered: c.n}}
+		cmd := &cobra.Command{}
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		if err := renderEnrichResult(cmd, &globals{}, res); err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		payload, err := json.Marshal(toEnrichView(res))
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if !strings.Contains(buf.String(), c.line) || strings.Contains(buf.String(), "unanswered") != (c.n > 0) {
+			t.Errorf("%d unanswered: summary\n%s", c.n, buf.String())
+		}
+		if !strings.Contains(string(payload), c.json) || strings.Contains(string(payload), "unanswered") != (c.n > 0) {
+			t.Errorf("%d unanswered: payload %s", c.n, payload)
+		}
+	}
+}
+
 // TestEnrichSummaryReportsStalled: a phase that ran out of live providers is named, so a
 // run that stopped short of its targets does not read as having finished them.
 func TestEnrichSummaryReportsStalled(t *testing.T) {

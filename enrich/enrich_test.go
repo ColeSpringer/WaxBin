@@ -359,8 +359,11 @@ func TestEnrichRespectsGenreLock(t *testing.T) {
 	}
 }
 
+// mergedPinkFloyd is an id MusicBrainz has since merged into the band's.
+const mergedPinkFloyd = "f0000000-0000-4000-8000-00000000000f"
+
 // pinkFloydMB answers a search for Pink Floyd and a lookup of its id, and a lookup of
-// pf-old, an id MusicBrainz has since merged, under the id it was merged into.
+// mergedPinkFloyd under the id it was merged into.
 func pinkFloydMB(t *testing.T) *httptest.Server {
 	t.Helper()
 	const body = `{"id":"pf-mbid","name":"Pink Floyd","sort-name":"Pink Floyd","aliases":[{"name":"The Pink Floyd Sound"}]}`
@@ -369,7 +372,7 @@ func pinkFloydMB(t *testing.T) *httptest.Server {
 		switch {
 		case r.URL.Path == "/artist" && strings.Contains(strings.ToLower(r.URL.Query().Get("query")), "pink floyd"):
 			io(w, `{"artists":[{"id":"pf-mbid","name":"Pink Floyd","sort-name":"Pink Floyd","score":100}]}`)
-		case r.URL.Path == "/artist/pf-mbid", r.URL.Path == "/artist/pf-old":
+		case r.URL.Path == "/artist/pf-mbid", r.URL.Path == "/artist/"+mergedPinkFloyd:
 			io(w, body)
 		case r.URL.Query().Get("query") != "":
 			io(w, `{"artists":[],"release-groups":[],"releases":[]}`)
@@ -415,7 +418,7 @@ func TestALookupOfAMergedIDLandsTheNames(t *testing.T) {
 	st, dbPath, lib := openStore(t)
 	seedTrackWith(t, st, lib.ID, "/lib/a.mp3", "ess-a", "Shine On", model.Track{
 		Artist: "Pink Floyd", AlbumArtist: "Pink Floyd", Album: "Wish You Were Here", TrackNo: 1,
-		MBArtistIDs: []string{"pf-old"}})
+		MBArtistIDs: []string{mergedPinkFloyd}})
 	mb := pinkFloydMB(t)
 	if _, err := newService(st, mb.URL, mb.URL).Run(ctx, enrich.RunOptions{}, nil); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -425,7 +428,7 @@ func TestALookupOfAMergedIDLandsTheNames(t *testing.T) {
 		WHERE a.name = 'Pink Floyd' AND al.name = 'The Pink Floyd Sound'`); n != 1 {
 		t.Errorf("the lookup's alias rows = %d, want 1", n)
 	}
-	if mbid := scalarStr(t, db, "SELECT mbid FROM artist WHERE name = 'Pink Floyd'"); mbid != "pf-old" {
+	if mbid := scalarStr(t, db, "SELECT mbid FROM artist WHERE name = 'Pink Floyd'"); mbid != mergedPinkFloyd {
 		t.Errorf("mbid = %q, want the artist's own", mbid)
 	}
 }
@@ -566,8 +569,8 @@ func TestEnrichDoesNotCachePoisonedResponse(t *testing.T) {
 	defer mb.Close()
 	caa := caaStatus(t, http.StatusNotFound)
 	svc := newService(st, mb.URL, caa.URL)
-	if _, err := svc.Run(ctx, enrich.RunOptions{}, nil); err == nil {
-		t.Fatal("a garbage MB response should surface as a parse error")
+	if res, err := svc.Run(ctx, enrich.RunOptions{}, nil); err != nil || res.Unanswered != 2 {
+		t.Fatalf("Run = %+v (err %v), want the artist and the group unanswered", res, err)
 	}
 	if _, ok, err := st.EnrichmentCacheGet(ctx, "mb:artist-search:pink floyd"); err != nil || ok {
 		t.Fatalf("a garbage response must not be cached (ok=%v err=%v)", ok, err)
@@ -653,29 +656,32 @@ func TestEnrichRunsInjectedPhasesWithoutContact(t *testing.T) {
 	}
 }
 
+// TestEnrichOfflineDegradesGracefully: with nothing at the MusicBrainz address, its phases stall
+// after three tries, a failed connection being tried once, and mark nothing. The phases that
+// need no MusicBrainz run, and so does the next pass once the network is back.
 func TestEnrichOfflineDegradesGracefully(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, _, lib := openStore(t)
-	seedTrack(t, st, lib.ID, "/lib/a.mp3", "ess-a", "Shine On", "Pink Floyd", "Wish You Were Here")
-
-	// Point at a server that is immediately closed, so requests fail (connection
-	// refused) rather than hang. Enrichment must return an error, not panic.
+	st, dbPath, lib := openStore(t)
+	seedTracks(t, st, lib.ID, 5)
+	// Closed at once, so requests are refused rather than hang.
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	deadURL := dead.URL
 	dead.Close()
 
-	svc := enrich.New(st, enrich.Config{
-		Contact: "test@example.com", MinRequestInterval: time.Millisecond,
-		MusicBrainzBaseURL: deadURL, CoverArtBaseURL: deadURL,
-	}, nil)
-	_, err := svc.Run(ctx, enrich.RunOptions{}, nil)
-	if err == nil {
-		t.Fatal("offline Run should return an error")
+	calls := 0
+	res, err := busyService(st, dead.URL, 20*time.Second, nil, scriptedLyrics([]bool{true}, &calls)).Run(ctx, enrich.RunOptions{}, nil)
+	if err != nil {
+		t.Fatalf("offline Run: %v", err)
 	}
-	if !strings.Contains(strings.ToLower(err.Error()), "enrich") && !waxerr.Is(err, waxerr.CodeIO) {
-		// The error should surface as an I/O failure from the provider fetch.
-		t.Logf("offline error: %v", err)
+	if res.Unanswered != 3 || !slices.Equal(res.Stalled, []model.EnrichPhase{model.EnrichPhaseArtist, model.EnrichPhaseReleaseGroup}) || res.LyricsMatched != 5 {
+		t.Errorf("offline result = %+v, want three unanswered, both MusicBrainz phases stalled and the lyrics filled", res)
+	}
+	if n := identityMarkers(t, dbPath); n != 0 {
+		t.Errorf("%d targets marked offline, want none", n)
+	}
+	res, err = busyService(st, manyNamesMB(t).server.URL, time.Second, nil).Run(ctx, enrich.RunOptions{}, nil)
+	if err != nil || res.ArtistsMatched != 5 || res.ReleaseGroupsMatched != 5 {
+		t.Errorf("back online = %+v (err %v), want every artist and group matched", res, err)
 	}
 }
 
@@ -1182,7 +1188,8 @@ func TestAGroupWhoseTracksHaveGenresIsNotOwedThem(t *testing.T) {
 
 // manyNamesMB answers an artist search for any name with one artist of that name, and a
 // release-group search for any title with one group of that title credited to the
-// searched artist, with the lookups behind both, so a test can walk several of each.
+// searched artist, with the lookups behind both, so a test can walk several of each. A
+// release search finds nothing.
 func manyNamesMB(t *testing.T) *mbMock {
 	t.Helper()
 	m := &mbMock{}
@@ -1216,6 +1223,8 @@ func manyNamesMB(t *testing.T) *mbMock {
 		case strings.HasPrefix(r.URL.Path, "/release-group/") && nameOf[id] != "":
 			io(w, `{"id":"`+id+`","title":"`+nameOf[id]+`","primary-type":"Album","secondary-types":[],
 				"artist-credit":[{"artist":{"id":"ar-`+slug(creditOf[id])+`","name":"`+creditOf[id]+`"}}],"genres":[]}`)
+		case r.URL.Path == "/release" && q != "":
+			io(w, `{"releases":[]}`)
 		default:
 			http.NotFound(w, r)
 		}

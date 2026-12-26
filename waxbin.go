@@ -1808,8 +1808,9 @@ const enrichDisabledMessage = "enrichment needs a MusicBrainz contact " +
 
 // Enrich runs the metadata enrichment pass under an "enrich"-scoped job: MusicBrainz
 // release-group/artist/genre resolution (MBID-first), Cover Art Archive covers, and
-// the optional AcoustID fallback. It is resumable and lock-respecting, caches provider
-// responses, and degrades gracefully offline. It needs a MusicBrainz contact
+// the optional AcoustID fallback. It is resumable and lock-respecting, and caches provider
+// responses. A provider that gives no answers, MusicBrainz included, stalls its own phases
+// (enrich.Result.Stalled) and fails nothing. It needs a MusicBrainz contact
 // (Options.Enrichment.Contact) for the MusicBrainz passes, or an injected provider
 // (Options.EnrichmentProviders) for its own; with neither it returns CodeUnsupported.
 // A scoped run holds the same lease as a full pass, so the two exclude each other.
@@ -1843,9 +1844,9 @@ func (l *Library) EnrichmentBuiltins() []enrich.Provider { return l.enricher.Bui
 // StartEnrich.
 func (l *Library) EnrichmentPhases() []model.EnrichPhase { return l.enricher.Phases() }
 
-// EnrichmentCoverage reports how many entities have been enriched, and how many present
-// tracks hold lyrics or had a lookup find none, for doctor. The track figures leave out
-// the tracks the library's enrichment exclusion names.
+// EnrichmentCoverage reports how many of the artists, release groups and books a pass looks up
+// have been looked up, and how many present tracks hold lyrics or had a lookup find none, for
+// doctor. Under the library's enrichment exclusion every figure is of what the rule leaves in.
 func (l *Library) EnrichmentCoverage(ctx context.Context) (model.EnrichmentCoverage, error) {
 	return l.enricher.Coverage(ctx, l.enrichExclude)
 }
@@ -2355,11 +2356,17 @@ func (l *Library) EditField(ctx context.Context, itemPID model.PID, field, value
 // tags. A tag a scan reads as the value sent is left as it stands, since it can say more than
 // the catalog shows: the day of a date, a second comment, genres in a value each. Otherwise
 // a track writes every edited scalar to its file, the artist and album artist one value per
-// name where the catalog credits several that the text does not split into, and clears the
-// MusicBrainz ids the file lists beside either when the edit credits other people than
-// the file names; a book writes the audiobook tags a scan reads back (title to ALBUM, author
-// to ALBUMARTIST, narrator to NARRATOR and COMPOSER, series and sequence to GROUPING, the
-// rest under the keys meta.BookFieldTagKeys names) across all its parts.
+// name where the catalog credits several that the text does not split into; a book writes the
+// audiobook tags a scan reads back (title to ALBUM, author to ALBUMARTIST, narrator to
+// NARRATOR and COMPOSER, series and sequence to GROUPING, the rest under the keys
+// meta.BookFieldTagKeys names) across all its parts.
+//
+// The lists a file keeps beside its artist and album artist, the MusicBrainz ids and the names
+// one by one (ARTISTS, ALBUMARTISTS), go with the people credited, since a reader pairs them
+// by position. The ids stay for the same people under another spelling. Other people take the
+// ids the catalog's user gave them or the file has beside their names, all of them or none,
+// and what comes off is kept in the catalog: crediting the earlier people again puts it back,
+// unless another program changed the file since. A locked ARTISTS or ALBUMARTISTS is left.
 //
 // Write-back runs after the catalog edit has committed, so a file that cannot be
 // written (a read-only mount, a permission error, an unrepresentable value, a file
@@ -2421,10 +2428,12 @@ func (l *Library) EditManyFields(ctx context.Context, itemPIDs []model.PID, edit
 // pid and star, or is merged into the artist that holds the new name, which takes its star
 // while its pid goes. The edit says who the items are credited to, so the artist leaves
 // behind the id enrichment matched on the name the items left, with what came with it, and
-// keeps no alias of that name; an id a hand set stays on an artist renamed in place. With
-// write-back, an artist or album artist credited to other people also clears the
-// MusicBrainz ids the files list for it, which a file pairs with its names by position.
-// RenameEntity renames the artist itself instead, and keeps its identity.
+// keeps no alias of that name; an id a hand set stays on an artist renamed in place. A name
+// merged into the artist before is parted from it too, and a file read later under it is by an
+// artist of that name. Credited back to the name they left, the items make the artist who it
+// was there, with the id it had in place of one given it since, and its merged names. Crediting
+// them to one of its merged names is no credit to anybody else, and the artist takes the name
+// and keeps the rest. RenameEntity renames the artist itself instead, and keeps its identity.
 func (l *Library) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit, opts EditOptions) (*BatchEditResult, error) {
 	prior, err := l.priorTitles(ctx, opts.WriteBack, edits)
 	if err != nil {
@@ -2543,8 +2552,10 @@ type WriteBackError struct {
 	Edits    map[string]string
 	Failures []WriteBackFailure
 	// landed holds the files whose write went through, a lost value or a refused field
-	// beside it included, since a failure is reported per value as well as per file.
-	landed map[model.PID]bool
+	// beside it included, since a failure is reported per value as well as per file, and
+	// written counts the ones it rewrote.
+	landed  map[model.PID]bool
+	written int
 }
 
 // noFiles records that the item had no backing file to write to, and returns the error
@@ -2593,7 +2604,7 @@ func (l *Library) writeBackItemTags(ctx context.Context, op string, itemPID mode
 }
 
 // writeBackItem is writeBackItemTags with the per-file write supplied by the caller.
-func (l *Library) writeBackItem(ctx context.Context, op string, itemPID model.PID, settles []string, apply func(w *meta.Writer, path string) (fileWrite, error)) error {
+func (l *Library) writeBackItem(ctx context.Context, op string, itemPID model.PID, settles []string, apply fileApply) error {
 	// Everything here runs after the catalog change committed, so a lookup failure is a
 	// write-back failure to report rather than a hard error that would hide it.
 	files, err := l.store.ItemFiles(ctx, itemPID)
@@ -2629,10 +2640,13 @@ type keyRefusal struct {
 	err error
 }
 
+// fileApply is a write-back's write of one file.
+type fileApply func(w *meta.Writer, f *model.File) (fileWrite, error)
+
 // wholeFile adapts a write that takes or fails a file whole to writeBackFiles.
-func wholeFile(apply func(w *meta.Writer, path string) (*meta.WriteResult, error)) func(*meta.Writer, string) (fileWrite, error) {
-	return func(w *meta.Writer, path string) (fileWrite, error) {
-		res, err := apply(w, path)
+func wholeFile(apply func(w *meta.Writer, path string) (*meta.WriteResult, error)) fileApply {
+	return func(w *meta.Writer, f *model.File) (fileWrite, error) {
+		res, err := apply(w, string(f.Path))
 		return fileWrite{res: res}, err
 	}
 }
@@ -2644,13 +2658,14 @@ func wholeFile(apply func(w *meta.Writer, path string) (*meta.WriteResult, error
 // warning, and the optimistic file-state update, and writes a file backing several
 // members once. An apply that took some keys and not others names the refused ones in
 // its fileWrite, so each is reported and settled on its own. Only a context cancellation
-// is a hard error, and op names the caller in it.
+// is a hard error, and op names the caller in it. A file written by then is recorded all the
+// same, and wbErr has it, so a caller finishes what follows from the ones that landed.
 //
 // origin is the diagnostic writer these rows belong to, and it has to be the caller's
 // own: a clean write CLEARS that origin's whole set for the file, so a pass borrowing
 // another writer's origin would wipe drift it knows nothing about and file its own losses
 // where nobody looks for them.
-func (l *Library) writeBackFiles(ctx context.Context, op string, origin model.DiagnosticOrigin, files []model.ItemFileRef, wbErr *WriteBackError, refusals, settles []string, apply func(w *meta.Writer, path string) (fileWrite, error)) error {
+func (l *Library) writeBackFiles(ctx context.Context, op string, origin model.DiagnosticOrigin, files []model.ItemFileRef, wbErr *WriteBackError, refusals, settles []string, apply fileApply) error {
 	w := meta.NewWriter()
 	seen := make(map[model.PID]bool, len(files))
 	libs, roErr := l.store.Libraries(ctx)
@@ -2706,13 +2721,18 @@ func (l *Library) writeBackFiles(ctx context.Context, op string, origin model.Di
 			continue
 		}
 
-		fw, err := apply(w, path)
+		fw, err := apply(w, file)
 		if err != nil {
+			if ctx.Err() != nil {
+				return waxerr.FromContext(op, ctx.Err(), waxerr.CodeCanceled)
+			}
 			l.log.Warn("tag write-back", "path", path, "err", err)
 			l.recordWriteBackDrift(ctx, origin, ref.FilePID, err.Error())
 			wbErr.Failures = append(wbErr.Failures, WriteBackFailure{FilePID: ref.FilePID, Path: path, Reason: err.Error()})
 			continue
 		}
+		// The file is as the write left it, so the catalog follows it whatever ctx does.
+		ctx := context.WithoutCancel(ctx)
 		fileSettles := settles
 		if fw.settles != nil {
 			fileSettles = fw.settles
@@ -2810,8 +2830,12 @@ func (l *Library) writeBackFiles(ctx context.Context, op string, origin model.Di
 			}
 		}
 		if !res.Changed {
+			if err := l.store.SettleCreditWrites(ctx, ref.FilePID, file.ContentHash, res.Credits); err != nil {
+				l.log.Warn("credit lists after a write-back", "path", path, "err", err)
+			}
 			continue
 		}
+		wbErr.written++
 		// Record the re-tagged size/mtime/hash only when a concurrent scan or move has
 		// not touched the file since we read it. A stale row heals on the next scan.
 		if _, err := l.store.UpdateFileStateIfUnchanged(ctx, model.FileStateUpdate{
@@ -2823,6 +2847,7 @@ func (l *Library) writeBackFiles(ctx context.Context, op string, origin model.Di
 			NewContentHash:  res.ContentHash,
 			Cover:           coverAfterWrite(covers, roots, file, fw),
 			ReleaseIDs:      res.ReleaseIDs,
+			Credits:         res.Credits,
 		}); err != nil {
 			l.log.Warn("edit file-state update", "path", path, "err", err)
 		}
@@ -2875,10 +2900,9 @@ func (l *Library) writeBackFields(ctx context.Context, itemPID model.PID, edits 
 // writing them separately would rewrite every file twice, doubling the mtime churn and the
 // next scan's work. Either half may be empty; op names the verb for the drift diagnostics.
 // kept names display fields the caller found unchanged, whose sort tags stay. itemEdit is an
-// item or credit edit, which says who the items are credited to: a track's write then clears
-// the MusicBrainz ids its file lists beside an artist or album artist it credits to other
-// people than the file names (creditIDClears). A rename of the entity keeps the artist and
-// its ids.
+// item or credit edit, for which an item without a file is a write that did not happen. The
+// lists a file keeps beside an artist or album artist, or a book's author, go with whom the
+// edit credits (creditLists).
 func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID model.PID,
 	edits map[string]string, roles []creditRoleEdit, kept []string, itemEdit bool) error {
 	// The reported edit map is both halves: a caller reading it back has to see every
@@ -2917,6 +2941,7 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 
 	edits, roles = creditsAsFields(item, edits, roles)
 	var tagEdits []meta.TagEdit
+	var credited []meta.Credited
 	// refusals are the roles no tag can carry; settles are the owed fields a landed write
 	// pays (model.DiagTagWriteOwed).
 	var refusals, settles []string
@@ -2958,12 +2983,17 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 			tagEdits = append(tagEdits, meta.CreditEdit(key, r.names))
 			settles = append(settles, model.CreditField(r.role))
 		}
-		if itemEdit {
-			clears, err := l.creditIDClears(ctx, edits, lists)
-			if err != nil {
-				return writeBackSetupFailure(itemPID, all, err)
+		for _, field := range []string{"artist", "album_artist"} {
+			if v, ok := edits[field]; ok {
+				if names := lists[field]; names == nil {
+					lists[field] = identity.SplitPerformerCredit(v)
+				}
+				c, err := l.creditLists(ctx, itemPID, field, lists[field], false)
+				if err != nil {
+					return writeBackSetupFailure(itemPID, all, err)
+				}
+				credited = append(credited, c)
 			}
-			tagEdits = append(tagEdits, clears...)
 		}
 	case model.KindBook:
 		if len(edits) > 0 {
@@ -2993,6 +3023,18 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 				if names != nil {
 					written[string(role)] = strings.Join(names, "; ")
 				}
+				if role != model.RoleAuthor {
+					continue
+				}
+				// The file holds the author as its album artist.
+				if names == nil {
+					names = identity.SplitCredits(v)
+				}
+				c, err := l.creditLists(ctx, itemPID, "album_artist", names, true)
+				if err != nil {
+					return writeBackSetupFailure(itemPID, all, err)
+				}
+				credited = append(credited, c)
 			}
 			tagEdits = bookTagEditsForFields(written, seriesSeq)
 			settles = slices.Collect(maps.Keys(edits))
@@ -3049,9 +3091,8 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 	if _, ok := edits["album"]; ok && item.Kind == model.KindTrack {
 		ids = releaseIDsOwed
 	}
-	if err := l.stripOwedIDs(ctx, op, files, ids, tagEdits, refusals, settles, wbErr); err != nil {
-		return err
-	}
+	cut := l.stripOwedIDs(ctx, op, files, ids, tagEdits, credited, refusals, settles, wbErr)
+	ctx = context.WithoutCancel(ctx) // what follows from the files written is due after a cancel too
 
 	// A book's title and author are its identity anchor, so writing them to disk would
 	// make the next scan --force re-key the book to a new pid and drop its locks. An author
@@ -3068,36 +3109,50 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 			l.log.Warn("track identity re-key", "item", itemPID, "err", err)
 		}
 	}
+	if cut != nil {
+		return cut
+	}
 	return wbErr.result()
 }
 
-// creditIDClears clears the MusicBrainz ids a track's file lists beside the artist or album
-// artist an item or credit edit names, where the file's own credit names other people
-// (meta.CreditIDsClear). The file is the one to ask, not the catalog: an edit made
-// catalog-only and paid later by the same edit with write-back finds the catalog naming the
-// new people already. lists is each edit's people where its text does not split into them
-// (Store.CreditList). A name merged into the one the file states is the same artist.
-func (l *Library) creditIDClears(ctx context.Context, edits map[string]string, lists map[string][]string) ([]meta.TagEdit, error) {
-	var out []meta.TagEdit
-	for _, field := range []string{"artist", "album_artist"} {
-		v, ok := edits[field]
-		if !ok {
-			continue
+// creditLists is whom an item's edit credits in a field of its file, "artist" or "album_artist",
+// for the lists the file keeps beside that credit.
+func (l *Library) creditLists(ctx context.Context, itemPID model.PID, field string, names []string, book bool) (meta.Credited, error) {
+	c := meta.Credited{Field: field, Book: book, Lookup: l.lookupArtist(ctx)}
+	var err error
+	if c.Artists, err = l.store.CreditArtists(ctx, names); err != nil {
+		return c, err
+	}
+	c.KeepEach, err = l.store.IsFieldLocked(ctx, itemPID, model.TagLockField(model.CreditListTagKey(field)))
+	return c, err
+}
+
+// lookupArtist finds the artist the catalog files one name under (meta.Credited.Lookup).
+func (l *Library) lookupArtist(ctx context.Context) func(string) (model.CreditArtist, error) {
+	return func(name string) (model.CreditArtist, error) {
+		as, err := l.store.CreditArtists(ctx, []string{name})
+		if err != nil {
+			return model.CreditArtist{}, err
 		}
-		// One name goes in as one value, which is read split, as the file's own credit is.
-		names := lists[field]
-		if len(names) < 2 {
-			names = identity.SplitPerformerCredit(v)
-		}
-		known, err := l.store.ArtistSpellings(ctx, names)
+		return as[0], nil
+	}
+}
+
+// applyCredited writes edits to a file with the lists beside each of credited, which take what
+// the catalog remembers of the file.
+func (l *Library) applyCredited(ctx context.Context, w *meta.Writer, f *model.File, edits []meta.TagEdit, credited []meta.Credited) (*meta.WriteResult, error) {
+	if len(credited) > 0 {
+		of, err := l.store.FileCredits(ctx, f.PID)
 		if err != nil {
 			return nil, err
 		}
-		if e, ok := meta.CreditIDsClear(field, names, known); ok {
-			out = append(out, e)
+		edits = slices.Clone(edits)
+		for _, c := range credited {
+			c.Taken, c.Beside, c.GaveUp = of.Taken[c.Field], of.Taken[model.OtherCredit(c.Field)], of.GaveUp
+			edits = append(edits, c.Edit())
 		}
 	}
-	return out, nil
+	return w.Apply(ctx, string(f.Path), edits)
 }
 
 // appendDerivedSortClears adds the tag clears that keep a file's sort spellings in step
@@ -3356,8 +3411,12 @@ func compilationTagValue(value string) string {
 
 // writeBackSetupFailure wraps a store-lookup error hit while preparing a write-back
 // into a WriteBackError. The catalog edit already committed, so the caller needs to
-// learn that the edit stands and only the on-disk sync could not run.
-func writeBackSetupFailure(itemPID model.PID, edits map[string]string, err error) *WriteBackError {
+// learn that the edit stands and only the on-disk sync could not run. A canceled lookup
+// is the cancel itself, which ends the write-back.
+func writeBackSetupFailure(itemPID model.PID, edits map[string]string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return waxerr.FromContext("waxbin.writeBack", err, waxerr.CodeCanceled)
+	}
 	return &WriteBackError{
 		ItemPID: itemPID, Edits: edits,
 		Failures: []WriteBackFailure{{Reason: "write-back could not run: " + err.Error()}},

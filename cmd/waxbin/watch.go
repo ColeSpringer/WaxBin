@@ -2,9 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/colespringer/waxbin"
@@ -64,11 +61,6 @@ watch and run waxbin scan --library <pid> --reconcile-deletions.`,
 				}
 			}
 
-			// Exit cleanly on SIGINT/SIGTERM: cancel the watch context so Run returns a
-			// CodeCanceled error, then close (flush + release the lock).
-			runCtx, stop := signal.NotifyContext(ctx(cmd), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-
 			var onActivity func(waxbin.WatchActivity)
 			if g.jsonOut {
 				onActivity = func(a waxbin.WatchActivity) {
@@ -86,7 +78,7 @@ watch and run waxbin scan --library <pid> --reconcile-deletions.`,
 				fmt.Fprintf(out(cmd), "watching (interval %s, live=%v); Ctrl-C to stop\n", every, live)
 			}
 
-			err = lib.Watch(runCtx, waxbin.WatchOptions{
+			err = lib.Watch(ctx(cmd), waxbin.WatchOptions{
 				LibraryPID:         model.PID(libraryPID),
 				Interval:           interval,
 				FullRescanInterval: fullInterval,

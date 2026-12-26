@@ -83,6 +83,10 @@ CREATE TABLE file (
   -- whatever its artist or its folder, until an edit gives it an album of another title.
   release_mbid       TEXT NOT NULL DEFAULT '',
   release_group_mbid TEXT NOT NULL DEFAULT '',
+  -- The MusicBrainz ids a track's file lists beside its artist and its album artist credit,
+  -- found and spelled the same way, one a line in the credits' order.
+  artist_mbids       TEXT NOT NULL DEFAULT '',
+  album_artist_mbids TEXT NOT NULL DEFAULT '',
   container    TEXT,
   codec        TEXT,
   duration_ms  INTEGER,
@@ -110,6 +114,21 @@ CREATE INDEX file_audio_relpath ON file(rel_path) WHERE kind = 'audio';
 -- settles their items again.
 CREATE INDEX file_front_hash ON file(front_hash) WHERE front_hash <> '';
 CREATE INDEX file_front_stand_in ON file(front_stand_in) WHERE front_stand_in <> '';
+
+-- What a tag write took off a file beside its artist or album artist credit, the last write's
+-- the newest row: the people the credit named, the MusicBrainz ids listed for them ('' for one
+-- the catalog gave up since), and their names one by one (ARTISTS, ALBUMARTISTS), each a JSON
+-- array. A write naming those people again puts them back. A read that finds the file changed
+-- drops its rows, since its own tags are the word on it then.
+CREATE TABLE file_credit_taken (
+  id      INTEGER PRIMARY KEY,
+  file_id INTEGER NOT NULL REFERENCES file(id) ON DELETE CASCADE,
+  field   TEXT    NOT NULL,           -- artist | album_artist
+  names   TEXT    NOT NULL,
+  ids     TEXT    NOT NULL,
+  each    TEXT    NOT NULL,
+  UNIQUE (file_id, field, names)
+);
 
 -- Incremental-scan fast path: the on-disk state of each sidecar (a .lrc/.cue/
 -- chapter file or a directory cover) beside an audio file, so a rescan can

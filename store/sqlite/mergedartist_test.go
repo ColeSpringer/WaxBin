@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/colespringer/waxbin/identity"
@@ -420,5 +421,190 @@ func TestAlbumLookupsReadEitherSpelling(t *testing.T) {
 	titles, err := st.AlbumTitles(ctx, keys[1:2])
 	if err != nil || titles[keys[1]] != "One" {
 		t.Errorf("album titles = %v (err %v), want One", titles, err)
+	}
+}
+
+// TestARecreditLeavesTheOldNamesFoldsBehind: "The X" was merged into X, and every song of X is
+// credited to somebody else, who stands already or does not. That says nothing of The X, so a
+// song by them read later is theirs and not the new artist's, and so is the id its file lists.
+func TestARecreditLeavesTheOldNamesFoldsBehind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, standing := range []bool{false, true} {
+		st, lib := entityFixture(t)
+		putTrack(t, st, lib.ID, xTrack("X", "One", "1"))
+		gone := putTrack(t, st, lib.ID, xTrack("The X", "One", "2")).ItemPID
+		if standing {
+			putTrack(t, st, lib.ID, xTrack("Beta", "Two", "1"))
+		}
+		pid := func(name string) model.PID { return entityPID(t, st, "artist", name) }
+		if _, err := st.MergeEntity(ctx, model.MergeArtist, pid("X"), pid("The X")); err != nil {
+			t.Fatal(err)
+		}
+		items := []model.PID{gone, model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'One1'"))}
+		if _, err := st.EditManyFields(ctx, items, map[string]string{"artist": "Beta"}, userAttr, model.LockOn, false, false); err != nil {
+			t.Fatal(err)
+		}
+		later := xTrack("The X", "Three", "1")
+		later.mbArtists = []string{alphaID}
+		item := putTrack(t, st, lib.ID, later).ItemPID
+		if got := scalarStr(t, st, "SELECT a.name || ' ' || COALESCE(a.mbid, '') FROM track t JOIN artist a ON a.id = t.artist_id JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?", string(item)); got != "The X "+alphaID {
+			t.Errorf("Beta standing %v: the song read later is by %q, want The X with their id", standing, got)
+		}
+		if got := artistMBID(t, st, "Beta"); got != "" {
+			t.Errorf("Beta standing %v: Beta's id = %q, want none of The X's", standing, got)
+		}
+		assertVerifyClean(t, st)
+	}
+}
+
+// TestARecreditToAnArtistsOwnNameKeepsItWhole: "The X" and "X, The" were merged into X, and every
+// song of X is then credited to The X. That is one of the artist's own names, so it stays the
+// artist it was, id and all, and a song read later under any of the three is its.
+func TestARecreditToAnArtistsOwnNameKeepsItWhole(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	var items []model.PID
+	for i, name := range []string{"X", "The X", "X, The"} {
+		s := xTrack(name, "Album"+string(rune('A'+i)), "1")
+		s.mbArtists = []string{alphaID}
+		items = append(items, putTrack(t, st, lib.ID, s).ItemPID)
+	}
+	artist := entityPID(t, st, "artist", "X")
+	for _, name := range []string{"The X", "X, The"} {
+		if _, err := st.MergeEntity(ctx, model.MergeArtist, artist, entityPID(t, st, "artist", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.EditManyFields(ctx, items, map[string]string{"artist": "The X"}, userAttr, model.LockOn, false, false); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"X", "The X", "X, The"} {
+		items = append(items, putTrack(t, st, lib.ID, xTrack(name, "Later"+string(rune('A'+i)), "1")).ItemPID)
+	}
+	for _, item := range items {
+		if got := scalarStr(t, st, "SELECT a.pid || ' ' || a.name || ' ' || COALESCE(a.mbid, '') FROM track t JOIN artist a ON a.id = t.artist_id JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?", string(item)); got != string(artist)+" The X "+alphaID {
+			t.Errorf("%s is by %q, want the one artist, %s The X with its id", scalarStr(t, st, "SELECT title FROM playable_item WHERE pid = ?", string(item)), got, artist)
+		}
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestSongsCreditedBackFindTheArtistAsItWas: every song of an artist is credited to a name nobody
+// has, which renames the artist, and then back. It is who it was under the first name: an id a
+// person gave it in between was somebody else's, its own is its own again, and so are the names
+// merged into it. A name put right is no way back, and keeps the id.
+func TestSongsCreditedBackFindTheArtistAsItWas(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	type step func(t *testing.T, st *Store, song model.PID)
+	credit := func(name string) step {
+		return func(t *testing.T, st *Store, song model.PID) {
+			t.Helper()
+			if err := st.EditItemField(ctx, song, "artist", name, userAttr, model.LockUnchanged, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	rename := func(name, to string) step {
+		return func(t *testing.T, st *Store, _ model.PID) {
+			t.Helper()
+			if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", name), map[string]string{"name": to}, userAttr, model.LockUnchanged, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	give := func(name, id string, lock model.LockChange) step {
+		return func(t *testing.T, st *Store, _ model.PID) {
+			t.Helper()
+			if _, err := st.EditEntityFields(ctx, model.MergeArtist, entityPID(t, st, "artist", name), map[string]string{"mbid": id}, userAttr, lock, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		tags  string // the id the song's file lists
+		steps []step
+		want  string // the artist's name, id and who holds it
+	}{
+		{"an id given in between", alphaID, []step{credit("Gamma"), give("Gamma", gammaID, model.LockUnchanged), credit("Alpha")}, "Alpha " + alphaID + " by nobody"},
+		{"an id given and locked in between", alphaID, []step{credit("Gamma"), give("Gamma", gammaID, model.LockOn), credit("Alpha")}, "Alpha " + alphaID + " by nobody"},
+		{"held without one in between", alphaID, []step{credit("Gamma"), give("Gamma", "", model.LockOn), credit("Alpha")}, "Alpha " + alphaID + " by nobody"},
+		{"an id given to an artist that had none", "", []step{credit("Gamma"), give("Gamma", gammaID, model.LockUnchanged), credit("Alpha")}, "Alpha  by nobody"},
+		{"through two names", alphaID, []step{credit("Gamma"), give("Gamma", gammaID, model.LockUnchanged), credit("Delta"), credit("Alpha")}, "Alpha " + alphaID + " by nobody"},
+		{"nothing given", alphaID, []step{credit("Gamma"), credit("Alpha")}, "Alpha " + alphaID + " by nobody"},
+		{"its own by hand", "", []step{give("Alpha", alphaID, model.LockOn), credit("Gamma"), credit("Alpha")}, "Alpha " + alphaID + " by user, locked"},
+		{"its own by hand and another in between", "", []step{give("Alpha", alphaID, model.LockOn), credit("Gamma"), give("Gamma", gammaID, model.LockOn), credit("Alpha")},
+			"Alpha " + alphaID + " by nobody"},
+		{"given another since it was back", alphaID, []step{credit("Gamma"), credit("Alpha"), give("Alpha", gammaID, model.LockUnchanged), rename("Alpha", "Zeta"), credit("Alpha")},
+			"Alpha " + gammaID + " by user"},
+		{"given another since it was renamed back", alphaID, []step{credit("Gamma"), rename("Gamma", "Alpha"), give("Alpha", gammaID, model.LockUnchanged), rename("Alpha", "Zeta"), credit("Alpha")},
+			"Alpha " + gammaID + " by user"},
+		{"a name put right", "", []step{give("Alpha", alphaID, model.LockUnchanged), credit("Alfa")}, "Alfa " + alphaID + " by user"},
+		{"a name put right after another credit", "", []step{credit("Gama"), give("Gama", gammaID, model.LockUnchanged), credit("Gamma")}, "Gamma " + gammaID + " by user"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			s := xTrack("Alpha", "One", "1")
+			if c.tags != "" {
+				s.mbArtists = []string{c.tags}
+			}
+			song := putTrack(t, st, lib.ID, s).ItemPID
+			artist := entityPID(t, st, "artist", "Alpha")
+			for _, do := range c.steps {
+				do(t, st, song)
+			}
+			if got := scalarStr(t, st, `SELECT a.name || ' ' || COALESCE(a.mbid, '') || ' by ' || COALESCE(ec.source || CASE ec.locked WHEN 1 THEN ', locked' ELSE '' END, 'nobody')
+				FROM artist a LEFT JOIN entity_curation ec ON ec.entity_type = 'artist' AND ec.entity_id = a.id AND ec.field = 'mbid' WHERE a.pid = ?`, string(artist)); got != c.want {
+				t.Errorf("the artist is %q, want %q", got, c.want)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestSongsCreditedBackBringTheMergedNames: "The X" was merged into X and "Ex" renamed to it. Every
+// song is credited to Beta and back to X. The three are X's names again, but for one a song read
+// in between has made an artist of its own.
+func TestSongsCreditedBackBringTheMergedNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, taken := range []bool{false, true} {
+		st, lib := entityFixture(t)
+		items := []model.PID{putTrack(t, st, lib.ID, xTrack("Ex", "One", "1")).ItemPID, putTrack(t, st, lib.ID, xTrack("The X", "One", "2")).ItemPID}
+		if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Ex"), map[string]string{"name": "X"}, userAttr, model.LockUnchanged, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.MergeEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "X"), entityPID(t, st, "artist", "The X")); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"Beta", "X"} {
+			if _, err := st.EditManyFields(ctx, items, map[string]string{"artist": name}, userAttr, model.LockUnchanged, true, false); err != nil {
+				t.Fatal(err)
+			}
+			if taken && name == "Beta" {
+				putTrack(t, st, lib.ID, xTrack("The X", "Two", "1"))
+			}
+		}
+		x, err := st.CreditArtists(ctx, []string{"X"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"ex", "the x", "x"}
+		if taken {
+			want = []string{"ex", "x"}
+		}
+		if slices.Sort(x[0].Keys); !slices.Equal(x[0].Keys, want) {
+			t.Errorf("The X an artist by now %v: X goes by %q, want %q", taken, x[0].Keys, want)
+		}
+		later := putTrack(t, st, lib.ID, xTrack("The X", "Three", "1")).ItemPID
+		by := map[bool]string{false: "X", true: "The X"}[taken]
+		if got := scalarStr(t, st, "SELECT a.name FROM track t JOIN artist a ON a.id = t.artist_id JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?", string(later)); got != by {
+			t.Errorf("The X an artist by now %v: a later song by The X is by %q, want %s", taken, got, by)
+		}
+		assertVerifyClean(t, st)
 	}
 }

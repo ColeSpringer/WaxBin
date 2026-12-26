@@ -791,7 +791,7 @@ func (s *Store) resolveFile(ctx context.Context, tx *sql.Tx, in model.PutScanned
 	} else if existing != nil {
 		res.ContentChanged = existing.ContentHash != in.File.ContentHash
 		res.FactsChanged = factsMoved(existing, in.File)
-		if err := updateFileRow(ctx, tx, existing.ID, in.File, now); err != nil {
+		if err := updateFileRow(ctx, tx, existing.ID, in.File, artistIDsOf(in.Track), res.ContentChanged, now); err != nil {
 			return 0, "", "", err
 		}
 		return existing.ID, existing.PID, existing.EssenceHash, nil
@@ -810,7 +810,7 @@ func (s *Store) resolveFile(ctx context.Context, tx *sql.Tx, in model.PutScanned
 			res.RelinkedFrom = string(relink.Path)
 			res.ContentChanged = relink.ContentHash != in.File.ContentHash
 			res.FactsChanged = factsMoved(relink, in.File)
-			if err := updateFileRow(ctx, tx, relink.ID, in.File, now); err != nil {
+			if err := updateFileRow(ctx, tx, relink.ID, in.File, artistIDsOf(in.Track), res.ContentChanged, now); err != nil {
 				return 0, "", "", err
 			}
 			if err := renameCopyDetailsTx(ctx, tx, relink.ID, relink.DisplayPath, in.File.DisplayPath); err != nil {
@@ -822,7 +822,7 @@ func (s *Store) resolveFile(ctx context.Context, tx *sql.Tx, in model.PutScanned
 
 	res.FileCreated = true
 	pid := model.NewPID()
-	id, err := insertFileRow(ctx, tx, in.LibraryID, pid, in.File, now)
+	id, err := insertFileRow(ctx, tx, in.LibraryID, pid, in.File, artistIDsOf(in.Track), now)
 	if err != nil {
 		return 0, "", "", err
 	}

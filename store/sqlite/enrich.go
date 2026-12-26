@@ -129,19 +129,18 @@ func albumMatchEvidencePredicate(alias string) string {
 	return "(" + strings.Join(terms, " OR ") + ")"
 }
 
-// enrichArtistBacksItems restricts artist enrichment to artists that actually back
-// a track (as artist or album artist) or credit a book, so ghost artists left by a
-// retag are not looked up.
-const enrichArtistBacksItems = `(EXISTS (SELECT 1 FROM track t WHERE t.artist_id = a.id OR t.album_artist_id = a.id)
-	OR EXISTS (SELECT 1 FROM item_contributor ic WHERE ic.artist_id = a.id))`
+// The backs-items predicates restrict an unscoped walk to the entities a live item holds
+// (liveMembers), so one a retag left with nothing is not looked up, and one that trashed
+// items alone hold waits for one of them to come back: an artist some track names as its
+// artist or album artist or some item credits, a release group or an album with a track, and
+// a book itself.
+const enrichArtistBacksItems = `(EXISTS (SELECT 1 FROM track t ` + liveMembers + ` WHERE t.artist_id = a.id OR t.album_artist_id = a.id)
+	OR EXISTS (SELECT 1 FROM item_contributor ic ` + liveCredits + ` WHERE ic.artist_id = a.id))`
 
-// enrichRGBacksItems restricts release-group enrichment to groups that back at
-// least one track.
-const enrichRGBacksItems = `EXISTS (SELECT 1 FROM album al JOIN track t ON t.album_id = al.id WHERE al.release_group_id = rg.id)`
+const enrichRGBacksItems = `EXISTS (SELECT 1 FROM album al JOIN track t ON t.album_id = al.id ` + liveMembers + ` WHERE al.release_group_id = rg.id)`
 
-// enrichAlbumBacksItems restricts the album walks (fields and art) to albums that still
-// hold a live member (liveMembers), the ghost heuristic the other art backfills carry, so
-// an album of trashed tracks waits for one to come back.
+const enrichBookLive = `pi.state <> 'archived'`
+
 const enrichAlbumBacksItems = `EXISTS (SELECT 1 FROM track t ` + liveMembers + ` WHERE t.album_id = al.id)`
 
 // enrichBacksFilter returns the backs-items predicate for a walk, neutralized
@@ -335,8 +334,7 @@ func (s *Store) BooksNeedingEnrichment(ctx context.Context, opts model.EnrichQue
 	if err != nil {
 		return nil, err
 	}
-	stmt, args := w.page(`b.item_id, pi.pid, pi.title, COALESCE(b.mbid,''), COALESCE(b.author,'')`,
-		` JOIN playable_item pi ON pi.id = b.item_id`, nil, afterID, limit)
+	stmt, args := w.page(`bk.item_id, pi.pid, pi.title, COALESCE(bk.mbid,''), COALESCE(bk.author,'')`, "", nil, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -356,10 +354,10 @@ func (s *Store) BooksNeedingEnrichment(ctx context.Context, opts model.EnrichQue
 }
 
 // AlbumsNeedingReleaseMatch returns the next keyset page of albums that could take a
-// release MBID from evidence they already carry. The gate is four-part and
-// self-limiting: the album has no mbid, its release group has one (that is what the
-// lookup is constrained to), it carries one of albumMatchEvidence, and it has no album
-// marker yet. A non-nil ids list scopes the walk to those album rowids.
+// release MBID from evidence they already carry. The gate is five-part and
+// self-limiting: the album has a live member, it has no mbid, its release group has one (that
+// is what the lookup is constrained to), it carries one of albumMatchEvidence, and it has no
+// album marker yet. A non-nil ids list scopes the walk to those album rowids.
 //
 // Two populations qualify for nothing, which keeps the phase cheap: a Picard-tagged
 // library (they all have an mbid) and an untagged one (no evidence). What is left is
@@ -1219,6 +1217,16 @@ func artistMBIDLandedTx(ctx context.Context, tx *sql.Tx, artistID int64) error {
 	return deleteArtBackfillMarkerTx(ctx, tx, model.ArtArtist, artistID)
 }
 
+// albumEvidenceLandedTx is the same rule for an album that gains an identifier its providers
+// are asked by: the lookups of its art, and of its fields where nobody answered. A field some
+// provider filled keeps its marker.
+func albumEvidenceLandedTx(ctx context.Context, tx *sql.Tx, albumID int64) error {
+	if err := deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, albumID); err != nil {
+		return err
+	}
+	return clearUnmatchedEntityMarkerTx(ctx, tx, enrichEntityAlbumFields, albumID)
+}
+
 // artistIDMovedTx takes back what an artist holds on the strength of an id it is losing, or
 // of a name it is losing when it has no id: the art backfill markers, the pictures
 // enrichment fetched in roles no lock holds, the identity marker, enrichment's alternate
@@ -1507,12 +1515,12 @@ func (s *Store) ApplyAlbumReleaseMatch(ctx context.Context, in model.AlbumReleas
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		// A landed id is new evidence for the art rung, which walks by identifier: an
-		// album asked about while it carried only a barcode gets asked again now that a
-		// provider keyed on the release mbid could answer. It follows setReleaseGroupMBIDTx,
-		// which re-opens the artist backfill the same way.
+		// A landed id is new evidence for the lookups that send it: an album asked about
+		// while it carried only a barcode, or on a night MusicBrainz was out, gets asked
+		// again now that a provider keyed on the release mbid could answer. It follows
+		// setReleaseGroupMBIDTx, which re-opens the artist backfill the same way.
 		if wrote {
-			if err := deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, in.AlbumID); err != nil {
+			if err := albumEvidenceLandedTx(ctx, tx, in.AlbumID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
@@ -1711,6 +1719,12 @@ func (s *Store) ApplyBookEnrichment(ctx context.Context, in model.BookEnrichment
 			// tag still wins; the row is what the on-disk write-back selects on, and
 			// what tells a consumer the value came from a provider rather than the file.
 			if n, _ := r.RowsAffected(); n > 0 {
+				if f.col != "publisher" {
+					// The book's fields are asked for by these two (albumEvidenceLandedTx).
+					if err := clearUnmatchedEntityMarkerTx(ctx, tx, enrichEntityFields, in.BookItemID); err != nil {
+						return waxerr.Wrap(waxerr.CodeIO, op, err)
+					}
+				}
 				if _, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, provider, locked, updated_at)
 					VALUES (?, ?, 'enrichment', ?, 0, ?)
 					ON CONFLICT(item_id, field) DO UPDATE SET source = 'enrichment',
@@ -1956,10 +1970,9 @@ func (s *Store) EnrichmentCachePut(ctx context.Context, key string, payload []by
 	})
 }
 
-// EnrichmentCoverage reports how many entities of each type have been enriched, and
-// how many present tracks hold lyrics or had them looked up. The track figures leave out
-// the tracks exclude names, which no pass under it walks; the entity figures count
-// markers, and no pass under it marks an entity only such tracks hold.
+// EnrichmentCoverage reports how many of the artists, release groups and books a pass under
+// exclude walks have been looked up, and how many present tracks hold lyrics or had them
+// looked up, leaving out the tracks exclude names (model.EnrichmentCoverage).
 func (s *Store) EnrichmentCoverage(ctx context.Context, exclude *query.Query) (model.EnrichmentCoverage, error) {
 	const op = "store.EnrichmentCoverage"
 	var cov model.EnrichmentCoverage
@@ -1971,36 +1984,28 @@ func (s *Store) EnrichmentCoverage(ctx context.Context, exclude *query.Query) (m
 		}
 		outside, outsideArgs = " AND "+notNamed(c, "pi.id"), c.Args
 	}
-	// Only the three entity types are entity coverage. The per-pass markers sharing the
-	// table (the per-recording lyrics lookup, the per-album release match, the three art
-	// backfills, the two fields walks) are fill-when-empty side channels, and the WHERE
-	// excludes them; the lyrics marker is read again below, per track. An identity owed a
-	// rider still matched, so it counts.
-	rows, err := s.rdb().QueryContext(ctx,
-		`SELECT entity_type, COUNT(*), COALESCE(SUM(matched),0) FROM entity_enrichment
-		 WHERE entity_type IN ('artist','release_group','book') GROUP BY entity_type`)
-	if err != nil {
-		return cov, waxerr.Wrap(waxerr.CodeIO, op, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var typ string
-		var count, matched int
-		if err := rows.Scan(&typ, &count, &matched); err != nil {
+	// Each identity phase's own walk, whatever it has asked, against its markers. One owed a
+	// rider matched and counts; one owed the lookup itself is not looked up yet.
+	for _, e := range []struct {
+		phase           model.EnrichPhase
+		marker          string
+		enriched, total *int
+	}{
+		{model.EnrichPhaseArtist, model.EnrichArtistType, &cov.Artists, &cov.ArtistsTotal},
+		{model.EnrichPhaseReleaseGroup, model.EnrichReleaseGroupType, &cov.ReleaseGroups, &cov.ReleaseGroupsTotal},
+		{model.EnrichPhaseBook, model.EnrichBookType, &cov.Books, &cov.BooksTotal},
+	} {
+		w, err := phaseWalk(e.phase, model.EnrichQueueOptions{Sweep: model.SweepAll, Exclude: exclude}, nil, model.ArtSlots{})
+		if err != nil {
+			return cov, err
+		}
+		var matched int
+		if err := s.rdb().QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(ee.matched = 1 OR ee.owed = 0), 0), COALESCE(SUM(ee.matched), 0)
+			FROM `+w.from+` LEFT JOIN entity_enrichment ee ON ee.entity_type = '`+e.marker+`' AND ee.entity_id = `+w.id+`
+			WHERE `+w.where, w.args...).Scan(e.total, e.enriched, &matched); err != nil {
 			return cov, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		cov.Matched += matched
-		switch typ {
-		case model.EnrichArtistType:
-			cov.Artists = count
-		case model.EnrichReleaseGroupType:
-			cov.ReleaseGroups = count
-		case model.EnrichBookType:
-			cov.Books = count
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return cov, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	// The denominator is every present track, not the lyrics phase's own queue, which
 	// also wants a title and an artist.

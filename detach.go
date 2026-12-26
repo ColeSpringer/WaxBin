@@ -54,6 +54,7 @@ func (l *Library) Detach(ctx context.Context, itemPID model.PID, opts DetachOpti
 	if opts.WriteBack {
 		wbErr = l.writeBackDetach(ctx, rep)
 	}
+	ctx = context.WithoutCancel(ctx) // a canceled write-back leaves strips to report
 	files, err := l.store.ItemFiles(ctx, itemPID)
 	rep.StripsOwed = l.stripsOwed(ctx, files, err, releaseIDsOwed...)
 	return rep, wbErr
@@ -75,7 +76,7 @@ func (l *Library) writeBackDetach(ctx context.Context, rep *model.DetachReport) 
 	if len(files) == 0 {
 		return wbErr.noFiles()
 	}
-	if err := l.stripOwedIDs(ctx, "waxbin.Detach", files, releaseIDsOwed, nil, nil, nil, wbErr); err != nil {
+	if err := l.stripOwedIDs(ctx, "waxbin.Detach", files, releaseIDsOwed, nil, nil, nil, nil, wbErr); err != nil {
 		return err
 	}
 	return wbErr.result()

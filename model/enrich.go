@@ -308,7 +308,8 @@ type ReleaseGroupEnrichment struct {
 	Art    *ArtImage
 	AuxArt map[ArtRole]*ArtImage
 	// Incomplete says a provider asked for the group's genres failed with no genre found,
-	// and Unasked that a provider serving them was out of the pass. Either way everything
+	// and Unasked that a provider serving them was out of the pass. On a group nothing
+	// resolved they say the same of the AcoustID fallback. Either way everything
 	// MusicBrainz resolved is applied and the lookup is recorded as owed, so a later pass
 	// re-walks the group off the MusicBrainz cache and asks the provider again. That ask
 	// settles it even when it fails; a pass that still cannot ask the provider leaves it
@@ -561,8 +562,14 @@ func AlbumFillFields() map[string]bool {
 	return map[string]bool{"label": true, "year": true}
 }
 
-// EnrichmentCoverage reports how many entities of each type have been enriched,
-// for doctor and audit. Matched sums the three identity types only.
+// EnrichmentCoverage reports how far enrichment has got, for doctor and audit.
+//
+// Artists, ReleaseGroups and Books are how many of their totals a lookup settled or left owed
+// its rider, and Matched how many of the three found a match. The totals are what a pass
+// under the exclusion rule walks: the artists and release groups a live item holds, and the
+// live books that carry a MusicBrainz release id, the only ones a pass can look up. So an
+// entity left with nothing, held by trashed or excluded items alone, or a book whose id was
+// cleared counts in neither, whatever an earlier pass recorded of it.
 //
 // The lyrics counts are held-lyrics coverage over every present track, whatever
 // supplied the lyrics (a tag, a sidecar, an edit, a provider), not marker coverage.
@@ -571,10 +578,10 @@ func AlbumFillFields() map[string]bool {
 // still owed an answer, or found lyrics since removed. Under an exclusion rule the three
 // leave out the present tracks it names, and TracksExcluded counts those.
 type EnrichmentCoverage struct {
-	Artists       int
-	ReleaseGroups int
-	Books         int
-	Matched       int // rows where a provider returned a usable match
+	Artists, ArtistsTotal             int
+	ReleaseGroups, ReleaseGroupsTotal int
+	Books, BooksTotal                 int
+	Matched                           int
 
 	Tracks            int
 	TracksWithLyrics  int

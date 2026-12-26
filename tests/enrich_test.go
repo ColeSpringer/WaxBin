@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -991,6 +992,71 @@ func TestEnrichmentWriteTagsCatchesUpAfterAPassWithoutIt(t *testing.T) {
 	if res.Result.TagsWritten+res.Result.TagsFailed+res.Result.TagsUnrepresented != 0 {
 		t.Errorf("third pass wrote %d, failed %d, unrepresented %d, want nothing left",
 			res.Result.TagsWritten, res.Result.TagsFailed, res.Result.TagsUnrepresented)
+	}
+}
+
+// TestAPassOutlivesMusicBrainz: with MusicBrainz out of reach, a pass run as a job succeeds,
+// says what went unanswered and which phases stalled, and still fills what another provider
+// has and writes it into the files. The next pass asks about every artist and group again.
+func TestAPassOutlivesMusicBrainz(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	for i, artist := range []string{"Artist One", "Artist Two", "Artist Three", "Artist Four"} {
+		writeFile(t, filepath.Join(root, artist+".mp3"), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+			Title: "Song", Artist: artist, AlbumArtist: artist, Album: "Album One", Audio: testaudio.AudioWithSeed(byte(i + 1))}))
+	}
+	mb := enrichMBMock(t)
+	up := false
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !up {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		mb.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(gate.Close)
+	lib, err := openSeeded(t, ctx, waxbin.Options{
+		DBPath:     filepath.Join(t.TempDir(), "catalog.db"),
+		Roots:      []config.Root{{Path: root, Mode: model.ModeManaged, Profile: "waxbin-native"}},
+		Enrichment: enrichTestConfig(gate.URL),
+		EnrichmentProviders: []enrich.Provider{&enrich.Mock{ProviderName: "discogs", Caps: enrich.CapFields,
+			EnrichFunc: func(_ context.Context, req enrich.Request) (*enrich.Candidate, error) {
+				if req.Type != enrich.TargetRecording {
+					return nil, nil
+				}
+				return &enrich.Candidate{Fields: map[string]string{"bpm": "120"}}, nil
+			}}},
+	})
+	if err != nil {
+		t.Fatalf("open library: %v", err)
+	}
+	t.Cleanup(func() { _ = lib.Close() })
+	scanLib(t, ctx, lib)
+	run := func(opts waxbin.EnrichOptions) enrich.Result {
+		t.Helper()
+		pid, err := lib.StartEnrich(ctx, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := waitForJobDone(t, ctx, lib, pid)
+		var res enrich.Result
+		if job.State != model.JobDone || json.Unmarshal([]byte(job.Result), &res) != nil {
+			t.Fatalf("job = %+v, want it done with a result", job)
+		}
+		return res
+	}
+	down := run(waxbin.EnrichOptions{WriteTags: true})
+	stalled := []model.EnrichPhase{model.EnrichPhaseArtist, model.EnrichPhaseReleaseGroup}
+	if down.Unanswered != 3 || !slices.Equal(down.Stalled, stalled) || down.TrackFieldsMatched != 4 || down.TagsWritten != 4 {
+		t.Errorf("the pass without MusicBrainz = %+v, want 3 unanswered, %v stalled, and 4 tracks filled and written", down, stalled)
+	}
+	if cov, err := lib.EnrichmentCoverage(ctx); err != nil || cov.Artists != 0 || cov.ArtistsTotal != 4 || cov.ReleaseGroups != 0 || cov.ReleaseGroupsTotal != 4 {
+		t.Errorf("coverage = %+v (err %v), want none of 4 artists and 4 groups looked up", cov, err)
+	}
+	up = true
+	if back := run(waxbin.EnrichOptions{Phases: []model.EnrichPhase{model.EnrichPhaseArtist}}); back.ArtistsEnriched != 4 || back.ArtistsMatched != 1 || back.Unanswered != 0 {
+		t.Errorf("the next pass = %+v, want all four artists asked about", back)
 	}
 }
 

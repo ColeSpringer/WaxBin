@@ -27,7 +27,8 @@ CREATE INDEX artist_joined_key ON artist(replace(match_key, ' ', ''));
 
 -- Alternate names for an artist (is_primary marks the canonical display name). source is
 -- 'enrichment' for a name the identity lookup wrote, which goes when the artist's id
--- moves, and '' for a spelling a merge or a rename kept.
+-- moves, '' for a spelling a merge or a rename kept, and 'carried' for one of those that
+-- no longer says who the artist is, an edit having credited all its items to another name.
 CREATE TABLE artist_alias (
   id         INTEGER PRIMARY KEY,
   artist_id  INTEGER NOT NULL REFERENCES artist(id) ON DELETE CASCADE,
@@ -38,6 +39,19 @@ CREATE TABLE artist_alias (
 );
 CREATE INDEX artist_alias_artist ON artist_alias(artist_id);
 CREATE UNIQUE INDEX artist_alias_unique ON artist_alias(artist_id, name);
+
+-- Who an artist was under a name an edit credited all its items away from, which renames the
+-- row: the MusicBrainz id it had, the names folded into it (a JSON object, name by key) and
+-- the spellings kept on it (a JSON array). Its items credited back to that name make it that
+-- artist again.
+CREATE TABLE artist_left (
+  artist_id INTEGER NOT NULL REFERENCES artist(id) ON DELETE CASCADE,
+  key       TEXT    NOT NULL,
+  mbid      TEXT    NOT NULL,
+  folds     TEXT    NOT NULL,
+  spellings TEXT    NOT NULL,
+  PRIMARY KEY (artist_id, key)
+);
 
 -- Directed artist relations (member_of | aka | similar), filled by enrichment.
 CREATE TABLE artist_relation (
