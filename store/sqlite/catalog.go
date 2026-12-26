@@ -226,6 +226,9 @@ func dropLibraryTx(ctx context.Context, tx *sql.Tx, libID int64, libPID model.PI
 		return 0, err
 	}
 	n, _ := r.RowsAffected()
+	if err := dropLibraryFolderArtTx(ctx, tx, libID); err != nil {
+		return 0, err
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM library WHERE id = ?", libID); err != nil {
 		return 0, err
 	}
@@ -242,7 +245,7 @@ const removeBatch = 500
 // scanning re-links it, its kind lock too (each audio keeps a removed_file row naming its
 // item, which FileStanding reads). The library's trash journal goes too, leaving its trashed files
 // where they lie (an item the trash archived reads purge once no entry is left for it),
-// then the row with one library delta. The files go removeBatch at a time, each batch its
+// and so do the pictures its folders gave artists, then the row with one library delta. The files go removeBatch at a time, each batch its
 // own transaction, beat (when set) hearing the files detached so far and the total after
 // each; a cancel stops between batches with the library still registered, and calling
 // again finishes the job. The promoted files are returned for the caller to re-read. The

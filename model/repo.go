@@ -718,6 +718,56 @@ type FolderCoverInput struct {
 	PreserveLocks bool
 }
 
+// ArtistFolder says whose folder one is, by what the catalog holds under it as present.
+type ArtistFolder struct {
+	// ArtistID is the artist the folder is, 0 when it is nobody's: the one it is named for,
+	// when that artist is an album artist of something under it, else the one album artist of
+	// every track under it. A folder with a book or an episode under it is nobody's.
+	ArtistID int64
+	// Named says the folder's name says that artist: it folds to the artist's own, or to one
+	// merged into it, or is an only album artist's in the same words ("Beatles, The").
+	Named bool
+	// Above says the folder sits above the album folder (identity.AlbumFolder) of every
+	// track under it, so a picture in it is no album's.
+	Above bool
+	// Empty says nothing is under it, so there is nothing to tell by, and Copies that all of
+	// it is copies of items whose own files are elsewhere, as what moved to another library
+	// is until the one it left is scanned.
+	Empty, Copies bool
+}
+
+// ArtistFolderFile is a picture in an artist's folder as a scan saw it, its path relative
+// to its library's root.
+type ArtistFolderFile struct {
+	LibraryID     int64
+	RelPath       string
+	Size, MTimeNS int64
+}
+
+// ArtistArtSlot is one art role of an artist, as a scan of the pictures in artists' folders
+// reads it. Open says such a picture may take the role: no lock holds it and no picture a
+// person chose is in it. From is the file the picture in it came from, nil when it holds
+// none or one from elsewhere.
+type ArtistArtSlot struct {
+	Open bool
+	From *ArtistFolderFile
+}
+
+// ArtistFolderArtInput gives an artist the picture of a file in the artist's folder.
+type ArtistFolderArtInput struct {
+	ArtistID int64
+	Role     ArtRole
+	File     ArtistFolderFile
+	Image    *ArtImage
+}
+
+// ArtistPictureFile names an artist and a file, relative to its library's root, that gave
+// the artist a picture.
+type ArtistPictureFile struct {
+	ArtistID int64
+	RelPath  string
+}
+
 // Catalog is the persistence port for the catalog. store/sqlite implements it;
 // scan, organize, and the facade depend on it rather than on SQLite directly.
 // Each method is individually atomic (it manages its own write transaction,
@@ -799,6 +849,23 @@ type Catalog interface {
 	// file whose cover the catalog does not know, and settles the items it backs. It
 	// reports whether an item's cover changed.
 	PutFolderCover(ctx context.Context, in FolderCoverInput) (bool, error)
+	// ArtistFolderOwner says whose folder one is, strictly below the root of the library
+	// holding it.
+	ArtistFolderOwner(ctx context.Context, libraryID int64, root, folder string) (*ArtistFolder, error)
+	// ArtistPictureFiles lists the files under a folder of a library, relative to its root
+	// and "" for all of it, that gave an artist a picture.
+	ArtistPictureFiles(ctx context.Context, libraryID int64, under string) ([]ArtistPictureFile, error)
+	// ArtistFolders lists the folders of a library holding present tracks of an artist's
+	// albums.
+	ArtistFolders(ctx context.Context, libraryID, artistID int64) ([]string, error)
+	// ArtistArtSlots reads the front and background roles of each artist.
+	ArtistArtSlots(ctx context.Context, artistIDs []int64) (map[int64]map[ArtRole]ArtistArtSlot, error)
+	// SetArtistFolderArt gives an artist the picture of a file in the artist's folder,
+	// unless the role is not open by then, and reports whether the picture changed.
+	SetArtistFolderArt(ctx context.Context, in ArtistFolderArtInput) (bool, error)
+	// ClearArtistFolderArt takes back the picture a file in the artist's folder gave a role,
+	// unless the role is not open or holds another by then, and reports whether it did.
+	ClearArtistFolderArt(ctx context.Context, artistID int64, role ArtRole) (bool, error)
 	// PutFileDiagnostics replaces one writer's diagnostics for a file. Each writer
 	// owns its own origin's rows, so writers never clear each other's findings and a
 	// clean re-run clears the writer's own stale rows. It is keyed by FilePID because

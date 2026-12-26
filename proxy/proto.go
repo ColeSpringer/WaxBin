@@ -46,7 +46,8 @@ import (
 // result carries stripsOwed, an added field. So does detach's, which an older server leaves
 // out (a client reads none owed); and a detach that would leave the member on its album,
 // which an older server answered as done, is refused. On 27 run_enrich carries exclude,
-// which an older server would drop and then enrich what the caller asked to leave out.
+// which an older server would drop and then enrich what the caller asked to leave out;
+// refresh_cover is an added method.
 const ProtocolVersion = 27
 
 // ReasonUnknownMethod is a server's refusal of a method it does not have, which is how a
@@ -108,6 +109,7 @@ const (
 	MethodPutTranscript     = "put_transcript"
 	MethodFetchTranscript   = "fetch_transcript"
 	MethodFetchChapters     = "fetch_chapters"
+	MethodRefreshCover      = "refresh_cover"
 	MethodUnfetch           = "unfetch"
 	MethodPodcastRemove     = "podcast_remove"
 	MethodAddRoot           = "add_root"
@@ -955,6 +957,17 @@ type FetchTranscriptParams struct {
 // episode's declared chapters document runs in the server process.
 type FetchChaptersParams struct {
 	EpisodePID string `json:"episodePid"`
+}
+
+// RefreshCoverParams is the refresh_cover request payload: the show whose feed's image is
+// fetched again, which runs in the server process.
+type RefreshCoverParams struct {
+	PodcastPID string `json:"podcastPid"`
+}
+
+// RefreshCoverResult says whether the show's cover changed.
+type RefreshCoverResult struct {
+	Changed bool `json:"changed"`
 }
 
 // UnfetchParams is the unfetch request payload: the episode whose downloaded bytes

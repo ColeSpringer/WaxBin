@@ -103,6 +103,7 @@ func renderScanResult(cmd *cobra.Command, g *globals, jobPID model.PID, t scan.R
 			Relinked         int               `json:"relinked"`
 			Unchanged        int               `json:"unchanged"`
 			SidecarsUpdated  int               `json:"sidecarsUpdated"`
+			ArtistArt        int               `json:"artistArt"`
 			Missing          int               `json:"missing"`
 			MissingHeld      int               `json:"missingHeld"`
 			PartsGone        int               `json:"partsGone"`
@@ -123,7 +124,7 @@ func renderScanResult(cmd *cobra.Command, g *globals, jobPID model.PID, t scan.R
 			Created          map[string]string `json:"created"`
 		}{
 			string(jobPID), t.FilesSeen, t.AudioFiles, t.ItemsCreated, t.ItemsUpdated,
-			t.Relinked, t.Unchanged, t.SidecarsUpdated, t.Missing, t.MissingHeld, t.PartsGone, t.Skipped, t.Errored,
+			t.Relinked, t.Unchanged, t.SidecarsUpdated, t.ArtistArt, t.Missing, t.MissingHeld, t.PartsGone, t.Skipped, t.Errored,
 			t.Copies, t.Reread, t.Promoted, t.Dropped, t.WalkErrors, t.Links, t.SubPathGone, t.SubPathLinked, t.RootUnreachable, unreachable,
 			nonNil(pidStrings(t.Converted)), nonNilMap(pidMapStrings(t.Absorbed)), nonNilMap(pidMapStrings(t.Created)),
 		})
@@ -136,6 +137,9 @@ func renderScanResult(cmd *cobra.Command, g *globals, jobPID model.PID, t scan.R
 	fmt.Fprintf(out(cmd), "  unchanged:    %d\n", t.Unchanged)
 	if t.SidecarsUpdated > 0 {
 		fmt.Fprintf(out(cmd), "  sidecars:     %d updated\n", t.SidecarsUpdated)
+	}
+	if t.ArtistArt > 0 {
+		fmt.Fprintf(out(cmd), "  artist art:   %d (pictures taken from artists' folders, or given up with them)\n", t.ArtistArt)
 	}
 	if t.Copies > 0 {
 		fmt.Fprintf(out(cmd), "  copies:       %d (joined an item as alternate files)\n", t.Copies)

@@ -3,13 +3,14 @@ package podcast
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/colespringer/waxbin/art"
 	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/internal/diskfree"
 	"github.com/colespringer/waxbin/internal/netsafe"
@@ -56,6 +57,11 @@ type Store interface {
 	TranscriptByEpisode(ctx context.Context, pid model.PID) (*model.Transcript, error)
 	PutEpisodeChapters(ctx context.Context, episodePID model.PID, chapters []model.Chapter) error
 	RemovePodcast(ctx context.Context, pid model.PID) ([]string, error)
+	// AttachPodcastCover makes img the show's cover and reports whether it changed; a cover
+	// the user locked is CodeLocked.
+	AttachPodcastCover(ctx context.Context, pid model.PID, img *model.ArtImage) (bool, error)
+	PodcastCoverWait(ctx context.Context, pid model.PID) (*model.CoverWait, error)
+	SetPodcastCoverWait(ctx context.Context, pid model.PID, w *model.CoverWait) error
 	SetPodcastRetention(ctx context.Context, pid model.PID, keep int) error
 	SetPodcastAuth(ctx context.Context, pid model.PID, user, pass string) error
 	GetSecret(ctx context.Context, key string) (string, error)
@@ -81,6 +87,14 @@ type Config struct {
 	// another module. The built-in netsafe rss provider is always registered; an
 	// injected provider registers under its own SourceType.
 	Providers []source.Provider
+	// EnclosurePace, when set, holds the built-in provider's downloads (an rss show's and a
+	// manual episode's) to a rate: it is called after every stretch of an enclosure written,
+	// with the stretch's length, at most 32 KiB, and may wait before it returns. The wait is
+	// not counted against Timeout. It is given the download's context, which ends when nobody
+	// waits for the download any more, and should return when that ends. An error of its own
+	// ends the download and is returned from it, not as the provider's failure. Downloads run
+	// side by side, so it must be safe for concurrent use. Injected providers are not paced.
+	EnclosurePace func(ctx context.Context, n int) error
 	// Leaser serializes this package's filesystem mutators against each other. Nil
 	// runs them inline, which is what a standalone Service and this package's own
 	// tests get.
@@ -132,6 +146,7 @@ type Service struct {
 	builtin   source.Provider // the netsafe rss provider, whose parser bounds its feeds
 	now       func() time.Time
 	freeSpace func(dir string) (int64, error)
+	downloads downloads
 
 	libMu sync.Mutex
 	libID int64 // cached internal podcast-library id (0 = unresolved)
@@ -390,7 +405,7 @@ func (s *Service) AddSource(ctx context.Context, url string, sourceType model.So
 	w := feedWrite{feedURL: url, key: key, st: prov.SourceType(), enum: enum, bounded: prov == s.builtin,
 		creds: loginOf(url, user, pass)}
 	if prior != nil {
-		w.pid, w.coverSourceURL, w.coverLocked = prior.PID, prior.CoverSourceURL, prior.CoverLocked
+		w.pid, w.show = prior.PID, prior
 	}
 	dropped := false
 	switch {
@@ -494,7 +509,11 @@ func (s *Service) AddEpisode(ctx context.Context, showPID model.PID, ep model.Fe
 //
 // The show's cover is refreshed from the feed only when the feed's image URL differs
 // from where the cover it holds came from, and never while that cover is locked. Both
-// facts ride along on the PodcastByPID this already does, so neither costs a query.
+// facts ride along on the PodcastByPID this already does, so neither costs a query. A
+// feed that answers NotModified is held to the image it named last (fillCover), so a cover
+// that could not be had is not lost for as long as the feed stands still. An image that
+// cannot be had is asked for again after an hour, then after twice as long each time, up
+// to a day; RefreshCover asks at once.
 //
 // A failure of the provider itself comes back as a *source.ProviderError carrying the
 // reason (source.Reason*) and HTTP status its cause names, and any other error is the
@@ -525,6 +544,9 @@ func (s *Service) sync(ctx context.Context, podcastPID model.PID) (res *model.Up
 	st := pod.SourceType
 	if st == "" {
 		st = model.SourceRSS
+	}
+	if s.cfg.Dir != "" {
+		s.clearPartials(filepath.Join(s.cfg.Dir, folderName(pod)))
 	}
 	if st == model.SourceManual {
 		// A manual show is curated episode by episode; there is no feed to enumerate.
@@ -562,12 +584,15 @@ func (s *Service) sync(ctx context.Context, podcastPID model.PID) (res *model.Up
 				return nil, false, err
 			}
 		}
+		if err := s.fillCover(ctx, pod, loginOf(pod.FeedURL, user, pass)); err != nil {
+			return nil, false, err
+		}
 		return &model.UpsertFeedResult{PodcastPID: podcastPID}, true, nil
 	}
 	// Pass what we know about the cover the show already holds, so an unchanged one is
 	// not re-fetched/re-decoded and a locked one is not fetched at all.
 	res, err = s.upsert(ctx, feedWrite{pid: pod.PID, feedURL: feedURL, key: pod.IdentityKey, st: st, enum: enum,
-		bounded: prov == s.builtin, coverSourceURL: pod.CoverSourceURL, coverLocked: pod.CoverLocked,
+		bounded: prov == s.builtin, show: pod,
 		creds: loginOf(pod.FeedURL, user, pass)})
 	return res, false, err
 }
@@ -647,43 +672,39 @@ func (s *Service) SyncAll(ctx context.Context) (*SyncAllResult, error) {
 // feedWrite is one enumeration's write: the show it lands on (pid, empty for one not yet
 // subscribed), the address, identity and source type it is stored under, whether its
 // feed is already bounded (the built-in provider's parser bounds what it parses), the
-// login it stores with the show (nil keeps the stored one), and the cover and
-// credentials the image fetch goes by.
+// login it stores with the show (nil keeps the stored one), and what the image fetch goes
+// by: the show as stored, nil for a new one, and the credentials.
 type feedWrite struct {
-	pid            model.PID
-	feedURL, key   string
-	st             model.SourceType
-	enum           *source.Enumeration
-	bounded        bool
-	login          *model.FeedLogin
-	coverSourceURL string
-	coverLocked    bool
-	creds          *netsafe.Credentials
+	pid          model.PID
+	feedURL, key string
+	st           model.SourceType
+	enum         *source.Enumeration
+	bounded      bool
+	login        *model.FeedLogin
+	show         *model.Podcast
+	creds        *netsafe.Credentials
 }
 
 // upsert ingests the show image and persists an enumeration under a source type.
 //
-// coverSourceURL is where the cover the show currently holds was fetched from
+// The show's CoverSourceURL is where the cover it currently holds was fetched from
 // (art_map.source_url, empty when it holds none), and the download is skipped when the
-// feed still advertises that same URL. This avoids a multi-MiB fetch + decode on every
+// feed still advertises that same URL (coverDue). This avoids a multi-MiB fetch + decode on every
 // sync of a source that does not answer NotModified, and it compares against the cover
 // we actually have rather than against podcast.image_url, which the feed advances
 // whether or not the picture was ever attached. A cleared cover leaves no art_map row,
 // so this reads empty and the next sync refills it; image_url would still match and
 // leave the show coverless forever.
 //
-// coverLocked short-circuits the whole thing: a locked cover is one the user chose, so
+// CoverLocked short-circuits the whole thing: a locked cover is one the user chose, so
 // there is nothing to fetch. Checking it here rather than at the store is what keeps
 // the compare honest, since attachEntityArtUnlessLockedTx would otherwise discard the
 // bytes after paying for them, every sync, for as long as the lock stands.
 //
-// Two consequences worth knowing. A cover a user set with --no-lock carries no
-// source_url, so the next sync fetches once and the feed re-points it; that is what an
-// unlocked cover means, and it settles after that one fetch. And a fetch that fails
-// attaches nothing, so the compare still differs and the next sync retries. Retrying is
-// right for an outage but not free for a permanently broken image URL, which re-pulls
-// up to episodeImageMaxBytes on every sync that actually re-enumerates. Feeds that
-// answer NotModified never get that far.
+// A cover a user set with --no-lock carries no source_url, so the next sync fetches once
+// and the feed re-points it; that is what an unlocked cover means, and it settles after
+// that one fetch, noteCover keeping so when the two are one picture. A fetch that fails
+// attaches nothing, so the compare still differs and a later sync tries again, spaced out.
 func (s *Service) upsert(ctx context.Context, w feedWrite) (*model.UpsertFeedResult, error) {
 	feed := *w.enum.Feed
 	if !w.bounded {
@@ -695,10 +716,15 @@ func (s *Service) upsert(ctx context.Context, w feedWrite) (*model.UpsertFeedRes
 			"host", netsafe.ShownHost(w.feedURL), "kept", len(feed.Episodes), "dropped", feed.EpisodesDropped)
 	}
 	var img *model.ArtImage
-	if !w.coverLocked && feed.ImageURL != "" && feed.ImageURL != w.coverSourceURL {
-		img = s.fetchImage(ctx, feed.ImageURL, w.creds)
+	var imgErr error
+	asked, err := s.coverDue(ctx, w.show, feed.ImageURL)
+	if err != nil {
+		return nil, err
 	}
-	return s.store.UpsertFeed(ctx, model.UpsertFeedInput{
+	if asked {
+		img, imgErr = s.getImage(ctx, feed.ImageURL, w.creds)
+	}
+	res, err := s.store.UpsertFeed(ctx, model.UpsertFeedInput{
 		Login:        w.login,
 		PodcastPID:   w.pid,
 		FeedURL:      w.feedURL,
@@ -710,6 +736,13 @@ func (s *Service) upsert(ctx context.Context, w feedWrite) (*model.UpsertFeedRes
 		FetchedAtNS:  s.now().UnixNano(),
 		Image:        img,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if asked {
+		s.noteCover(ctx, res.PodcastPID, feed.ImageURL, imgErr)
+	}
+	return res, nil
 }
 
 // List returns the subscribed podcasts.
@@ -790,9 +823,18 @@ func loginOf(feedURL, user, pass string) *netsafe.Credentials {
 // private feed's credential does not outlive the subscription.
 //
 // It unlinks the files itself rather than calling Unfetch, so it holds the podcast
-// filesystem lease around the whole thing.
+// filesystem lease around the whole thing. The partial files of its episodes' downloads go
+// too, and nothing of a show whose title gives it the same folder.
 func (s *Service) Remove(ctx context.Context, pid model.PID) error {
 	return s.lease(ctx, func(ctx context.Context) error {
+		pod, err := s.store.PodcastByPID(ctx, pid)
+		if err != nil {
+			return err
+		}
+		eps, err := s.store.EpisodesByPodcast(ctx, pid, 0)
+		if err != nil {
+			return err
+		}
 		files, err := s.store.RemovePodcast(ctx, pid)
 		if err != nil {
 			return err
@@ -806,47 +848,19 @@ func (s *Service) Remove(ctx context.Context, pid model.PID) error {
 				s.log.Warn("removing episode file on unsubscribe", "path", p, "err", err)
 			}
 		}
+		if s.cfg.Dir != "" {
+			own := make(map[string]bool, len(eps))
+			for _, e := range eps {
+				own[string(e.PID)] = true
+			}
+			folder := filepath.Join(s.cfg.Dir, folderName(pod))
+			s.removePartials(folder, func(e fs.DirEntry) bool {
+				episode, _, _ := strings.Cut(e.Name(), "-")
+				return own[episode]
+			})
+			files = append(files, filepath.Join(folder, partialExt)) // the folder, for the prune
+		}
 		s.pruneFolders(files...)
 		return nil
 	})
-}
-
-// fetchImage downloads and decodes an image for the art store, best effort: a
-// failure logs and returns nil so a missing/oversized image never blocks a sync. It
-// is the one constructor behind the show image, the episode image, and the manual
-// import, so stamping "feed" and the fetched URL here covers all three. login is the
-// show's, sent only at its origin.
-func (s *Service) fetchImage(ctx context.Context, url string, login *netsafe.Credentials) *model.ArtImage {
-	if strings.TrimSpace(url) == "" {
-		return nil
-	}
-	resp, err := s.client.Do(ctx, netsafe.Request{URL: url, AcceptMIME: imageMIME, MaxBytes: episodeImageMaxBytes,
-		Credentials: login})
-	if err != nil {
-		s.log.Debug("podcast image fetch failed", "host", netsafe.ShownHost(url), "err", err)
-		return nil
-	}
-	// Describe recognizes an AVIF/HEIC channel image on its magic alone, the same second
-	// chance probeArtImage gives a user-supplied one. Without it a feed publishing an
-	// exotic-but-valid image attaches nothing, and since the sync compares against the
-	// cover it holds rather than the URL the feed advertises, nothing would ever advance
-	// and every later sync would re-download it.
-	//
-	// The response's own Content-Type is deliberately not a fallback here, where it is
-	// one for a hand-set cover. A remote server naming its bytes image/anything would get
-	// them attached, and upsert then skips the fetch while the feed advertises the same
-	// URL, so one bad answer pins a broken cover until someone intervenes. Discarding it
-	// costs a re-download on the next sync and heals itself.
-	info := art.Describe(resp.Body)
-	if info.Format == "" {
-		// Re-probe for the reason, the way the cover-art provider does: a feed serving an
-		// error page and one serving a truncated image should not log identically.
-		_, _, _, perr := art.Probe(resp.Body)
-		s.log.Debug("podcast image undecodable", "host", netsafe.ShownHost(url), "bytes", len(resp.Body), "err", perr)
-		return nil
-	}
-	return &model.ArtImage{
-		Data: resp.Body, Hash: info.Hash, Format: info.Format, Width: info.Width, Height: info.Height,
-		Attribution: model.Attribution{Source: model.SourceFeed, SourceURL: url},
-	}
 }

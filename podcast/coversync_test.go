@@ -3,6 +3,7 @@ package podcast_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -12,8 +13,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/colespringer/waxbin/art"
 	"github.com/colespringer/waxbin/internal/testcatalog"
@@ -21,7 +24,9 @@ import (
 	"github.com/colespringer/waxbin/meta"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/podcast"
+	"github.com/colespringer/waxbin/source"
 	"github.com/colespringer/waxbin/store/sqlite"
+	"github.com/colespringer/waxbin/waxerr"
 	"golang.org/x/image/bmp"
 )
 
@@ -44,17 +49,23 @@ func testPNGBytes(t *testing.T, w, h int) []byte {
 
 // coverFixture serves a one-episode feed plus its channel image, counting requests to
 // the image path. source.Mock cannot drive any of this: fetchImage goes through the
-// netsafe client podcast.New builds internally, which no mock hook sees.
+// netsafe client podcast.New builds internally, which no mock hook sees. The service runs
+// on the fixture's clock, which stands still until a test moves it.
 type coverFixture struct {
 	svc     *podcast.Service
 	store   *sqlite.Store
+	logs    *syncBuffer
 	feed    string
 	mu      sync.Mutex
+	now     time.Time
 	hits    int
 	status  int
 	body    []byte
 	mimeStr string
+	art     string // the path of the feed's image, none when empty
+	etag    string // the feed's validator, answered 304 when it comes back; none when empty
 	guid    string // the feed's <podcast:guid>, none when empty
+	onImage func() // runs as the image is asked for, when set
 }
 
 func newCoverFixture(t *testing.T) *coverFixture {
@@ -68,38 +79,52 @@ func newCoverFixture(t *testing.T) *coverFixture {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	f := &coverFixture{store: st, status: http.StatusOK, body: tinyPNG(t), mimeStr: "image/png"}
+	f := &coverFixture{store: st, status: http.StatusOK, body: tinyPNG(t), mimeStr: "image/png", art: "/art/1.png",
+		logs: &syncBuffer{}, now: time.Unix(1_700_000_000, 0)}
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
 	mux.HandleFunc("/feed.xml", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		guid := ""
+		guid, img, etag := "", "", f.etag
 		if f.guid != "" {
 			guid = "<podcast:guid>" + f.guid + "</podcast:guid>"
 		}
+		if f.art != "" {
+			img = `<itunes:image href="` + srv.URL + f.art + `"/>`
+		}
 		f.mu.Unlock()
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+			if r.Header.Get("If-None-Match") == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
 		w.Header().Set("Content-Type", "application/rss+xml")
 		_, _ = io.WriteString(w, fmt.Sprintf(`<?xml version="1.0"?>
 <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
      xmlns:podcast="https://podcastindex.org/namespace/1.0">
   <channel>
     <title>Cover Cast</title>%s
-    <itunes:image href="%s/art.png"/>
+    %s
     <item>
       <title>Only Episode</title>
       <guid>ep-1</guid>
       <enclosure url="%s/1.mp3" length="9" type="audio/mpeg"/>
     </item>
   </channel>
-</rss>`, guid, srv.URL, srv.URL))
+</rss>`, guid, img, srv.URL))
 	})
-	mux.HandleFunc("/art.png", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/art/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.hits++
-		status, body, mimeStr := f.status, f.body, f.mimeStr
+		status, body, mimeStr, onImage := f.status, f.body, f.mimeStr, f.onImage
 		f.mu.Unlock()
+		if onImage != nil {
+			onImage()
+		}
 		if status != http.StatusOK {
 			w.WriteHeader(status)
 			return
@@ -109,9 +134,45 @@ func newCoverFixture(t *testing.T) *coverFixture {
 	})
 
 	f.feed = srv.URL + "/feed.xml"
-	f.svc = podcast.New(st, meta.NewReader(), podcast.Config{Dir: t.TempDir()},
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	f.restart(t)
 	return f
+}
+
+// restart puts a new service over the store, as another process is.
+func (f *coverFixture) restart(t *testing.T) {
+	t.Helper()
+	f.svc = podcast.New(f.store, meta.NewReader(), podcast.Config{Dir: t.TempDir()},
+		slog.New(slog.NewTextHandler(f.logs, nil)))
+	podcast.SetClock(f.svc, func() time.Time {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.now
+	})
+}
+
+// later moves the fixture's clock on.
+func (f *coverFixture) later(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now = f.now.Add(d)
+}
+
+// publish changes the feed: the path of its image and its validator.
+func (f *coverFixture) publish(art, etag string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.art, f.etag = art, etag
+}
+
+// sync syncs the show, asserting how many image requests have been made in all.
+func (f *coverFixture) sync(t *testing.T, pid model.PID, step string, hits int) {
+	t.Helper()
+	if _, err := f.svc.Sync(context.Background(), pid); err != nil {
+		t.Fatalf("%s: sync: %v", step, err)
+	}
+	if got := f.imageHits(); got != hits {
+		t.Fatalf("%s: %d image requests in all, want %d", step, got, hits)
+	}
 }
 
 func (f *coverFixture) imageHits() int {
@@ -233,8 +294,8 @@ func TestSyncRefillsClearedCover(t *testing.T) {
 	}
 }
 
-// A failed fetch attaches nothing, so source_url stays as it was and the next sync
-// tries again rather than deciding the cover is current.
+// A failed fetch attaches nothing, so source_url stays as it was and a later sync tries
+// again rather than deciding the cover is current.
 func TestSyncRetriesAfterFailedCoverFetch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -249,6 +310,7 @@ func TestSyncRetriesAfterFailedCoverFetch(t *testing.T) {
 	}
 
 	f.setStatus(http.StatusOK)
+	f.later(time.Hour)
 	if _, err := f.svc.Sync(ctx, pid); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
@@ -390,7 +452,7 @@ func TestSyncAttachesBMPChannelImage(t *testing.T) {
 
 // What a feed says its bytes are carries no weight here, unlike a cover a person sets by
 // hand with --format. A server answering image/bmp over something that is not one gets
-// nothing attached, so the next sync fetches again and the show heals itself once the
+// nothing attached, so a later sync fetches again and the show heals itself once the
 // host fixes it. Trusting the header would attach the broken cover and then skip the
 // fetch forever, since upsert compares the advertised URL against the one on file.
 func TestSyncDiscardsMisdeclaredImage(t *testing.T) {
@@ -405,6 +467,7 @@ func TestSyncDiscardsMisdeclaredImage(t *testing.T) {
 	}
 
 	f.setImage(bmpBytes(t, 12, 12), "image/bmp")
+	f.later(time.Hour)
 	if _, err := f.svc.Sync(ctx, pid); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
@@ -435,4 +498,324 @@ func TestSyncBoundsAnOversizedChannelImage(t *testing.T) {
 	if got := f.imageHits(); got != 1 {
 		t.Errorf("image requests after a no-op sync = %d, want 1", got)
 	}
+}
+
+// userCover sets a picture of the user's own on the show, locked or not, and returns its
+// hash.
+func (f *coverFixture) userCover(t *testing.T, pid model.PID, lock bool) string {
+	t.Helper()
+	if _, err := f.store.SetEntityArt(context.Background(), model.ArtPodcast, pid, model.ArtRoleFront, testPNGBytes(t, 8, 8), "",
+		model.Attribution{Source: model.SourceUser}, model.LockOf(lock), true); err != nil {
+		t.Fatalf("set a cover: %v", err)
+	}
+	return f.coverHash(t, pid)
+}
+
+// clearCover takes the show's cover away without locking the slot.
+func (f *coverFixture) clearCover(t *testing.T, pid model.PID) {
+	t.Helper()
+	if _, err := f.store.SetEntityArt(context.Background(), model.ArtPodcast, pid, model.ArtRoleFront, nil, "",
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false), true); err != nil {
+		t.Fatalf("clear the cover: %v", err)
+	}
+}
+
+// TestNotModifiedSyncFillsABareShow: a show whose image could not be had when it was
+// subscribed gets it from a later sync though the feed never changes again, and the change
+// feed says so.
+func TestNotModifiedSyncFillsABareShow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newCoverFixture(t)
+	f.publish("/art/1.png", `"v1"`)
+	f.setStatus(http.StatusBadGateway)
+	pid := f.subscribe(t)
+	f.setStatus(http.StatusOK)
+	f.later(time.Hour)
+	since, err := f.store.LatestChangeSeq(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sync(t, pid, "an hour on", 2)
+	if f.coverHash(t, pid) == "" {
+		t.Fatal("the show is still bare")
+	}
+	changes, err := f.store.ChangesSince(ctx, since)
+	if err != nil || len(changes) != 1 || changes[0].EntityType != "podcast" || changes[0].EntityPID != pid {
+		t.Errorf("changes = %+v (err %v), want the show's own", changes, err)
+	}
+	pod, err := f.svc.Get(ctx, pid)
+	if err != nil || pod.LastFetchedAt != f.now.UnixNano() || pod.ETag != `"v1"` {
+		t.Errorf("the show reads as fetched at %d with %s (err %v), want %d and its validator", pod.LastFetchedAt, pod.ETag, err, f.now.UnixNano())
+	}
+	f.sync(t, pid, "once it is there", 2)
+}
+
+// TestNotModifiedSyncTakesAChangedImageThatFailed: the feed named another image, which
+// could not be had; the old cover stands until a later sync, answered 304, brings it.
+func TestNotModifiedSyncTakesAChangedImageThatFailed(t *testing.T) {
+	t.Parallel()
+	f := newCoverFixture(t)
+	f.publish("/art/1.png", `"v1"`)
+	pid := f.subscribe(t)
+	old := f.coverHash(t, pid)
+	f.publish("/art/2.png", `"v2"`)
+	f.setImage(testPNGBytes(t, 9, 9), "image/png")
+	f.setStatus(http.StatusNotFound)
+	f.sync(t, pid, "the changed feed", 2)
+	if f.coverHash(t, pid) != old {
+		t.Fatal("an image that could not be had took the old cover away")
+	}
+	f.setStatus(http.StatusOK)
+	f.later(time.Hour)
+	f.sync(t, pid, "the 304 after it", 3)
+	if got := f.coverHash(t, pid); got == old || got == "" {
+		t.Errorf("cover = %q, want the image the feed names now", got)
+	}
+}
+
+// TestNotModifiedSyncLeavesALockedCover: a cover the user locked is owed nothing, though it
+// did not come from the feed; unlocked, it is.
+func TestNotModifiedSyncLeavesALockedCover(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newCoverFixture(t)
+	f.publish("/art/1.png", `"v1"`)
+	pid := f.subscribe(t)
+	mine := f.userCover(t, pid, true)
+	f.sync(t, pid, "locked", 1)
+	if f.coverHash(t, pid) != mine {
+		t.Fatal("the locked cover changed")
+	}
+	if _, err := f.store.SetArtLock(ctx, model.ArtPodcast, pid, model.ArtRoleFront, false); err != nil {
+		t.Fatal(err)
+	}
+	f.sync(t, pid, "unlocked", 2)
+	if f.coverHash(t, pid) == mine {
+		t.Error("the unlocked cover never gave way to the feed's")
+	}
+}
+
+// TestSyncSpacesOutADeadImage: an image that cannot be had is asked for again after an
+// hour, then twice as long each time up to a day, whether the feed changed or not, and is
+// logged once. Another image is asked for at once.
+func TestSyncSpacesOutADeadImage(t *testing.T) {
+	t.Parallel()
+	for _, etag := range []string{"", `"v1"`} {
+		t.Run("etag "+etag, func(t *testing.T) {
+			t.Parallel()
+			f := newCoverFixture(t)
+			f.publish("/art/1.png", etag)
+			f.setStatus(http.StatusNotFound)
+			pid := f.subscribe(t)
+			hits := 1
+			for _, hours := range []int{1, 2, 4, 8, 16, 24, 24} {
+				f.later(time.Duration(hours)*time.Hour - time.Second)
+				f.sync(t, pid, fmt.Sprintf("short of %d hours", hours), hits)
+				f.later(time.Second)
+				hits++
+				f.sync(t, pid, fmt.Sprintf("%d hours on", hours), hits)
+			}
+			if got := strings.Count(f.logs.String(), "level=WARN"); got != 1 {
+				t.Errorf("%d warnings for one dead image, want 1:\n%s", got, f.logs)
+			}
+			f.publish("/art/2.png", `"v2"`)
+			hits++
+			f.sync(t, pid, "another image", hits)
+			if got := strings.Count(f.logs.String(), "level=WARN"); got != 2 {
+				t.Errorf("%d warnings for two dead images, want 2", got)
+			}
+			f.later(time.Hour)
+			f.setStatus(http.StatusOK)
+			f.sync(t, pid, "the other image an hour on", hits+1)
+			if f.coverHash(t, pid) == "" {
+				t.Error("the show is still bare")
+			}
+			// Once had, an image lost again starts over.
+			f.clearCover(t, pid)
+			f.setStatus(http.StatusNotFound)
+			f.sync(t, pid, "gone again", hits+2)
+			f.later(time.Hour)
+			f.sync(t, pid, "an hour after it went", hits+3)
+			if got := strings.Count(f.logs.String(), "level=WARN"); got != 3 {
+				t.Errorf("%d warnings once the image went again, want 3", got)
+			}
+		})
+	}
+}
+
+// TestRefreshCover: the show's image is fetched on demand, whatever the wait and though the
+// cover came from the same address, and the answer says whether the cover changed.
+func TestRefreshCover(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newCoverFixture(t)
+	f.publish("/art/1.png", `"v1"`)
+	f.setStatus(http.StatusNotFound)
+	pid := f.subscribe(t)
+	refresh := func(step string, changed bool, hits int) {
+		t.Helper()
+		got, err := f.svc.RefreshCover(ctx, pid)
+		if err != nil || got != changed || f.imageHits() != hits {
+			t.Fatalf("%s: changed %t (err %v) after %d image requests, want %t after %d", step, got, err, f.imageHits(), changed, hits)
+		}
+	}
+	_, err := f.svc.RefreshCover(ctx, pid)
+	var pe *source.ProviderError
+	if !errors.As(err, &pe) || pe.Status != http.StatusNotFound || f.imageHits() != 2 {
+		t.Fatalf("a dead image = %v after %d requests, want the host's 404", err, f.imageHits())
+	}
+	f.setStatus(http.StatusOK)
+	refresh("inside the wait", true, 3)
+	first := f.coverHash(t, pid)
+	f.clearCover(t, pid)
+	f.sync(t, pid, "cleared once it was had", 4)
+	refresh("the same picture", false, 5)
+	f.setImage(testPNGBytes(t, 9, 9), "image/png")
+	refresh("another picture at the same address", true, 6)
+	second := f.coverHash(t, pid)
+	if first == "" || second == first {
+		t.Fatalf("covers %q then %q, want two pictures", first, second)
+	}
+
+	f.setImage([]byte("not a picture"), "image/png")
+	if _, err := f.svc.RefreshCover(ctx, pid); !source.IsProviderError(err) || f.coverHash(t, pid) != second {
+		t.Fatalf("bytes that are no picture = %v, want the host's failure and the cover left", err)
+	}
+
+	mine := f.userCover(t, pid, true)
+	before := f.imageHits()
+	if _, err := f.svc.RefreshCover(ctx, pid); !waxerr.Is(err, waxerr.CodeLocked) || f.coverHash(t, pid) != mine || f.imageHits() != before {
+		t.Fatalf("a locked cover = %v, want CodeLocked with nothing fetched", err)
+	}
+	if _, err := f.svc.RefreshCover(ctx, model.NewPID()); !waxerr.Is(err, waxerr.CodeNotFound) {
+		t.Errorf("no such show = %v, want CodeNotFound", err)
+	}
+	bare, err := f.svc.AddManual(ctx, "By Hand", podcast.ManualOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RefreshCover(ctx, bare.PID); !waxerr.Is(err, waxerr.CodeInvalid) || source.IsProviderError(err) {
+		t.Errorf("a show that names no image = %v, want CodeInvalid", err)
+	}
+}
+
+// TestACoverLockedDuringItsFetchStands: a lock that lands while the feed's image is on its
+// way keeps the user's cover, which a sync takes in stride and a refresh by hand reports.
+func TestACoverLockedDuringItsFetchStands(t *testing.T) {
+	t.Parallel()
+	f := newCoverFixture(t)
+	f.publish("/art/1.png", `"v1"`)
+	f.setStatus(http.StatusNotFound)
+	pid := f.subscribe(t)
+	f.setStatus(http.StatusOK)
+	f.later(time.Hour)
+	var mine string
+	f.mu.Lock()
+	f.onImage = func() { mine = f.userCover(t, pid, true) }
+	f.mu.Unlock()
+	f.sync(t, pid, "locked meanwhile", 2)
+	if got := f.coverHash(t, pid); got != mine {
+		t.Fatalf("cover after the sync = %q, want the user's %q", got, mine)
+	}
+	if _, err := f.store.SetArtLock(context.Background(), model.ArtPodcast, pid, model.ArtRoleFront, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RefreshCover(context.Background(), pid); !waxerr.Is(err, waxerr.CodeLocked) || f.coverHash(t, pid) != mine {
+		t.Fatalf("a refresh locked meanwhile = %v, want CodeLocked and the user's cover", err)
+	}
+	f.mu.Lock()
+	f.onImage = nil
+	f.mu.Unlock()
+	f.sync(t, pid, "still locked", 3)
+	if _, err := f.store.SetArtLock(context.Background(), model.ArtPodcast, pid, model.ArtRoleFront, false); err != nil {
+		t.Fatal(err)
+	}
+	f.sync(t, pid, "unlocked", 4)
+	if f.coverHash(t, pid) == mine {
+		t.Error("the unlocked cover never gave way to the feed's")
+	}
+}
+
+// TestACanceledSyncSaysNothingOfTheImage: a sync called off while the image is on its way
+// holds nothing against it.
+func TestACanceledSyncSaysNothingOfTheImage(t *testing.T) {
+	t.Parallel()
+	f := newCoverFixture(t)
+	f.publish("/art/1.png", `"v1"`)
+	pid := f.subscribe(t)
+	f.clearCover(t, pid)
+	ctx, cancel := context.WithCancel(context.Background())
+	f.mu.Lock()
+	f.onImage = cancel
+	f.mu.Unlock()
+	if _, err := f.svc.Sync(ctx, pid); err == nil {
+		t.Fatal("the canceled sync reported no error")
+	}
+	if strings.Contains(f.logs.String(), "level=WARN") {
+		t.Errorf("the canceled sync warned:\n%s", f.logs)
+	}
+	f.sync(t, pid, "the next sync", 3)
+	if f.coverHash(t, pid) == "" {
+		t.Error("the show is still bare")
+	}
+}
+
+// TestTheFeedsOwnPictureSetByHandIsFetchedOnce: a cover the user saved from the feed and set
+// without a lock is theirs and the picture the feed names, so a sync that finds so has
+// nothing to ask for until the show holds another, or none.
+func TestTheFeedsOwnPictureSetByHandIsFetchedOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, etag := range []string{"", `"v1"`} {
+		t.Run("etag "+etag, func(t *testing.T) {
+			t.Parallel()
+			f := newCoverFixture(t)
+			f.publish("/art/1.png", etag)
+			pid := f.subscribe(t)
+			fromFeed := f.coverHash(t, pid)
+			if _, err := f.store.SetEntityArt(ctx, model.ArtPodcast, pid, model.ArtRoleFront, f.body, "", model.Attribution{Source: model.SourceUser}, model.LockOff, true); err != nil {
+				t.Fatal(err)
+			}
+			f.sync(t, pid, "the first sync", 2)
+			for range 4 {
+				f.later(48 * time.Hour)
+				f.sync(t, pid, "a later sync", 2)
+			}
+			if strings.Contains(f.logs.String(), "level=WARN") {
+				t.Errorf("a picture that was had is warned about:\n%s", f.logs)
+			}
+			f.clearCover(t, pid)
+			f.sync(t, pid, "cleared", 3)
+			if f.coverHash(t, pid) != fromFeed {
+				t.Error("the cleared cover did not come back from the feed")
+			}
+		})
+	}
+}
+
+// TestTheWaitForADeadImageOutlivesTheProcess: a command run from a timer is a process a
+// sync, and one asks for a dead image, and warns of it, no more often than a server does.
+func TestTheWaitForADeadImageOutlivesTheProcess(t *testing.T) {
+	t.Parallel()
+	f := newCoverFixture(t)
+	f.publish("/art/1.png", `"v1"`)
+	f.setStatus(http.StatusNotFound)
+	pid := f.subscribe(t)
+	hits := 1
+	for _, hours := range []int{1, 2, 4} {
+		f.restart(t)
+		f.later(time.Duration(hours)*time.Hour - time.Second)
+		f.sync(t, pid, fmt.Sprintf("short of %d hours", hours), hits)
+		f.restart(t)
+		f.later(time.Second)
+		hits++
+		f.sync(t, pid, fmt.Sprintf("%d hours on", hours), hits)
+	}
+	if got := strings.Count(f.logs.String(), "level=WARN"); got != 1 {
+		t.Errorf("%d warnings for one dead image, want 1:\n%s", got, f.logs)
+	}
+	// A clock set back does not hold the image off until it catches up.
+	f.later(-1000 * time.Hour)
+	f.sync(t, pid, "the clock set back", hits+1)
 }

@@ -25,6 +25,7 @@ func newPodcastCmd(g *globals) *cobra.Command {
 		newPodcastShowCmd(g),
 		newPodcastEpisodeCmd(g),
 		newPodcastSyncCmd(g),
+		newPodcastRefreshCoverCmd(g),
 		newPodcastDownloadCmd(g),
 		newPodcastUnfetchCmd(g),
 		newPodcastTranscriptCmd(g),
@@ -525,6 +526,40 @@ func newPodcastSyncCmd(g *globals) *cobra.Command {
 			}
 			fmt.Fprintf(out(cmd), "Synced %d feeds: %d new, %d updated (%d failed)\n", len(res.Results), added, updated, len(failures))
 			return nil
+		},
+	}
+}
+
+func newPodcastRefreshCoverCmd(g *globals) *cobra.Command {
+	return &cobra.Command{
+		Use:   "refresh-cover <pid>",
+		Short: "Fetch a show's cover from its feed's image again",
+		Long: "Fetches the image the show's feed names and makes it the show's cover, even when the cover came from " +
+			"that address before. A sync does this by itself only when the feed names another image or the show " +
+			"lacks the one it names, and it waits an hour or more to ask again for an image it could not have.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			m, _, err := g.openMutator(cmd)
+			if err != nil {
+				return err
+			}
+			defer m.Close()
+			show := model.PID(args[0])
+			changed, err := m.RefreshCover(ctx(cmd), show)
+			if waxerr.Is(err, waxerr.CodeLocked) {
+				return withHint(err, "release it with `"+artUnlockCmd(model.ArtPodcast, show, model.ArtRoleFront)+"`")
+			}
+			if err != nil {
+				return withHint(err, hintForShow(err, show))
+			}
+			msg := "The cover is the picture the feed serves already.\n"
+			if changed {
+				msg = "Cover changed.\n"
+			}
+			return reply(cmd, g, struct {
+				PodcastPID model.PID `json:"podcastPid"`
+				Changed    bool      `json:"changed"`
+			}{show, changed}, msg)
 		},
 	}
 }

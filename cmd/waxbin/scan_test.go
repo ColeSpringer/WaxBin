@@ -200,6 +200,35 @@ func TestScanResultCountsGoneParts(t *testing.T) {
 	}
 }
 
+// TestScanResultCountsArtistPictures: a scan that took pictures from artists' folders says so
+// in both outputs, since no item changed to tell of it.
+func TestScanResultCountsArtistPictures(t *testing.T) {
+	t.Parallel()
+	render := func(asJSON bool, res scan.Result) string {
+		cmd := &cobra.Command{}
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		if err := renderScanResult(cmd, &globals{jsonOut: asJSON}, "J1", res, nil); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	if out := render(false, scan.Result{ArtistArt: 2}); !strings.Contains(out, "artist art:   2") {
+		t.Errorf("scan text does not count the artists' pictures:\n%s", out)
+	}
+	if out := render(false, scan.Result{}); strings.Contains(out, "artist art") {
+		t.Errorf("a scan that moved none says:\n%s", out)
+	}
+	var env struct {
+		Data struct {
+			ArtistArt int `json:"artistArt"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(render(true, scan.Result{ArtistArt: 2})), &env); err != nil || env.Data.ArtistArt != 2 {
+		t.Errorf("scan json = %+v (err %v), want artistArt 2", env, err)
+	}
+}
+
 // TestScanResultCarriesTheFoldMap: a scan that changed items' identities says so: the
 // JSON maps each, and the text counts them.
 func TestScanResultCarriesTheFoldMap(t *testing.T) {

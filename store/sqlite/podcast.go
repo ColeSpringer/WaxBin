@@ -231,6 +231,73 @@ func (s *Store) MovePodcastFeed(ctx context.Context, pid model.PID, feedURL stri
 	})
 }
 
+// AttachPodcastCover makes img a show's cover outside a feed write, reporting whether the
+// cover changed, which emits the show's delta. A cover the user locked is CodeLocked.
+func (s *Store) AttachPodcastCover(ctx context.Context, pid model.PID, img *model.ArtImage) (bool, error) {
+	const op = "store.AttachPodcastCover"
+	pic, err := s.examineArt(ctx, img)
+	if err != nil {
+		return false, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	changed := false
+	err = s.writeTx(ctx, func(tx *sql.Tx) error {
+		id, err := idByPIDTx(ctx, tx, "podcast", pid, op)
+		if err != nil {
+			return err
+		}
+		locked, err := artFillBlockedTx(ctx, tx, model.ArtPodcast, id, model.ArtRoleFront)
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if locked {
+			return waxerr.New(waxerr.CodeLocked, op, "the show's cover is locked: "+string(pid))
+		}
+		if changed, err = attachEntityArtTxChanged(ctx, tx, string(model.ArtPodcast), id, pic); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if !changed {
+			return nil
+		}
+		return appendChange(ctx, tx, "podcast", pid, model.OpUpdate)
+	})
+	if err != nil {
+		return false, err
+	}
+	return changed, nil
+}
+
+// PodcastCoverWait reads why a show's syncs leave its feed's image alone, nil when they do
+// not.
+func (s *Store) PodcastCoverWait(ctx context.Context, pid model.PID) (*model.CoverWait, error) {
+	const op = "store.PodcastCoverWait"
+	var w model.CoverWait
+	err := s.rdb().QueryRowContext(ctx, `SELECT w.url, w.asked_at, w.wait_ns, w.held FROM podcast_cover_wait w
+		JOIN podcast p ON p.id = w.podcast_id WHERE p.pid = ?`, string(pid)).Scan(&w.URL, &w.AskedAtNS, &w.WaitNS, &w.Held)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	return &w, nil
+}
+
+// SetPodcastCoverWait records why a show's syncs leave its feed's image alone, or with nil
+// that they need not. Nothing a consumer sees changed, so it emits no delta, and a show gone
+// since is no error.
+func (s *Store) SetPodcastCoverWait(ctx context.Context, pid model.PID, w *model.CoverWait) error {
+	const op = "store.SetPodcastCoverWait"
+	return s.writeTx(ctx, func(tx *sql.Tx) error {
+		if w == nil {
+			_, err := tx.ExecContext(ctx, "DELETE FROM podcast_cover_wait WHERE podcast_id = (SELECT id FROM podcast WHERE pid = ?)", string(pid))
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO podcast_cover_wait(podcast_id, url, asked_at, wait_ns, held)
+			SELECT id, ?, ?, ?, ? FROM podcast WHERE pid = ?`, w.URL, w.AskedAtNS, w.WaitNS, w.Held, string(pid))
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
+	})
+}
+
 // UpsertShow creates or updates a show without enumerating a feed: a manual show, or
 // a provider-backed channel added before its first enumeration. Episodes are added
 // separately via UpsertEpisode. It returns the show pid and whether it was created.

@@ -12,8 +12,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/colespringer/waxbin/identity"
@@ -43,8 +45,45 @@ type DownloadResult struct {
 // only to requests at its feed's origin. A provider's failure, including an enclosure
 // that is not media (source.ReasonMediaType), is a *source.ProviderError, as for Sync;
 // a file that refuses the bytes is the catalog's.
+//
+// An episode has one download at a time: a call for one already on its way waits for that
+// one and gets its answer. A call whose ctx ends stops waiting, and the download stops with
+// the last of them.
 func (s *Service) Download(ctx context.Context, episodePID model.PID) (*DownloadResult, error) {
 	const op = "podcast.Download"
+	d := s.downloads.join(ctx, episodePID, func(ctx context.Context) (*DownloadResult, error) {
+		return s.download(ctx, episodePID)
+	})
+	select {
+	case <-d.done:
+	case <-ctx.Done():
+		if !s.downloads.leave(episodePID, d) {
+			return nil, waxerr.FromContext(op, ctx.Err(), waxerr.CodeCanceled)
+		}
+		// The last to leave sees the partial file gone, or the download done after all.
+		<-d.done
+		if d.err != nil {
+			return nil, waxerr.FromContext(op, ctx.Err(), waxerr.CodeCanceled)
+		}
+	}
+	if d.err != nil {
+		return nil, d.err
+	}
+	res := *d.res
+	return &res, nil
+}
+
+// download is Download's work, done once for everybody waiting. A panic, an injected
+// provider's most likely, is its failure rather than the process's, since it runs on a
+// goroutine no caller can recover for.
+func (s *Service) download(ctx context.Context, episodePID model.PID) (res *DownloadResult, err error) {
+	const op = "podcast.Download"
+	defer func() {
+		if p := recover(); p != nil {
+			s.log.Error("fetching an episode panicked", "episode", episodePID, "panic", p, "stack", string(debug.Stack()))
+			res, err = nil, waxerr.New(waxerr.CodeInternal, op, fmt.Sprintf("panic: %v", p))
+		}
+	}()
 	if strings.TrimSpace(s.cfg.Dir) == "" {
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "no podcast download directory configured")
 	}
@@ -74,13 +113,17 @@ func (s *Service) Download(ctx context.Context, episodePID model.PID) (*Download
 	if err := os.MkdirAll(pathx.Long(folder), 0o755); err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
+	s.clearPartials(folder)
 	if err := s.preflightSpace(folder, ep.EnclosureSize); err != nil {
 		return nil, err
 	}
 
+	// The partial file is this attempt's own: one called off can still be ending as the next
+	// begins.
 	filename := downloadFilename(ep)
 	dst := filepath.Join(folder, filename)
-	tmp := dst + ".part"
+	tmp := dst + "." + string(model.NewPID()) + partialExt
+	defer func() { _ = os.Remove(pathx.Long(tmp)) }() // gone already once it is the episode's file
 
 	// Stream to a temp file then rename, so an interrupted download never leaves a
 	// truncated file masquerading as a complete episode. The content hash is computed
@@ -97,7 +140,6 @@ func (s *Service) Download(ctx context.Context, episodePID model.PID) (*Download
 		URL: ep.EnclosureURL, User: user, Pass: pass, AuthOrigin: pod.FeedURL, MaxBytes: s.cfg.MaxEnclosureBytes,
 	})
 	if err != nil {
-		_ = os.Remove(pathx.Long(tmp))
 		return nil, err
 	}
 	// Fetched above the lease region below, deliberately: it is an HTTP GET of up to
@@ -131,7 +173,6 @@ func (s *Service) Download(ctx context.Context, episodePID model.PID) (*Download
 			return err
 		}
 		if err := os.Rename(pathx.Long(tmp), pathx.Long(dst)); err != nil {
-			_ = os.Remove(pathx.Long(tmp))
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		file, err := s.fileRow(ctx, dst, n, contentHash)
@@ -165,11 +206,10 @@ func (s *Service) Download(ctx context.Context, episodePID model.PID) (*Download
 		}
 		return nil
 	}); err != nil {
-		_ = os.Remove(pathx.Long(tmp))
 		return nil, err
 	}
 
-	res := &DownloadResult{EpisodePID: episodePID, FilePID: filePID, Path: dst, Bytes: n}
+	res = &DownloadResult{EpisodePID: episodePID, FilePID: filePID, Path: dst, Bytes: n}
 	if ep.TranscriptURL != "" {
 		if s.fetchTranscript(ctx, login, episodePID, ep.TranscriptURL, ep.TranscriptType) {
 			res.Transcript = true
@@ -181,6 +221,68 @@ func (s *Service) Download(ctx context.Context, episodePID model.PID) (*Download
 		}
 	}
 	return res, nil
+}
+
+// partialExt ends the name of a download still coming in. One unwritten for partialAge was
+// left behind; a running download keeps its own fresh (keepFresh), which says so to another
+// process too, such as a command borrowing a server's catalog.
+const (
+	partialExt = ".part"
+	partialAge = time.Hour
+)
+
+// keepFresh marks the partial file at path as in use until stop is called, however long
+// nothing is written to it: a host can hold a download for hours.
+func keepFresh(path string) (stop func()) {
+	done, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		t := time.NewTicker(partialAge / 4)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				now := time.Now()
+				_ = os.Chtimes(pathx.Long(path), now, now)
+			}
+		}
+	}()
+	return func() { close(done); <-ended }
+}
+
+// clearPartials removes the partial files that downloads into a show's folder left when their
+// process was killed.
+func (s *Service) clearPartials(folder string) {
+	s.removePartials(folder, func(e fs.DirEntry) bool {
+		stem := strings.TrimSuffix(e.Name(), partialExt)
+		attempt := strings.LastIndexByte(stem, '.')
+		episode, _, dashed := strings.Cut(stem, "-")
+		if !dashed || attempt < 0 || !model.PID(stem[attempt+1:]).Valid() || !model.PID(episode).Valid() {
+			return false
+		}
+		info, err := e.Info()
+		return err == nil && time.Since(info.ModTime()) >= partialAge
+	})
+}
+
+// removePartials removes the files of a folder with a partial file's extension that left
+// picks out.
+func (s *Service) removePartials(folder string, left func(fs.DirEntry) bool) {
+	entries, err := os.ReadDir(pathx.Long(folder))
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), partialExt) || !left(e) {
+			continue
+		}
+		path := filepath.Join(folder, e.Name())
+		if err := os.Remove(pathx.Long(path)); err != nil && !os.IsNotExist(err) {
+			s.log.Warn("removing a partial download", "path", path, "err", err)
+		}
+	}
 }
 
 // FetchChapters fetches and stores the chapters document an episode's feed declared, on
@@ -383,7 +485,12 @@ func (s *Service) fetchTo(ctx context.Context, prov source.Provider, path string
 	if err != nil {
 		return 0, "", waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
+	defer f.Close() // for a provider that panics; closed for real below
+	defer keepFresh(path)()
 	dst := &destWriter{w: f}
+	if s.cfg.EnclosurePace != nil && prov == s.builtin {
+		dst.pace = func(n int) error { return s.cfg.EnclosurePace(ctx, n) }
+	}
 	res, ferr := prov.Fetch(ctx, req, dst)
 	cerr := f.Close()
 	switch {
@@ -391,6 +498,8 @@ func (s *Service) fetchTo(ctx context.Context, prov source.Provider, path string
 		// The file's own refusal comes first: a provider that failed after it, or carried
 		// on over it, did not fail on its own account, and a success over it is truncated.
 		return 0, "", waxerr.Wrap(waxerr.CodeIO, op, dst.err)
+	case dst.paceErr != nil:
+		return 0, "", waxerr.FromContext(op, dst.paceErr, waxerr.CodeIO)
 	case ferr != nil:
 		return 0, "", providerErr(ctx, op, prov.SourceType(), "fetch", ferr)
 	case cerr != nil:
@@ -403,19 +512,36 @@ func (s *Service) fetchTo(ctx context.Context, prov source.Provider, path string
 	return res.Bytes, res.ContentHash, nil
 }
 
-// destWriter records the first error writing a download's own file, which is the
-// catalog's failure rather than the provider's.
+// paceStretch is the most of a download written between two calls of Config.EnclosurePace.
+const paceStretch = 32 << 10
+
+// destWriter writes a download's own file a stretch at a time, calling pace, when set,
+// after each. It keeps the first error of either apart, the file's being the catalog's
+// failure and the pace's the host's, neither the provider's.
 type destWriter struct {
-	w   io.Writer
-	err error
+	w            io.Writer
+	pace         func(n int) error
+	err, paceErr error
 }
 
 func (d *destWriter) Write(p []byte) (int, error) {
-	n, err := d.w.Write(p)
-	if err != nil && d.err == nil {
-		d.err = err
+	done := 0
+	for done < len(p) {
+		n, err := d.w.Write(p[done:min(len(p), done+paceStretch)])
+		done += n
+		if err != nil {
+			d.err = cmp.Or(d.err, err)
+			return done, err
+		}
+		if d.pace == nil {
+			continue
+		}
+		if err := d.pace(n); err != nil {
+			d.paceErr = cmp.Or(d.paceErr, err)
+			return done, err
+		}
 	}
-	return n, err
+	return done, nil
 }
 
 // ImportEpisodeFile places an already-acquired local media file as an episode's

@@ -1142,7 +1142,8 @@ func renameArtistTx(ctx context.Context, tx *sql.Tx, id int64, curName, curKey, 
 // the name its items left, and remembers that (artist_left). What was matched on the artist
 // goes (artistIDMovedTx) and its id with the id's curation row, unless a hand holds the id: a
 // user's row naming it, or a lock on the field. A lock holding the id empty stays. None of its
-// other names does (leaveOldNamesTx).
+// other names does (leaveOldNamesTx), nor a picture from the folder it left
+// (leaveFolderArtTx).
 //
 // Where newKey is a name it left that way before, its items are credited back, and it is who
 // it was there. An id given since was for whoever they were credited to meanwhile, whoever
@@ -1168,6 +1169,9 @@ func leaveIdentityTx(ctx context.Context, tx *sql.Tx, id int64, pid model.PID, c
 		return err
 	}
 	if err := leaveOldNamesTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := leaveFolderArtTx(ctx, tx, id); err != nil {
 		return err
 	}
 	if mbid == "" || !held || back && mbid != was.mbid {

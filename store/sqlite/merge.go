@@ -119,8 +119,8 @@ const (
 // An artist merged by its items (mergeByItems) leaves its identity behind: the survivor takes
 // the loser's references, stars, kept spellings and hand curation, but not its folds
 // (leaveOldNamesTx), its id or the id's curation row, its identity marker, an alias of its
-// name, or what enrichment matched on the id, so only a picture a hand set or a lock holds
-// moves. The items were credited to an artist that stands, which the loser's id does not name.
+// name, what enrichment matched on the id, or what its folder gave (leaveFolderArtTx), so only
+// a picture a hand set or a lock holds moves. The items were credited to an artist that stands, which the loser's id does not name.
 // The other types merge under an item edit as under the entity's own move.
 func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table string, survivorPID, loserPID model.PID, basis mergeBasis) (*model.MergeReport, error) {
 	const op = "store.MergeEntities"
@@ -144,6 +144,9 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 			return nil, err
 		}
 		if err := leaveOldNamesTx(ctx, tx, lid); err != nil {
+			return nil, err
+		}
+		if err := leaveFolderArtTx(ctx, tx, lid); err != nil {
 			return nil, err
 		}
 	}
@@ -205,6 +208,11 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 	}
 	rep.Children = children
 
+	if et == model.MergeArtist {
+		if err := repointArtistFolderArtTx(ctx, tx, sid, lid); err != nil {
+			return nil, err
+		}
+	}
 	// Re-point the polymorphic art map (no FK, so it never cascades), keeping the
 	// survivor's own art when it has any.
 	if err := repointArtMap(ctx, tx, table, sid, lid); err != nil {

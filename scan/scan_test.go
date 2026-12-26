@@ -333,7 +333,7 @@ func TestFindDirCoverAVIF(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "cover.avif"), avif, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	img, path, _ := findDirCover(dir)
+	img, path, _ := findDirCover(dir, nil)
 	if img == nil {
 		t.Fatal("cover.avif not found (exotic covers must still be discovered)")
 	}

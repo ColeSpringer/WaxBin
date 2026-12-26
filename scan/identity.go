@@ -73,11 +73,11 @@ func (l *identities) fill(res *Result) {
 }
 
 // Changed reports whether the scan changed the catalog: an item made, updated, relinked,
-// marked missing or re-read for a sidecar, a copy joined, promoted or dropped, or an item's
-// pid changed.
+// marked missing or re-read for a sidecar, a copy joined, promoted or dropped, an artist's
+// picture taken from its folder or given up, or an item's pid changed.
 func (r *Result) Changed() bool {
 	return r.ItemsCreated > 0 || r.ItemsUpdated > 0 || r.Relinked > 0 || r.Missing > 0 || r.SidecarsUpdated > 0 ||
-		r.Copies > 0 || r.Promoted > 0 || r.Dropped > 0 || len(r.Converted) > 0 || len(r.Absorbed) > 0 || len(r.Created) > 0
+		r.ArtistArt > 0 || r.Copies > 0 || r.Promoted > 0 || r.Dropped > 0 || len(r.Converted) > 0 || len(r.Absorbed) > 0 || len(r.Created) > 0
 }
 
 // Idle reports whether the scan has nothing to tell: it reached its root and sub-path, read

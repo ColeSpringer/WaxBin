@@ -276,6 +276,7 @@ func Open(ctx context.Context, opts Options) (*Library, error) {
 		ReserveBytes:      opts.FreeSpaceReserveBytes,
 		DefaultRetention:  opts.Podcasts.DefaultRetention,
 		Providers:         opts.SourceProviders,
+		EnclosurePace:     opts.EnclosurePace,
 		Leaser:            fsLeaser{lib: l},
 	}, log)
 
@@ -5766,6 +5767,7 @@ func addResult(dst *scan.Result, src *scan.Result) {
 	dst.Relinked += src.Relinked
 	dst.Unchanged += src.Unchanged
 	dst.SidecarsUpdated += src.SidecarsUpdated
+	dst.ArtistArt += src.ArtistArt
 	dst.Missing += src.Missing
 	dst.MissingHeld += src.MissingHeld
 	dst.PartsGone += src.PartsGone

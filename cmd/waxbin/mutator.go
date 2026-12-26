@@ -567,6 +567,13 @@ func (m *mutator) FetchChapters(ctx context.Context, episodePID model.PID) error
 	return m.lib.Podcasts().FetchChapters(ctx, episodePID)
 }
 
+func (m *mutator) RefreshCover(ctx context.Context, podcastPID model.PID) (bool, error) {
+	if m.px != nil {
+		return m.px.RefreshCover(ctx, podcastPID)
+	}
+	return m.lib.Podcasts().RefreshCover(ctx, podcastPID)
+}
+
 func (m *mutator) Unfetch(ctx context.Context, episodePID model.PID) (*podcast.UnfetchResult, error) {
 	if m.px != nil {
 		res, err := m.px.Unfetch(ctx, episodePID)

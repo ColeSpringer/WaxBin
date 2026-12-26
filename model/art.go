@@ -1,5 +1,11 @@
 package model
 
+import (
+	"path"
+	"slices"
+	"strings"
+)
+
 // CoverArtNames are the directory cover-image filenames WaxBin recognizes, in
 // priority order. It is the single registry shared by the scanner (which discovers
 // covers) and organize (which carries them with a relocated album), so the two
@@ -11,6 +17,45 @@ var CoverArtNames = []string{
 	"folder.jpg", "folder.jpeg", "folder.png",
 	"front.jpg", "front.jpeg", "front.png",
 	"album.jpg", "albumart.jpg",
+}
+
+// artistPictureNames are the names, less their extension, of the pictures WaxBin reads in an
+// artist's folder, by the role each gives the artist and in the order they are taken.
+// Lidarr, Kodi and Jellyfin write folder and fanart or backdrop.
+var artistPictureNames = map[ArtRole][]string{
+	ArtRoleFront:      {"artist", "folder"},
+	ArtRoleBackground: {"fanart", "backdrop"},
+}
+
+var artistPictureExts = []string{".jpg", ".jpeg", ".png", ".webp"}
+
+// ArtistPicture is what a file's name says of a picture in an artist's folder.
+type ArtistPicture struct {
+	Role ArtRole
+	// Rank is its place among the names of its role, the lowest taken first.
+	Rank int
+	// Named says the file is named for an artist, so it is one whatever its folder holds;
+	// any other name is as often an album's own picture.
+	Named bool
+}
+
+// ArtistPictureOf reads a file name as that of a picture in an artist's folder: artist.* or
+// folder.* for the front, fanart.* or backdrop.* for the background, in jpg, jpeg, png or
+// webp, without regard to case.
+func ArtistPictureOf(name string) (ArtistPicture, bool) {
+	name = strings.ToLower(name)
+	ext := path.Ext(name)
+	at := slices.Index(artistPictureExts, ext)
+	if at < 0 {
+		return ArtistPicture{}, false
+	}
+	stem := strings.TrimSuffix(name, ext)
+	for role, stems := range artistPictureNames {
+		if i := slices.Index(stems, stem); i >= 0 {
+			return ArtistPicture{Role: role, Rank: i*len(artistPictureExts) + at, Named: stem == "artist"}, true
+		}
+	}
+	return ArtistPicture{}, false
 }
 
 // ArtEntity is one level of the art fallback chain. The resolver starts at the

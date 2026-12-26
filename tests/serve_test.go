@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image/color"
 	"io"
 	"net"
 	"net/http"
@@ -1118,6 +1119,51 @@ func TestServeProxiedFetchChapters(t *testing.T) {
 	}
 	if err := c.FetchChapters(ctx, without.EpisodePID); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("proxied fetch for an episode declaring none = %v, want CodeInvalid", err)
+	}
+}
+
+// TestServeProxiedRefreshCover drives refresh_cover over the socket: the server fetches the
+// show's image and answers whether the cover changed, and a locked cover keeps its class.
+func TestServeProxiedRefreshCover(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var picture atomic.Value
+	picture.Store(solidPNG(t, color.RGBA{R: 200, A: 255}))
+	var base string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/art.png" {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(picture.Load().([]byte))
+			return
+		}
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = io.WriteString(w, `<?xml version="1.0"?><rss version="2.0"><channel><title>Show</title><image><url>`+base+`/art.png</url></image>
+<item><title>One</title><guid>one</guid></item></channel></rss>`)
+	}))
+	t.Cleanup(srv.Close)
+	base = srv.URL
+	sock := testsock.Path(t)
+	lib := openServedRW(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir(), sock)
+	show, err := lib.Podcasts().Add(ctx, srv.URL+"/feed.xml", podcast.AddOptions{})
+	if err != nil || show.ArtHash == "" {
+		t.Fatalf("add = %+v (err %v), want a covered show", show, err)
+	}
+	c := dialWhenReady(t, sock)
+	if changed, err := c.RefreshCover(ctx, show.PID); err != nil || changed {
+		t.Fatalf("the same picture = changed %t (err %v), want no change", changed, err)
+	}
+	picture.Store(solidPNG(t, color.RGBA{G: 200, A: 255}))
+	if changed, err := c.RefreshCover(ctx, show.PID); err != nil || !changed {
+		t.Fatalf("another picture = changed %t (err %v), want a change", changed, err)
+	}
+	if got, err := lib.Podcasts().Get(ctx, show.PID); err != nil || got.ArtHash == show.ArtHash {
+		t.Fatalf("the server's show still draws %s (err %v)", got.ArtHash, err)
+	}
+	if _, err := lib.SetArtLock(ctx, model.ArtPodcast, show.PID, model.ArtRoleFront, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.RefreshCover(ctx, show.PID); !waxerr.Is(err, waxerr.CodeLocked) {
+		t.Fatalf("a locked cover = %v, want CodeLocked", err)
 	}
 }
 

@@ -181,6 +181,23 @@ CREATE TABLE art_map (
 -- Named for the column it indexes, so it is not read as an index on source.
 CREATE INDEX art_map_source_hash ON art_map(source_hash);
 
+-- The file in an artist's folder that gave the artist the picture in one role, as the last
+-- scan saw it, so a rescan reads it again only when it changed and takes the picture back
+-- when the file goes. It says something only while the role still holds that picture (an
+-- art_map row of source sidecar on the same hash). rel_path is relative to the library's
+-- root, so a relocated library needs nothing.
+CREATE TABLE artist_folder_art (
+  artist_id  INTEGER NOT NULL REFERENCES artist(id) ON DELETE CASCADE,
+  role       TEXT    NOT NULL,                      -- front|background
+  library_id INTEGER NOT NULL REFERENCES library(id) ON DELETE CASCADE,
+  rel_path   BLOB    NOT NULL,
+  size       INTEGER NOT NULL,
+  mtime_ns   INTEGER NOT NULL,
+  hash       TEXT    NOT NULL,                      -- of the picture as stored
+  PRIMARY KEY (artist_id, role)
+);
+CREATE INDEX artist_folder_art_path ON artist_folder_art(library_id, rel_path);
+
 -- The thumbnails generated from these sources live in a file of their own beside the
 -- catalog (store/sqlite/thumbdb.go), so a backup or a vacuum of the catalog never copies
 -- them.

@@ -94,7 +94,7 @@ func TestPodcastLogsCarryNoURL(t *testing.T) {
 	}
 
 	out := logs.String()
-	for msg, n := range map[string]int{"podcast image fetch failed": 1, "podcast image undecodable": 1,
+	for msg, n := range map[string]int{"podcast image fetch failed": 2, "are no picture": 1,
 		"transcript fetch failed": 1, "chapters fetch failed": 2, "OPML import: feed failed": 1} {
 		if got := strings.Count(out, msg); got != n {
 			t.Errorf("%d %q lines were logged, want %d", got, msg, n)

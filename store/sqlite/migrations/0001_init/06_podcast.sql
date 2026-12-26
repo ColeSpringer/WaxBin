@@ -40,6 +40,18 @@ CREATE TABLE podcast (
 CREATE INDEX podcast_sort ON podcast(sort_key);
 CREATE INDEX podcast_title_joined_key ON podcast(title_joined_key);
 
+-- Why a show's syncs leave its feed's image alone for now, while the cover is not from there:
+-- the image at url could not be had when last asked for, and is asked for again wait_ns
+-- after, or the cover the show holds (held, its hash) is that very picture from somewhere
+-- else, a hand's most likely, and nothing is asked for while the show holds it.
+CREATE TABLE podcast_cover_wait (
+  podcast_id INTEGER PRIMARY KEY REFERENCES podcast(id) ON DELETE CASCADE,
+  url        TEXT    NOT NULL,
+  asked_at   INTEGER NOT NULL DEFAULT 0,            -- unix nanoseconds
+  wait_ns    INTEGER NOT NULL DEFAULT 0,
+  held       TEXT    NOT NULL DEFAULT ''
+);
+
 -- Podcast episode subtype. Shares its PK with playable_item (kind='episode'),
 -- mirroring track/book. Episodes are cataloged from the feed with
 -- state='remote' (known but not local) and gain a file when downloaded

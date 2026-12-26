@@ -16,7 +16,9 @@ import (
 	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/internal/pathx"
 	"github.com/colespringer/waxbin/internal/testcatalog"
+	"github.com/colespringer/waxbin/internal/testimage"
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/waxerr"
 )
 
 const oneEpisodeFeed = `<?xml version="1.0"?><rss version="2.0"><channel><title>Show</title>
@@ -320,4 +322,64 @@ func podcastRoot(t *testing.T, db string) string {
 		}
 	}
 	return ""
+}
+
+// TestPodcastRefreshCover: the command says whether the cover changed, and a cover the user
+// locked is refused with the command that releases it.
+func TestPodcastRefreshCover(t *testing.T) {
+	t.Parallel()
+	cover := testimage.TexturedPNG(t, 8, 8, 1)
+	var base string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/art.png" {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(cover)
+			return
+		}
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = io.WriteString(w, `<?xml version="1.0"?><rss version="2.0"><channel><title>Show</title><image><url>`+base+`/art.png</url></image>
+<item><title>One</title><guid>one</guid></item></channel></rss>`)
+	}))
+	t.Cleanup(srv.Close)
+	base = srv.URL
+	db, root := testcatalog.Seed(t, filepath.Join(t.TempDir(), "catalog.db")), t.TempDir()
+	out, err := runCLIJSON(t, db, root, "podcast", "add", srv.URL)
+	if err != nil {
+		t.Fatalf("podcast add: %v", err)
+	}
+	var env struct {
+		Data struct {
+			PID        string `json:"pid"`
+			PodcastPID string `json:"podcastPid"`
+			Changed    bool   `json:"changed"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("podcast add printed %q: %v", out, err)
+	}
+	pid := env.Data.PID
+	refresh := func(want bool) {
+		t.Helper()
+		env.Data.PodcastPID, env.Data.Changed = "", !want
+		out, err := runCLIJSON(t, db, root, "podcast", "refresh-cover", pid)
+		if err != nil {
+			t.Fatalf("refresh-cover: %v", err)
+		}
+		if err := json.Unmarshal([]byte(out), &env); err != nil || env.Data.PodcastPID != pid || env.Data.Changed != want {
+			t.Fatalf("refresh-cover printed %q (err %v), want %s changed %t", out, err, pid, want)
+		}
+	}
+	refresh(false)
+	if _, err := runCLIJSON(t, db, root, "art", "set", pid, "--type", "podcast", "--clear", "--no-lock"); err != nil {
+		t.Fatalf("clear the cover: %v", err)
+	}
+	refresh(true)
+	if _, err := runCLIJSON(t, db, root, "art", "lock", pid, "--type", "podcast"); err != nil {
+		t.Fatalf("lock the cover: %v", err)
+	}
+	_, err = runCLIJSON(t, db, root, "podcast", "refresh-cover", pid)
+	if !waxerr.Is(err, waxerr.CodeLocked) || !strings.Contains(hintFor(err), "waxbin art unlock "+pid+" --type podcast") {
+		t.Fatalf("a locked cover = %v (hint %q), want the command that releases it", err, hintFor(err))
+	}
+	accepted(t, hintFor(err))
 }

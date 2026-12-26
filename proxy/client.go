@@ -804,6 +804,14 @@ func (c *Client) FetchChapters(ctx context.Context, episodePID model.PID) error 
 	return c.call(ctx, MethodFetchChapters, FetchChaptersParams{EpisodePID: string(episodePID)}, nil)
 }
 
+// RefreshCover proxies fetching a show's image again, reporting whether the cover changed;
+// the network fetch runs in the server process.
+func (c *Client) RefreshCover(ctx context.Context, podcastPID model.PID) (bool, error) {
+	var res RefreshCoverResult
+	err := c.call(ctx, MethodRefreshCover, RefreshCoverParams{PodcastPID: string(podcastPID)}, &res)
+	return res.Changed, err
+}
+
 // Unfetch proxies reclaiming a downloaded episode's bytes, returning what was
 // reclaimed. It goes over the socket rather than through the maintenance hand-off,
 // which paused the whole server for what is a short leased mutation.

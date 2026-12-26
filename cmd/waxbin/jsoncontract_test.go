@@ -335,6 +335,7 @@ func TestEveryCommandAnswersJSON(t *testing.T) {
 		{args: []string{"mark-missing", p(fx.three)}},
 		{args: []string{"kind", p(fx.three), "--to", "book"}},
 		{args: []string{"podcast", "add", "https://example.invalid/feed.xml"}, wantErr: true},
+		{args: []string{"podcast", "refresh-cover", p(fx.show)}, wantErr: true},
 		{args: []string{"podcast", "download", p(fx.episode)}, wantErr: true},
 		{args: []string{"podcast", "transcript", p(fx.episode), "--fetch"}, wantErr: true},
 		{args: []string{"podcast", "chapters", p(fx.episode), "--fetch"}, wantErr: true},

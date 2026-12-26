@@ -70,6 +70,11 @@ type Options struct {
 	// registered; these register under their own source types. The default CLI build
 	// does not ship extra providers.
 	SourceProviders []source.Provider
+	// EnclosurePace, when set, holds the podcast downloads the built-in provider makes to a
+	// rate of the host's: it hears of every stretch of an enclosure written, at most 32 KiB at
+	// a time, and may wait before it returns (see podcast.Config.EnclosurePace). The
+	// SourceProviders pace their own.
+	EnclosurePace func(ctx context.Context, n int) error
 	// EnrichmentProviders are injected metadata-enrichment providers (Discogs, Last.fm,
 	// Audnexus, Hardcover, fanart.tv, ...) supplied by an embedding module. A pass asks
 	// them in the order given, ahead of the key-free built-ins (Cover Art Archive,

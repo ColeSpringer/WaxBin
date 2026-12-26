@@ -256,6 +256,16 @@ type UpsertEpisodeResult struct {
 	Created    bool
 }
 
+// CoverWait is why a show's syncs leave the image its feed names at URL alone while the cover
+// is not from there. Held is the cover's hash when the show holds that very picture from
+// somewhere else, which stands for as long as it does. Otherwise the image could not be had
+// at AskedAtNS and is not asked for again until WaitNS after.
+type CoverWait struct {
+	URL               string
+	AskedAtNS, WaitNS int64
+	Held              string
+}
+
 // UpsertFeedResult reports what an UpsertFeed changed.
 type UpsertFeedResult struct {
 	PodcastPID      PID

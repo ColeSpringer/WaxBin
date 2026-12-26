@@ -1,6 +1,9 @@
 package podcast
 
 import (
+	"bytes"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -99,5 +102,30 @@ func TestParseChapterDoc(t *testing.T) {
 	}
 	if len(only) != 0 {
 		t.Errorf("all-negative doc yielded %d chapters, want 0", len(only))
+	}
+}
+
+// TestDestWriterPacesInStretches: a write longer than one stretch reaches the file and the
+// pace a stretch at a time, and a pace that refuses stops it there.
+func TestDestWriterPacesInStretches(t *testing.T) {
+	t.Parallel()
+	body := bytes.Repeat([]byte("abc"), 30_000)
+	var file bytes.Buffer
+	var heard []int
+	d := &destWriter{w: &file, pace: func(n int) error { heard = append(heard, n); return nil }}
+	if n, err := d.Write(body); n != len(body) || err != nil || !bytes.Equal(file.Bytes(), body) {
+		t.Fatalf("write = %d (err %v) of %d bytes", n, err, len(body))
+	}
+	if want := []int{32 << 10, 32 << 10, len(body) - 64<<10}; !slices.Equal(heard, want) {
+		t.Errorf("the pace heard %v, want %v", heard, want)
+	}
+
+	stop := errors.New("stop")
+	file.Reset()
+	d = &destWriter{w: &file, pace: func(int) error { return stop }}
+	n, err := d.Write(body)
+	if n != 32<<10 || err != stop || file.Len() != 32<<10 || d.paceErr != stop || d.err != nil {
+		t.Fatalf("a refusing pace = %d bytes (err %v, file %d, kept %v and %v), want it to stop after one stretch",
+			n, err, file.Len(), d.paceErr, d.err)
 	}
 }

@@ -66,6 +66,8 @@ type Cataloger interface {
 	// SettleFolderCovers says what stands beside files cataloged before their folder's
 	// cover was placed.
 	SettleFolderCovers(ctx context.Context, lib *model.Library, files []scan.PlacedFile) int
+	// SettleArtistArt takes the pictures in the artists' folders the files landed in.
+	SettleArtistArt(ctx context.Context, lib *model.Library, paths []string) int
 }
 
 // Service plans and applies imports.
@@ -1054,6 +1056,18 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Report, error) {
 			s.cataloger.SettleFolderCovers(context.WithoutCancel(ctx), l.lib, l.files)
 		}
 	}
+	// The pictures already in the artists' folders the files landed in are taken last, for a
+	// handed-over file too: they are the library's, not the staging folder's.
+	settle := func() {
+		placeCovers()
+		for _, l := range landed {
+			paths := make([]string, len(l.files))
+			for i, f := range l.files {
+				paths[i] = f.Path
+			}
+			s.cataloger.SettleArtistArt(context.WithoutCancel(ctx), l.lib, paths)
+		}
+	}
 	sib := organize.NewSiblings()
 	spellers := map[int64]*fsx.Speller{}
 	speller := func(lib *model.Library) *fsx.Speller {
@@ -1067,7 +1081,7 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Report, error) {
 	}
 	for i := range plan.Actions {
 		if ctx.Err() != nil {
-			placeCovers()
+			settle()
 			s.finalize(ctx, batch, rep, model.ImportFailed)
 			return rep, waxerr.FromContext(op, ctx.Err(), waxerr.CodeIO)
 		}
@@ -1108,7 +1122,7 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Report, error) {
 			landed[at].files = append(landed[at].files, scan.PlacedFile{FilePID: outcome.filePID, Path: a.Dst})
 		}
 	}
-	placeCovers()
+	settle()
 	s.finalize(ctx, batch, rep, model.ImportDone)
 	return rep, nil
 }

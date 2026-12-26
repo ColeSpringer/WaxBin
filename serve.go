@@ -854,6 +854,17 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			}
 			return nil, l.podcasts.FetchChapters(ctx, model.PID(p.EpisodePID))
 		},
+		proxy.MethodRefreshCover: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			p, err := decodeParams[proxy.RefreshCoverParams](raw)
+			if err != nil {
+				return nil, err
+			}
+			changed, err := l.podcasts.RefreshCover(ctx, model.PID(p.PodcastPID))
+			if err != nil {
+				return nil, err
+			}
+			return proxy.RefreshCoverResult{Changed: changed}, nil
+		},
 		proxy.MethodUnfetch: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			p, err := decodeParams[proxy.UnfetchParams](raw)
 			if err != nil {

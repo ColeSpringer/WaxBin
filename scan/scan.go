@@ -241,6 +241,9 @@ type Result struct {
 	// item as a new file of it (a book's next part, a better encoding taking the item
 	// over), or that brought a missing item back.
 	ItemsUpdated int `json:",omitempty"`
+	// ArtistArt is the pictures artists took from their folders, or gave up when the file
+	// went, one for each role of each artist.
+	ArtistArt int `json:",omitempty"`
 	// SidecarsUpdated is audio files whose .lrc/.cue or cover change was applied
 	// without the audio changing.
 	SidecarsUpdated int `json:",omitempty"`
@@ -432,6 +435,7 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 	}
 	sc := &scanCtx{cache: artCacheAt(root), force: req.Force || req.ReResolve, reResolve: req.ReResolve, adopt: req.AdoptStampedPIDs, preserveLocks: !req.IgnoreLocks,
 		folders: map[string]*folderState{}, adoption: req.Adoption, ids: &identities{}}
+	sc.cache.log = s.log
 	if sc.adopt && sc.adoption == nil {
 		sc.adoption = &Adoption{}
 	}
@@ -488,6 +492,7 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 	if res.SubPathGone || res.SubPathLinked {
 		walk = func(string, fs.WalkDirFunc) error { return nil }
 	}
+	pictures := newArtistPictures()
 	walkErr := walk(walkRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if path == root {
@@ -527,6 +532,7 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 		// name and none of its sound.
 		if isAudio(path) && !PassedOver(d.Name(), false) {
 			res.AudioFiles++
+			pictures.song(root, path)
 			if err := s.scanAudioFile(ctx, req.Library, root, path, res, sc, ""); err != nil {
 				// A file the cancel cut short is no fault of the file's.
 				if ctx.Err() != nil {
@@ -537,6 +543,7 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 			}
 		} else {
 			res.Skipped++
+			pictures.meet(path)
 		}
 		if hb != nil && res.FilesSeen%heartbeatEvery == 0 {
 			return beat()
@@ -559,6 +566,20 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 	s.rereadPromoted(ctx, sc, res)
 	if unsettled != nil {
 		return res, waxerr.FromContext(op, unsettled, waxerr.CodeIO)
+	}
+	if !res.RootUnreachable {
+		look := artistLook{met: pictures, walked: walkRoot, doubted: res.MissingHeld > 0}
+		if walkRoot != root && !res.SubPathLinked {
+			look.dirs = pictures.lookAbove(root, []string{filepath.Dir(walkRoot)})
+		}
+		if hb != nil {
+			look.beat = beat
+		}
+		moved, err := s.settleArtistArt(ctx, req.Library, look)
+		res.ArtistArt = moved
+		if err != nil {
+			return res, waxerr.FromContext(op, err, waxerr.CodeIO)
+		}
 	}
 
 	if hb != nil {
@@ -2219,6 +2240,7 @@ type dirCoverEntry struct {
 
 type artCache struct {
 	root     string                           // the library root, the edge of the folders a cover is looked for in
+	log      *slog.Logger                     // told of a cover file too large to read
 	dirs     map[string]dirCoverEntry         // full resolve (image + hashed obs)
 	statObs  map[string]*model.AuxObservation // stat-only cover obs (no read/hash)
 	statDone map[string]bool                  // whether statObs[dir] has been computed
@@ -2257,7 +2279,14 @@ func (c *artCache) resolve(dir string) dirCoverEntry {
 	if e, ok := c.dirs[dir]; ok {
 		return e
 	}
-	img, coverPath, unread := findDirCover(dir)
+	// A cover is held while the walk is in its folder, a disc folder or the album folder
+	// above, and not for the run, which over a large library would hold every one of them.
+	for d := range c.dirs {
+		if !pathx.UnderRoot(d, dir) && !pathx.UnderRoot(dir, d) {
+			delete(c.dirs, d)
+		}
+	}
+	img, coverPath, unread := findDirCover(dir, c.log)
 	var obs *model.AuxObservation
 	if img != nil && coverPath != "" {
 		if info, err := os.Stat(coverPath); err == nil {
@@ -2377,6 +2406,7 @@ func (s *Scanner) putFolderCover(ctx context.Context, f PlacedFile, cache *artCa
 // skipped: the next scan settles the file.
 func (s *Scanner) SettleFolderCovers(ctx context.Context, lib *model.Library, files []PlacedFile) int {
 	cache := artCacheAt(string(lib.Root))
+	cache.log = s.log
 	moved := 0
 	for _, f := range files {
 		changed, err := s.putFolderCover(ctx, f, cache, true)
@@ -2438,7 +2468,7 @@ func coverFilesByLower(dir string) map[string]string {
 // not list, or a cover file is there and gave no picture, because it would not read or
 // because its bytes are not one. The second is how a cover caught mid-copy looks, empty
 // or cut short, so it is no more a finding of no cover than the first.
-func findDirCover(dir string) (img *model.ArtImage, path string, unread bool) {
+func findDirCover(dir string, log *slog.Logger) (img *model.ArtImage, path string, unread bool) {
 	byLower := coverFilesByLower(dir)
 	unread = byLower == nil
 	for _, cand := range model.CoverArtNames {
@@ -2447,8 +2477,13 @@ func findDirCover(dir string) (img *model.ArtImage, path string, unread bool) {
 			continue
 		}
 		full := filepath.Join(dir, name)
-		data, err := os.ReadFile(full)
+		info, err := os.Stat(full)
+		var data []byte
+		if err == nil {
+			data, err = readPictureFile(full, info)
+		}
 		if err != nil {
+			notePicture(log, full, err)
 			unread = true
 			continue
 		}
@@ -2459,6 +2494,38 @@ func findDirCover(dir string) (img *model.ArtImage, path string, unread bool) {
 		unread = true
 	}
 	return nil, "", unread
+}
+
+// maxPictureBytes bounds the read of a picture beside the music. It guards memory and is far
+// past any cover, so none that shows is lost to it.
+const maxPictureBytes = 256 << 20
+
+// pictureTooLarge is a picture file past maxPictureBytes.
+type pictureTooLarge struct{ size int64 }
+
+func (e *pictureTooLarge) Error() string {
+	return fmt.Sprintf("the picture is %d bytes, past the %d-byte read limit", e.size, int64(maxPictureBytes))
+}
+
+// readPictureFile reads the picture file at path, which info describes.
+func readPictureFile(path string, info fs.FileInfo) ([]byte, error) {
+	if info.Size() > maxPictureBytes {
+		return nil, &pictureTooLarge{info.Size()}
+	}
+	return os.ReadFile(path)
+}
+
+// notePicture logs a picture file left unread, which one too large to read is until somebody
+// changes it.
+func notePicture(log *slog.Logger, path string, err error) {
+	if log == nil {
+		return
+	}
+	level := slog.LevelDebug
+	if _, ok := errors.AsType[*pictureTooLarge](err); ok {
+		level = slog.LevelWarn
+	}
+	log.Log(context.Background(), level, "a picture beside the music was not read", "path", path, "err", err)
 }
 
 // coverStat finds the highest-priority existing cover-candidate file in dir and
