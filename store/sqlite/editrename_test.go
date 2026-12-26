@@ -1169,42 +1169,13 @@ func TestEditRetitleKeepsMergedAnchorSpelling(t *testing.T) {
 	}
 
 	// The survivor keeps its spelling and pid: no pair fired, so the pre-pass never
-	// renamed it back to the column value. The per-item loop still re-derives a
-	// fresh "Beatles" row from the unchanged column, the standing contract that a
-	// heuristic merge can be re-derived over (merge.go); what matters here is that
-	// the surviving entity, with its stars and curation, was not rewritten.
+	// renamed it back to the column value, and the per-item loop finds it through the
+	// spelling the merge folded into it.
 	if pid := entityPID(t, st, "artist", "The Beatles"); pid != survivorPID {
 		t.Fatalf("survivor pid = %s, want kept %s", pid, survivorPID)
 	}
 	if n := changeCount(t, st, seq0, "artist", model.OpUpdate); n != 0 {
 		t.Errorf("artist updates = %d, want 0 (a retitle renames no artist)", n)
-	}
-	assertVerifyClean(t, st)
-}
-
-// TestEditArchivedAlbumFallsBackToSplit: members with no primary file compute a
-// folder-less album key no scan of the restored files would ever compute, so the
-// pre-pass must not rewrite the original row onto it; the group falls back to the
-// per-item split and the original keeps its real key.
-func TestEditArchivedAlbumFallsBackToSplit(t *testing.T) {
-	t.Parallel()
-	st, _, pids := renameFixture(t)
-	ctx := context.Background()
-	albumID := scalarInt(t, st, "SELECT id FROM album")
-	key0 := scalarStr(t, st, "SELECT match_key FROM album WHERE id=?", albumID)
-	if _, err := st.wdb().ExecContext(ctx, "DELETE FROM item_file"); err != nil {
-		t.Fatalf("archive members: %v", err)
-	}
-
-	if _, err := st.EditManyFields(ctx, pids, map[string]string{"album": "Renamed"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false, false); err != nil {
-		t.Fatalf("rename: %v", err)
-	}
-	if k := scalarStr(t, st, "SELECT match_key FROM album WHERE id=?", albumID); k != key0 {
-		t.Fatalf("archived album match_key = %q, want unchanged %q", k, key0)
-	}
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM track WHERE album_id=?", albumID); n != 0 {
-		t.Errorf("old album still has %d members, want 0 (split)", n)
 	}
 	assertVerifyClean(t, st)
 }
@@ -1558,4 +1529,193 @@ func TestARecreditOntoAFreeNameTakesBackArtFetchedByName(t *testing.T) {
 		t.Errorf("pictures = %d, want the old name's portrait taken back", n)
 	}
 	assertVerifyClean(t, st)
+}
+
+// wantSearchInStep checks that no item's search row lags what the item holds.
+func wantSearchInStep(t *testing.T, st *Store) {
+	t.Helper()
+	if n, err := st.RebuildSearchIndex(context.Background()); err != nil || n != 0 {
+		t.Errorf("search rows out of step = %d (err %v), want none", n, err)
+	}
+}
+
+// TestABatchRespellsAnArtistSomeTracksSpellSoAlready: sending one spelling to all of an
+// artist's tracks respells the artist, though some of them read it before the edit, and
+// each track's search row names the artist as it now is.
+func TestABatchRespellsAnArtistSomeTracksSpellSoAlready(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	pids := []model.PID{putTrack(t, st, lib.ID, xTrack("Beyonce", "One", "1")).ItemPID,
+		putTrack(t, st, lib.ID, xTrack("Beyoncé", "One", "2")).ItemPID}
+	artist := entityPID(t, st, "artist", "Beyonce")
+	if _, err := st.EditManyFields(ctx, pids, map[string]string{"artist": "Beyoncé"}, userAttr, model.LockUnchanged, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := scalarStr(t, st, "SELECT name FROM artist WHERE pid = ?", string(artist)); got != "Beyoncé" {
+		t.Errorf("artist name = %q, want the spelling every track was sent", got)
+	}
+	wantSearchInStep(t, st)
+	assertVerifyClean(t, st)
+}
+
+// TestAnAlbumWithADeletedTrackMovesWhole: a track deleted for good keeps its row for its
+// play history and has no file, so no folder to be keyed by. It goes with the album it is
+// on: a batch edit, an album rename and an artist rename all carry the album and its group
+// in place, under the folder its key held, the deleted track along with the rest.
+func TestAnAlbumWithADeletedTrackMovesWhole(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, c := range []struct {
+		name          string
+		artist, title string
+		move          func(st *Store, album model.PID, items []model.PID) error
+	}{
+		{"a batch edit", "Band", "New", func(st *Store, _ model.PID, items []model.PID) error {
+			_, err := st.EditManyFields(ctx, items, map[string]string{"album": "New"}, userAttr, model.LockUnchanged, false, false)
+			return err
+		}},
+		{"an album rename", "Band", "New", func(st *Store, album model.PID, _ []model.PID) error {
+			_, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "New"}, userAttr, model.LockUnchanged, false)
+			return err
+		}},
+		{"an artist rename", "The Band", "One", func(st *Store, _ model.PID, _ []model.PID) error {
+			_, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Band"), map[string]string{"name": "The Band"},
+				userAttr, model.LockUnchanged, false)
+			return err
+		}},
+		{"an edit of the deleted track's genre and artist", "Band", "One", func(st *Store, _ model.PID, items []model.PID) error {
+			return st.EditItemFields(ctx, items[1], map[string]string{"genre": "Rock", "artist": "Band", "album": "one"}, userAttr, model.LockUnchanged, false)
+		}},
+	} {
+		for _, all := range []bool{false, true} {
+			t.Run(c.name+map[bool]string{true: ", every track deleted"}[all], func(t *testing.T) {
+				t.Parallel()
+				st, lib := entityFixture(t)
+				one, two := putTrack(t, st, lib.ID, xTrack("Band", "One", "1")), putTrack(t, st, lib.ID, xTrack("Band", "One", "2"))
+				items, album := []model.PID{one.ItemPID, two.ItemPID}, albumPIDByItem(t, st, one.ItemPID)
+				gone := []*model.ScanItemResult{two}
+				if all {
+					gone = append(gone, one)
+				}
+				for _, r := range gone {
+					if _, err := st.DetachFile(ctx, r.FilePID, model.DeletePermanent); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := c.move(st, album, items); err != nil {
+					t.Fatalf("move: %v", err)
+				}
+				wantOneAlbum(t, st, album, items, 1, 1)
+				want := identity.AlbumKey("", identity.ReleaseGroupKey("", identity.MatchKey(c.artist), c.title), 0, "/lib/One")
+				if got := scalarStr(t, st, "SELECT match_key FROM album"); got != want {
+					t.Errorf("album key = %q, want %q", got, want)
+				}
+				wantSearchInStep(t, st)
+			})
+		}
+	}
+}
+
+// TestADeletedTrackFollowsAnOrganizedAlbum: a song an organize left in its folder keeps the
+// album keyed on it, and once that song is deleted the folder is no file's. A rename keys the
+// album by the files and takes the deleted track along rather than refusing over two folders.
+func TestADeletedTrackFollowsAnOrganizedAlbum(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	one, two := putTrack(t, st, lib.ID, xTrack("Band", "One", "1")), putTrack(t, st, lib.ID, xTrack("Band", "One", "2"))
+	album := albumPIDByItem(t, st, one.ItemPID)
+	organizeMove(t, st, "/lib/One/1.flac", "/lib/Band/One/1.flac")
+	if _, err := st.DetachFile(ctx, two.FilePID, model.DeletePermanent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "New"}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	wantOneAlbum(t, st, album, []model.PID{one.ItemPID, two.ItemPID}, 1, 1)
+	want := identity.AlbumKey("", identity.ReleaseGroupKey("", "band", "New"), 0, "/lib/Band/One")
+	if got := scalarStr(t, st, "SELECT match_key FROM album"); got != want {
+		t.Errorf("album key = %q, want %q, the folder its file is in", got, want)
+	}
+}
+
+// TestABatchMayGiveASurvivorTheMergedName: every track of a merged artist is sent the name
+// the merge retired. The track that reads it already stays as it is and the other moves,
+// while the artist takes the name on its own row. Each track's search row then goes by that
+// name, so nothing is found under the one no track has any more.
+func TestABatchMayGiveASurvivorTheMergedName(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	pids := []model.PID{putTrack(t, st, lib.ID, xTrack("Shawn Carter", "One", "1")).ItemPID, putTrack(t, st, lib.ID, xTrack("Jay-Z", "Two", "1")).ItemPID}
+	albums := []model.PID{albumPIDByItem(t, st, pids[0]), albumPIDByItem(t, st, pids[1])}
+	jay := entityPID(t, st, "artist", "Jay-Z")
+	if _, err := st.MergeEntity(ctx, model.MergeArtist, jay, entityPID(t, st, "artist", "Shawn Carter")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EditManyFields(ctx, pids, map[string]string{"artist": "Shawn Carter"}, userAttr, model.LockUnchanged, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, st, "artist"); n != 1 || entityPID(t, st, "artist", "Shawn Carter") != jay {
+		t.Errorf("artists = %d, want the survivor alone under the name sent", n)
+	}
+	for i, pid := range pids {
+		if got := albumPIDByItem(t, st, pid); got != albums[i] {
+			t.Errorf("track %d sits on album %s, want %s", i+1, got, albums[i])
+		}
+	}
+	wantSearchInStep(t, st)
+	assertVerifyClean(t, st)
+}
+
+// TestADeletedTrackHoldsNoAlbumBack: a deleted track is no part of its album, so a host that
+// edits the tracks it can see moves the whole album: the batch renames it and its group in
+// place with their pids, past a deleted track and past an edition deleted whole. So does a
+// scan of files retagged on disk.
+func TestADeletedTrackHoldsNoAlbumBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, rescan := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a batch edit", true: "a retag on disk"}[rescan], func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			del := func(r *model.ScanItemResult) {
+				if _, err := st.DetachFile(ctx, r.FilePID, model.DeletePermanent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			specs := []trackSpec{xTrack("Band", "One", "1"), xTrack("Band", "One", "2"), xTrack("Band", "One", "3"), xTrack("Band", "One", "4")}
+			specs[3].path = "/lib/One Deluxe/4.flac"
+			var puts []*model.ScanItemResult
+			for _, s := range specs {
+				puts = append(puts, putTrack(t, st, lib.ID, s))
+			}
+			album := albumPIDByItem(t, st, puts[0].ItemPID)
+			group := scalarStr(t, st, "SELECT pid FROM release_group")
+			del(puts[2])
+			del(puts[3])
+			visible := []model.PID{puts[0].ItemPID, puts[1].ItemPID}
+			if rescan {
+				for _, s := range specs[:2] {
+					s.album, s.content = "New", s.content+"b"
+					putTrack(t, st, lib.ID, s)
+				}
+			} else if _, err := st.EditManyFields(ctx, visible, map[string]string{"album": "New"}, userAttr, model.LockUnchanged, false, false); err != nil {
+				t.Fatal(err)
+			}
+			for i, pid := range visible {
+				if got := albumPIDByItem(t, st, pid); got != album {
+					t.Errorf("track %d sits on album %s, want %s renamed in place", i+1, got, album)
+				}
+			}
+			if got := scalarStr(t, st, "SELECT rg.pid FROM release_group rg JOIN album al ON al.release_group_id = rg.id WHERE al.pid = ?", string(album)); !rescan && got != group {
+				t.Errorf("the album's group = %s, want %s renamed in place", got, group)
+			}
+			if got := scalarStr(t, st, "SELECT title FROM album WHERE pid = ?", string(album)); got != "New" {
+				t.Errorf("album title = %q, want New", got)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
 }

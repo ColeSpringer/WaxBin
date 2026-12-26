@@ -12,7 +12,11 @@ const (
 	// maps to the PERFORMER tag, means the instrument-qualified relation, and is
 	// user-set, so a scan writing into it would clobber a curated list on every
 	// content change.
-	RoleArtist    ContributorRole = "artist"
+	RoleArtist ContributorRole = "artist"
+	// RoleAlbumArtist is the credit of the album a track is on, one row per artist its
+	// album artist names, written by the scanner. A track naming no album artist has none.
+	RoleAlbumArtist ContributorRole = "album_artist"
+
 	RoleComposer  ContributorRole = "composer"
 	RoleLyricist  ContributorRole = "lyricist"
 	RoleConductor ContributorRole = "conductor"
@@ -28,7 +32,7 @@ const (
 
 // musicRoles is the set of contributor roles that apply to a music track.
 var musicRoles = map[ContributorRole]bool{
-	RoleArtist: true, RoleComposer: true, RoleLyricist: true, RoleConductor: true,
+	RoleArtist: true, RoleAlbumArtist: true, RoleComposer: true, RoleLyricist: true, RoleConductor: true,
 	RolePerformer: true, RoleRemixer: true, RoleProducer: true, RoleEngineer: true,
 	RoleMixer: true, RoleArranger: true, RoleWriter: true, RoleDJMixer: true,
 }

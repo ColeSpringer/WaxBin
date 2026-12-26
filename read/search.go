@@ -124,7 +124,7 @@ func (h SearchHit) ArtRef() (model.EntityRef, bool) {
 // newest first.
 //
 // The other six groups are the entities the matched items belong to. A matched track
-// brings its album and the artists its artist credit names. Its album artist and the
+// brings its album and the artists its artist credit names. Its album artists and the
 // artists it credits in any other role, a performer or a producer say, come with it only
 // when the query names them, each of its words beginning a word of the name, so a title
 // match does not list its producers. A matched book brings its series and every author

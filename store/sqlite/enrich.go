@@ -696,14 +696,11 @@ func setReleaseGroupMBIDTx(ctx context.Context, tx *sql.Tx, log logger, rgID int
 	} else if locked {
 		return false, nil
 	}
-	var other int64
-	err := tx.QueryRowContext(ctx, "SELECT id FROM release_group WHERE mbid = ? AND id <> ?", mbid, rgID).Scan(&other)
-	if err == nil {
+	if other, err := idHolderTx(ctx, tx, model.MergeReleaseGroup, mbid, rgID); err != nil {
+		return false, err
+	} else if other != 0 {
 		log.Warn("enrichment: release-group MBID already used by another group; leaving unmerged", "mbid", mbid, "rg", rgID, "other", other)
 		return false, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return false, err
 	}
 	r, err := tx.ExecContext(ctx, "UPDATE release_group SET mbid = ? WHERE id = ? AND (mbid IS NULL OR mbid = '')", mbid, rgID)
 	if err != nil {
@@ -1546,14 +1543,11 @@ func setAlbumMBIDTx(ctx context.Context, tx *sql.Tx, log logger, albumID int64, 
 	} else if locked {
 		return false, nil
 	}
-	var other int64
-	err := tx.QueryRowContext(ctx, "SELECT id FROM album WHERE mbid = ? AND id <> ?", mbid, albumID).Scan(&other)
-	if err == nil {
+	if other, err := idHolderTx(ctx, tx, model.MergeAlbum, mbid, albumID); err != nil {
+		return false, err
+	} else if other != 0 {
 		log.Warn("enrichment: release MBID already used by another album; leaving unmerged", "mbid", mbid, "album", albumID, "other", other)
 		return false, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return false, err
 	}
 	r, err := tx.ExecContext(ctx, "UPDATE album SET mbid = ? WHERE id = ? AND (mbid IS NULL OR mbid = '')", mbid, albumID)
 	if err != nil {
@@ -2208,11 +2202,9 @@ type logger interface {
 // the one rewrite stamps both and the file is owed by whichever is newer than the stamp.
 // The label lives on the album row, so it has no field_provenance row of its own; the
 // members with no enrichment field to carry it on are EnrichedAlbumFiles' to write.
-// The label term counts only while the album still holds a label, the guard the label
-// select applies for the same reason: a merge moves the loser's curation row onto a
-// survivor whose own label column is empty, and the write settles at the label's stamp
-// only when there is a label to write, so an unguarded term would leave that file owed on
-// every pass for good.
+// The label term counts only while the album still holds a label: the write settles at the
+// label's stamp only when there is a label to write, so an unguarded term would leave the
+// file owed on every pass for good.
 //
 // The item_file join drops virtual tracks (start_frames IS NULL): one shared file backs
 // N cue-carved tracks, so an ungated join would rewrite that file once per track, each
@@ -2233,7 +2225,7 @@ const enrichedTagSelect = `WITH ` + enrichedIDHeldSets + `
 		COALESCE(t.genre,''), COALESCE(NULLIF(CAST(t.bpm AS TEXT),'0'),''),
 		COALESCE(t.isrc,''), COALESCE(t.composer,''), COALESCE(NULLIF(CAST(t.year AS TEXT),'0'),''),
 		COALESCE(bk.asin,''), COALESCE(bk.isbn,''), COALESCE(bk.publisher,''),
-		COALESCE(bk.genre,''), COALESCE(NULLIF(CAST(bk.year AS TEXT),'0'),''), COALESCE(bk.narrator,''),
+		COALESCE(bk.genre,''), COALESCE(NULLIF(CAST(bk.year AS TEXT),'0'),''), COALESCE(` + narratorsApart + `, bk.narrator,''),
 		COALESCE(bk.subtitle,''), COALESCE(bk.edition,''), COALESCE(bk.description,'')
 	FROM playable_item pi
 	JOIN item_file itf ON itf.item_id = pi.id AND itf.start_frames IS NULL
@@ -2253,10 +2245,15 @@ const enrichedTagSelect = `WITH ` + enrichedIDHeldSets + `
 	       OR ` + enrichedIDsOwed + `)/*SCOPE*/
 	ORDER BY pi.id, CASE WHEN itf.role = 'primary' THEN 0 ELSE 1 END, itf.position, f.id`
 
+// narratorsApart is the names of the item pi's narrators as the scanner splits them apart,
+// where it has several: the column joins them with a comma, which reads back as one person.
+const narratorsApart = `(SELECT CASE WHEN COUNT(*) > 1 THEN GROUP_CONCAT(na.name, '; ' ORDER BY nc.position) END
+	FROM item_contributor nc JOIN artist na ON na.id = nc.artist_id WHERE nc.item_id = pi.id AND nc.role = 'narrator')`
+
 // enrichmentLabelRowJoin joins an album alias al to its enrichment-written, unlocked
-// label curation row as lab, while the row still names the album's label: a merge can
-// move a loser's row onto a survivor holding another. A locked row is left out for the
-// reason the item select leaves one out: a curated value did not come from the file.
+// label curation row as lab, while the row names the album's label. A locked row is left
+// out for the reason the item select leaves one out: a curated value did not come from the
+// file.
 const enrichmentLabelRowJoin = `lab.entity_type = 'album' AND lab.entity_id = al.id AND lab.field = 'label'
 	  AND lab.source = 'enrichment' AND lab.locked = 0 AND lab.value = al.label`
 
@@ -2593,8 +2590,8 @@ func (s *Store) ApplyItemFields(ctx context.Context, in model.ItemFieldsEnrichme
 		if len(fields) > 0 {
 			affected := newAffectedRollups()
 			attr := model.Attribution{Source: model.SourceEnrichment, Provider: provider}
-			if _, err := applyItemEditTx(ctx, tx, s.log, in.PID, in.ItemID, kind,
-				fields, norm, attr, model.LockUnchanged, op, affected); err != nil {
+			e := editEntry{pid: in.PID, itemID: in.ItemID, kind: kind, fields: fields, norm: norm}
+			if _, err := applyItemEditTx(ctx, tx, s.log, e, attr, model.LockUnchanged, op, affected); err != nil {
 				return err
 			}
 			// applyItemEditTx stamps one attribution across the batch, and two providers

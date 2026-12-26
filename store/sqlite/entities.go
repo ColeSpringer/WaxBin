@@ -28,13 +28,27 @@ import (
 // priorPath and fileID are what the album re-key reconciliation corroborates a folder
 // move with: the path this scan relinked the file from, empty when it was found where it
 // already was, and the file's id for the organize journal. An edit path has neither, and
-// passes "" and 0.
-func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, itemID int64, tr model.Track, filePath []byte, priorPath string, fileID int64, affected *affectedRollups) error {
+// passes "" and 0, and an organize the path alone.
+//
+// held is how the track's album held it before a scan wrote the names it has now (heldTx) or
+// an edit gave it them, the zero filing where the album has no fold and for any other caller.
+//
+// keepAlbum is an edit whose values leave the track's album key as it was: the track stays
+// on the album it is on, whatever key that album holds, and the rest resolves as ever.
+func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, itemID int64, tr model.Track, place trackPlace, priorPath string, fileID int64, held filing, keepAlbum bool, affected *affectedRollups) error {
+	// The album and artist the track sat on before this resolve, read while the FKs still
+	// point at them. upsertTrack never writes either, so this is exactly what the last
+	// resolve left, and a track row created moments ago reads NULL.
+	var priorAlbumID, priorArtistID sql.NullInt64
+	if err := tx.QueryRowContext(ctx,
+		"SELECT album_id, artist_id FROM track WHERE item_id=?", itemID).Scan(&priorAlbumID, &priorArtistID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	artistID, err := resolveTrackArtists(ctx, tx, itemID, tr, affected)
 	if err != nil {
 		return err
 	}
-	anchor, rgKey, albumKey, err := albumChainKeys(ctx, tx, tr, filePath)
+	keys, err := albumChainKeys(ctx, tx, tr, place)
 	if err != nil {
 		return err
 	}
@@ -46,35 +60,46 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, itemID 
 	// Files routinely tag MUSICBRAINZ_ARTISTID and omit the album-artist one. When the
 	// two credits are the same string they name the same artists, so the track's ids
 	// apply, and without them a joint credit would split here after collapsing above.
-	// Only when the track stated no list of its own: there tr.Artist is not the whole
+	// Only when neither states a list of its own: there the string is not the whole
 	// credit, and lending the ids would stamp an artist the arity rule just refused.
-	if len(albumArtistIDs) == 0 && len(tr.Artists) == 0 &&
-		identity.MatchKey(anchor) == identity.MatchKey(tr.Artist) {
+	if len(albumArtistIDs) == 0 && len(tr.Artists) == 0 && len(tr.AlbumArtists) == 0 &&
+		identity.MatchKey(keys.anchor) == identity.MatchKey(tr.Artist) {
 		albumArtistIDs = tr.MBArtistIDs
 	}
-	// The PRIMARY of the credit, not an entity named for the whole string, so
-	// "Jay-Z & Alicia Keys" resolves to Jay-Z and takes his id. Only the entity
-	// changes: resolveAlbumChain still keys on the raw string, so every release
-	// group and album keeps the match_key it already has.
-	var albumArtistID int64
-	if names, ids := creditNames(anchor, nil, albumArtistIDs); len(names) > 0 {
-		albumArtistID, err = resolveArtist(ctx, tx, names[0], ids[0], affected)
-		if err != nil {
+	// Each artist of the credit, not an entity named for the whole string, so "Jay-Z feat.
+	// Alicia Keys" resolves to both and Jay-Z, its primary, is the album's. Only the
+	// entities change: resolveAlbumChain still keys on the raw string, so every release
+	// group and album keeps the match_key it already has. A track naming no album artist
+	// credits its album to nobody and still files it, under its own first artist.
+	names, ids := albumCredit(tr, albumArtistIDs)
+	stated := strings.TrimSpace(tr.AlbumArtist) != ""
+	credited, creditedIDs := names, ids
+	if !stated {
+		credited, creditedIDs = nil, nil
+	}
+	albumArtistID, err := resolveCredit(ctx, tx, itemID, model.RoleAlbumArtist, credited, creditedIDs, affected)
+	if err != nil {
+		return err
+	}
+	if !stated && len(names) > 0 {
+		if albumArtistID, err = resolveArtist(ctx, tx, names[0], ids[0], affected); err != nil {
 			return err
 		}
 	}
 
-	albumID, err := resolveAlbumChain(ctx, tx, log, tr, rgKey, albumKey, albumArtistID, affected)
-	if err != nil {
-		return err
+	var albumID int64
+	if keepAlbum && priorAlbumID.Valid {
+		albumID, err = priorAlbumID.Int64, groupFollowsArtistTx(ctx, tx, log, keys.group, albumArtistID, affected)
+	} else {
+		if held.foldKey != "" && keys.album != "" {
+			// The resolve below finds the album by the fold this leaves.
+			if _, err := staysFoldedTx(ctx, tx, itemID, held.title, keys.album, tr.Album, place); err != nil {
+				return err
+			}
+		}
+		albumID, err = resolveAlbumChain(ctx, tx, log, tr, keys, albumArtistID, affected)
 	}
-
-	// The album and artist the track sat on before this resolve, read while the FKs still
-	// point at them. upsertTrack never writes either, so this is exactly what the last
-	// resolve left, and a track row created moments ago reads NULL.
-	var priorAlbumID, priorArtistID sql.NullInt64
-	if err := tx.QueryRowContext(ctx,
-		"SELECT album_id, artist_id FROM track WHERE item_id=?", itemID).Scan(&priorAlbumID, &priorArtistID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err != nil {
 		return err
 	}
 
@@ -87,8 +112,51 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, itemID 
 	// attachments onto the new one rather than leaving it to ghost (scanreconcile.go).
 	// The merge it may perform repoints this track's FK, so nothing below may hold on
 	// to albumID beyond telling that the resolve kept the prior album.
-	if err := reconcileAlbumRekeyTx(ctx, tx, priorAlbumID.Int64, albumID, priorPath, fileID, affected); err != nil {
+	own := held.album != "" && !held.folded
+	if err := reconcileAlbumRekeyTx(ctx, tx, priorAlbumID.Int64, albumID, priorPath, fileID, own, affected); err != nil {
 		return err
+	}
+	// The carry above may have left the track on the row it was on, under the key it makes now.
+	stayed := albumID == priorAlbumID.Int64
+	if !stayed && fileID != 0 && priorAlbumID.Valid && albumID != 0 {
+		var now sql.NullInt64
+		if err := tx.QueryRowContext(ctx, "SELECT album_id FROM track WHERE item_id = ?", itemID).Scan(&now); err != nil {
+			return err
+		}
+		stayed = now == priorAlbumID
+	}
+	titled := fileID != 0 && albumID != 0 && stayed && held.foldKey == ""
+	if titled {
+		if err := titleFollowsFilesTx(ctx, tx, log, priorAlbumID.Int64, tr, place, albumArtistID, affected); err != nil {
+			return err
+		}
+	}
+	// The album no longer answers for the folder the last of its files left. One that a release
+	// id or a fold has kept a moved file on answers for the folder that went to.
+	if priorPath != "" && fileID != 0 {
+		m, err := albumMoveTx(ctx, tx, fileID, []byte(priorPath), place.path)
+		if err != nil {
+			return err
+		}
+		m.affected = affected
+		if albumID != 0 && albumID == priorAlbumID.Int64 && m.from != m.to && m.to != "" {
+			if err := m.followTx(ctx, tx, log, itemID); err != nil {
+				return err
+			}
+		}
+		for _, id := range []int64{priorAlbumID.Int64, albumID} {
+			if err := m.leaveTx(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+	}
+	// A song a fold holds has no say in what its album is called, but it may have been the
+	// last to state the title, as one that left may have been. The folds are where the files
+	// are by now.
+	if !titled && priorAlbumID.Valid && (!stayed || fileID != 0) {
+		if err := titleFollowsRestTx(ctx, tx, log, priorAlbumID.Int64, affected); err != nil {
+			return err
+		}
 	}
 	if err := dropLeftEntityOwedTx(ctx, tx, itemID, "album", priorAlbumID, albumID); err != nil {
 		return err
@@ -142,8 +210,8 @@ func dropLeftEntityOwedTx(ctx context.Context, tx *sql.Tx, itemID int64, entity 
 // it found, and one enrichment matched, whose stamp drops back so the write-back writes
 // it again (enrichedIDsOwed). fileID and tr are a file a scan read and what its tags say,
 // and only an id they lack is owed. A file stating an id enrichment set, as one retagged by
-// hand does, is stamped as a write of it would stamp it, which is how a clear knows the
-// file names it (idsNamedTx). fileID 0 is a move made without a read, an edit or a
+// hand does, is stamped as a write of it would stamp it, so none is owed. fileID 0 is a move
+// made without a read, an edit or a
 // merge, which owes each id in which to every file of the item: the caller names the ids
 // that moved, since the files still carry the ones that did not.
 func idsFollowTrackTx(ctx context.Context, tx *sql.Tx, itemID, fileID int64, tr *model.Track, which idSet) error {
@@ -310,16 +378,17 @@ func creditNames(raw string, stated, ids []string) ([]string, []string) {
 	return names, model.CreditMBIDs(names, ids)
 }
 
-// resolveTrackArtists resolves a track's performing credit into one artist entity per
-// name and rewrites its RoleArtist contributor rows, returning the primary artist's
-// id for track.artist_id.
-//
-// It replaces ONLY the artist role, never the whole contributor set, diverging from
-// resolveContributors on the book path: a track's other music credits have no
-// denormalized column and no scan-side input, so a wholesale delete would destroy a
-// curated producer list on the next content change. Within the role it rewrites
-// unconditionally rather than diffing, matching syncItemGenres, since a compare would
-// have to run against resolved ids and so would do the resolve anyway.
+// albumCredit is the artists a track's album is credited to, paired with the ids beside them:
+// those its album artist names, else its performing credit as the anchor reads it.
+func albumCredit(tr model.Track, ids []string) ([]string, []string) {
+	if strings.TrimSpace(tr.AlbumArtist) != "" {
+		return creditNames(tr.AlbumArtist, tr.AlbumArtists, ids)
+	}
+	return creditNames(anchorCredit(tr), nil, ids)
+}
+
+// resolveTrackArtists resolves a track's performing credit (resolveCredit) and returns the
+// primary artist's id for track.artist_id.
 //
 // The returned id is the PRIMARY artist, which is what book.author_id already means.
 // Not a combined entity, because that entity is the bug this closes. Not NULL, which
@@ -327,17 +396,31 @@ func creditNames(raw string, stated, ids []string) ([]string, []string) {
 // that reads artist_id.
 func resolveTrackArtists(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track, affected *affectedRollups) (int64, error) {
 	names, ids := creditNames(tr.Artist, tr.Artists, tr.MBArtistIDs)
+	return resolveCredit(ctx, tx, itemID, model.RoleArtist, names, ids, affected)
+}
 
-	prior, err := contributorArtistIDsForRole(ctx, tx, itemID, model.RoleArtist)
+// resolveCredit resolves a credit into one artist entity per name and rewrites a track's
+// contributor rows in role with them, returning the first artist's id.
+//
+// It replaces ONLY that role, never the whole contributor set, diverging from
+// resolveContributors on the book path: a track's other music credits have no
+// denormalized column and no scan-side input, so a wholesale delete would destroy a
+// curated producer list on the next content change. Within the role it rewrites
+// unconditionally rather than diffing, matching syncItemGenres, since a compare would
+// have to run against resolved ids and so would do the resolve anyway.
+func resolveCredit(ctx context.Context, tx *sql.Tx, itemID int64, role model.ContributorRole, names, ids []string, affected *affectedRollups) (int64, error) {
+	prior, err := contributorArtistIDsForRole(ctx, tx, itemID, role)
 	if err != nil {
 		return 0, err
 	}
 	for _, aid := range prior {
 		affected.artists[aid] = true
 	}
-	if _, err := tx.ExecContext(ctx,
-		"DELETE FROM item_contributor WHERE item_id=? AND role=?", itemID, string(model.RoleArtist)); err != nil {
-		return 0, err
+	if len(prior) > 0 {
+		if _, err := tx.ExecContext(ctx,
+			"DELETE FROM item_contributor WHERE item_id=? AND role=?", itemID, string(role)); err != nil {
+			return 0, err
+		}
 	}
 
 	var primary int64
@@ -359,12 +442,163 @@ func resolveTrackArtists(ctx context.Context, tx *sql.Tx, itemID int64, tr model
 		// position is the credited order with no gaps for names that dropped out.
 		if _, err := tx.ExecContext(ctx,
 			"INSERT INTO item_contributor(item_id, artist_id, role, position) VALUES (?,?,?,?)",
-			itemID, aid, string(model.RoleArtist), pos); err != nil {
+			itemID, aid, string(role), pos); err != nil {
 			return 0, err
 		}
 		pos++
 	}
 	return primary, nil
+}
+
+// chainKeys is the identity of an album chain: the credit it is anchored on, as written, and
+// the release-group and album keys, both empty for a track that does not group.
+type chainKeys struct{ anchor, group, album string }
+
+// same reports whether two sets of keys name one chain. Keys that group nothing name none.
+func (k chainKeys) same(o chainKeys) bool {
+	return k.album != "" && k.group == o.group && k.album == o.album
+}
+
+// filing is how a track's album finds it: the chain its values make with the release ids the
+// album knows it by (adoptEntityKeyMBIDs), and whether that is another way than by the album's
+// own key, a release id or a fold. foldKey is the key of that fold, which the track's names
+// make or an id its file names. An album holds a track in the trash as if by such a fold,
+// wherever its own files have gone since. stated is what the track's file names, whatever it
+// leads to, title the match key of its album title, and identified says that the album is keyed
+// on a release id. elsewhere says the fold is the album's own key in another folder, as an
+// organize leaves the songs it moved ahead of the rest.
+//
+// An edit reads it before it changes anything: a rename moves the album ahead of its songs, and
+// a song read in between sits on an album of other names than its own.
+type filing struct {
+	chainKeys
+	releaseID, groupID string
+	folded, identified bool
+	elsewhere          bool
+	foldKey, title     string
+	stated             model.ReleaseIDs
+}
+
+// filingTx reads how a track at place, with the values of tr, is filed on its album.
+func filingTx(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track, place trackPlace) (filing, error) {
+	f := filing{releaseID: tr.MBReleaseID, groupID: tr.MBReleaseGroupID, title: identity.MatchKey(tr.Album)}
+	var err error
+	if f.stated, err = place.statedTx(ctx, tx, itemID); err != nil {
+		return f, err
+	}
+	if f.chainKeys, err = albumChainKeys(ctx, tx, tr, place); err != nil {
+		return f, err
+	}
+	var album int64
+	var key string
+	err = tx.QueryRowContext(ctx, "SELECT al.id, al.match_key FROM track t JOIN album al ON al.id = t.album_id WHERE t.item_id = ?", itemID).Scan(&album, &key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return f, nil
+	}
+	if err != nil {
+		return f, err
+	}
+	f.identified = strings.HasPrefix(key, mbidKeyPrefix)
+	named, joined, err := joinedByNamesTx(ctx, tx, album, key, tr, place)
+	if err != nil {
+		return f, err
+	}
+	switch {
+	case joined || place.trashed:
+		f.foldKey = named.album
+	case f.album != key:
+		if held, err := foldedIntoTx(ctx, tx, album, key, f.album); err != nil {
+			return f, err
+		} else if held {
+			f.foldKey = f.album
+		}
+	}
+	// A scan goes by the release group a file names ahead of its names. A fold of the key that
+	// makes is one that holds the track, though its names make the album's own.
+	if f.foldKey == "" && f.groupID == "" && f.stated.Release == "" && f.stated.Group != "" {
+		grouped := tr
+		grouped.MBReleaseGroupID = f.stated.Group
+		keys, err := albumChainKeys(ctx, tx, grouped, place)
+		if err != nil {
+			return f, err
+		}
+		if held, err := foldedIntoTx(ctx, tx, album, key, keys.album); err != nil {
+			return f, err
+		} else if held {
+			f.foldKey = keys.album
+		}
+	}
+	// A track that makes the album's key is its own, whatever else of it is folded, but for one
+	// whose release group's id makes the key that the names of the others do.
+	switch byGroup := f.groupID != "" && identity.KeyTitle(key) != ""; {
+	case place.trashed:
+		f.folded = true
+	case f.album == key:
+		f.folded = byGroup
+	default:
+		f.folded = f.foldKey != "" || f.releaseID != ""
+	}
+	if folder := albumKeyFolder(key); folder != "" && f.foldKey != "" {
+		f.elsewhere = strings.TrimSuffix(key, folder) == strings.TrimSuffix(f.foldKey, albumKeyFolder(f.foldKey))
+	}
+	return f, nil
+}
+
+// heldTx is an item's filing on an album that has folds, for a file that was at path, and the
+// zero one on any other. A scan reads it before it writes the names the file has now. back
+// says the item had no file until this one, which for one in the trash is the file it lost.
+// was is the release ids the file named until this read, nil where it names them still.
+func heldTx(ctx context.Context, tx *sql.Tx, itemID int64, path []byte, back bool, was *namedBefore) (filing, error) {
+	var folds bool
+	var file sql.NullInt64
+	place := trackPlace{path: path}
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM entity_fold ef WHERE ef.entity_type = 'album' AND ef.entity_pid = al.pid), ?2 AND `+inTrashExpr+`,
+			(SELECT jf.file_id FROM item_file jf WHERE jf.item_id = t.item_id AND jf.role = 'primary')
+		FROM track t JOIN playable_item pi ON pi.id = t.item_id JOIN album al ON al.id = t.album_id WHERE t.item_id = ?1`, itemID, back).
+		Scan(&folds, &place.trashed, &file); errors.Is(err, sql.ErrNoRows) {
+		return filing{}, nil
+	} else if err != nil || !folds && !place.trashed {
+		return filing{}, err
+	}
+	if was != nil && file.Int64 == was.file {
+		place.named = &was.ids
+	}
+	tr, err := loadTrackAtTx(ctx, tx, itemID, place)
+	if err != nil {
+		return filing{}, err
+	}
+	return filingTx(ctx, tx, itemID, tr, place)
+}
+
+// trackPlace is where a track's album key finds its folder: the path of its primary file, or
+// for a track with none, one deleted and kept for its play history, the folder the album it
+// sits on is keyed by. trashed says that its file is in the trash, or was until now. named is
+// the release ids the file named there, where a read has recorded others since.
+type trackPlace struct {
+	path    []byte
+	folder  string
+	trashed bool
+	named   *model.ReleaseIDs
+}
+
+// known reports whether the place names a folder at all.
+func (p trackPlace) known() bool { return len(p.path) > 0 || p.folder != "" }
+
+// anchorCredit is the credit a track's release group is anchored on: its album artist, else
+// its artist when it carries no explicit album artist (the common single-artist case).
+//
+// Of a stated list it is the FIRST name, not the joined display. This string reaches
+// ReleaseGroupKey, so a track stating one artist more than its album's others files with
+// them, and a file that repeats its frame keeps the key that first value always gave it.
+func anchorCredit(tr model.Track) string {
+	credit, stated := tr.AlbumArtist, tr.AlbumArtists
+	if strings.TrimSpace(credit) == "" {
+		credit, stated = tr.Artist, tr.Artists
+	}
+	if len(stated) > 0 {
+		return stated[0]
+	}
+	return credit
 }
 
 // albumChainKeys derives the identity of the album chain a track implies: the
@@ -377,31 +611,19 @@ func resolveTrackArtists(ctx context.Context, tx *sql.Tx, itemID int64, tr model
 // functions would key entities onto phantoms. Empty keys mean the track does not
 // group; the anchor comes back regardless, since the album-artist entity resolves
 // from it either way.
-func albumChainKeys(ctx context.Context, tx *sql.Tx, tr model.Track, filePath []byte) (anchor, rgKey, albumKey string, err error) {
-	// The album-artist anchors the release group; fall back to the track artist
-	// when a track carries no explicit album-artist (the common single-artist case).
-	anchor = tr.AlbumArtist
-	if strings.TrimSpace(anchor) == "" {
-		// The FIRST stated artist, not the joined display. This string reaches
-		// ReleaseGroupKey below, and a file that repeated its ARTIST frame used to
-		// anchor its album on that first value, so joining here would re-key every
-		// heuristically-grouped album in such a library on the next scan.
-		anchor = tr.Artist
-		if len(tr.Artists) > 0 {
-			anchor = tr.Artists[0]
-		}
-	}
+func albumChainKeys(ctx context.Context, tx *sql.Tx, tr model.Track, place trackPlace) (chainKeys, error) {
+	anchor := anchorCredit(tr)
 	artistMatchKey := identity.MatchKey(anchor)
 	if artistMatchKey == "" && tr.MBReleaseGroupID == "" {
 		// No artist and no MBID (fully untagged): do not group. A title-only
 		// release group would collide unrelated untagged albums (e.g. two
 		// different "Greatest Hits"), so the track stays ungrouped until an
 		// artist or MBID is known.
-		return anchor, "", "", nil
+		return chainKeys{anchor: anchor}, nil
 	}
-	rgKey = identity.ReleaseGroupKey(tr.MBReleaseGroupID, artistMatchKey, tr.Album)
+	rgKey := identity.ReleaseGroupKey(tr.MBReleaseGroupID, artistMatchKey, tr.Album)
 	if rgKey == "" {
-		return anchor, "", "", nil // non-album single: not grouped
+		return chainKeys{anchor: anchor}, nil // non-album single: not grouped
 	}
 	// Key the album by release group and folder, not year or disc total. The tracks of
 	// one release are often tagged inconsistently on both, and keying on either would
@@ -411,9 +633,12 @@ func albumChainKeys(ctx context.Context, tx *sql.Tx, tr model.Track, filePath []
 	// numbers. The album's year is kept from its members (refreshAlbumYearsTx) and
 	// disc_total is recorded for display. A MusicBrainz release id keys the album
 	// directly when present.
-	folder, err := albumFolderTx(ctx, tx, filePath)
-	if err != nil {
-		return "", "", "", err
+	folder := place.folder
+	if len(place.path) > 0 {
+		var err error
+		if folder, err = albumFolderTx(ctx, tx, place.path); err != nil {
+			return chainKeys{}, err
+		}
 	}
 	// A group key that is a MusicBrainz id names the row holding that id, which may be
 	// keyed by its title when the id came from enrichment or an edit. The album keys on
@@ -423,16 +648,15 @@ func albumChainKeys(ctx context.Context, tx *sql.Tx, tr model.Track, filePath []
 	if strings.TrimSpace(tr.MBReleaseID) == "" && strings.HasPrefix(rgKey, mbidKeyPrefix) {
 		id, _, err := findReleaseGroupTx(ctx, tx, quietLog, rgKey)
 		if err != nil {
-			return "", "", "", err
+			return chainKeys{}, err
 		}
 		if id != 0 {
 			if err := tx.QueryRowContext(ctx, "SELECT match_key FROM release_group WHERE id = ?", id).Scan(&base); err != nil {
-				return "", "", "", err
+				return chainKeys{}, err
 			}
 		}
 	}
-	albumKey = identity.AlbumKey(tr.MBReleaseID, base, 0, folder)
-	return anchor, rgKey, albumKey, nil
+	return chainKeys{anchor: anchor, group: rgKey, album: identity.AlbumKey(tr.MBReleaseID, base, 0, folder)}, nil
 }
 
 // quietLog drops what a lookup would log, for a read whose caller logs the same finding
@@ -462,33 +686,33 @@ func albumFolderTx(ctx context.Context, tx *sql.Tx, path []byte) (string, error)
 	if _, ok := identity.DiscFolder(filepath.Base(filepath.Dir(p))); !ok {
 		return filepath.Dir(p), nil
 	}
-	root, err := libraryRootOfTx(ctx, tx, p)
+	_, root, err := libraryOfTx(ctx, tx, p)
 	if err != nil {
 		return "", err
 	}
 	return identity.AlbumFolder(root, p), nil
 }
 
-// libraryRootOfTx returns the root of the registered library that holds path, or "" when
+// libraryOfTx returns the registered library that holds path and its root, or 0 and "" when
 // none does. A library is a handful of rows, so the roots are read and compared in Go,
 // which also serves a path no file row carries (a journal's, or the one a file moved from).
-func libraryRootOfTx(ctx context.Context, tx *sql.Tx, path string) (string, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT root FROM library")
+func libraryOfTx(ctx context.Context, tx *sql.Tx, path string) (id int64, root string, err error) {
+	rows, err := tx.QueryContext(ctx, "SELECT id, root FROM library")
 	if err != nil {
-		return "", err
+		return 0, "", err
 	}
 	defer rows.Close()
-	var best string
 	for rows.Next() {
-		var root []byte
-		if err := rows.Scan(&root); err != nil {
-			return "", err
+		var lib int64
+		var r []byte
+		if err := rows.Scan(&lib, &r); err != nil {
+			return 0, "", err
 		}
-		if r := string(root); len(r) > len(best) && pathx.UnderRoot(r, path) {
-			best = r
+		if len(r) > len(root) && pathx.UnderRoot(string(r), path) {
+			id, root = lib, string(r)
 		}
 	}
-	return best, rows.Err()
+	return id, root, rows.Err()
 }
 
 // resolveAlbumChain resolves the release_group and album for a track from the keys
@@ -499,18 +723,18 @@ func libraryRootOfTx(ctx context.Context, tx *sql.Tx, path string) (string, erro
 // The keys carry the RAW anchor credit while albumArtistID is the entity its primary
 // resolved to. Keeping them separate is what let the album-artist credit split
 // without re-keying anything: only the name reaches ReleaseGroupKey.
-func resolveAlbumChain(ctx context.Context, tx *sql.Tx, log logger, tr model.Track, rgKey, albumKey string, albumArtistID int64, affected *affectedRollups) (int64, error) {
-	if rgKey == "" || albumKey == "" {
+func resolveAlbumChain(ctx context.Context, tx *sql.Tx, log logger, tr model.Track, keys chainKeys, albumArtistID int64, affected *affectedRollups) (int64, error) {
+	if keys.group == "" || keys.album == "" {
 		return 0, nil
 	}
-	row, ok, err := albumRowTx(ctx, tx, "match_key = ?", albumKey)
+	row, ok, err := albumRowTx(ctx, tx, "match_key = ?", keys.album)
 	if err != nil {
 		return 0, err
 	}
 	if !ok {
 		// An album key a merge retired resolves to the album it folded into, under that
 		// album's own group, so the group the folded key names is not minted beside it.
-		folded, err := foldedEntityTx(ctx, tx, model.MergeAlbum, albumKey)
+		folded, err := foldedEntityTx(ctx, tx, model.MergeAlbum, keys.album)
 		if err != nil {
 			return 0, err
 		}
@@ -520,15 +744,29 @@ func resolveAlbumChain(ctx context.Context, tx *sql.Tx, log logger, tr model.Tra
 			}
 			return row.id, row.fillTx(ctx, tx, tr)
 		}
+		// As at the group rung, a release id that no key holds is the album's whose row does.
+		adopted, err := adoptEntityByMBIDTx(ctx, tx, log, "album", keys.album)
+		if err != nil {
+			return 0, err
+		}
+		if adopted != 0 {
+			if row, ok, err = albumRowTx(ctx, tx, "id = ?", adopted); err != nil {
+				return 0, err
+			}
+		}
 	}
-	rgID, err := resolveReleaseGroup(ctx, tx, log, rgKey, tr.Album, albumArtistID, tr.MBReleaseGroupID, affected)
+	if ok {
+		// The album stays in the group it has, so one that the track names is not minted.
+		if err := groupFollowsArtistTx(ctx, tx, log, keys.group, albumArtistID, affected); err != nil {
+			return 0, err
+		}
+		return row.id, row.fillTx(ctx, tx, tr)
+	}
+	rgID, err := resolveReleaseGroup(ctx, tx, log, keys.group, tr.Album, albumArtistID, tr.MBReleaseGroupID, affected)
 	if err != nil {
 		return 0, err
 	}
-	if ok {
-		return row.id, row.fillTx(ctx, tx, tr)
-	}
-	return newAlbumTx(ctx, tx, log, albumKey, rgID, tr, affected)
+	return newAlbumTx(ctx, tx, keys.album, rgID, tr, affected)
 }
 
 // resolveArtist finds-or-creates an artist by normalized match key, returning
@@ -545,10 +783,8 @@ func resolveAlbumChain(ctx context.Context, tx *sql.Tx, log logger, tr model.Tra
 // An existing row with no id of its own takes one from a tag that now supplies it,
 // so a Picard pass over a library scanned before it tagged lands the ids on a
 // rescan. book.go and credits.go resolve contributors with mbid="", so those calls
-// short-circuit and never write an id. The track-artist path pairs ids to names
-// positionally through model.CreditMBIDs, so each split artist takes its own; the
-// album-artist path resolves one entity for the whole credit and so passes an id
-// only when the file named exactly one.
+// short-circuit and never write an id. A track's artist and album artist pair ids to names
+// positionally through model.CreditMBIDs, so each artist of a credit takes its own.
 //
 // Nothing enforces uniqueness on artist.mbid, so this can leave two rows sharing
 // one, exactly as ApplyArtistEnrichment can. That is what audit's duplicate_artist
@@ -620,15 +856,8 @@ func resolveArtist(ctx context.Context, tx *sql.Tx, name, mbid string, affected 
 // resolveReleaseGroup finds-or-creates a release group by its identity key, adopting a
 // row that already holds the key's MusicBrainz id when the key itself misses.
 //
-// An existing row adopts the newly resolved primary artist when it differs. It has to:
-// before the album-artist credit split, a joint credit resolved to one entity named
-// for the whole string, and leaving that pointer would keep the combined artist alive,
-// holding the release-group count that belongs to the real primary. The guard makes
-// the steady state a no-op, so only the transition writes.
-//
-// Last-writer-wins is deliberate for the one case where tracks can disagree, an
-// MBID-keyed group whose members carry different ALBUMARTIST tags. Under a heuristic
-// key they cannot disagree, since the album-artist name is part of the key.
+// An existing row without a primary artist takes the one given; one that has one follows its
+// tracks once they are filed (settleGroupArtistsTx).
 //
 // The secondary lookup exists because enrichment fills the mbid column without moving
 // the row's key, so a file that later arrives carrying that id computes an mbid: key
@@ -643,39 +872,8 @@ func resolveReleaseGroup(ctx context.Context, tx *sql.Tx, log logger, key, title
 	if err != nil || folded {
 		return id, err
 	}
-	var curPrimary sql.NullInt64
-	if id == 0 {
-		err = sql.ErrNoRows
-	} else {
-		err = tx.QueryRowContext(ctx, "SELECT primary_artist_id FROM release_group WHERE id = ?", id).Scan(&curPrimary)
-	}
-	if err == nil {
-		if primaryArtistID != 0 && curPrimary.Int64 != primaryArtistID {
-			if _, err := tx.ExecContext(ctx,
-				"UPDATE release_group SET primary_artist_id = ? WHERE id = ?", primaryArtistID, id); err != nil {
-				return 0, err
-			}
-			// Both ends move a release_group_count, so both rollups need recomputing.
-			if curPrimary.Valid {
-				affected.artists[curPrimary.Int64] = true
-			}
-			affected.artists[primaryArtistID] = true
-			// The group's artist is readable state (entity info serves it, and browse
-			// keys on it), so a delta-sync consumer needs to be told it moved. Only the
-			// transition reaches here, so a settled catalog stays change_log-silent.
-			var pid string
-			if err := tx.QueryRowContext(ctx,
-				"SELECT pid FROM release_group WHERE id = ?", id).Scan(&pid); err != nil {
-				return 0, err
-			}
-			if err := appendChange(ctx, tx, "release_group", model.PID(pid), model.OpUpdate); err != nil {
-				return 0, err
-			}
-		}
-		return id, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
+	if id != 0 {
+		return id, setGroupArtistTx(ctx, tx, id, primaryArtistID, affected)
 	}
 	pid := model.NewPID()
 	r, err := tx.ExecContext(ctx,
@@ -692,10 +890,99 @@ func resolveReleaseGroup(ctx context.Context, tx *sql.Tx, log logger, key, title
 	return id, appendChange(ctx, tx, "release_group", pid, model.OpCreate)
 }
 
-// newAlbumTx makes the specific release/edition an identity key that matched no row and no
-// fold names (resolveAlbumChain), recording its disc total and MusicBrainz release id when
-// known. As at the group rung, a key carrying a release id that matches nothing adopts the
-// row already holding that id in its column rather than forking a second one.
+// groupFollowsArtistTx keeps the release group a track's key names on its album artist when
+// the track's album was kept rather than resolved. It makes no group, and one a merge folded
+// the key into keeps its own artist (resolveReleaseGroup).
+func groupFollowsArtistTx(ctx context.Context, tx *sql.Tx, log logger, key string, artistID int64, affected *affectedRollups) error {
+	id, folded, err := findReleaseGroupTx(ctx, tx, log, key)
+	if err != nil || folded || id == 0 {
+		return err
+	}
+	return setGroupArtistTx(ctx, tx, id, artistID, affected)
+}
+
+// setGroupArtistTx gives a release group that has no artist the one a track of it names. One
+// that has an artist keeps it until the group's tracks are counted (settleGroupArtistsTx).
+func setGroupArtistTx(ctx context.Context, tx *sql.Tx, id, artistID int64, affected *affectedRollups) error {
+	if id == 0 || artistID == 0 {
+		return nil
+	}
+	affected.rgs[id] = true
+	r, err := tx.ExecContext(ctx, "UPDATE release_group SET primary_artist_id = ? WHERE id = ? AND primary_artist_id IS NULL", artistID, id)
+	if err != nil {
+		return err
+	}
+	if n, err := r.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	affected.artists[artistID] = true
+	// The group's artist is readable state (entity info serves it, and browse keys on it),
+	// so a delta-sync consumer needs to be told it moved.
+	var pid model.PID
+	if err := tx.QueryRowContext(ctx, "SELECT pid FROM release_group WHERE id = ?", id).Scan(&pid); err != nil {
+		return err
+	}
+	return appendChange(ctx, tx, "release_group", pid, model.OpUpdate)
+}
+
+// settleGroupArtistsTx gives each of the release groups the artist most of its tracks name, and
+// recounts the artists it changes. The tracks of a group keyed on a MusicBrainz id can disagree,
+// and its artist is not that of the last one edited or read. One that as many name as any other
+// stays, and so does the artist of a group that a merge brought others' tracks into, or of one
+// keyed by its names, which say whose it is, for as long as a track names it. A merge is known
+// by a fold a track of the album still states the title of: one that none does holds nothing
+// there, and goes when its folder is left.
+func settleGroupArtistsTx(ctx context.Context, tx *sql.Tx, groups []int64, now int64) error {
+	type count struct {
+		id, artist, named, top, most int64
+		pid                          model.PID
+		merged                       bool
+	}
+	var out []count
+	const votes = `(SELECT t.album_artist_id AS artist, COUNT(*) AS n, MIN(t.item_id) AS first FROM album al JOIN track t ON t.album_id = al.id ` + liveMembers + `
+		WHERE al.release_group_id = rg.id AND t.album_artist_id IS NOT NULL GROUP BY t.album_artist_id ORDER BY n DESC, first LIMIT 1)`
+	err := chunkSlice(groups, idBatchSize, func(chunk []int64) error {
+		rows, err := tx.QueryContext(ctx, `SELECT rg.id, rg.pid, rg.primary_artist_id,
+				(SELECT COUNT(*) FROM album al JOIN track t ON t.album_id = al.id `+liveMembers+`
+					WHERE al.release_group_id = rg.id AND t.album_artist_id = rg.primary_artist_id),
+				COALESCE((SELECT artist FROM `+votes+`), 0), COALESCE((SELECT n FROM `+votes+`), 0),
+				rg.match_key NOT LIKE 'mbid:%' OR EXISTS(SELECT 1 FROM entity_fold f WHERE f.entity_type = 'release_group' AND f.entity_pid = rg.pid)
+					OR EXISTS(SELECT 1 FROM album al JOIN entity_fold f ON f.entity_type = 'album' AND f.entity_pid = al.pid
+						JOIN track t ON t.album_id = al.id `+liveMembers+` WHERE al.release_group_id = rg.id AND t.album = f.name COLLATE NOCASE)
+			FROM release_group rg WHERE rg.id IN `+inArray+` AND rg.primary_artist_id IS NOT NULL`, idArray(chunk))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c count
+			if err := rows.Scan(&c.id, &c.pid, &c.artist, &c.named, &c.top, &c.most, &c.merged); err != nil {
+				return err
+			}
+			if c.most > c.named && (!c.merged || c.named == 0) {
+				out = append(out, c)
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return err
+	}
+	artists := map[int64]bool{}
+	for _, c := range out {
+		if _, err := tx.ExecContext(ctx, "UPDATE release_group SET primary_artist_id = ? WHERE id = ?", c.top, c.id); err != nil {
+			return err
+		}
+		artists[c.artist], artists[c.top] = true, true
+		if err := appendChange(ctx, tx, "release_group", c.pid, model.OpUpdate); err != nil {
+			return err
+		}
+	}
+	return refreshRollupSubset(ctx, tx, ids(artists), artistRollupSelect, now)
+}
+
+// newAlbumTx makes the specific release/edition an identity key that led to no row names
+// (resolveAlbumChain), recording its disc total and MusicBrainz release id when known.
 //
 // An existing row, found by its key, a fold or an adoption, takes any of
 // barcode/label/catalog_number/media/country it still lacks from tags that now supply
@@ -722,18 +1009,7 @@ func resolveReleaseGroup(ctx context.Context, tx *sql.Tx, log logger, key, title
 // the editions MusicBrainz knows. Aggregating the album's distinct media would not help,
 // since discriminating on the SET means requiring a release to cover every value, and
 // narrowing is the shape the matcher rejects.
-func newAlbumTx(ctx context.Context, tx *sql.Tx, log logger, key string, releaseGroupID int64, tr model.Track, affected *affectedRollups) (int64, error) {
-	adopted, err := adoptEntityByMBIDTx(ctx, tx, log, "album", key)
-	if err != nil {
-		return 0, err
-	}
-	if adopted != 0 {
-		row, _, err := albumRowTx(ctx, tx, "id = ?", adopted)
-		if err != nil {
-			return 0, err
-		}
-		return row.id, row.fillTx(ctx, tx, tr)
-	}
+func newAlbumTx(ctx context.Context, tx *sql.Tx, key string, releaseGroupID int64, tr model.Track, affected *affectedRollups) (int64, error) {
 	newPID := model.NewPID()
 	r, err := tx.ExecContext(ctx,
 		`INSERT INTO album(pid, release_group_id, title, sort_key, title_key, title_joined_key, year, disc_total, mbid,
@@ -792,11 +1068,11 @@ func (r albumRow) fillTx(ctx context.Context, tx *sql.Tx, tr model.Track) error 
 // Adoption, not a forward re-key onto the mbid key, and the difference is not a
 // preference:
 //
-//   - At the album rung a forward re-key is a permanent fork. reconcileAlbumRekeyTx
-//     refuses to carry it back (scanreconcile.go requires both keys to be heuristic,
-//     since an mbid-keyed album carries no folder segment), so the album's untagged
-//     members would compute the heuristic key, miss the now-mbid-keyed row, and mint a
-//     fresh album that keeps accumulating them.
+//   - At the album rung a forward re-key is a fork for as long as only some of the files
+//     name the id: the album's untagged members would compute the heuristic key, miss the
+//     now-mbid-keyed row, and mint a fresh album that keeps accumulating them.
+//     reconcileAlbumRekeyTx carries a row onto an mbid key only once the last of its own
+//     songs has gone there.
 //   - At the group rung it churns forever. An untagged member computes rg:…, misses, and
 //     inserts a new release group, while resolveAlbumChain still hits its album by that
 //     album's unchanged al:rg:… key and a hit never repoints release_group_id. The new

@@ -379,8 +379,16 @@ func keepItemForFileTx(ctx context.Context, tx *sql.Tx, fileID int64, kind model
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM item_file WHERE item_id = ? AND role <> 'alternate'", itemID).Scan(&parts); err != nil || parts > 1 {
 		return 0, nil, err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE playable_item SET identity_key = ? WHERE id = ? AND identity_key IS NOT ?", key, itemID, key); err != nil {
+	r, err := tx.ExecContext(ctx, "UPDATE playable_item SET identity_key = ? WHERE id = ? AND identity_key IS NOT ?", key, itemID, key)
+	if err != nil {
 		return 0, nil, err
+	}
+	if n, err := r.RowsAffected(); err != nil {
+		return 0, nil, err
+	} else if n > 0 && kind == model.KindBook {
+		if err := assignTrashedPartsTx(ctx, tx, itemID); err != nil {
+			return 0, nil, err
+		}
 	}
 	others, err := rereadFilesTx(ctx, tx, `f.id IN (SELECT e.file_id FROM item_file e WHERE e.item_id = ?
 		AND e.role = 'alternate' AND e.start_frames IS NULL) AND COALESCE(f.essence_hash, '') <> ?`, itemID, essence)

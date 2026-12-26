@@ -38,7 +38,7 @@ func newEntityCmd(g *globals) *cobra.Command {
 			"rename moves the key itself. Renamable types: album, release_group, artist.\n" +
 			"`entity info` reads those three plus genre and series.\n" +
 			"Star-able types (star/rate/state/stars/ratings): artist, release_group, album, genre.\n" +
-			"`entity folds` and `entity unfold` list and forget the keys merges folded into an " +
+			"`entity folds` and `entity unfold` list and forget the keys folded into an " +
 			"entity: artist, release_group, album, genre, series.",
 	}
 	cmd.AddCommand(
@@ -217,20 +217,25 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 // renameOutcomeLine is the one-line report a rename prints. Each outcome needs its own
 // sentence: merged means the pid the user typed is gone, and refreshed means the key did
 // not move at all, which is worth saying so a case-only rename does not read as a no-op.
+// The counts are of what carries the rename, some of which may have read the name already.
 func renameOutcomeLine(et model.MergeEntity, pid model.PID, rep *model.EntityRenameReport) string {
 	// The credit half is named separately because it is a different edit surface, and a
 	// rename that moved a producer credit reads as having moved nothing without it.
 	moved := fmt.Sprintf("%d member(s)", rep.Members)
-	if rep.Credits > 0 {
+	switch {
+	case rep.Members == 0:
+		moved = fmt.Sprintf("%d credit(s)", rep.Credits)
+	case rep.Credits > 0:
 		moved += fmt.Sprintf(" and %d credit(s)", rep.Credits)
 	}
+	moved += " carry the rename"
 	switch rep.Outcome {
 	case model.EntityRenameMerged:
-		return fmt.Sprintf("renamed %s; %s %s merged into %s", moved, et, pid, rep.MergedInto)
+		return fmt.Sprintf("%s; %s %s merged into %s", moved, et, pid, rep.MergedInto)
 	case model.EntityRenameRefreshed:
-		return fmt.Sprintf("renamed %s; %s %s kept its key and refreshed its display", moved, et, pid)
+		return fmt.Sprintf("%s; %s %s kept its key and refreshed its display", moved, et, pid)
 	default:
-		return fmt.Sprintf("renamed %s; %s %s kept its pid on a new key", moved, et, pid)
+		return fmt.Sprintf("%s; %s %s kept its pid on a new key", moved, et, pid)
 	}
 }
 
@@ -244,7 +249,7 @@ func newEntityRenameCmd(g *globals) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "rename <type> <pid> --set field=value [--set field=value ...]",
-		Short: "Rename a whole album or release group, keeping its row",
+		Short: "Rename a whole album, release group or artist, keeping its row",
 		Long: "Renames a shared entity by editing the keying fields of every one of its members " +
 			"at once, so the entity's identity key moves and the row stays: its pid, artwork, " +
 			"curation, stars, and enrichment marker all survive. This is what `edit` cannot do, " +
@@ -252,20 +257,24 @@ func newEntityRenameCmd(g *globals) *cobra.Command {
 			"Renamable types and their fields: album (album, album_artist), release_group " +
 			"(album, album_artist), artist (name). The artist rung takes one field because the " +
 			"item-level tag it writes differs per reference: a track credits an artist through " +
-			"ARTIST or ALBUMARTIST, a book through its author, and each referring credit list " +
-			"keeps its other names. A contributor credit in any other role (producer, composer, " +
-			"narrator, translator, editor) has no field to ride, so it moves on the credit " +
-			"surface in the same transaction and is counted separately. A rename locks what " +
+			"ARTIST or ALBUMARTIST, a book through its author. The new name goes where the old " +
+			"one stands in each credit, so \"Alpha feat. Beta\" keeps its \"feat.\" and its Beta, " +
+			"and a credit that reads the new name already is left as it is. A contributor credit " +
+			"in any other role (a book's author, narrator, translator and editor, a track's " +
+			"producer and composer) moves on the credit surface in the same transaction and is " +
+			"counted separately. A rename locks what " +
 			"it wrote on both surfaces, so by default every item whose credit moved comes out " +
 			"with that credit.<role> locked; --no-lock leaves them all writable. A rename that " +
 			"locks also folds the keys it leaves into the entity, so a file read later under the " +
 			"old name joins it (`entity folds` lists them, `entity unfold` forgets one); `edit` " +
 			"and `credit` never fold.\n\n" +
 			"Renaming a name to nothing is refused, as is a member with a locked keying field " +
-			"(use --force), an archived member with no file on disk, members whose files sit in " +
-			"different folders (the album key carries the folder, so no one key covers them), " +
-			"and a release group whose albums are titled apart. Each of those would otherwise " +
-			"leave the entity split in two with nothing saying so.\n\n" +
+			"(use --force), members whose files sit in different folders that neither a merge nor " +
+			"an organize made one album (the album key carries the folder, so no one key covers " +
+			"them), and a release group whose albums are titled apart. Each of those would " +
+			"otherwise leave the entity split in two with nothing saying so. So is an artist's " +
+			"new name that a credit would read as several artists, such as one with \"feat.\" in " +
+			"it, or with \"&\" for a book's author or narrator.\n\n" +
 			"An album whose members carry no ALBUMARTIST is anchored on the first credited " +
 			"artist, so renaming album_artist there moves the release-group anchor with it and " +
 			"the album can come out under a different group. The report names any album that " +

@@ -68,6 +68,18 @@ func (s *Store) BookStanding(ctx context.Context, pid model.PID) (*model.FolderB
 	return &b, nil
 }
 
+// assignTrashedPartsTx assigns a book that has just taken another key the parts of it that are
+// in the trash. Their tags make the key it left, so a restored one would start a book of its own.
+// A copy of a file the book still has is no part: its audio brings it back, and assigning that
+// would hold the file that stands to the book whatever its tags came to say.
+func assignTrashedPartsTx(ctx context.Context, tx *sql.Tx, itemID int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO assigned_part(essence_hash, item_id) SELECT t.essence_hash, pi.id
+		FROM playable_item pi JOIN trash_item ti ON ti.item_pid = pi.pid JOIN trash t ON t.id = ti.trash_id
+		WHERE pi.id = ? AND t.restored_at IS NULL AND t.essence_hash <> ''
+		  AND NOT EXISTS (SELECT 1 FROM item_file jf JOIN file f ON f.id = jf.file_id WHERE jf.item_id = pi.id AND f.essence_hash = t.essence_hash)`, itemID)
+	return err
+}
+
 // recordAssignedTx records a put's assignment of the file's audio to the book, and drops the
 // assignment of the audio the file held before (prior) once no file holds that audio.
 func recordAssignedTx(ctx context.Context, tx *sql.Tx, essence, prior string, itemID int64, place *model.AssignedPlace) error {

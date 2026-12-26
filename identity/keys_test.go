@@ -3,7 +3,11 @@ package identity
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestMatchKey(t *testing.T) {
@@ -274,5 +278,245 @@ func TestCreditDisplay(t *testing.T) {
 	}
 	if got := JoinCredits(nil); got != "" {
 		t.Errorf("JoinCredits(nil) = %q, want empty", got)
+	}
+}
+
+// TestRekeyArtist: a release-group or album key anchored on one artist reads as the key the
+// same title and folder make under another, and a key built on an id has no artist to move.
+func TestRekeyArtist(t *testing.T) {
+	names := []string{"The X", "X", "AC/DC", "Beyoncé", "日本語", "A feat. B"}
+	for _, title := range []string{"One", "Rg: Two", "日本語"} {
+		for _, from := range names {
+			for _, to := range names {
+				group := ReleaseGroupKey("", MatchKey(from), title)
+				wantGroup := ReleaseGroupKey("", MatchKey(to), title)
+				folder := filepath.Join("/lib", from, title)
+				for _, k := range []struct{ key, want string }{
+					{group, wantGroup},
+					{AlbumKey("", group, 0, folder), AlbumKey("", wantGroup, 0, folder)},
+					{AlbumKey("", group, 2, folder), AlbumKey("", wantGroup, 2, folder)},
+				} {
+					if artist, ok := KeyArtist(k.key); !ok || artist != MatchKey(from) {
+						t.Errorf("KeyArtist(%q) = %q, %v, want %q", k.key, artist, ok, MatchKey(from))
+					}
+					if got := KeyTitle(k.key); got != MatchKey(title) {
+						t.Errorf("KeyTitle(%q) = %q, want %q", k.key, got, MatchKey(title))
+					}
+					if got := RekeyArtist(k.key, MatchKey(to)); got != k.want {
+						t.Errorf("RekeyArtist(%q) = %q, want %q", k.key, got, k.want)
+					}
+				}
+			}
+		}
+	}
+	const id = "12121212-1212-1212-1212-121212121212"
+	for _, key := range []string{"", "beatles", "genre:hip hop", ReleaseGroupKey(id, "x", "One"), AlbumKey(id, "", 0, ""),
+		AlbumKey("", ReleaseGroupKey(id, "x", "One"), 0, "/lib/One")} {
+		if artist, ok := KeyArtist(key); ok {
+			t.Errorf("KeyArtist(%q) = %q, want none", key, artist)
+		}
+		if title := KeyTitle(key); title != "" {
+			t.Errorf("KeyTitle(%q) = %q, want none", key, title)
+		}
+		if got := RekeyArtist(key, "y"); got != key {
+			t.Errorf("RekeyArtist(%q) = %q, want it unchanged", key, got)
+		}
+	}
+}
+
+// TestPerformerCreditSpans: each name of a credit comes with the bytes it stands on, a
+// repeated one each time, and the names are the ones the splitter gives.
+func TestPerformerCreditSpans(t *testing.T) {
+	for _, c := range []struct {
+		credit string
+		want   []CreditSpan
+	}{
+		{"", nil},
+		{"  ", nil},
+		{"Alpha", []CreditSpan{{"Alpha", 0, 5}}},
+		{" Alpha feat. Beta ", []CreditSpan{{"Alpha", 1, 6}, {"Beta", 13, 17}}},
+		{"Alpha;Beta ; ???; Gamma", []CreditSpan{{"Alpha", 0, 5}, {"Beta", 6, 10}, {"Gamma", 18, 23}}},
+		{"AC/DC FT Beyoncé vs. ac/dc", []CreditSpan{{"AC/DC", 0, 5}, {"Beyoncé", 9, 17}, {"ac/dc", 22, 27}}},
+		{"; feat. Alpha", []CreditSpan{{"feat. Alpha", 2, 13}}},
+	} {
+		if got := PerformerCreditSpans(c.credit); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("PerformerCreditSpans(%q) = %+v, want %+v", c.credit, got, c.want)
+		}
+	}
+	// Every join of names by every separator reads back as the splitter's own expression
+	// divides it.
+	names := []string{"Alpha", "AC/DC", "Beyoncé", "日本語", "Vsevolod", "Ftera", "alpha", "!!!", "feat", "A & B", "Earth, Wind & Fire", ""}
+	seps := []string{" feat. ", " FT ", " featuring ", " vs. ", ";", " ; ", " / ", "  feat  ", " & ", ", ", "/"}
+	for _, a := range names {
+		for _, b := range names {
+			for _, s1 := range seps {
+				for _, s2 := range seps {
+					credit := a + s1 + b + s2 + "Omega"
+					var want, unique []string
+					for _, part := range performerSplitRe.Split(credit, -1) {
+						name := strings.TrimSpace(part)
+						if MatchKey(name) == "" {
+							continue
+						}
+						want = append(want, name)
+						if !slices.ContainsFunc(unique, func(u string) bool { return MatchKey(u) == MatchKey(name) }) {
+							unique = append(unique, name)
+						}
+					}
+					var got []string
+					end := 0
+					for _, sp := range PerformerCreditSpans(credit) {
+						if sp.Start < end || credit[sp.Start:sp.End] != sp.Name {
+							t.Fatalf("span %+v of %q does not stand on its name after byte %d", sp, credit, end)
+						}
+						got, end = append(got, sp.Name), sp.End
+					}
+					if !slices.Equal(got, want) || !slices.Equal(SplitPerformerCredit(credit), unique) {
+						t.Fatalf("%q: spans %q and split %q, want %q and %q", credit, got, SplitPerformerCredit(credit), want, unique)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestCreditNameSpans: a name already known to be credited is found where it stands whole
+// between the marks a display joins people with, and not inside another name.
+func TestCreditNameSpans(t *testing.T) {
+	is := func(names ...string) map[string]bool {
+		keys := map[string]bool{}
+		for _, n := range names {
+			keys[MatchKey(n)] = true
+		}
+		return keys
+	}
+	for _, c := range []struct {
+		display string
+		is      map[string]bool
+		want    []string
+	}{
+		{"Simon & Garfunkel", is("Simon"), []string{"Simon"}},
+		{"Alpha, Beta", is("Beta"), []string{"Beta"}},
+		{"Tyler, The Creator, Kali Uchis", is("Tyler, The Creator"), []string{"Tyler, The Creator"}},
+		{"Earth, Wind & Fire with Alpha", is("Earth Wind & Fire"), []string{"Earth, Wind & Fire"}},
+		{"Beta, Crosby, Stills, Nash and Young", is("Crosby, Stills, Nash & Young", "Crosby, Stills, Nash and Young"), []string{"Crosby, Stills, Nash and Young"}},
+		{"The X, Beta", is("X"), nil},
+		{"The X, Beta", is("X", "The X"), []string{"The X"}},
+		{"X x The X", is("X", "The X"), []string{"X", "The X"}},
+		{"Malcolm X & Beta", is("Malcolm X"), []string{"Malcolm X"}},
+		{"Alphaville + Beta", is("Alpha"), nil},
+		{"!!!, Beta", is("Beta"), []string{"Beta"}},
+		{"", is("Alpha"), nil},
+	} {
+		var got []string
+		for _, sp := range CreditNameSpans(c.display, c.is) {
+			if c.display[sp.Start:sp.End] != sp.Name {
+				t.Errorf("span %+v of %q does not stand on its name", sp, c.display)
+			}
+			got = append(got, sp.Name)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("CreditNameSpans(%q) = %q, want %q", c.display, got, c.want)
+		}
+	}
+}
+
+// TestCreditNameSpansOfALongCredit: a file can credit an artist to a value, hundreds of them,
+// and a rename looks for one among them with the catalog's writer held.
+func TestCreditNameSpansOfALongCredit(t *testing.T) {
+	names := make([]string, 1000)
+	for i := range names {
+		names[i] = "First Last" + strconv.Itoa(i)
+	}
+	names[700] = "Tyler, The Creator"
+	start := time.Now()
+	got := CreditNameSpans(strings.Join(names, ", "), map[string]bool{"tyler the creator": true, "tyler": true})
+	if len(got) != 1 || got[0].Name != "Tyler, The Creator" {
+		t.Errorf("spans = %+v, want the one name, whole", got)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("a credit of %d names took %s", len(names), took)
+	}
+}
+
+// TestSpelledCredit: a display of several artists comes apart into their names as it spells
+// them, under any of the keys each goes by, and not where it names anybody else, too few of
+// them, or them in another order.
+func TestSpelledCredit(t *testing.T) {
+	artists := [][]string{{"alpha", "the alpha"}, {"tyler the creator"}, {"beta"}}
+	for display, want := range map[string][]string{
+		"Alpha, Tyler, The Creator, Beta":            {"Alpha", "Tyler, The Creator", "Beta"},
+		"The Alpha, Tyler, The Creator, Alpha, BETA": {"The Alpha", "Tyler, The Creator", "Alpha", "BETA"},
+		"Tyler, The Creator, Alpha, Beta":            nil,
+		"Alpha, Tyler, The Creator":                  nil,
+		"Alpha, Tyler, The Creator, Beta, Gamma":     nil,
+		"Alpha & Beta":                               nil,
+		"":                                           nil,
+	} {
+		if got := SpelledCredit(display, artists); !slices.Equal(got, want) {
+			t.Errorf("SpelledCredit(%q) = %q, want %q", display, got, want)
+		}
+	}
+}
+
+// TestEditedCredit: a list of people is shown joined with commas. Text that still names one of
+// them edits the list, what stands beside them being names of their own; other text is a
+// credit of its own.
+func TestEditedCredit(t *testing.T) {
+	names := []string{"Alpha", "Tyler, The Creator", "Beta"}
+	for _, c := range []struct {
+		text string
+		want []string
+	}{
+		{"Gamma, Tyler, The Creator, Beta", []string{"Gamma", "Tyler, The Creator", "Beta"}},
+		{"Alpha, Tyler, The Creator, Beta, Gamma", []string{"Alpha", "Tyler, The Creator", "Beta", "Gamma"}},
+		{"Alpha, Earth, Wind & Fire", []string{"Alpha", "Earth, Wind & Fire"}},
+		{"Gamma feat. Delta, Beta", []string{"Gamma", "Delta", "Beta"}},
+		{"beta, Alpha", []string{"beta", "Alpha"}},
+		{"Alpha", []string{"Alpha"}},
+		{"Gamma", nil},
+		{"Alpha & Beta", nil},
+		{"Alphaville, Betamax", nil},
+		{"", nil},
+	} {
+		if got := EditedCredit(c.text, names, SplitPerformerCredit); !slices.Equal(got, c.want) {
+			t.Errorf("EditedCredit(%q) = %q, want %q", c.text, got, c.want)
+		}
+	}
+	// A band split at its marks and written whole again is one artist, while a book by the
+	// same three has three authors.
+	band := []string{"Earth", "Wind", "Fire"}
+	if got := EditedCredit("Earth, Wind & Fire", band, SplitPerformerCredit); got != nil {
+		t.Errorf("the band written whole = %q, want none", got)
+	}
+	if got := EditedCredit("Earth & Wind, Fire", band, SplitPerformerCredit); !slices.Equal(got, []string{"Earth & Wind", "Fire"}) {
+		t.Errorf("two of the three made one = %q, want the two and the third", got)
+	}
+	if got := EditedCredit("Earth, Wind & Fire", band, SplitCredits); !slices.Equal(got, band) {
+		t.Errorf("three authors = %q, want %q", got, band)
+	}
+	if got := EditedCredit("Alpha, Beta", []string{"Alpha"}, SplitPerformerCredit); got != nil {
+		t.Errorf("EditedCredit beside one name = %q, want none: its text was no list", got)
+	}
+}
+
+// TestEditedCreditOfALongName: a tag naming an artist of three thousand commas is edited as
+// fast as any other.
+func TestEditedCreditOfALongName(t *testing.T) {
+	long := strings.Repeat("a, ", 3000) + "a"
+	start := time.Now()
+	for _, names := range [][]string{{long, "Beta"}, {"Beta", long}} {
+		changed := []string{names[0], names[1]}
+		for i := range changed {
+			if changed[i] == long {
+				changed[i] = "b" + long
+			}
+		}
+		if got := EditedCredit(JoinCredits(changed), names, SplitPerformerCredit); !slices.Contains(got, "Beta") {
+			t.Errorf("an edit beside Beta gave %d names, want Beta among them", len(got))
+		}
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("two edits took %v", d)
 	}
 }

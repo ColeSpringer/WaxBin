@@ -90,11 +90,13 @@ func (a *Action) hold(code HoldCode, reason string) {
 // with organize provenance. Field is the model metadata-field key (for lock and
 // provenance); Key is the on-disk tag key; Value is the value to write. Substitute marks
 // a value that is organize's own spelling and not the catalog's (a compilation's
-// "Various Artists"), so writing it pays no edit the catalog holds for the field.
+// "Various Artists"), so writing it pays no edit the catalog holds for the field. Names are
+// the artists Value shows where it is a list no split of it gives, each written by name.
 type TagField struct {
 	Field      string
 	Key        string
 	Value      string
+	Names      []string
 	Substitute bool
 }
 
@@ -304,7 +306,11 @@ func (o *Organizer) planItem(ctx context.Context, root string, p Profile, it *mo
 	// The artist pair is the item's own text where it is not the entity's name in another
 	// spelling: a joint credit's entity is only its first name.
 	v.Artist = spelled(opts.Names, it.ArtistPID, it.Artist)
-	v.AlbumArtist = spelled(opts.Names, it.AlbumArtistPID, it.AlbumArtist)
+	filed, err := o.albumFiledUnder(ctx, it)
+	if err != nil {
+		return nil, err
+	}
+	v.AlbumArtist = spelled(opts.Names, it.AlbumArtistPID, filed)
 	if title := opts.Names[it.AlbumPID]; it.AlbumPID != "" && title != "" {
 		v.Album = title
 	}
@@ -322,6 +328,25 @@ func (o *Organizer) planItem(ctx context.Context, root string, p Profile, it *mo
 		}
 	}
 	return acts, nil
+}
+
+// albumFiledUnder is the album artist a track's folder is named by: the first of several
+// stated one by one, or of its own artists where it names no album artist, which is whom the
+// catalog files the album under. The songs of an album go to one folder whoever else each of
+// them credits.
+func (o *Organizer) albumFiledUnder(ctx context.Context, it *model.ItemView) (string, error) {
+	role, text := model.RoleAlbumArtist, it.AlbumArtist
+	if strings.TrimSpace(text) == "" && !it.Compilation {
+		role, text = model.RoleArtist, it.Artist
+	}
+	if it.Kind != model.KindTrack || !strings.Contains(text, ",") {
+		return it.AlbumArtist, nil // names stated one by one show a comma between them
+	}
+	names, err := o.cat.CreditList(ctx, it.PID, role, text)
+	if err != nil || len(names) == 0 {
+		return it.AlbumArtist, err
+	}
+	return names[0], nil
 }
 
 // itemMoves plans an item's move to its rendered path, or each part's for a book, the
@@ -437,8 +462,12 @@ func (o *Organizer) tagFields(ctx context.Context, p Profile, it *model.ItemView
 		albumArtist = p.compilationArtist(it.AlbumArtist)
 	}
 	add("album_artist", albumArtist)
-	if n := len(out); n > 0 && out[n-1].Field == "album_artist" && albumArtist != it.AlbumArtist {
-		out[n-1].Substitute = true
+	if n := len(out); n > 0 && out[n-1].Field == "album_artist" {
+		if out[n-1].Substitute = albumArtist != it.AlbumArtist; !out[n-1].Substitute {
+			if out[n-1].Names, err = o.cat.CreditList(ctx, it.PID, model.RoleAlbumArtist, albumArtist); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// Each total rides beside its number, cleared when the catalog holds none, so a
 	// renumbered file never keeps the old pair.
@@ -1405,7 +1434,10 @@ func (o *Organizer) apply(ctx context.Context, plan *Plan, a *Action, jobPID mod
 	// unchanged; a failure leaves the file untouched (atomic) and aborts the move.
 	// The writer's one exception (a landed write whose hash could not be read) also
 	// aborts here, and the next scan of the un-moved source heals its row.
-	edits := o.buildEdits(plan, a)
+	edits, err := o.buildEdits(ctx, plan, a)
+	if err != nil {
+		return err
+	}
 	var retag *meta.WriteResult
 	var prevSize, prevMtime int64
 	if len(edits) > 0 && o.writer != nil {
@@ -1534,22 +1566,30 @@ func (o *Organizer) noteUnrepresented(ctx context.Context, a *Action, retag *met
 
 // buildEdits assembles the on-disk tag edits for an action: the planned metadata
 // fields plus, when PID stamping is enabled, the item's WaxBin PID.
-func (o *Organizer) buildEdits(plan *Plan, a *Action) []meta.TagEdit {
+func (o *Organizer) buildEdits(ctx context.Context, plan *Plan, a *Action) ([]meta.TagEdit, error) {
 	if !plan.TagWrite && !plan.StampPID {
-		return nil
+		return nil, nil
 	}
 	var edits []meta.TagEdit
 	if plan.TagWrite {
 		for _, tf := range a.TagFields {
 			e := meta.TagEdit{Key: tf.Key}
-			if tf.Value != "" {
-				e.Values = []string{tf.Value}
+			names := tf.Names
+			switch {
+			case names != nil:
+				e.Values = meta.CreditTagValues(tf.Key, names)
+			case tf.Value != "":
+				e.Values, names = []string{tf.Value}, identity.SplitPerformerCredit(tf.Value)
 			}
 			edits = append(edits, e)
 			// The album artist written may name other people than the file does, whose ids
 			// would then land on it when the file is read again.
 			if tf.Field == "album_artist" && tf.Value != "" {
-				if c, ok := meta.CreditIDsClear(tf.Field, identity.SplitPerformerCredit(tf.Value)); ok {
+				known, err := o.cat.ArtistSpellings(ctx, names)
+				if err != nil {
+					return nil, err
+				}
+				if c, ok := meta.CreditIDsClear(tf.Field, names, known); ok {
 					edits = append(edits, c)
 				}
 			}
@@ -1558,7 +1598,7 @@ func (o *Organizer) buildEdits(plan *Plan, a *Action) []meta.TagEdit {
 	if plan.StampPID && a.ItemPID != "" {
 		edits = append(edits, meta.TagEdit{Key: WaxbinItemPIDKey, Values: []string{string(a.ItemPID)}})
 	}
-	return edits
+	return edits, nil
 }
 
 // recordRetag updates the file row's size/mtime/content_hash to the re-tagged

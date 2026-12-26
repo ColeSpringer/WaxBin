@@ -80,10 +80,14 @@ func (s *Store) SetItemCredits(ctx context.Context, itemPID model.PID, role mode
 // rewrites ONLY its target role (not every role, unlike a scan's contributor
 // resolution), so setting the producers leaves the composers and the book's author
 // untouched. It keeps the denormalized column in step for the roles that have one
-// (composer on a track; author/narrator on a book), records a credit.<role> provenance
-// row carrying the caller's attribution and lock instruction, rebuilds an item's search
-// row when the role feeds it, and emits one item delta per entry. The touched artists'
-// rollups are recomputed once over the union of every entry.
+// (artist, album artist and composer on a track; author/narrator on a book), records a
+// credit.<role> provenance row carrying the caller's attribution and lock instruction,
+// rebuilds an item's search row when the role feeds it, and emits one item delta per
+// entry. The touched artists' rollups are recomputed once over the union of every entry.
+//
+// A track's album is filed under its album artist, or under its artist when it names no
+// album artist, and goes where a credit of that role says at once, as it does for an edit of
+// the field. An album all of whose tracks go keeps its pid, together or one after another.
 //
 // Entries are identified by the (item, role) pair: one item may take an author entry
 // and a narrator entry in the same batch, but naming the same pair twice is CodeInvalid.
@@ -98,12 +102,7 @@ func (s *Store) SetItemCredits(ctx context.Context, itemPID model.PID, role mode
 // nobody set by hand. An entry naming several people renames onto the first of them and
 // forks the rest, the same rule the scalar edit path follows; when that first name's key
 // is already taken the old entity merges into the incumbent instead, the same taken-key
-// rule a rename follows everywhere, and leaves its identity behind (mergeEntityTx). Only
-// the artist stage of the pre-pass runs,
-// deliberately: the release-group and album stages derive their keys
-// from the overlaid names, nothing re-resolves the chain behind this call, and duplicate
-// members per track would inflate a group's apparent size and could fake whole-album
-// coverage. Do not widen this to renameEntitiesForEditsTx.
+// rule a rename follows everywhere, and leaves its identity behind (mergeEntityTx).
 //
 // A rename on a role with no round-trippable tag (a book translator or editor) is
 // durable through the credit lock alone: no write-back can mirror it, so an unlocked
@@ -127,6 +126,12 @@ type creditEntry struct {
 	// is moving, so it says rather than leaving the rule to guess.
 	renamePriorID int64
 	renameTarget  string
+	// shown is a rename's: the text showing the credit with the new name in the old one's
+	// place, empty where the names make it (creditDisplay).
+	shown string
+	// settled is a rename's entry whose credit reads the new name already, which counts for
+	// the pre-pass and the report and is not applied.
+	settled bool
 }
 
 // itemRoleKey identifies one credit slot: the item and the role credited on it. The
@@ -218,6 +223,9 @@ func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []mode
 			}
 			res.Edited = append(res.Edited, model.ItemCreditEdit{ItemPID: e.pid, Role: e.role, Names: stored})
 		}
+		if err := fileCreditedTracksTx(ctx, tx, s.log, entries, before, affected); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 		if !affected.empty() {
 			if err := maintainRollupsTx(ctx, tx, affected, nowNS()); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -299,8 +307,15 @@ func applyItemCreditsTx(ctx context.Context, tx *sql.Tx, e creditEntry, before c
 	}
 
 	// Keep the denormalized column in step for the roles that carry one, then rebuild
-	// the search row, whose credits column names every credited contributor.
-	if err := syncCreditDenormTx(ctx, tx, e.itemID, e.kind, e.role, resolved, firstID, before.same(resolved)); err != nil {
+	// the search row, whose credits column names every credited contributor. A rename writes
+	// the display even where the credit names the same people, since it is applied only where
+	// the display spells one of them another way.
+	same := e.renamePriorID == 0 && before.same(resolved)
+	display := e.shown
+	if display == "" {
+		display = creditDisplay(e.role, resolved)
+	}
+	if err := syncCreditDenormTx(ctx, tx, e.itemID, e.kind, e.role, display, firstID, same); err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	if err := rebuildItemSearchFTSTx(ctx, tx, e.itemID, e.kind); err != nil {
@@ -313,10 +328,31 @@ func applyItemCreditsTx(ctx context.Context, tx *sql.Tx, e creditEntry, before c
 		strings.Join(resolved, "; "), lock, nowNS()); err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	if err := supersedeTwinTx(ctx, tx, e.itemID, model.CreditField(e.role), lock, affected); err != nil {
+	if err := supersedeTwinTx(ctx, tx, e.itemID, model.CreditField(e.role), lock, false, affected); err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	return resolved, appendChange(ctx, tx, "item", e.pid, model.OpUpdate)
+}
+
+// fileCreditedTracksTx takes the album of each track where the credits just applied to it say,
+// as an edit of the fields would. The artist and the album artist settle that between them, so
+// it runs once every entry is in.
+func fileCreditedTracksTx(ctx context.Context, tx *sql.Tx, log logger, entries []creditEntry, before []creditState, affected *affectedRollups) error {
+	filed := map[int64]bool{}
+	for i, e := range entries {
+		if !before[i].files || filed[e.itemID] {
+			continue
+		}
+		filed[e.itemID] = true
+		now, _, place, err := loadTrackForEditTx(ctx, tx, e.itemID)
+		if err != nil {
+			return err
+		}
+		if err := refileTrackTx(ctx, tx, log, e.itemID, before[i].filed, now, place, affected); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // creditStatesTx reads each entry's credit state (creditStateTx) ahead of the rename
@@ -335,16 +371,22 @@ func creditStatesTx(ctx context.Context, tx *sql.Tx, entries []creditEntry) ([]c
 
 // creditState is what a credit write-back would carry for an entry's role: the credited
 // artists in order, with the names they held, and the display the role feeds (a track's
-// artist or composer, a book's author or narrator).
+// artist, album artist or composer, a book's author or narrator). files says a track's album
+// is filed under the credit, its album artist or the artist of a track naming none, and filed
+// is how it is filed with it.
 type creditState struct {
 	ids     []int64
 	names   []string
 	display string
+	files   bool
+	filed   filing
 }
 
-// moved reports whether the credit changed between two states, by its artists and display.
+// moved reports whether the credit changed between two states, by its artists and display,
+// or by their names in a role with no display, which a rename of the artist changes.
 func (c creditState) moved(to creditState) bool {
-	return !slices.Equal(c.ids, to.ids) || c.display != to.display
+	return !slices.Equal(c.ids, to.ids) || c.display != to.display ||
+		c.display == "" && !slices.Equal(c.names, to.names)
 }
 
 // same reports whether names are the people the state's role already named: the artists
@@ -356,38 +398,37 @@ func (c creditState) same(names []string) bool {
 	return len(names) > 0 && (slices.Equal(c.names, names) || slices.Equal(identity.SplitCredits(c.display), names))
 }
 
-// creditStateTx reads an entry's credit state.
-func creditStateTx(ctx context.Context, tx *sql.Tx, e creditEntry) (creditState, error) {
+// roleCredit reads the artists an item credits in one role, in order, as a credit state with
+// no display.
+func roleCredit(ctx context.Context, q queryer, itemID int64, role model.ContributorRole) (creditState, error) {
 	var st creditState
-	rows, err := tx.QueryContext(ctx, `SELECT ic.artist_id, a.name FROM item_contributor ic
+	rows, err := q.QueryContext(ctx, `SELECT ic.artist_id, a.name FROM item_contributor ic
 		JOIN artist a ON a.id = ic.artist_id WHERE ic.item_id = ? AND ic.role = ? ORDER BY ic.position`,
-		e.itemID, string(e.role))
+		itemID, string(role))
 	if err != nil {
 		return st, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var id int64
 		var name string
 		if err := rows.Scan(&id, &name); err != nil {
-			rows.Close()
 			return st, err
 		}
 		st.ids, st.names = append(st.ids, id), append(st.names, name)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	return st, rows.Err()
+}
+
+// creditStateTx reads an entry's credit state.
+func creditStateTx(ctx context.Context, tx *sql.Tx, e creditEntry) (creditState, error) {
+	st, err := roleCredit(ctx, tx, e.itemID, e.role)
+	if err != nil {
 		return st, err
 	}
 	var q string
-	switch {
-	case e.kind == string(model.KindTrack) && e.role == model.RoleArtist:
-		q = "SELECT artist FROM track WHERE item_id = ?"
-	case e.kind == string(model.KindTrack) && e.role == model.RoleComposer:
-		q = "SELECT composer FROM track WHERE item_id = ?"
-	case e.kind == string(model.KindBook) && e.role == model.RoleAuthor:
-		q = "SELECT author FROM book WHERE item_id = ?"
-	case e.kind == string(model.KindBook) && e.role == model.RoleNarrator:
-		q = "SELECT narrator FROM book WHERE item_id = ?"
+	if table := twinTable[string(e.role)]; table == e.kind {
+		q = "SELECT " + string(e.role) + " FROM " + table + " WHERE item_id = ?"
 	}
 	var display sql.NullString
 	if q != "" {
@@ -396,6 +437,16 @@ func creditStateTx(ctx context.Context, tx *sql.Tx, e creditEntry) (creditState,
 		}
 	}
 	st.display = display.String
+	if e.kind == string(model.KindTrack) && filingRole(e.role) {
+		tr, _, place, err := loadTrackForEditTx(ctx, tx, e.itemID)
+		if err != nil {
+			return st, err
+		}
+		st.files = e.role == model.RoleAlbumArtist || strings.TrimSpace(tr.AlbumArtist) == ""
+		if st.filed, err = filingTx(ctx, tx, e.itemID, tr, place); err != nil {
+			return st, err
+		}
+	}
 	return st, nil
 }
 
@@ -413,52 +464,42 @@ func noteOwedCreditTx(ctx context.Context, tx *sql.Tx, e creditEntry, before cre
 }
 
 // creditRenameField reports the rename pre-pass's key field for a credit role, if it
-// has one: artist for a track's performing credit, author for a book's author. These
-// are the only two roles that also back an editKeyFields/bookKeyFields entity-key
+// has one: artist and album_artist for a track's two, author for a book's author. These
+// are the only roles that also back an editKeyFields/bookKeyFields entity-key
 // column, so they are the only ones the pre-pass plans as a chain member. Every other
 // role still participates, through the pair a creditRenameMember forms.
 func creditRenameField(role model.ContributorRole) (string, bool) {
-	switch role {
-	case model.RoleArtist:
-		return "artist", true
-	case model.RoleAuthor:
-		return "author", true
-	default:
-		return "", false
-	}
+	return string(role), filingRole(role) || role == model.RoleAuthor
 }
 
 // syncCreditDenormTx updates the denormalized column a role feeds. The roles with a sort
-// spelling beside their column (artist and composer on a track, author on a book) drop it
-// when the display changes, since it spelled the name the edit replaced, and the key
-// follows the new display; a locked composer_sort or author_sort is curated state the
+// spelling beside their column (both artists and the composer of a track, author on a
+// book) drop it when the display changes, since it spelled the name the edit replaced, and
+// the key follows the new display; a locked composer_sort or author_sort is curated state the
 // credit edit did not name, so it survives, exactly as it does on the scalar edit path
 // (the editTrackFieldsTx and editBookFieldsTx probes). With same (creditState.same) the
 // display already names these people, so it and its spelling stand and only the entity
 // link follows the credit.
-func syncCreditDenormTx(ctx context.Context, tx *sql.Tx, itemID int64, kind string, role model.ContributorRole, names []string, firstArtistID int64, same bool) error {
+func syncCreditDenormTx(ctx context.Context, tx *sql.Tx, itemID int64, kind string, role model.ContributorRole, display string, firstArtistID int64, same bool) error {
 	var err error
 	if same {
 		switch {
-		case kind == string(model.KindTrack) && role == model.RoleArtist:
-			_, err = tx.ExecContext(ctx, "UPDATE track SET artist_id = ? WHERE item_id = ?", nullInt64(firstArtistID), itemID)
+		case kind == string(model.KindTrack) && filingRole(role):
+			_, err = tx.ExecContext(ctx, "UPDATE track SET "+string(role)+"_id = ? WHERE item_id = ?", nullInt64(firstArtistID), itemID)
 		case kind == string(model.KindBook) && role == model.RoleAuthor:
 			_, err = tx.ExecContext(ctx, "UPDATE book SET author_id = ? WHERE item_id = ?", nullInt64(firstArtistID), itemID)
 		}
 		return err
 	}
 	switch {
-	case kind == string(model.KindTrack) && role == model.RoleArtist:
-		// Here the display IS rebuilt from the edited names, unlike the scan path,
-		// which keeps the file's raw credit string. The user typed these, so there is
-		// no file text to stay faithful to. artist_sort has no edit surface of its own,
-		// so unlike composer_sort there is no lock to probe.
-		_, err = tx.ExecContext(ctx, `UPDATE track SET artist = ?1,
-			artist_sort = CASE WHEN artist = ?1 THEN artist_sort ELSE '' END, artist_id = ?2 WHERE item_id = ?3`,
-			identity.JoinCredits(names), nullInt64(firstArtistID), itemID)
+	case kind == string(model.KindTrack) && filingRole(role):
+		// Neither sort spelling has an edit surface of its own, so unlike composer_sort
+		// there is no lock to probe.
+		col := string(role)
+		_, err = tx.ExecContext(ctx, `UPDATE track SET `+col+` = ?1,
+			`+col+`_sort = CASE WHEN `+col+` = ?1 THEN `+col+`_sort ELSE '' END, `+col+`_id = ?2 WHERE item_id = ?3`,
+			display, nullInt64(firstArtistID), itemID)
 	case kind == string(model.KindTrack) && role == model.RoleComposer:
-		// The composer denormalization uses "; " (matching the scanner's multi-composer join).
-		display := strings.Join(names, "; ")
 		sortLocked, lerr := fieldLockedTx(ctx, tx, itemID, "composer_sort")
 		if lerr != nil {
 			return lerr
@@ -470,7 +511,6 @@ func syncCreditDenormTx(ctx context.Context, tx *sql.Tx, itemID int64, kind stri
 				composer_sort = CASE WHEN composer = ?1 THEN composer_sort ELSE '' END WHERE item_id = ?2`, display, itemID)
 		}
 	case kind == string(model.KindBook) && role == model.RoleAuthor:
-		display := identity.JoinCredits(names)
 		sortLocked, lerr := fieldLockedTx(ctx, tx, itemID, "author_sort")
 		if lerr != nil {
 			return lerr
@@ -484,8 +524,7 @@ func syncCreditDenormTx(ctx context.Context, tx *sql.Tx, itemID int64, kind stri
 				display, nullInt64(firstArtistID), itemID)
 		}
 	case kind == string(model.KindBook) && role == model.RoleNarrator:
-		_, err := tx.ExecContext(ctx, "UPDATE book SET narrator=? WHERE item_id=?",
-			identity.JoinCredits(names), itemID)
+		_, err := tx.ExecContext(ctx, "UPDATE book SET narrator=? WHERE item_id=?", display, itemID)
 		return err
 	default:
 		// Other roles have no denormalized column.
@@ -497,15 +536,26 @@ func syncCreditDenormTx(ctx context.Context, tx *sql.Tx, itemID int64, kind stri
 	return refreshSortSpellingKeysTx(ctx, tx, itemID, kind)
 }
 
-// The credits that denormalize into a column (artist and composer on a track, author
-// and narrator on a book) share it with that column's plain field, and owedTwins pairs
+// creditDisplay is the text a role's column shows names in. It is rebuilt from the names, unlike
+// on the scan path, which keeps the file's raw credit string: a person typed these, so there
+// is no file text to stay faithful to. A composer column joins them as the reader joins a
+// file's several composers.
+func creditDisplay(role model.ContributorRole, names []string) string {
+	if role == model.RoleComposer {
+		return strings.Join(names, "; ")
+	}
+	return identity.JoinCredits(names)
+}
+
+// The credits that denormalize into a column (artist, album artist and composer on a track,
+// author and narrator on a book) share it with that column's plain field, and owedTwins pairs
 // the two spellings. A scan reads them as one column (trackColumnOf, settleRederivedTx),
 // so the rest of the catalog does too: a lock on either spelling holds both
 // (lockedFieldSetTx, fieldLockedTx), and a write through one settles the other's
 // provenance row (supersedeTwinTx).
 
-// twinTable is the table holding each plain spelling's column.
-var twinTable = map[string]string{"artist": "track", "composer": "track", "author": "book", "narrator": "book"}
+// twinTable is the table holding each plain spelling's column, which is the kind of item too.
+var twinTable = map[string]string{"artist": "track", "album_artist": "track", "composer": "track", "author": "book", "narrator": "book"}
 
 // supersedeTwinTx settles a write through field, one spelling of a column it shares with
 // its twin. The twin's provenance row stops describing the column unless its value
@@ -516,8 +566,9 @@ var twinTable = map[string]string{"artist": "track", "composer": "track", "autho
 // credit retired this way takes its contributor rows (and their names in the search row)
 // with it, since a track's composer list only ever comes from that credit
 // (settleRederivedTx); the other credits re-split with the plain edit that superseded
-// them.
-func supersedeTwinTx(ctx context.Context, tx *sql.Tx, itemID int64, field string, lock model.LockChange, affected *affectedRollups) error {
+// them. kept says the write set the column to the value it held, which retires nothing: a
+// credit naming the people the file's own text names leaves that text in the column.
+func supersedeTwinTx(ctx context.Context, tx *sql.Tx, itemID int64, field string, lock model.LockChange, kept bool, affected *affectedRollups) error {
 	twin, ok := owedTwins[field]
 	if !ok {
 		return nil
@@ -540,7 +591,7 @@ func supersedeTwinTx(ctx context.Context, tx *sql.Tx, itemID int64, field string
 	if err := tx.QueryRowContext(ctx, "SELECT "+col+" FROM "+twinTable[col]+" WHERE item_id = ?", itemID).Scan(&column); err != nil {
 		return err
 	}
-	if value.Valid && twinReproduces(twin, value.String, column) {
+	if kept || value.Valid && twinReproduces(twin, value.String, column) {
 		if !locked || lock != model.LockOff {
 			return nil
 		}
@@ -590,26 +641,115 @@ func twinReproduces(twin, value, column string) bool {
 	return strings.Join(strings.Split(value, "; "), sep) == column
 }
 
-// contributorNamesForRoleTx returns the names currently credited in one role, in
-// credited order, draining its cursor before returning so the caller can write to the
-// same transaction.
-func contributorNamesForRoleTx(ctx context.Context, tx *sql.Tx, itemID int64, role model.ContributorRole) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT a.name FROM item_contributor ic
-		JOIN artist a ON a.id = ic.artist_id
-		WHERE ic.item_id = ? AND ic.role = ? ORDER BY ic.position`, itemID, string(role))
+// CreditList returns the artists an item credits in role, one name each, where text, the
+// display the credit is stored beside, cannot give them back: a file stating its artists one
+// value at a time and a credit set name by name both show as one text no split takes apart,
+// and a write of that text alone would leave one artist where there were several. It is nil
+// where splitting the text names the same artists, and where the item no longer shows text.
+// The role is one with a display of its own that a comma joins: a track's artist or album
+// artist, a book's author or narrator.
+//
+// Each name is spelled as the text spells it, so a merge that renamed the artist changes
+// nothing in the file, and the artist's own name where the text is not the names joined.
+func (s *Store) CreditList(ctx context.Context, itemPID model.PID, role model.ContributorRole, text string) ([]string, error) {
+	const op = "store.CreditList"
+	split := identity.SplitCredits
+	if filingRole(role) {
+		split = identity.SplitPerformerCredit
+	}
+	table, ok := twinTable[string(role)]
+	if !ok || role == model.RoleComposer {
+		return nil, waxerr.New(waxerr.CodeInvalid, op, "no display of its own for role "+string(role))
+	}
+	var itemID int64
+	var held string
+	err := s.rdb().QueryRowContext(ctx, "SELECT d.item_id, d."+string(role)+" FROM "+table+
+		" d JOIN playable_item pi ON pi.id = d.item_id WHERE pi.pid = ?", string(itemPID)).Scan(&itemID, &held)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && held != text {
+		return nil, nil
+	}
+	var names []string
+	if err == nil {
+		names, err = statedList(ctx, s.rdb(), itemID, role, text, split)
+	}
+	if err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	return names, nil
+}
+
+// ArtistSpellings returns, for each name, the match keys of the artist it names: the artist's
+// own and each spelling a merge folded into it. A name no artist answers to has none.
+func (s *Store) ArtistSpellings(ctx context.Context, names []string) ([][]string, error) {
+	const op = "store.ArtistSpellings"
+	out := make([][]string, len(names))
+	for i, name := range names {
+		rows, err := s.rdb().QueryContext(ctx, `WITH a(pid, key) AS (SELECT pid, match_key FROM artist WHERE match_key = ?1
+				UNION ALL SELECT ar.pid, ar.match_key FROM entity_fold ef JOIN artist ar ON ar.pid = ef.entity_pid
+				WHERE ef.entity_type = 'artist' AND ef.key = ?1 LIMIT 1)
+			SELECT key FROM a UNION SELECT ef.key FROM entity_fold ef JOIN a ON a.pid = ef.entity_pid WHERE ef.entity_type = 'artist'`,
+			identity.MatchKey(name))
+		if err != nil {
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				rows.Close()
+				return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			out[i] = append(out[i], key)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+	}
+	return out, nil
+}
+
+// filingRole reports a role a track files under: its artist or its album artist, whose
+// column, link and sort spelling carry the role's name.
+func filingRole(role model.ContributorRole) bool {
+	return role == model.RoleArtist || role == model.RoleAlbumArtist
+}
+
+// spellCredit names each artist of a credit as text spells it, where text is their names
+// joined (identity.SpelledCredit), else by the artist's own name.
+func spellCredit(ctx context.Context, q queryer, text string, st creditState) ([]string, error) {
+	if text == identity.JoinCredits(st.names) {
+		return st.names, nil
+	}
+	keys := matchKeys(st.names)
+	spellings, err := artistSpellings(ctx, q, keys)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		out = append(out, name)
+	artists := make([][]string, len(keys))
+	for i, key := range keys {
+		artists[i] = spellings[key]
 	}
-	return out, rows.Err()
+	if names := identity.SpelledCredit(text, artists); names != nil {
+		return names, nil
+	}
+	return st.names, nil
+}
+
+// spelledCredit is a credit with each artist named as its display names them, one name an
+// artist: a display goes on spelling what its file does after a merge renamed an artist.
+func spelledCredit(ctx context.Context, q queryer, role model.ContributorRole, st creditState) (creditState, error) {
+	names, err := st.names, error(nil)
+	if role != model.RoleComposer {
+		names, err = spellCredit(ctx, q, st.display, st)
+	} else if split := identity.SplitCredits(st.display); len(split) > 0 {
+		var given bool
+		if given, err = creditsNames(ctx, q, st, split); given {
+			names = split
+		}
+	}
+	if err == nil && len(names) == len(st.names) {
+		st.names = names
+	}
+	return st, err
 }
 
 // contributorArtistIDsForRole returns the artist ids currently credited in one role, in

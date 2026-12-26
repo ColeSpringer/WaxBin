@@ -123,7 +123,11 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 		if a := in.Assigned; a != nil && a.Total > 0 {
 			in.Book.TrackTotal = a.Total
 		}
-		prior, err := overlayStoredBookTx(ctx, tx, s.log, fileID, &in.Book, &in.Item, in.Derived, in.PreserveLocks, heldPlace, key)
+		back := int64(0) // the file, where it has a row only from this put
+		if res.FileCreated {
+			back = fileID
+		}
+		prior, err := overlayStoredBookTx(ctx, tx, s.log, fileID, back, &in.Book, &in.Item, in.Derived, in.PreserveLocks, heldPlace, key)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -448,6 +452,9 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 		acqAdded, err := insertAcquisitionIfAbsentTx(ctx, tx, itemID, in.Acquisition, in.PreserveLocks)
 		if err != nil {
 			return err
+		}
+		if err := oweUnreadTx(ctx, tx, itemID, fileID, prior); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := settleOwedByScanTx(ctx, tx, fileID, itemID, scanSettle{
 			isBook: true, fileTitle: fileTitle, title: title, fileBook: fileBook,

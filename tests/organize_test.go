@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/colespringer/waxbin"
+	"github.com/colespringer/waxbin/config"
 	"github.com/colespringer/waxbin/internal/testaudio"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/organize"
@@ -421,5 +422,64 @@ func TestApplyOrganizeReholdsAnUncheckedPlan(t *testing.T) {
 	rep, err := lib.ApplyOrganize(ctx, plan)
 	if err != nil || rep.Moved != 1 || rep.Errored != 0 || len(rep.Holds) != 1 || rep.Holds[0].Code != organize.HoldMissing {
 		t.Fatalf("apply = %+v (err %v), want one move and the gone source held missing", rep, err)
+	}
+}
+
+// TestAJointCreditIsImportedWhereOrganizeFilesIt: an import files a song stating two artists,
+// a co-written book and whatever a custom layout names under the text the catalog will show
+// for them, so an organize run after it moves nothing.
+func TestAJointCreditIsImportedWhereOrganizeFilesIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	custom := config.ProfileDef{Name: "mine", Music: "{composer}/{album}/{title}.{ext}", Audiobook: "{author}/{title}< ({edition})>/{title}.{ext}"}
+	book := testaudio.MP3Spec{Title: "Good Omens", Album: "Good Omens", AlbumArtist: "Neil Gaiman & Terry Pratchett", Artist: "Neil Gaiman & Terry Pratchett",
+		TXXX: []testaudio.TXXXFrame{{Desc: "EDITION", Value: "Unabridged"}}}
+	song := testaudio.MP3Spec{Title: "Song", Artist: "Alpha", Album: "One", Track: 1}
+	for _, c := range []struct {
+		name, file, profile, want string
+		spec                      testaudio.MP3Spec
+		tags                      [][]string
+	}{
+		{"a song", "song.mp3", "waxbin-native", "Alpha/One/01 - Song.mp3", song, [][]string{{"ARTIST", "Alpha", "Beta"}}},
+		{"a song off an album by two", "song.mp3", "waxbin-native", "Gamma/One/01 - Song.mp3", song, [][]string{{"ALBUMARTIST", "Gamma", "Delta"}}},
+		{"a song by its artists", "song.mp3", "by-artist", "Alpha, Beta/One/Song.mp3", song, [][]string{{"ARTIST", "Alpha", "Beta"}}},
+		{"a book", "omens.m4b", "waxbin-native", "Neil Gaiman, Terry Pratchett/Good Omens/Good Omens.m4b", book, nil},
+		{"a song by composer", "song.mp3", "mine", "Lennon; McCartney/One/Song.mp3", song, [][]string{{"COMPOSER", "Lennon", "McCartney"}}},
+		{"a book by edition", "omens.m4b", "mine", "Neil Gaiman, Terry Pratchett/Good Omens (Unabridged)/Good Omens.m4b", book, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			root, in := t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(in, c.file), testaudio.BuildMP3FromSpec(c.spec))
+			tagFile(t, ctx, filepath.Join(in, c.file), c.tags)
+			lib, err := openSeeded(t, ctx, waxbin.Options{
+				DBPath:   filepath.Join(t.TempDir(), "catalog.db"),
+				Roots:    []config.Root{{Path: root, Mode: model.ModeManaged, Profile: c.profile}},
+				Profiles: []config.ProfileDef{custom, {Name: "by-artist", Music: "{artist}/{album}/{title}.{ext}"}},
+			})
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			t.Cleanup(func() { _ = lib.Close() })
+			plan, err := lib.PlanImport(ctx, waxbin.ImportRequest{Source: in})
+			if err != nil {
+				t.Fatalf("plan import: %v", err)
+			}
+			if rep, err := lib.ApplyImport(ctx, plan); err != nil || rep.Imported != 1 {
+				t.Fatalf("import = %+v (err %v), want the file", rep, err)
+			}
+			if !fileExists(filepath.Join(root, filepath.FromSlash(c.want))) {
+				t.Errorf("the import planned %q, want %q", plan.Actions[0].RelDst, c.want)
+			}
+			org, err := lib.PlanOrganize(ctx, query.New(query.EntityItems).Build(), waxbin.OrganizeOptions{})
+			if err != nil {
+				t.Fatalf("plan organize: %v", err)
+			}
+			for _, a := range org.Actions {
+				if !a.Skip {
+					t.Errorf("organize would move %s to %s", a.Src, a.RelDst)
+				}
+			}
+		})
 	}
 }

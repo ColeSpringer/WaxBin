@@ -43,6 +43,32 @@ func twoTrackFixture(t *testing.T) (*Store, *model.Library, model.PID, model.PID
 	return st, lib, pids[0], pids[1]
 }
 
+// TestOneCreditTextForSeveralBooksNamesEachPersonInAll: one text naming two authors, sent to
+// several books at once, credits both on every one of them.
+func TestOneCreditTextForSeveralBooksNamesEachPersonInAll(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	var books []model.PID
+	for _, n := range []string{"1", "2", "3"} {
+		books = append(books, putBook(t, st, lib.ID, bookSpec{path: "/lib/b" + n + "/1.m4b", essence: "e" + n, content: "c" + n, title: "Book " + n, author: "Someone"}).ItemPID)
+	}
+	edits := map[string]string{"author": "Neil Gaiman & Terry Pratchett", "narrator": "Ann & Bob"}
+	if _, err := st.EditManyFields(ctx, books, edits, userAttr, model.LockUnchanged, false, false); err != nil {
+		t.Fatal(err)
+	}
+	for i, book := range books {
+		for role, want := range map[string]string{"author": "Neil Gaiman|Terry Pratchett", "narrator": "Ann|Bob"} {
+			got := scalarStr(t, st, `SELECT GROUP_CONCAT(a.name, '|' ORDER BY ic.position) FROM item_contributor ic JOIN artist a ON a.id = ic.artist_id
+				JOIN playable_item pi ON pi.id = ic.item_id WHERE pi.pid = ? AND ic.role = ?`, string(book), role)
+			if got != want {
+				t.Errorf("book %d credits %s %q, want %q", i+1, role, got, want)
+			}
+		}
+	}
+	assertVerifyClean(t, st)
+}
+
 func TestEditManyFieldsApplies(t *testing.T) {
 	t.Parallel()
 	st, _, p1, p2 := twoTrackFixture(t)

@@ -56,19 +56,31 @@ func (o RenameOptions) Attribution() model.Attribution {
 // or a release group, and name on an artist. A year keys neither, so it is refused at
 // both; edit the members' years instead, and the album's year follows them. The artist
 // rung takes one field because the item-level field it writes differs per reference kind,
-// which it works out itself; each referring credit list keeps its other names.
+// which it works out itself.
 //
 // Renaming a name to nothing is refused, as is a member with a locked keying field
-// (without opts.Force), an archived member with no primary file, members that would land
-// on different keys (their files sit in different folders, which the heuristic album key
-// carries), and a release group whose albums are titled apart. Each of those would
-// otherwise leave the entity split in two with no report saying so.
+// (without opts.Force), members that would land on different keys (their files sit in
+// different folders, which the heuristic album key carries, and neither a merge nor an
+// organize made them one album), and a release group whose albums are titled apart. Each
+// of those would otherwise leave the entity split in two with no report saying so. So is
+// an artist's new name that a credit would read as several artists: "Gamma feat. Delta",
+// or "Preston & Child" for one a book names as its author or narrator, which a scan splits
+// on "&" as it does not a song's. A track deleted and kept for its play history has no
+// folder of its own, and goes with the album it is on; one that comes back from the trash
+// later keeps the new name, which its file is then owed.
 //
-// An artist's contributor credits move with it. The roles that back no item field of
-// their own (producer, composer, narrator, translator, editor) are applied on the credit
-// surface inside the same transaction, and the report counts them separately from the
-// members. A locked credit refuses like a locked keying field does, and takes the same
-// opts.Force.
+// An artist's name is replaced where it stands in each credit, under any spelling a merge
+// or a locked rename folded into it, and the names and marks beside it stay as written:
+// "Alpha feat. Beta" becomes "Gamma feat. Beta", and a credit a file states in several
+// ARTIST values stays several. A credit that reads the new name already is left alone in
+// the catalog, lock included, while a write-back still puts it in its file, so repeating a
+// catalog-only rename with opts.WriteBack pays what the first one owed.
+//
+// An artist's contributor credits move with it. A book's author and the roles that back no
+// item field of their own (producer, composer, narrator, translator, editor) are applied on
+// the credit surface inside the same transaction, and the report counts them separately
+// from the members. A locked credit refuses like a locked keying field does, and takes the
+// same opts.Force.
 //
 // One side effect is worth stating rather than discovering: on an album whose members
 // carry no album_artist of their own, the release group is anchored on the first credited

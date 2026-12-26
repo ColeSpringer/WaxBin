@@ -176,11 +176,9 @@ func (s *Service) spellings(ctx context.Context, files []*staged) (map[string]st
 		if f.Outcome != OutcomeImport {
 			continue
 		}
-		switch f.Kind {
-		case model.KindTrack:
-			names = append(names, f.tags.AlbumArtist, f.tags.Artist)
-		case model.KindBook:
-			names = append(names, firstNonEmpty(f.tags.AlbumArtist, f.tags.Artist))
+		if f.Kind == model.KindTrack || f.Kind == model.KindBook {
+			v := acquiredItemView(f.tags, f.Src, f.Kind)
+			names = append(names, v.AlbumArtist, v.Artist)
 		}
 	}
 	for _, name := range names {

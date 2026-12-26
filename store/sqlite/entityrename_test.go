@@ -249,35 +249,6 @@ func TestRenameReleaseGroupMovesChain(t *testing.T) {
 	}
 }
 
-// TestRenameEntityRefusesArchivedMember covers the refusal that today vetoes the whole
-// in-place move silently: a member with no primary file has no folder to key on, so no
-// scan of its restored files would ever compute the key the rename lands on.
-func TestRenameEntityRefusesArchivedMember(t *testing.T) {
-	t.Parallel()
-	st, lib := entityFixture(t)
-	ctx := context.Background()
-	putTrack(t, st, lib.ID, trackSpec{
-		path: "/lib/Band/Album/01.flac", essence: "e1", content: "c1", title: "One",
-		artist: "Band", album: "Album",
-	})
-	res := putTrack(t, st, lib.ID, trackSpec{
-		path: "/lib/Band/Album/02.flac", essence: "e2", content: "c2", title: "Two",
-		artist: "Band", album: "Album",
-	})
-	if _, err := st.DetachFile(ctx, res.FilePID, model.DeletePermanent); err != nil {
-		t.Fatalf("DetachFile: %v", err)
-	}
-	albumPID := model.PID(scalarStr(t, st, "SELECT pid FROM album"))
-	_, err := st.RenameEntity(ctx, model.MergeAlbum, albumPID,
-		map[string]string{"album": "New"}, model.Attribution{}, model.LockUnchanged, false)
-	if !waxerr.Is(err, waxerr.CodeConflict) {
-		t.Fatalf("rename with an archived member = %v, want CodeConflict", err)
-	}
-	if !strings.Contains(err.Error(), string(res.ItemPID)) {
-		t.Errorf("refusal %q does not name the archived member %s", err, res.ItemPID)
-	}
-}
-
 // TestRenameArtistMovesEveryReference renames an artist that a track credits as its
 // performer, another track credits as album-artist, and a book credits as author, and
 // checks all three followed one row rather than forking a second artist.
@@ -319,8 +290,8 @@ func TestRenameArtistMovesEveryReference(t *testing.T) {
 		t.Errorf("book author = %q, want the new name", got)
 	}
 	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM item_contributor WHERE artist_id=?", artistID); n != 2 {
-		t.Errorf("contributor rows on the renamed artist = %d, want the track and the book", n)
+		"SELECT COUNT(*) FROM item_contributor WHERE artist_id=?", artistID); n != 3 {
+		t.Errorf("contributor rows on the renamed artist = %d, want the track's two and the book's", n)
 	}
 }
 
@@ -481,42 +452,81 @@ func TestRenameArtistMovesFieldAndCreditTogether(t *testing.T) {
 	assertVerifyClean(t, st)
 }
 
-// TestRenameEntityRefusesSplitAcrossFolders is the last silent fallback closed. Coverage
-// alone does not make the in-place branch fire: the heuristic album key carries each
-// member's folder, so an album whose members live in different folders, which a shared
-// MusicBrainz id can produce, computes a different key per folder and splits.
+// TestRenameEntityRefusesSplitAcrossFolders: an album whose songs sit in two folders is one a
+// rename can move while something but its key holds the ones of the other folder. A release id
+// in their files does. With nothing left to, a merge whose fold was forgotten, the rename would
+// land the two apart, and is refused with nothing written.
 func TestRenameEntityRefusesSplitAcrossFolders(t *testing.T) {
 	t.Parallel()
-	st, lib := entityFixture(t)
 	ctx := context.Background()
-	const relMBID = "dddddddd-1111-2222-3333-444444444444"
-	putTrack(t, st, lib.ID, trackSpec{
-		path: "/lib/Band/Album/01.flac", essence: "e1", content: "c1", title: "One",
-		artist: "Band", album: "Album", mbRelease: relMBID,
-	})
-	putTrack(t, st, lib.ID, trackSpec{
-		path: "/lib/Band/Elsewhere/02.flac", essence: "e2", content: "c2", title: "Two",
-		artist: "Band", album: "Album", mbRelease: relMBID,
-	})
-	albumPID := model.PID(scalarStr(t, st, "SELECT pid FROM album"))
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {
-		t.Fatalf("album count = %d, want the one release id unified them", n)
+	for _, held := range []bool{true, false} {
+		t.Run(map[bool]string{true: "held by a release id", false: "held by nothing"}[held], func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			const release = "dddddddd-1111-2222-3333-444444444444"
+			song := func(folder, n, id string) model.PID {
+				s := xTrack("Band", "Album", n)
+				s.path, s.mbRelease = "/lib/"+folder+"/"+n+".flac", id
+				return putTrack(t, st, lib.ID, s).ItemPID
+			}
+			pids := []model.PID{song("album", "1", "")}
+			album := albumPIDByItem(t, st, pids[0])
+			if held {
+				if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": release},
+					model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged, false); err != nil {
+					t.Fatal(err)
+				}
+				pids = append(pids, song("elsewhere", "2", release))
+			} else {
+				pids = append(pids, song("elsewhere", "2", ""))
+				if _, err := st.MergeEntity(ctx, model.MergeAlbum, album, albumPIDByItem(t, st, pids[1])); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.UnfoldEntity(ctx, model.MergeAlbum, scalarStr(t, st, "SELECT key FROM entity_fold WHERE entity_type = 'album'")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "New"}, model.Attribution{}, model.LockUnchanged, false)
+			if held && err != nil || !held && !waxerr.Is(err, waxerr.CodeConflict) {
+				t.Fatalf("rename across folders = %v", err)
+			}
+			for _, pid := range pids {
+				if got := albumPIDByItem(t, st, pid); got != album {
+					t.Errorf("a song sits on %s, want %s still", got, album)
+				}
+			}
+			if got, want := scalarStr(t, st, "SELECT title FROM album WHERE pid = ?", string(album)), map[bool]string{true: "New", false: "Album"}[held]; got != want {
+				t.Errorf("the album's title = %q, want %q", got, want)
+			}
+		})
 	}
-	// The release id keys the album today, so the rename would drop to the heuristic keys
-	// the two folders compute and land the members apart.
-	if _, err := st.wdb().ExecContext(ctx,
-		"UPDATE album SET match_key='al:rg:band\x1falbum\x1f\x1f\x1flib band album' WHERE pid=?",
-		string(albumPID)); err != nil {
+}
+
+// TestRenamingAGuestAsksNothingOfTheAlbumsFolders: a song of another folder joined an album by
+// its release id. A rename of the artist its songs feature moves no key of the album, whose
+// folders are then no reason to refuse it.
+func TestRenamingAGuestAsksNothingOfTheAlbumsFolders(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	const release = "dddddddd-1111-2222-3333-444444444444"
+	song := func(folder, n, id string) model.PID {
+		s := xTrack("Guest", "One", n)
+		s.path, s.albumArt, s.mbRelease = "/lib/"+folder+"/"+n+".flac", "Band", id
+		return putTrack(t, st, lib.ID, s).ItemPID
+	}
+	pids := []model.PID{song("one", "1", ""), song("one", "2", "")}
+	album := albumPIDByItem(t, st, pids[0])
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": release},
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged, false); err != nil {
 		t.Fatal(err)
 	}
-	_, err := st.RenameEntity(ctx, model.MergeAlbum, albumPID,
-		map[string]string{"album": "New"}, model.Attribution{}, model.LockUnchanged, false)
-	if !waxerr.Is(err, waxerr.CodeConflict) {
-		t.Fatalf("rename across folders = %v, want CodeConflict", err)
+	pids = append(pids, song("elsewhere", "3", release))
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Guest"), map[string]string{"name": "Visitor"}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatalf("rename the guest: %v", err)
 	}
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {
-		t.Errorf("album count = %d, want the refusal to have written nothing", n)
-	}
+	wantOneAlbum(t, st, album, pids, 1, 1)
+	assertVerifyClean(t, st)
 }
 
 // TestRenameArtistKeepsStatedCoCredits is the credit-loss regression. A file that states
@@ -553,10 +563,9 @@ func TestRenameArtistKeepsStatedCoCredits(t *testing.T) {
 				"SELECT COUNT(*) FROM item_contributor WHERE role='artist'"); n != 2 {
 				t.Errorf("artist contributor rows = %d, want both credits kept", n)
 			}
-			// The joined display comes back semicolon-separated, which is the only
-			// separator resolution reads back into separate entities.
-			if got := scalarStr(t, st, "SELECT artist FROM track"); got != "Alpha Prime; Beta" {
-				t.Errorf("track artist = %q, want %q", got, "Alpha Prime; Beta")
+			// The names stay a list of their own, so the display keeps the marks it had.
+			if got, want := scalarStr(t, st, "SELECT artist FROM track"), strings.Replace(display, "Alpha", "Alpha Prime", 1); got != want {
+				t.Errorf("track artist = %q, want %q", got, want)
 			}
 		})
 	}
@@ -998,6 +1007,555 @@ func TestRenameReleaseGroupPastAMemberlessEdition(t *testing.T) {
 	}
 	if got := scalarStr(t, st, "SELECT title FROM release_group WHERE pid = ?", string(group)); got != "One Remastered" {
 		t.Errorf("group title = %q, want the new one", got)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestRenameArtistPastAnAlbumItDoesNotKey: an album merged from two folders keys each
+// member by its own folder, which refuses a rename that would re-key them apart. An artist
+// credited on all its tracks under another album artist keys none of them, so renaming that
+// artist leaves the album be.
+func TestRenameArtistPastAnAlbumItDoesNotKey(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	var pids []model.PID
+	for _, n := range []string{"1", "2"} {
+		pids = append(pids, putTrack(t, st, lib.ID, trackSpec{path: "/lib/Score Vol " + n + "/" + n + ".flac", essence: "e" + n, content: "c" + n,
+			title: "T" + n, artist: "H. Zimmer", albumArt: "Original Soundtrack", album: "Score"}).ItemPID)
+	}
+	one, two := model.PID(scalarStr(t, st, "SELECT pid FROM album ORDER BY id LIMIT 1")), model.PID(scalarStr(t, st, "SELECT pid FROM album ORDER BY id DESC LIMIT 1"))
+	if _, err := st.MergeEntity(ctx, model.MergeAlbum, one, two); err != nil {
+		t.Fatalf("merge the folders: %v", err)
+	}
+	artist := entityPID(t, st, "artist", "H. Zimmer")
+	rep, err := st.RenameEntity(ctx, model.MergeArtist, artist, map[string]string{"name": "Hans Zimmer"}, userAttr, model.LockUnchanged, false)
+	if err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if rep.Outcome != model.EntityRenamed || scalarStr(t, st, "SELECT name FROM artist WHERE pid = ?", string(artist)) != "Hans Zimmer" {
+		t.Errorf("report = %+v, want the artist renamed", rep)
+	}
+	for _, pid := range pids {
+		if got := scalarStr(t, st, `SELECT al.pid FROM track t JOIN album al ON al.id = t.album_id
+			JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?`, string(pid)); got != string(one) {
+			t.Errorf("album = %s, want the merged %s", got, one)
+		}
+	}
+	assertVerifyClean(t, st)
+}
+
+// trackCredit reads a track's artist and album artist texts.
+func trackCredit(t *testing.T, st *Store, pid model.PID) (artist, albumArtist string) {
+	t.Helper()
+	if err := st.rdb().QueryRowContext(context.Background(), `SELECT t.artist, t.album_artist FROM track t
+		JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?`, string(pid)).Scan(&artist, &albumArtist); err != nil {
+		t.Fatalf("read the credit: %v", err)
+	}
+	return artist, albumArtist
+}
+
+// TestRenameArtistReplacesTheNameWhereItStands: a rename puts the new name where the old one
+// stands in each credit and leaves the rest of the text as written, a name beside it, the
+// marks between them and a repeat included.
+func TestRenameArtistReplacesTheNameWhereItStands(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		artist, albumArtist string
+		artists             []string
+		want, wantAlbum     string
+	}{
+		{"Alpha feat. Beta", "Alpha", nil, "Gamma feat. Beta", "Gamma"},
+		{"Beta FT Alpha", "Beta", nil, "Beta FT Gamma", "Beta"},
+		{"alpha ; Beta / ALPHA", "", nil, "Gamma ; Beta / Gamma", ""},
+		{"Alpha", "Alpha; Beta", nil, "Gamma", "Gamma; Beta"},
+		{"Alpha with Beta", "", []string{"Alpha", "Beta"}, "Gamma with Beta", ""},
+		{"Alpha, The Alphas", "", []string{"Alpha", "The Alphas"}, "Gamma, The Alphas", ""},
+		// The display names nobody by a name of their own, so it becomes the names joined.
+		{"Two Friends", "", []string{"Beta", "Alpha"}, "Beta, Gamma", ""},
+	} {
+		t.Run(c.artist, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			ctx := context.Background()
+			pid := putTrack(t, st, lib.ID, trackSpec{path: "/lib/One/1.flac", essence: "e1", content: "c1", title: "T",
+				artist: c.artist, artists: c.artists, albumArt: c.albumArtist, album: "One"}).ItemPID
+			alpha, before := entityPIDByCol(t, st, "artist", "match_key", "alpha"), creditedArtists(t, st, pid)
+			rep, err := st.RenameEntity(ctx, model.MergeArtist, alpha, map[string]string{"name": " Gamma "}, userAttr, model.LockUnchanged, false)
+			if err != nil {
+				t.Fatalf("rename: %v", err)
+			}
+			if rep.Outcome != model.EntityRenamed || scalarStr(t, st, "SELECT name FROM artist WHERE pid = ?", string(alpha)) != "Gamma" {
+				t.Errorf("report = %+v, want the artist renamed in place", rep)
+			}
+			if artist, album := trackCredit(t, st, pid); artist != c.want || album != c.wantAlbum {
+				t.Errorf("credits = %q and %q, want %q and %q", artist, album, c.want, c.wantAlbum)
+			}
+			for i, n := range before {
+				if n == "Alpha" || n == "alpha" {
+					before[i] = "Gamma"
+				}
+			}
+			if got := creditedArtists(t, st, pid); !slices.Equal(got, before) {
+				t.Errorf("credited artists = %q, want %q", got, before)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestRenameToTheNameHeldWritesNoRow: an artist renamed to the name it has leaves the
+// credits that read it alone: no provenance, no lock, no change row. The report still names
+// every member with the value its file should hold, for a write-back to put there.
+func TestRenameToTheNameHeldWritesNoRow(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	pid := putTrack(t, st, lib.ID, trackSpec{path: "/lib/One/1.flac", essence: "e1", content: "c1", title: "T",
+		artist: "Alpha feat. Beta", albumArt: "Alpha", album: "One"}).ItemPID
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleProducer, []string{"Alpha", "Beta"}, userAttr, model.LockOff, false, false); err != nil {
+		t.Fatal(err)
+	}
+	rows, seq0 := countRows(t, st, "field_provenance"), latestSeq(t, st)
+	rep, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Alpha"), map[string]string{"name": "Alpha"},
+		userAttr, model.LockOn, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Outcome != model.EntityRenameRefreshed || rep.Members != 1 || rep.Credits != 1 {
+		t.Errorf("report = %+v, want refreshed over its one member and one credit", rep)
+	}
+	if len(rep.MemberEdits) != 1 || rep.MemberEdits[0].Fields["artist"] != "Alpha feat. Beta" || rep.MemberEdits[0].Fields["album_artist"] != "Alpha" {
+		t.Errorf("member edits = %+v, want the values the track holds", rep.MemberEdits)
+	}
+	if len(rep.CreditEdits) != 1 || !slices.Equal(rep.CreditEdits[0].Names, []string{"Alpha", "Beta"}) {
+		t.Errorf("credit edits = %+v, want the producers the track holds", rep.CreditEdits)
+	}
+	if n := countRows(t, st, "field_provenance"); n != rows {
+		t.Errorf("provenance rows = %d, want the %d there were", n, rows)
+	}
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM field_provenance WHERE locked = 1"); n != 0 {
+		t.Errorf("locked rows = %d, want none taken by a rename that changed nothing", n)
+	}
+	if seq := latestSeq(t, st); seq != seq0 {
+		t.Errorf("change rows appended = %d, want none", seq-seq0)
+	}
+}
+
+// TestRenameTheSurvivorOfAMerge: after two spellings are merged the survivor renames whole,
+// its credits found by the artist they name rather than by how they spell it, the album
+// artist among them. Renamed to the name it has, it respells only the credits still reading
+// the merged-away name; renamed to that name, it leaves those as they are, locked or not.
+func TestRenameTheSurvivorOfAMerge(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, c := range []struct {
+		to        string
+		outcome   model.EntityRenameOutcome
+		theX, x   string // what the credits spelled each way read afterwards
+		unwritten bool   // the credits spelled The X keep their lock and take no row
+	}{
+		{"Omega", model.EntityRenamed, "Omega", "Omega", false},
+		{"X", model.EntityRenameRefreshed, "X", "X", false},
+		{"The X", model.EntityRenamed, "The X", "The X", true},
+	} {
+		t.Run(c.to, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			put := func(artist, album, n string) model.PID {
+				spec := xTrack(artist, album, n)
+				spec.albumArt = artist
+				return putTrack(t, st, lib.ID, spec).ItemPID
+			}
+			old, own := []model.PID{put("The X", "One", "1"), put("The X", "One", "2")}, put("X", "Two", "1")
+			x := entityPID(t, st, "artist", "X")
+			if _, err := st.MergeEntity(ctx, model.MergeArtist, x, entityPID(t, st, "artist", "The X")); err != nil {
+				t.Fatal(err)
+			}
+			album, other := albumPIDByItem(t, st, old[0]), albumPIDByItem(t, st, own)
+			if err := st.LockField(ctx, old[1], "artist"); err != nil {
+				t.Fatal(err)
+			}
+			seq0 := latestSeq(t, st)
+			rep, err := st.RenameEntity(ctx, model.MergeArtist, x, map[string]string{"name": c.to}, userAttr, model.LockUnchanged, !c.unwritten)
+			if err != nil {
+				t.Fatalf("rename: %v", err)
+			}
+			if rep.Outcome != c.outcome || rep.Members != 3 {
+				t.Errorf("report = %+v, want %s over 3 members", rep, c.outcome)
+			}
+			if n := countRows(t, st, "artist"); n != 1 || scalarStr(t, st, "SELECT name FROM artist WHERE pid = ?", string(x)) != c.to {
+				t.Errorf("artists = %d, want X alone, named %s", n, c.to)
+			}
+			for _, pid := range old {
+				if artist, albumArtist := trackCredit(t, st, pid); artist != c.theX || albumArtist != c.theX {
+					t.Errorf("credits = %q and %q, want %q", artist, albumArtist, c.theX)
+				}
+				if got := albumPIDByItem(t, st, pid); got != album {
+					t.Errorf("album = %s, want %s kept", got, album)
+				}
+				if n := changeCountFor(t, st, seq0, "item", string(pid), model.OpUpdate); (n == 0) != c.unwritten {
+					t.Errorf("item change rows = %d, want none only where its credits read the name already (%v)", n, c.unwritten)
+				}
+			}
+			if artist, albumArtist := trackCredit(t, st, own); artist != c.x || albumArtist != c.x {
+				t.Errorf("the survivor's own credits = %q and %q, want %q", artist, albumArtist, c.x)
+			}
+			if got := albumPIDByItem(t, st, own); got != other {
+				t.Errorf("the survivor's own album = %s, want %s kept", got, other)
+			}
+			wantSearchInStep(t, st)
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestRenameArtistLeavesACoCreditedArtistsName: renaming one artist of a joint credit says
+// nothing about the other, whose merged-away spelling in the text must not become its name.
+func TestRenameArtistLeavesACoCreditedArtistsName(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	putTrack(t, st, lib.ID, xTrack("The Beta feat. Alpha", "One", "1"))
+	putTrack(t, st, lib.ID, xTrack("Beta", "Gone", "1"))
+	beta := entityPID(t, st, "artist", "Beta")
+	if _, err := st.MergeEntity(ctx, model.MergeArtist, beta, entityPID(t, st, "artist", "The Beta")); err != nil {
+		t.Fatal(err)
+	}
+	leaveMemberless(t, st, "Gone1")
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Alpha"), map[string]string{"name": "Gamma"},
+		userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := scalarStr(t, st, "SELECT name FROM artist WHERE pid = ?", string(beta)); got != "Beta" {
+		t.Errorf("the co-credited artist is now %q, want Beta", got)
+	}
+	if got := scalarStr(t, st, "SELECT artist FROM track"); got != "The Beta feat. Gamma" {
+		t.Errorf("track artist = %q, want the other name as its file spells it", got)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestRenameArtistKeepsAnAlbumWithAStatedListWhole: an album naming no album artist holds a
+// track crediting Alpha and one stating Alpha and Beta one by one, both filed under Alpha.
+// The rename re-keys them together, so the album is not split or refused.
+func TestRenameArtistKeepsAnAlbumWithAStatedListWhole(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	joint := xTrack("Alpha, Beta", "One", "2")
+	joint.artists = []string{"Alpha", "Beta"}
+	pids := []model.PID{putTrack(t, st, lib.ID, xTrack("Alpha", "One", "1")).ItemPID, putTrack(t, st, lib.ID, joint).ItemPID}
+	album := albumPIDByItem(t, st, pids[0])
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Alpha"), map[string]string{"name": "Gamma"},
+		userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	wantOneAlbum(t, st, album, pids, 1, 1)
+	if got := creditedArtists(t, st, pids[1]); !slices.Equal(got, []string{"Gamma", "Beta"}) {
+		t.Errorf("credited artists = %q, want Gamma and Beta", got)
+	}
+}
+
+// TestRenameOntoACoCreditNamesThemOnce: an artist renamed to somebody credited beside them is
+// one credit from then on, standing where the first of the two did, under the name given.
+func TestRenameOntoACoCreditNamesThemOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, to := range []string{"Diddy", "P. Diddy"} {
+		t.Run(to, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			first, last := xTrack("Puff Daddy, Diddy", "One", "1"), xTrack("Diddy, Guest, Puff Daddy", "Two", "1")
+			first.artists, last.artists = []string{"Puff Daddy", "Diddy"}, []string{"Diddy", "Guest", "Puff Daddy"}
+			pids := []model.PID{putTrack(t, st, lib.ID, first).ItemPID, putTrack(t, st, lib.ID, last).ItemPID}
+			putTrack(t, st, lib.ID, xTrack("P. Diddy", "Three", "1"))
+			diddy := entityPID(t, st, "artist", "Diddy")
+			if _, err := st.MergeEntity(ctx, model.MergeArtist, diddy, entityPID(t, st, "artist", "P. Diddy")); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := st.SetItemCredits(ctx, pids[0], model.RoleProducer, []string{"Diddy", "Puff Daddy"}, userAttr, model.LockUnchanged, false, false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Puff Daddy"), map[string]string{"name": to}, userAttr, model.LockUnchanged, false); err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range []string{to, to + ", Guest"} {
+				if got, _ := trackCredit(t, st, pids[i]); got != want {
+					t.Errorf("track %d reads %q, want %q", i+1, got, want)
+				}
+			}
+			if n := scalarInt(t, st, "SELECT COUNT(*) FROM item_contributor WHERE role = 'producer'"); n != 1 {
+				t.Errorf("producers = %d, want the one", n)
+			}
+			wantSearchInStep(t, st)
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestRenameArtistRefusesANameThatIsSeveral: a credit spelled "Gamma feat. Delta" names two
+// artists, so no one artist can be called that. The refusal says so and writes nothing.
+func TestRenameArtistRefusesANameThatIsSeveral(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	putTrack(t, st, lib.ID, xTrack("Alpha", "One", "1"))
+	for _, name := range []string{"Gamma feat. Delta", "Gamma; Delta", "Gamma / Delta"} {
+		_, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Alpha"), map[string]string{"name": name},
+			userAttr, model.LockUnchanged, false)
+		if !waxerr.Is(err, waxerr.CodeInvalid) || !strings.Contains(err.Error(), `"Gamma", "Delta"`) {
+			t.Errorf("rename to %q = %v, want CodeInvalid naming the two artists", name, err)
+		}
+	}
+	if got := scalarStr(t, st, "SELECT artist FROM track"); got != "Alpha" {
+		t.Errorf("track artist = %q after the refusals, want Alpha", got)
+	}
+}
+
+// TestRenameAnAuthorRefusesANameThatIsSeveral: a book's author and narrator are read back
+// split on "&", as a music credit is not. An artist a book credits cannot take a name with
+// one in it, whatever is forced, and an artist only music credits can.
+func TestRenameAnAuthorRefusesANameThatIsSeveral(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	book := putBook(t, st, lib.ID, bookSpec{path: "/lib/b/1.m4b", essence: "be1", content: "bc1", title: "Relic",
+		author: "Preston and Child", narrators: []string{"Cast and Crew"}}).ItemPID
+	song := putTrack(t, st, lib.ID, xTrack("Hall and Oates", "One", "1")).ItemPID
+	if _, _, err := st.SetItemCredits(ctx, song, model.RoleProducer, []string{"Hall and Oates"}, userAttr, model.LockUnchanged, false, false); err != nil {
+		t.Fatal(err)
+	}
+	seq, err := st.LatestChangeSeq(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for from, to := range map[string]string{"Preston and Child": "Preston & Child", "Cast and Crew": "Cast & Crew"} {
+		_, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", from), map[string]string{"name": to}, userAttr, model.LockUnchanged, true)
+		one, two, _ := strings.Cut(to, " & ")
+		if !waxerr.Is(err, waxerr.CodeInvalid) || !strings.Contains(err.Error(), strconv.Quote(one)+", "+strconv.Quote(two)) {
+			t.Errorf("rename to %q = %v, want CodeInvalid naming the two people", to, err)
+		}
+	}
+	if now, err := st.LatestChangeSeq(ctx); err != nil || now != seq {
+		t.Errorf("change seq = %d (err %v) after the refusals, want %d", now, err, seq)
+	}
+	if got := bookColumn(t, st, book, "author"); got != "Preston and Child" {
+		t.Errorf("book author = %q after the refusal", got)
+	}
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Hall and Oates"), map[string]string{"name": "Hall & Oates"},
+		userAttr, model.LockUnchanged, false); err != nil {
+		t.Errorf("rename of an artist only music credits: %v", err)
+	}
+}
+
+// TestRenameAnAuthorOfACoWrittenBook: a book's author moves on the credit surface, so the
+// other author stays one of its own and the display still names both.
+func TestRenameAnAuthorOfACoWrittenBook(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	pid := putBook(t, st, lib.ID, bookSpec{path: "/lib/b/1.m4b", essence: "be1", content: "bc1", title: "Good Omens",
+		author: "N. Gaiman; Terry Pratchett"}).ItemPID
+	author := entityPID(t, st, "artist", "N. Gaiman")
+	rep, err := st.RenameEntity(ctx, model.MergeArtist, author, map[string]string{"name": "Neil Gaiman"}, userAttr, model.LockOn, false)
+	if err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if rep.Outcome != model.EntityRenamed || rep.Members != 0 || rep.Credits != 1 ||
+		!slices.Equal(rep.CreditEdits[0].Names, []string{"Neil Gaiman", "Terry Pratchett"}) || rep.CreditEdits[0].Role != model.RoleAuthor {
+		t.Errorf("report = %+v, want the author credit renamed", rep)
+	}
+	if got := bookColumn(t, st, pid, "author"); got != "Neil Gaiman, Terry Pratchett" {
+		t.Errorf("book author = %q", got)
+	}
+	if got := bookCreditNames(t, st, pid); got != "Neil Gaiman|Terry Pratchett" {
+		t.Errorf("author credits = %q, want both", got)
+	}
+	if got := scalarStr(t, st, "SELECT a.pid FROM book b JOIN artist a ON a.id = b.author_id"); got != string(author) {
+		t.Errorf("the book's author = %s, want the renamed %s", got, author)
+	}
+	if provenanceLocked(t, st, pid, model.CreditField(model.RoleAuthor)) != 1 {
+		t.Error("the locking rename left the author credit unlocked")
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestRenameToAMergedNameReindexesTheCreditsItLeaves: the survivor of a merge takes the name
+// the merge retired. A track reading that name already is not written to, and its search row
+// still stops naming the artist by the old one.
+func TestRenameToAMergedNameReindexesTheCreditsItLeaves(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	putTrack(t, st, lib.ID, xTrack("Shawn Carter", "One", "1"))
+	putTrack(t, st, lib.ID, xTrack("Jay-Z", "Two", "1"))
+	jay := entityPID(t, st, "artist", "Jay-Z")
+	if _, err := st.MergeEntity(ctx, model.MergeArtist, jay, entityPID(t, st, "artist", "Shawn Carter")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, jay, map[string]string{"name": "Shawn Carter"}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	wantSearchInStep(t, st)
+}
+
+// TestRenameRespellsTheCreditsAMergeLeft: a merge leaves the composer and author displays
+// spelled as they were. Renaming the survivor to the name it has respells those, and
+// renaming it to the name they read leaves them, their rows and their locks alone.
+func TestRenameRespellsTheCreditsAMergeLeft(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, to := range []string{"X", "The X"} {
+		t.Run(to, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			track := putTrack(t, st, lib.ID, xTrack("Band", "One", "1")).ItemPID
+			book := putBook(t, st, lib.ID, bookSpec{path: "/lib/b/1.m4b", essence: "be1", content: "bc1", title: "Book", author: "The X"}).ItemPID
+			putTrack(t, st, lib.ID, xTrack("X", "Two", "1"))
+			if _, _, err := st.SetItemCredits(ctx, track, model.RoleComposer, []string{"The X", "Zed"}, userAttr, model.LockOff, false, false); err != nil {
+				t.Fatal(err)
+			}
+			x := entityPID(t, st, "artist", "X")
+			if _, err := st.MergeEntity(ctx, model.MergeArtist, x, entityPID(t, st, "artist", "The X")); err != nil {
+				t.Fatal(err)
+			}
+			rep, err := st.RenameEntity(ctx, model.MergeArtist, x, map[string]string{"name": to}, userAttr, model.LockOn, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Credits != 2 {
+				t.Errorf("credits = %d, want the composer and the author", rep.Credits)
+			}
+			if got := scalarStr(t, st, "SELECT composer FROM track WHERE composer <> ''"); got != to+"; Zed" {
+				t.Errorf("composer = %q, want %q", got, to+"; Zed")
+			}
+			if got := bookColumn(t, st, book, "author"); got != to {
+				t.Errorf("author = %q, want %q", got, to)
+			}
+			wantLock := map[string]int{"X": 1, "The X": 0}[to]
+			if got := provenanceLocked(t, st, track, model.CreditField(model.RoleComposer)); got != wantLock {
+				t.Errorf("composer credit lock = %d, want %d", got, wantLock)
+			}
+			wantSearchInStep(t, st)
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestRenameABandWhoseNameReadsAsTwo: a file's one id says "AC / DC" is one artist, in both
+// its credits, though the text splits in two. Renaming the band replaces the whole name.
+func TestRenameABandWhoseNameReadsAsTwo(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	ids := []string{"67676767-6767-6767-6767-676767676767"}
+	spec := xTrack("AC / DC", "Back in Black", "1")
+	spec.albumArt, spec.mbArtists, spec.mbAlbumArtists = "AC / DC", ids, ids
+	pid := putTrack(t, st, lib.ID, spec).ItemPID
+	band := entityPID(t, st, "artist", "AC / DC")
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, band, map[string]string{"name": "AC/DC"}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if artist, albumArtist := trackCredit(t, st, pid); artist != "AC/DC" || albumArtist != "AC/DC" {
+		t.Errorf("credits = %q and %q, want AC/DC in both", artist, albumArtist)
+	}
+	if n := countRows(t, st, "artist"); n != 1 || entityPID(t, st, "artist", "AC/DC") != band {
+		t.Errorf("artists = %d, want the band alone", n)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestANameItsTracksReadAlreadyReachesTheEntity: an album, its group and an artist show the
+// spelling of the first track scanned, which a fix of that one track leaves behind. Sending
+// every track the spelling they now read, or renaming the entity to it, shows it.
+func TestANameItsTracksReadAlreadyReachesTheEntity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rename := func(et model.MergeEntity, field, to string) func(*Store, []model.PID) error {
+		table := map[model.MergeEntity]string{model.MergeAlbum: "album", model.MergeReleaseGroup: "release_group", model.MergeArtist: "artist"}[et]
+		return func(st *Store, _ []model.PID) error {
+			_, err := st.RenameEntity(ctx, et, model.PID(scalarStr(t, st, "SELECT pid FROM "+table)), map[string]string{field: to}, userAttr, model.LockUnchanged, false)
+			return err
+		}
+	}
+	send := func(field, to string) func(*Store, []model.PID) error {
+		return func(st *Store, pids []model.PID) error {
+			_, err := st.EditManyFields(ctx, pids, map[string]string{field: to}, userAttr, model.LockUnchanged, false, false)
+			return err
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		send   func(*Store, []model.PID) error
+		titled bool
+	}{
+		{"an album rename", rename(model.MergeAlbum, "album", "Abbey Road"), true},
+		{"a group rename", rename(model.MergeReleaseGroup, "album", "Abbey Road"), true},
+		{"the tracks' album sent again", send("album", "Abbey Road"), true},
+		{"an artist rename", rename(model.MergeArtist, "name", "The Beatles"), false},
+		{"the tracks' artist sent again", send("artist", "The Beatles"), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			first, second := xTrack("the beatles", "Abbey road", "1"), xTrack("The Beatles", "Abbey Road", "2")
+			second.path = "/lib/Abbey road/2.flac"
+			pids := []model.PID{putTrack(t, st, lib.ID, first).ItemPID, putTrack(t, st, lib.ID, second).ItemPID}
+			if err := st.EditItemFields(ctx, pids[0], map[string]string{"artist": "The Beatles", "album": "Abbey Road"}, userAttr, model.LockUnchanged, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.send(st, pids); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"Abbey road", "Abbey road", "The Beatles"}
+			if c.titled {
+				want = []string{"Abbey Road", "Abbey Road", "the beatles"}
+			}
+			got := []string{scalarStr(t, st, "SELECT title FROM album"), scalarStr(t, st, "SELECT title FROM release_group"), scalarStr(t, st, "SELECT name FROM artist")}
+			if !slices.Equal(got, want) {
+				t.Errorf("album, group and artist read %q, want %q", got, want)
+			}
+			wantSearchInStep(t, st)
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestAMergedAlbumKeepsItsTitleThroughAFormSave: the tracks left on a merged album all read
+// the title the merge retired. Sending it back as it stands renames nothing, and asking for
+// it on the album does.
+func TestAMergedAlbumKeepsItsTitleThroughAFormSave(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	own := putTrack(t, st, lib.ID, xTrack("Band", "One", "1"))
+	var pids []model.PID
+	for _, n := range []string{"1", "2"} {
+		pids = append(pids, putTrack(t, st, lib.ID, xTrack("Band", "One Deluxe", n)).ItemPID)
+	}
+	one, deluxe := albumPIDByItem(t, st, own.ItemPID), albumPIDByItem(t, st, pids[0])
+	if _, err := st.MergeEntity(ctx, model.MergeAlbum, one, deluxe); err != nil {
+		t.Fatal(err)
+	}
+	leaveMemberless(t, st, "One1")
+	title := func() string { return scalarStr(t, st, "SELECT title FROM album WHERE pid = ?", string(one)) }
+	if _, err := st.EditManyFields(ctx, pids, map[string]string{"album": "One Deluxe", "artist": "Band"}, userAttr, model.LockUnchanged, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := title(); got != "One" {
+		t.Errorf("the album reads %q after its tracks were saved as they stood, want One", got)
+	}
+	if _, err := st.RenameEntity(ctx, model.MergeAlbum, one, map[string]string{"album": "One Deluxe"}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := title(); got != "One Deluxe" {
+		t.Errorf("the album reads %q after a rename to the title its tracks read, want One Deluxe", got)
+	}
+	for i, pid := range pids {
+		if got := albumPIDByItem(t, st, pid); got != one {
+			t.Errorf("track %d sits on album %s, want %s", i+1, got, one)
+		}
 	}
 	assertVerifyClean(t, st)
 }

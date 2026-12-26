@@ -1532,7 +1532,7 @@ func bookInput(libraryID int64, file model.File, tags model.Tags, essenceHash st
 	title := BookTitle(tags)
 	// The store writes the displays as given, so the split names and the display they
 	// make are settled here (identity.CreditDisplay), as an edit settles its own.
-	authors, author := identity.CreditDisplay(firstNonEmpty(tags.AlbumArtist, tags.Artist))
+	authors, author := BookAuthor(tags)
 	key := BookIdentityKey(tags)
 	if key == "" {
 		key = identity.TrackKey("", essenceHash)
@@ -1694,13 +1694,6 @@ func (s *Scanner) keptRip(ctx context.Context, path string, tags model.Tags) ([]
 	return vts, nil
 }
 
-// abridgedMarkerRe matches a trailing BRACKETED "(Unabridged)"/"[Abridged]" marker
-// that audiobook taggers append to the title or album. parseAbridged in the meta
-// adapter reads the flag; this strips it so the stored book title is clean. It
-// requires the brackets (mirroring parseAbridged) so a title that genuinely ends in
-// the word is not truncated, which would also shift the identity key.
-var abridgedMarkerRe = regexp.MustCompile(`(?i)\s*[\(\[]\s*(?:un)?abridged\s*[\)\]]\s*$`)
-
 // BookIdentityKey derives an audiobook's content identity key from its scanned tags: the
 // same key PutScannedBook resolves the item by, from the title (ALBUM), author
 // (ALBUMARTIST), and any identifiers. It is exported so the on-disk write-back re-anchor
@@ -1720,11 +1713,18 @@ func BookTitle(tags model.Tags) string {
 	return cleanBookTitle(firstNonEmpty(tags.Album, tags.Title))
 }
 
+// BookAuthor is the people a book's file names as its authors, in one text or a value each,
+// and the display they make.
+func BookAuthor(tags model.Tags) (names []string, display string) {
+	return identity.CreditDisplay(firstNonEmpty(strings.Join(statedCredit(tags.AlbumArtists), "; "), tags.AlbumArtist,
+		strings.Join(statedCredit(tags.Artists), "; "), tags.Artist))
+}
+
 // statedBook is what a book file's own tags state of the fields an assignment holds: the
 // title its ALBUM names, the author and the identifiers.
 func statedBook(tags model.Tags) *model.StatedBook {
 	meta.PromoteBookFields(&tags)
-	authors, author := identity.CreditDisplay(firstNonEmpty(tags.AlbumArtist, tags.Artist))
+	authors, author := BookAuthor(tags)
 	title := strings.TrimSpace(tags.Album)
 	if title != "" {
 		title = cleanBookTitle(title)
@@ -1746,14 +1746,11 @@ func bookTitleSort(tags model.Tags) string {
 	return tags.TitleSort
 }
 
-// cleanBookTitle removes a trailing bracketed abridged/unabridged marker from a
-// book title.
+// cleanBookTitle is a book title less a trailing bracketed abridged or unabridged marker,
+// which meta reads as the edition.
 func cleanBookTitle(s string) string {
-	cleaned := strings.TrimSpace(abridgedMarkerRe.ReplaceAllString(s, ""))
-	if cleaned == "" {
-		return strings.TrimSpace(s) // never strip the whole title away
-	}
-	return cleaned
+	cut, _ := meta.CutAbridged(s)
+	return cut
 }
 
 // firstNonEmpty returns the first argument that is non-empty after trimming, with
@@ -1771,20 +1768,14 @@ func firstNonEmpty(vals ...string) string {
 // the file's ARTISTSORT and COMPOSERSORT as written, empty when it has none; the store
 // folds the keys a sorted list compares from them, or from the names they stand for.
 func trackFromTags(tags model.Tags) model.Track {
-	// Tags.Artist is only the FIRST value, so a repeated ARTIST frame needs the whole
-	// list joined, or a credit write-back loses every artist after the first on the
-	// next scan. The separator matches syncCreditDenormTx's, so it round-trips.
-	artistDisplay := tags.Artist
-	if len(tags.Artists) > 1 {
-		artistDisplay = strings.Join(tags.Artists, ", ")
-	}
 	return model.Track{
-		Artist:           artistDisplay,
-		Artists:          creditArtists(tags),
+		Artist:           TrackArtist(tags),
+		Artists:          statedCredit(tags.Artists),
 		ArtistSort:       tags.ArtistSort,
 		Album:            tags.Album,
 		AlbumSort:        tags.AlbumSort,
-		AlbumArtist:      tags.AlbumArtist,
+		AlbumArtist:      shownCredit(tags.AlbumArtists, tags.AlbumArtist),
+		AlbumArtists:     statedCredit(tags.AlbumArtists),
 		AlbumArtistSort:  tags.AlbumArtistSort,
 		Composer:         tags.Composer,
 		ComposerSort:     tags.ComposerSort,
@@ -1812,13 +1803,34 @@ func trackFromTags(tags model.Tags) model.Track {
 	}
 }
 
-// creditArtists returns the credit list the file stated, or nil to let the store
+// TrackArtist is the artist a track shows from a file's tags. Tags.Artist is the first value
+// alone, so a repeated ARTIST is joined whole, as the catalog joins a credit set by name.
+func TrackArtist(tags model.Tags) string { return shownCredit(tags.Artists, tags.Artist) }
+
+// AlbumFiledUnder is the album artist a track's folder is named by, as organize names it: the
+// first of several, or of its own artists where the file names no album artist and is no
+// compilation's. It is empty where the track's artist stands in for it whole.
+func AlbumFiledUnder(tags model.Tags) string {
+	if tags.AlbumArtist == "" && !tags.Compilation && statedCredit(tags.Artists) != nil {
+		return tags.Artists[0]
+	}
+	return tags.AlbumArtist
+}
+
+func shownCredit(values []string, first string) string {
+	if names := statedCredit(values); names != nil {
+		return identity.JoinCredits(names)
+	}
+	return first
+}
+
+// statedCredit returns the credit list the file stated, or nil to let the store
 // split the combined value. ID3v2.4 and Vorbis both carry true multi-valued tags, so
 // a repeated frame is a statement and a split is a guess; the store treats them
 // differently.
-func creditArtists(tags model.Tags) []string {
-	if len(tags.Artists) > 1 {
-		return append([]string(nil), tags.Artists...)
+func statedCredit(values []string) []string {
+	if len(values) > 1 {
+		return slices.Clone(values)
 	}
 	return nil
 }

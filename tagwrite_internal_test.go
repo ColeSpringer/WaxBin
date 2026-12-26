@@ -1512,18 +1512,18 @@ func TestEnrichmentWriteBackRefusesASharedFile(t *testing.T) {
 
 // TestCreditWritableMatchesTheWriteBack: model.CreditWritable, which decides whether an
 // edit owes a credit to the files, names exactly the roles the credit write-back writes, a
-// track's through meta.RoleTagKey and a book's through bookRoleField.
+// track's through meta.RoleTagKey and a book's as the text it shows (creditShown).
 func TestCreditWritableMatchesTheWriteBack(t *testing.T) {
 	t.Parallel()
 	for _, r := range []model.ContributorRole{
-		model.RoleArtist, model.RoleComposer, model.RoleLyricist, model.RoleConductor,
+		model.RoleArtist, model.RoleAlbumArtist, model.RoleComposer, model.RoleLyricist, model.RoleConductor,
 		model.RolePerformer, model.RoleRemixer, model.RoleProducer, model.RoleEngineer,
 		model.RoleMixer, model.RoleArranger, model.RoleWriter, model.RoleDJMixer,
 		model.RoleAuthor, model.RoleNarrator, model.RoleTranslator, model.RoleEditor,
 	} {
 		var writes bool
 		if model.IsBookRole(r) {
-			_, writes = bookRoleField(r)
+			_, writes = creditShown(&model.ItemView{Kind: model.KindBook}, r)
 		} else {
 			_, writes = meta.RoleTagKey(r)
 		}

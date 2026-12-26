@@ -828,6 +828,7 @@ func (l *Library) writeEnrichmentFile(ctx context.Context, w *meta.Writer, r mod
 		NewSize:         res.Size,
 		NewMTimeNS:      res.MTimeNS,
 		NewContentHash:  res.ContentHash,
+		ReleaseIDs:      res.ReleaseIDs,
 	}); err != nil {
 		// The tags landed; only the file row's size/mtime/hash did not follow, which
 		// the next scan repairs. Not a write failure.
@@ -975,7 +976,7 @@ func enrichmentEdits(r model.EnrichedTagRow) []meta.TagEdit {
 			return
 		}
 		for _, k := range keys {
-			out = append(out, meta.TagEdit{Key: k, Values: []string{value}})
+			out = append(out, meta.TagEdit{Key: k, Values: []string{value}, Book: r.Kind == model.KindBook})
 		}
 	}
 	for _, field := range enrichmentTagFields[r.Kind] {

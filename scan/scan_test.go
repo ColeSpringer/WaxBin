@@ -375,13 +375,13 @@ func TestCreditArtistsReportsOnlyAStatedList(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := creditArtists(c.tags)
+			got := statedCredit(c.tags.Artists)
 			if len(got) != len(c.want) {
-				t.Fatalf("creditArtists = %v, want %v", got, c.want)
+				t.Fatalf("statedCredit = %v, want %v", got, c.want)
 			}
 			for i := range got {
 				if got[i] != c.want[i] {
-					t.Fatalf("creditArtists = %v, want %v", got, c.want)
+					t.Fatalf("statedCredit = %v, want %v", got, c.want)
 				}
 			}
 		})
@@ -390,10 +390,10 @@ func TestCreditArtistsReportsOnlyAStatedList(t *testing.T) {
 	// The returned slice must not alias the tags', or a later mutation of one would
 	// surface in the other.
 	tags := model.Tags{Artist: "A", Artists: []string{"A", "B"}}
-	got := creditArtists(tags)
+	got := statedCredit(tags.Artists)
 	got[0] = "mutated"
 	if tags.Artists[0] != "A" {
-		t.Error("creditArtists aliased the tag slice")
+		t.Error("statedCredit aliased the tag slice")
 	}
 }
 

@@ -167,12 +167,16 @@ func rowReproduces(field, value string, title itemTitle, tr model.Track) (col st
 		return "title", value == title.title
 	case "title_sort":
 		return "title_sort", value == title.sort
-	case model.CreditField(model.RoleArtist):
+	case model.CreditField(model.RoleArtist), model.CreditField(model.RoleAlbumArtist):
 		// A credit row names people, so the file reproduces it when it credits the same
 		// people however it spells them: a credit saved again keeps the file's display
 		// (creditState.same), which a text compare would read as the catalog departing.
 		names, _ := creditNames(tr.Artist, tr.Artists, tr.MBArtistIDs)
-		return "artist", foldedNamesEqual(strings.Split(value, "; "), names)
+		col := trackColumnOf(field)
+		if col == "album_artist" {
+			names, _ = creditNames(tr.AlbumArtist, tr.AlbumArtists, tr.MBAlbumArtistIDs)
+		}
+		return col, foldedNamesEqual(strings.Split(value, "; "), names)
 	case model.CreditField(model.RoleComposer):
 		return "composer", foldedNamesEqual(strings.Split(value, "; "), identity.SplitCredits(tr.Composer))
 	}
@@ -194,17 +198,7 @@ func settleRederivedTx(ctx context.Context, tx *sql.Tx, itemID int64, fields []s
 	if len(fields) == 0 {
 		return false, nil
 	}
-	targets := make([]string, 0, len(fields)+2)
-	for _, f := range fields {
-		targets = append(targets, f)
-		switch f {
-		case "artist":
-			targets = append(targets, model.CreditField(model.RoleArtist))
-		case "composer":
-			targets = append(targets, model.CreditField(model.RoleComposer))
-		}
-	}
-	enrichment, err := retireProvenanceTx(ctx, tx, itemID, targets, preserveLocks)
+	enrichment, err := retireProvenanceTx(ctx, tx, itemID, withOwedTwins(fields), preserveLocks)
 	if err != nil {
 		return false, err
 	}

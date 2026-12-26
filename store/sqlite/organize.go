@@ -73,7 +73,7 @@ func (s *Store) recoverOrganize(ctx context.Context) (int, error) {
 			}
 			switch {
 			case committed:
-				if err := commitMoveTx(ctx, tx, p.fileID.Int64, p.journalPID, model.RelocateInput{FilePID: model.PID(p.filePID.String),
+				if err := commitMoveTx(ctx, tx, s.log, p.fileID.Int64, p.journalPID, model.RelocateInput{FilePID: model.PID(p.filePID.String),
 					NewPath: p.dst, NewDisplayPath: string(p.dst), NewRelPath: []byte(pathx.RelUnder(string(p.root), string(p.dst)))}); err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}

@@ -3,6 +3,8 @@ package sqlite
 import (
 	"context"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/colespringer/waxbin/identity"
@@ -245,6 +247,65 @@ func TestScanMoveOntoBareButPopulatedAlbum(t *testing.T) {
 		t.Errorf("bare album delete deltas = %d, want 1", n)
 	}
 	assertVerifyClean(t, st)
+}
+
+// TestAStrayRetaggedOnDiskJoinsItsAlbum: some tracks of an album were tagged with a typo and
+// filed on an album of their own. Fixed on disk, they join the rest. The album most of the
+// tracks were on keeps its pid and its group's, whichever of the two was cataloged first and
+// whichever had it right, and the first of two that had as many, unless somebody curated the
+// other.
+func TestAStrayRetaggedOnDiskJoinsItsAlbum(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, c := range []struct {
+		name         string
+		songs        int
+		wrong        []int // which of them are mistyped
+		album, group int   // the songs whose album and group keep their pids
+		starred      bool
+	}{
+		{"the first scanned", 4, []int{0}, 1, 1, false},
+		{"the second", 4, []int{1}, 0, 0, false},
+		{"the last", 4, []int{3}, 0, 0, false},
+		{"one on a starred album", 4, []int{1}, 1, 0, true},
+		{"all but the first", 4, []int{1, 2, 3}, 1, 1, false},
+		{"all but the last", 4, []int{0, 1, 2}, 0, 0, false},
+		{"the first of two", 2, []int{0}, 0, 0, false},
+		{"the second of two", 2, []int{1}, 0, 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			var pids []model.PID
+			for i := range c.songs {
+				spec := xTrack("Band", "Abbey Road", strconv.Itoa(i))
+				spec.path = "/lib/ar/" + strconv.Itoa(i) + ".flac"
+				if slices.Contains(c.wrong, i) {
+					spec.album = "Abbey Raod"
+				}
+				pids = append(pids, putTrack(t, st, lib.ID, spec).ItemPID)
+			}
+			groupOf := func(album model.PID) string {
+				return scalarStr(t, st, "SELECT rg.pid FROM release_group rg JOIN album al ON al.release_group_id = rg.id WHERE al.pid = ?", string(album))
+			}
+			album, group := albumPIDByItem(t, st, pids[c.album]), groupOf(albumPIDByItem(t, st, pids[c.group]))
+			if c.starred {
+				if _, err := st.SetEntityStar(ctx, "", model.MergeAlbum, album, true, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, i := range c.wrong {
+				fixed := xTrack("Band", "Abbey Road", strconv.Itoa(i))
+				fixed.path, fixed.content = "/lib/ar/"+strconv.Itoa(i)+".flac", fixed.content+"b"
+				putTrack(t, st, lib.ID, fixed)
+			}
+			wantOneAlbum(t, st, album, pids, 1, 1)
+			if got := groupOf(album); got != group {
+				t.Errorf("the album's group = %s, want %s", got, group)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
 }
 
 // TestScanYearRetagKeepsAlbum: the year keys no album, so an external year retag of
@@ -532,10 +593,8 @@ func TestScanRetagWithMoveCarriesDiscFolderAlbum(t *testing.T) {
 	assertAlbumCarried(t, st, albumID, albPID, identity.AlbumKey("", rgKey, 0, "/lib/Moved/Two"))
 }
 
-// TestScanOrganizedMoveThenRetagCarriesAlbum: an organize move rewrites the file paths
-// without re-keying anything, so the re-key waits for this retag scan, which finds the
-// files by their new path and never relinks. The organize journal is the only evidence
-// left, and its committed row carries the album.
+// TestScanOrganizedMoveThenRetagCarriesAlbum: an organize took the album's key along, so the
+// retag scan, which finds the files by their new path and never relinks, re-keys it in place.
 func TestScanOrganizedMoveThenRetagCarriesAlbum(t *testing.T) {
 	t.Parallel()
 	st, lib, albumID, albPID, _ := moveFixture(t)
@@ -558,8 +617,8 @@ func TestScanOrganizedMoveThenRetagCarriesAlbum(t *testing.T) {
 	assertAlbumCarried(t, st, albumID, albPID, identity.AlbumKey("", rgKey, 0, "/lib/Organized/One"))
 }
 
-// TestScanOrganizedDiscFolderMoveCarriesAlbum: the organize journal's two ends are held
-// against the album folders above the disc folders, the folders the two keys name.
+// TestScanOrganizedDiscFolderMoveCarriesAlbum: an album laid out in disc folders goes with
+// the folder above them, the one its key names.
 func TestScanOrganizedDiscFolderMoveCarriesAlbum(t *testing.T) {
 	t.Parallel()
 	st, lib, albumID, albPID, _ := moveFixtureAt(t, "/lib/Alpha/One/CD1/01.flac", "/lib/Alpha/One/CD2/02.flac")
@@ -581,33 +640,47 @@ func TestScanOrganizedDiscFolderMoveCarriesAlbum(t *testing.T) {
 	assertAlbumCarried(t, st, albumID, albPID, identity.AlbumKey("", rgKey, 0, "/lib/Organized/One"))
 }
 
-// TestScanStaleOrganizeJournalStillSplits pins the refusal on the journal's source end.
-// Nothing prunes the organize journal, so a file's newest committed row can describe a
-// later hop than the one that took it out of the album's folder. Its destination still
-// lines up with the new key, and that alone corroborates nothing.
+// TestScanRetagAfterTwoMovesCarriesAlbum: an organize takes the album's key along, so a
+// retag finds the album in the folder a second one left it in, or in the one a hand then
+// moved it out of.
+func TestScanRetagAfterTwoMovesCarriesAlbum(t *testing.T) {
+	t.Parallel()
+	for _, byHand := range []bool{false, true} {
+		t.Run(map[bool]string{false: "organized again", true: "moved by hand"}[byHand], func(t *testing.T) {
+			t.Parallel()
+			st, lib, albumID, albPID, _ := moveFixture(t)
+			for _, n := range []string{"01", "02"} {
+				organizeMove(t, st, "/lib/Alpha/One/"+n+".flac", "/lib/Staging/One/"+n+".flac")
+			}
+			for _, n := range []string{"01", "02"} {
+				if !byHand {
+					organizeMove(t, st, "/lib/Staging/One/"+n+".flac", "/lib/Organized/One/"+n+".flac")
+				}
+			}
+			retagInto(t, st, lib, "/lib/Organized/One")
+			rgKey := identity.ReleaseGroupKey("", identity.MatchKey("Alpha"), "Two")
+			assertAlbumCarried(t, st, albumID, albPID, identity.AlbumKey("", rgKey, 0, "/lib/Organized/One"))
+		})
+	}
+}
+
+// TestScanStaleOrganizeJournalStillSplits pins the refusal on the journal's source end. An
+// album keeps its key while one of its songs stays in the folder it names, and the newest
+// journal row of a song organized twice describes a later hop than the one out of there. Its
+// destination still lines up with the new key, and that alone corroborates nothing.
 func TestScanStaleOrganizeJournalStillSplits(t *testing.T) {
 	t.Parallel()
 	st, lib, albumID, albPID, rgID := moveFixture(t)
+	stayed := putTrack(t, st, lib.ID, trackSpec{
+		path: retagFolder + "/03.flac", essence: "m3", content: "k3",
+		title: "M3", artist: "Alpha", albumArt: "Alpha", album: "One", genre: "Rock", year: 2001,
+	})
 
 	for _, n := range []string{"01", "02"} {
 		organizeMove(t, st, "/lib/Alpha/One/"+n+".flac", "/lib/Staging/One/"+n+".flac")
 		organizeMove(t, st, "/lib/Staging/One/"+n+".flac", "/lib/Organized/One/"+n+".flac")
 	}
-	retagInto(t, st, lib, "/lib/Organized/One")
-	assertAlbumGhosted(t, st, albumID, albPID, rgID)
-}
-
-// TestScanRelinkFromAnotherFolderStillSplits pins the other two ends: an organize hop
-// the scan never caught up with, then a move made by hand. The relink says the file came
-// from the staging folder rather than the one the old key names, and the journal's newest
-// row ends there rather than where the file is now, so neither corroborates.
-func TestScanRelinkFromAnotherFolderStillSplits(t *testing.T) {
-	t.Parallel()
-	st, lib, albumID, albPID, rgID := moveFixture(t)
-
-	for _, n := range []string{"01", "02"} {
-		organizeMove(t, st, "/lib/Alpha/One/"+n+".flac", "/lib/Staging/One/"+n+".flac")
-	}
+	trashItemFile(t, st, stayed)
 	retagInto(t, st, lib, "/lib/Organized/One")
 	assertAlbumGhosted(t, st, albumID, albPID, rgID)
 }
@@ -635,7 +708,7 @@ func assertAlbumGhosted(t *testing.T, st *Store, albumID int, albPID model.PID, 
 	if pid := scalarStr(t, st, "SELECT pid FROM album WHERE id=?", albumID); pid != string(albPID) {
 		t.Fatalf("old album pid = %s, want kept %s", pid, albPID)
 	}
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM track WHERE album_id=?", albumID); n != 0 {
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM track t "+liveMembers+" WHERE t.album_id=?", albumID); n != 0 {
 		t.Errorf("members left on the old album = %d, want 0", n)
 	}
 	rgKey := identity.ReleaseGroupKey("", identity.MatchKey("Alpha"), "One")
@@ -781,5 +854,80 @@ func TestScanPartialMoveDoesNotReconcile(t *testing.T) {
 		t.Errorf("old album match_key = %q, want the unchanged %q", k, oldKey)
 	}
 	assertAlbumAttachments(t, st, albumID, rgID)
+	assertVerifyClean(t, st)
+}
+
+// TestSongsRetaggedThereAndBackCountOnce: three songs of a small album are tagged onto the
+// larger one beside it and back again, and then all of it is. The larger album stands, as it
+// does without the detour.
+func TestSongsRetaggedThereAndBackCountOnce(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	song := func(i int, album string, read int) model.PID {
+		spec := xTrack("Band", album, strconv.Itoa(i))
+		spec.path, spec.essence, spec.content = "/lib/ar/"+strconv.Itoa(i)+".flac", "e"+strconv.Itoa(i), "c"+strconv.Itoa(i)+"-"+strconv.Itoa(read)
+		return putTrack(t, st, lib.ID, spec).ItemPID
+	}
+	var pids []model.PID
+	for i := range 14 {
+		album := "Abbey Road"
+		if i < 4 {
+			album = "Abbey Raod"
+		}
+		pids = append(pids, song(i, album, 0))
+	}
+	album := albumPIDByItem(t, st, pids[4])
+	for read, to := range []string{"Abbey Road", "Abbey Raod"} {
+		for i := range 3 {
+			song(i, to, read+1)
+		}
+	}
+	for i := range 4 {
+		song(i, "Abbey Road", 3)
+	}
+	wantOneAlbum(t, st, album, pids, 1, 1)
+	assertVerifyClean(t, st)
+}
+
+// TestAnAlbumRetitledOverTwoRunsKeepsItsPID: the files of an album are retitled on disk, and the
+// store is closed and opened between the reads of them, as two scans from the command line do.
+// The album keeps its pid as it does when one run reads them all.
+func TestAnAlbumRetitledOverTwoRunsKeepsItsPID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := seedCatalog(t, filepath.Join(t.TempDir(), "c.db"))
+	open := func() *Store {
+		st, err := Open(ctx, OpenOptions{Path: path, Owner: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	st := open()
+	lib, err := st.EnsureLibrary(ctx, &model.Library{Root: []byte("/lib"), DisplayRoot: "/lib", Mode: model.ModeManaged, Profile: "waxbin-native"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	song := func(i int, album string) model.PID {
+		spec := xTrack("Band", album, strconv.Itoa(i))
+		spec.path, spec.essence, spec.content = "/lib/ar/"+strconv.Itoa(i)+".flac", "e"+strconv.Itoa(i), "c"+strconv.Itoa(i)+album
+		return putTrack(t, st, lib.ID, spec).ItemPID
+	}
+	var pids []model.PID
+	for i := range 4 {
+		pids = append(pids, song(i, "Abbey Raod"))
+	}
+	album := albumPIDByItem(t, st, pids[0])
+	for i := range 4 {
+		if i == 3 {
+			if err := st.Close(); err != nil {
+				t.Fatal(err)
+			}
+			st = open()
+		}
+		song(i, "Abbey Road")
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	wantOneAlbum(t, st, album, pids, 1, 1)
 	assertVerifyClean(t, st)
 }

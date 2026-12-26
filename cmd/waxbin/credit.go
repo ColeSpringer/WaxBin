@@ -33,17 +33,19 @@ func newCreditCmd(g *globals) *cobra.Command {
 		Long: "Without --role, lists an item's contributors across every role. With --role, " +
 			"replaces that role's contributors with the given --name values (repeatable; none " +
 			"clears the role). A credit records user provenance and, by default, locks the " +
-			"credit.<role> field; an artist, composer, author or narrator credit shares that lock " +
-			"with the field it fills. --write-back also mirrors the credit into the file's on-disk " +
-			"tag (a track's music role, or a book's author/narrator across its parts), and an " +
-			"artist credit naming other people clears the MusicBrainz artist ids the file lists.\n\n" +
+			"credit.<role> field; an artist, album_artist, composer, author or narrator credit shares " +
+			"that lock with the field it fills. A track's album goes where its album_artist credit says, " +
+			"or its artist credit when it names no album artist. --write-back also mirrors the credit " +
+			"into the file's on-disk tag (a track's music role, or a book's author/narrator across its " +
+			"parts), and an artist or album_artist credit naming other people clears the MusicBrainz ids " +
+			"the file lists beside it.\n\n" +
 			"--batch sets several credits instead: a JSON array of {\"itemPid\": ..., \"role\": " +
 			"..., \"names\": [...]} entries (\"-\" reads stdin), applied in one atomic catalog " +
 			"transaction. One item may appear under two roles, but not twice under one role. It " +
 			"excludes the pid, --role, and --name, and needs --yes to apply (or --dry-run to " +
 			"preview). Gathering the entries also lets a rename that moves every reference to " +
 			"an artist land on that entity instead of splitting off a new one.\n\n" +
-			"Music roles (tracks): artist, composer, lyricist, conductor, performer, remixer, " +
+			"Music roles (tracks): artist, album_artist, composer, lyricist, conductor, performer, remixer, " +
 			"producer, engineer, mixer, arranger, writer, djmixer.\n" +
 			"Book roles (audiobooks): author, narrator, translator, editor.",
 		Args: cobra.MaximumNArgs(1),

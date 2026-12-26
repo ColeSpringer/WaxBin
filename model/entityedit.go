@@ -169,13 +169,14 @@ type EntityRenameReport struct {
 	Merges      []EntityMerge
 	MovedAlbums []PID
 	Members     int
-	// Credits is how many contributor-role credits moved with the rename: the roles that
-	// back no item field of their own (producer, composer, narrator, translator, editor),
-	// applied on the credit surface inside the same transaction. Members counts the field
-	// half, and an item can be in both.
+	// Credits is how many contributor-role credits moved with the rename: a book's author and
+	// the roles that back no item field of their own (producer, composer, narrator,
+	// translator, editor), applied on the credit surface inside the same transaction.
+	// Members counts the field half, and an item can be in both. Both count a credit that
+	// read the new name already, which the rename left as it was.
 	Credits int
-	// MemberEdits is what the rename actually wrote, per member: the item and the field
-	// values that landed in its columns. Write-back sends exactly this rather than
+	// MemberEdits is what each member holds once renamed: the item and the values of the
+	// fields the rename covers. Write-back sends exactly this rather than
 	// re-deriving the member list afterwards, which would reach for the surviving entity
 	// after a merge and rewrite files that were never part of the rename. It is local to
 	// the process that ran the rename and is not carried on the wire; a proxied caller's

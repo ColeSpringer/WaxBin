@@ -126,6 +126,6 @@ type BookPart struct {
 	DurationMS  int64
 	StartMS     int64
 	EffectiveMS int64
-	// Assigned says a host assigned the part's audio to the book (ItemFileRef.Assigned).
+	// Assigned says the part's audio is assigned to the book (ItemFileRef.Assigned).
 	Assigned bool
 }

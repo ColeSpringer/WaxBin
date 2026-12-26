@@ -66,14 +66,151 @@ type renameMember struct {
 	entry                                     editEntry
 	curArtistID, curAlbumArtistID, curAlbumID int64
 	tr                                        model.Track // loaded track with the participating fields overlaid
-	anchor                                    string      // overlaid release-group anchor credit (the raw string)
-	newRGKey, newAlbumKey                     string
-	hasPath                                   bool // the item has a primary file, so the folder-keyed album key is real
-	editsArtist                               bool
-	creditNames                               []string // the overlaid performing credit's artists
-	creditPrimary                             string   // first of creditNames ("" for a cleared credit)
-	anchorPrimary                             string   // primary of the overlaid anchor credit
-	preAnchorPrimary                          string   // primary of the anchor before the overlay
+	was                                       filing      // how the track was filed before the edit
+	keys                                      chainKeys   // the chain it implies overlaid
+	moved                                     bool        // the edit gives the track other chain keys
+	place                                     trackPlace  // where its album key finds its folder
+	changed                                   []string    // the key fields the edit gives another value
+	creditNames, albumNames                   []string    // the artists of the overlaid performing credit, and of the album artist
+	creditPrimary                             string      // first of creditNames ("" for a cleared credit)
+	anchorPrimary                             string      // primary of the overlaid anchor credit
+	preAnchorPrimary                          string      // primary of the anchor before the overlay
+}
+
+// movesChain reports whether an edit gives any of an album's keying members other chain
+// keys. One that gives none leaves the album and its group on the keys they have, and so does
+// one of the artist where all the album has left is songs merged into it, whose folds follow.
+func movesChain(group []*renameMember) bool {
+	return (hasOwnSong(group) || changesField(group, "album")) &&
+		slices.ContainsFunc(keyingMembers(group), func(m *renameMember) bool { return m.moved })
+}
+
+// coversAlbumTx reports whether a batch holds every track of an album. A deleted track is no
+// part of its album (liveMembers) and is not waited for, unless every one is deleted. live is
+// false for that album. The rename of an entity waits for none: of an album or a release group
+// it names every track, and of an artist every one the album is keyed by, whatever a merge or a
+// release id holds there besides.
+func coversAlbumTx(ctx context.Context, tx *sql.Tx, albumID int64, group []*renameMember, basis mergeBasis) (covered, live bool, err error) {
+	var all, left int
+	if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM track WHERE album_id = ?1),
+		(SELECT COUNT(*) FROM track t `+liveMembers+` WHERE t.album_id = ?1)`, albumID).Scan(&all, &left); err != nil {
+		return false, false, err
+	}
+	if left == 0 {
+		return len(group) == all, false, nil
+	}
+	held := 0
+	for _, m := range group {
+		if len(m.place.path) > 0 {
+			held++
+		}
+	}
+	return held == left || basis != mergeByItems, true, nil
+}
+
+// hasOwnSong reports whether any of an album's members is there by more than a fold.
+func hasOwnSong(group []*renameMember) bool {
+	return slices.ContainsFunc(group, func(m *renameMember) bool { return !m.was.folded })
+}
+
+// keyingMembers are the members of an album whose keys say where it goes: those with a file,
+// or all of them when none has one. A deleted track goes wherever the rest of its album does,
+// which can all sit elsewhere than in the folder the album's key names. One that joined the
+// album by a fold goes along too, unless they all did (staysFoldedTx): then those whose fold is
+// the album's own key in another folder say, which an organize of part of it leaves so.
+func keyingMembers(group []*renameMember) []*renameMember {
+	some := func(of []*renameMember, keep func(m *renameMember) bool) []*renameMember {
+		var out []*renameMember
+		for _, m := range of {
+			if keep(m) {
+				out = append(out, m)
+			}
+		}
+		if len(out) == 0 {
+			return of
+		}
+		return out
+	}
+	filed := some(group, func(m *renameMember) bool { return len(m.place.path) > 0 })
+	if !slices.ContainsFunc(filed, func(m *renameMember) bool { return !m.was.folded }) {
+		return some(filed, func(m *renameMember) bool { return m.was.elsewhere })
+	}
+	return some(filed, func(m *renameMember) bool { return !m.was.folded })
+}
+
+// renamedAlbumKeyTx returns the one key an edit of a whole album takes it to, and whether its
+// keying members agree on one: the key it has for an album keyed on its release id, which no
+// name is part of.
+func renamedAlbumKeyTx(ctx context.Context, tx *sql.Tx, albumID int64, group []*renameMember) (string, bool, error) {
+	if group[0].was.identified {
+		var key string
+		err := tx.QueryRowContext(ctx, "SELECT match_key FROM album WHERE id = ?", albumID).Scan(&key)
+		return key, err == nil, err
+	}
+	return groupKeyTx(ctx, tx, group, func(k chainKeys) string { return k.album })
+}
+
+// retitledOntoTx finds the album that the title an edit gives a whole album makes it one with:
+// another that answers to its names now, or for an album keyed by them one keyed on a release
+// id with songs of those names beside its own. Albums naming two releases stay two. An edit
+// that gives only the songs merged into it another title has not retitled the album.
+func retitledOntoTx(ctx context.Context, tx *sql.Tx, albumID int64, group []*renameMember) (model.PID, error) {
+	if !changesField(keyingMembers(group), "album") {
+		return "", nil
+	}
+	m := keyingMembers(group)[0]
+	named, err := namedChainKeys(ctx, tx, m.tr, m.place)
+	if err != nil || named.album == "" || !m.place.known() {
+		return "", err
+	}
+	pid, err := keyHolderTx(ctx, tx, model.MergeAlbum, named.album, albumID)
+	if err != nil {
+		return "", err
+	}
+	if pid == "" && !m.was.identified {
+		into, err := identifiedAlbumNamedTx(ctx, tx, named.album)
+		if err != nil || into == nil || into.id == albumID {
+			return "", err
+		}
+		pid = model.PID(into.pid)
+	}
+	if pid == "" {
+		return "", nil
+	}
+	var here, there sql.NullString
+	if err := tx.QueryRowContext(ctx, "SELECT (SELECT mbid FROM album WHERE id = ?), (SELECT mbid FROM album WHERE pid = ?)", albumID, string(pid)).
+		Scan(&here, &there); err != nil || mbidsConflict(here, there) {
+		return "", err
+	}
+	return pid, nil
+}
+
+// renamedGroupKeyTx returns the one key an edit of a whole album takes its release group, keyed
+// on cur, to, and whether its keying members agree on one. The songs a release id holds together
+// may name different artists: the group goes with those it is keyed by, and stays where the
+// edit has none of them.
+func renamedGroupKeyTx(ctx context.Context, tx *sql.Tx, cur string, group []*renameMember) (string, bool, error) {
+	if !group[0].was.identified {
+		return groupKeyTx(ctx, tx, group, func(k chainKeys) string { return k.group })
+	}
+	for _, m := range group {
+		if _, keyed, err := oneKeyTx(ctx, tx, []string{m.was.group, cur}); err != nil {
+			return "", false, err
+		} else if keyed {
+			return m.keys.group, true, nil
+		}
+	}
+	return cur, true, nil
+}
+
+// groupKeyTx returns the one key an album's keying members compute, and whether they agree
+// on one (oneKeyTx). key picks which.
+func groupKeyTx(ctx context.Context, tx *sql.Tx, group []*renameMember, key func(chainKeys) string) (string, bool, error) {
+	var keys []string
+	for _, m := range keyingMembers(group) {
+		keys = append(keys, key(m.keys))
+	}
+	return oneKeyTx(ctx, tx, keys)
 }
 
 // buildRenameMember loads one participant's scan-equivalent state (loadTrackForEditTx,
@@ -81,54 +218,56 @@ type renameMember struct {
 // keys its overlaid edit implies. Overlaying only the participating fields through
 // applyTrackEdit keeps parse and split semantics identical to the apply loop.
 func buildRenameMember(ctx context.Context, tx *sql.Tx, e editEntry, op string) (*renameMember, error) {
-	cur, _, filePath, err := loadTrackForEditTx(ctx, tx, e.itemID)
+	cur, _, place, err := loadTrackForEditTx(ctx, tx, e.itemID)
 	if err != nil {
 		return nil, err
 	}
 	m := &renameMember{entry: e, tr: cur}
 	var artistID, albumArtistID, albumID sql.NullInt64
-	if err := tx.QueryRowContext(ctx,
-		"SELECT artist_id, album_artist_id, album_id FROM track WHERE item_id=?", e.itemID).
+	if err := tx.QueryRowContext(ctx, "SELECT artist_id, album_artist_id, album_id FROM track WHERE item_id=?", e.itemID).
 		Scan(&artistID, &albumArtistID, &albumID); err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	m.curArtistID, m.curAlbumArtistID, m.curAlbumID = artistID.Int64, albumArtistID.Int64, albumID.Int64
-	m.hasPath = len(filePath) > 0
-	preAnchor, _, _, err := albumChainKeys(ctx, tx, cur, filePath)
-	if err != nil {
-		return nil, err
+	m.place = place
+	if m.was, err = filingTx(ctx, tx, e.itemID, cur, place); err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	if pres, _ := creditNames(preAnchor, nil, nil); len(pres) > 0 {
+	if pres, _ := albumCredit(cur, nil); len(pres) > 0 {
 		m.preAnchorPrimary = pres[0]
 	}
 	for _, f := range e.fields {
 		if !editKeyFields[f] {
 			continue
 		}
-		if err := applyTrackEdit(&m.tr, f, e.norm[f], op); err != nil {
+		changed, err := e.overlayTrack(&m.tr, f, op)
+		if err != nil {
 			return nil, err
 		}
-		if f == "artist" && len(e.credits) > 0 {
-			// The credit path already split its names; the joined display the apply
-			// stores cannot be split back into them.
-			m.tr.Artists = e.credits
+		if changed {
+			m.changed = append(m.changed, f)
 		}
 	}
-	if m.anchor, m.newRGKey, m.newAlbumKey, err = albumChainKeys(ctx, tx, m.tr, filePath); err != nil {
+	if m.keys, err = albumChainKeys(ctx, tx, m.tr, place); err != nil {
 		return nil, err
 	}
+
+	m.moved = !m.keys.same(m.was.chainKeys)
 
 	// The credit primaries the artist stage compares, through the same creditNames
 	// the apply loop's resolution uses. The edit path never carries file-stated
 	// MusicBrainz artist ids (the track table does not persist them), so passing no
 	// ids matches the apply loop exactly.
-	m.editsArtist = slices.Contains(e.fields, "artist")
 	m.creditNames, _ = creditNames(m.tr.Artist, m.tr.Artists, nil)
 	if len(m.creditNames) > 0 {
 		m.creditPrimary = m.creditNames[0]
 	}
-	if anchors, _ := creditNames(m.anchor, nil, nil); len(anchors) > 0 {
+	anchors, _ := albumCredit(m.tr, nil)
+	if len(anchors) > 0 {
 		m.anchorPrimary = anchors[0]
+	}
+	if strings.TrimSpace(m.tr.AlbumArtist) != "" {
+		m.albumNames = anchors
 	}
 	return m, nil
 }
@@ -140,6 +279,7 @@ type bookRenameMember struct {
 	curAuthorID, curSeriesID int64
 	b                        model.Book // loaded book with the participating fields overlaid
 	authorPrimary            string     // primary of the overlaid author credit
+	preAuthorPrimary         string     // and of the one the book held
 	editsAuthor, editsSeries bool
 	newSeries                string // the overlaid series name
 }
@@ -155,6 +295,9 @@ func buildBookRenameMember(ctx context.Context, tx *sql.Tx, e editEntry, op stri
 		return nil, err
 	}
 	m := &bookRenameMember{entry: e, b: cur}
+	if len(cur.Authors) > 0 {
+		m.preAuthorPrimary = cur.Authors[0]
+	}
 	var authorID, seriesID sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
 		"SELECT author_id, series_id FROM book WHERE item_id=?", e.itemID).
@@ -169,9 +312,9 @@ func buildBookRenameMember(ctx context.Context, tx *sql.Tx, e editEntry, op stri
 		if err := applyBookEdit(&m.b, f, e.norm[f], op); err != nil {
 			return nil, err
 		}
-		if f == "author" && len(e.credits) > 0 {
-			// See buildRenameMember: the credit path's list is authoritative.
-			m.b.Authors = e.credits
+		if names := e.lists[f]; f == "author" && len(names) > 0 {
+			// The credit path's list is authoritative, as it is for a track (overlayTrack).
+			m.b.Authors = names
 		}
 	}
 	m.editsAuthor = slices.Contains(e.fields, "author")
@@ -259,12 +402,14 @@ func withCreditRiders(e editEntry, byItemRole map[int64]map[string]string) editE
 // place to keep its pid and curation, but it said what those items are, not that the old
 // name is an alias, so it folds nothing and an artist leaves its identity behind
 // (renameArtistTx).
+//
+// artist is the one RenameEntity was asked for at the artist rung, nil elsewhere.
 func renameEntitiesForEditsTx(ctx context.Context, tx *sql.Tx, log logger, entries []editEntry,
-	credits []creditEntry, basis mergeBasis, affected *affectedRollups, op string) error {
+	credits []creditEntry, artist *artistRename, basis mergeBasis, affected *affectedRollups, op string) error {
 	byItemRole := creditOverlayByItem(credits)
 	var members []*renameMember
 	var books []*bookRenameMember
-	for _, e := range entries {
+	for i, e := range entries {
 		switch e.kind {
 		case string(model.KindTrack):
 			if !slices.ContainsFunc(e.fields, func(f string) bool { return editKeyFields[f] }) {
@@ -274,6 +419,7 @@ func renameEntitiesForEditsTx(ctx context.Context, tx *sql.Tx, log logger, entri
 			if err != nil {
 				return err
 			}
+			entries[i].was = &m.was
 			members = append(members, m)
 		case string(model.KindBook):
 			if !slices.ContainsFunc(e.fields, func(f string) bool { return bookKeyFields[f] }) {
@@ -304,11 +450,11 @@ func renameEntitiesForEditsTx(ctx context.Context, tx *sql.Tx, log logger, entri
 			groups[m.curAlbumID] = append(groups[m.curAlbumID], m)
 		}
 	}
-	// Chain order artist -> release_group -> album: the artist stage is planned with
-	// the album groups and executes first, then the release-group stage (batch-level,
-	// since one group can back several of the batch's albums), then the album groups.
+	// Chain order artist -> release_group -> album: the artist stage executes first, then
+	// the release-group stage (batch-level, since one group can back several of the
+	// batch's albums), then the album groups.
 	// The series stage follows the artist stage, the book chain's own second rung.
-	if err := renameArtistsForEditsTx(ctx, tx, members, books, creditMembers, groups, basis, affected, op); err != nil {
+	if err := renameArtistsForEditsTx(ctx, tx, members, books, creditMembers, artist, basis, affected, op); err != nil {
 		return err
 	}
 	if err := renameSeriesForEditsTx(ctx, tx, books, basis, op); err != nil {
@@ -366,17 +512,14 @@ func buildCreditRenameMember(ctx context.Context, tx *sql.Tx, e creditEntry, op 
 }
 
 // renameArtistsForCreditsTx runs the artist stage of the pre-pass over a batch of
-// credit entries. The chain stages are deliberately absent: they derive keys from the
-// overlaid names and would fire whatever the artist stage decided, the credit surfaces
-// re-resolve nothing behind them, so a moved release-group or album key would name a
-// credit the columns underneath it no longer spell, and duplicate members per track
-// would inflate a group's apparent size in the RG stage's coverage count. The album
-// group is still collected for a track, since the artist coverage check reads it to
-// decide whether a release group's own credit moved.
+// credit entries. The chain stages are absent: applying an entry a track's album is filed
+// under files the track again (refileTrackTx), and an album its last track leaves is
+// carried to the new key there. The album group is still collected for a track, since the
+// artist coverage check reads it to decide whether a release group's own credit moved.
 //
-// Only the two roles backing an entity-key column build a chain member (a track's
-// performing credit, a book's author), and an item holds at most one entry for each, so
-// no item ever writes two values into the stage's per-item maps. Every other role
+// Only the roles backing an entity-key column build a chain member (a track's artist and
+// album artist, a book's author), and a track's two make one member between them, so no
+// item ever writes two values into the stage's per-item maps. Every other role
 // becomes a creditRenameMember, whose target is keyed by the (item, role) pair instead.
 func renameArtistsForCreditsTx(ctx context.Context, tx *sql.Tx, entries []creditEntry, affected *affectedRollups, op string) error {
 	byItemRole := creditOverlayByItem(entries)
@@ -384,6 +527,8 @@ func renameArtistsForCreditsTx(ctx context.Context, tx *sql.Tx, entries []credit
 	var members []*renameMember
 	var books []*bookRenameMember
 	var credits []*creditRenameMember
+	var tracks []*editEntry
+	byTrack := map[int64]*editEntry{}
 	for _, e := range entries {
 		renameField, keyed := creditRenameField(e.role)
 		if !keyed {
@@ -396,9 +541,9 @@ func renameArtistsForCreditsTx(ctx context.Context, tx *sql.Tx, entries []credit
 		}
 		entry := editEntry{
 			pid: e.pid, itemID: e.itemID, kind: e.kind,
-			fields:  []string{renameField},
-			norm:    map[string]string{renameField: strings.Join(e.clean, ", ")},
-			credits: e.clean,
+			fields: []string{renameField},
+			norm:   map[string]string{renameField: identity.JoinCredits(e.clean)},
+			lists:  map[string][]string{renameField: e.clean},
 		}
 		if e.kind == string(model.KindBook) {
 			// The entry's own role is already the field it rides, so withCreditRiders adds
@@ -410,7 +555,17 @@ func renameArtistsForCreditsTx(ctx context.Context, tx *sql.Tx, entries []credit
 			books = append(books, m)
 			continue
 		}
-		m, err := buildRenameMember(ctx, tx, entry, op)
+		if both := byTrack[e.itemID]; both != nil {
+			both.fields = append(both.fields, renameField)
+			maps.Copy(both.norm, entry.norm)
+			maps.Copy(both.lists, entry.lists)
+			continue
+		}
+		tracks = append(tracks, &entry)
+		byTrack[e.itemID] = &entry
+	}
+	for _, entry := range tracks {
+		m, err := buildRenameMember(ctx, tx, *entry, op)
 		if err != nil {
 			return err
 		}
@@ -420,13 +575,7 @@ func renameArtistsForCreditsTx(ctx context.Context, tx *sql.Tx, entries []credit
 		return nil
 	}
 
-	groups := map[int64][]*renameMember{}
-	for _, m := range members {
-		if m.curAlbumID != 0 {
-			groups[m.curAlbumID] = append(groups[m.curAlbumID], m)
-		}
-	}
-	return renameArtistsForEditsTx(ctx, tx, members, books, credits, groups, mergeByItems, affected, op)
+	return renameArtistsForEditsTx(ctx, tx, members, books, credits, nil, mergeByItems, affected, op)
 }
 
 // renameReleaseGroupsForEditsTx is the release-group stage of the pre-pass, planned
@@ -450,37 +599,40 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 	// still moves the group in place and only the album splits.
 	type rgIntent struct {
 		newRGKey    string
-		titleEdited bool
+		moved       bool
+		live        bool
+		titleEdited bool // every member was sent newTitle
+		retitled    bool // which is new to one of them
 		newTitle    string
 	}
 	byRG := map[int64][]rgIntent{}
 	for albumID, group := range groups {
-		var total int
-		if err := tx.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM track WHERE album_id=?", albumID).Scan(&total); err != nil {
+		covered, live, err := coversAlbumTx(ctx, tx, albumID, group, basis)
+		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		if total != len(group) {
+		if !covered {
 			continue
 		}
-		uniform, key := uniformValue(group, func(m *renameMember) string { return m.newRGKey })
-		if !uniform || key == "" {
-			continue
-		}
-		var rgID sql.NullInt64
-		err := tx.QueryRowContext(ctx,
-			"SELECT release_group_id FROM album WHERE id=?", albumID).Scan(&rgID)
+		var rgID int64
+		var cur string
+		err = tx.QueryRowContext(ctx,
+			"SELECT rg.id, rg.match_key FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.id=?", albumID).Scan(&rgID, &cur)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		if !rgID.Valid {
+		key, uniform, err := renamedGroupKeyTx(ctx, tx, cur, group)
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if !uniform || key == "" {
 			continue
 		}
 		titleEdited, newTitle := uniformEditedValue(group, "album", func(m *renameMember) string { return m.tr.Album })
-		byRG[rgID.Int64] = append(byRG[rgID.Int64], rgIntent{key, titleEdited, newTitle})
+		byRG[rgID] = append(byRG[rgID], rgIntent{key, movesChain(group), live, titleEdited, changesField(group, "album"), newTitle})
 	}
 
 	ids := make([]int64, 0, len(byRG))
@@ -490,13 +642,25 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 	slices.Sort(ids)
 	for _, rgID := range ids {
 		intents := byRG[rgID]
-		newKey := intents[0].newRGKey
-		agree := true
-		for _, it := range intents[1:] {
-			if it.newRGKey != newKey {
-				agree = false
-				break
+		// An edition deleted whole says nothing of where the group goes while another stands,
+		// in the batch or out of it.
+		var standing []rgIntent
+		for _, it := range intents {
+			if it.live {
+				standing = append(standing, it)
 			}
+		}
+		members := ""
+		if len(standing) > 0 {
+			intents, members = standing, liveMembers
+		}
+		groupKeys := make([]string, len(intents))
+		for i, it := range intents {
+			groupKeys[i] = it.newRGKey
+		}
+		newKey, agree, err := oneKeyTx(ctx, tx, groupKeys)
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if !agree {
 			continue
@@ -506,14 +670,14 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 		// the orphan sweep rather than holding the group back.
 		var rgAlbums int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM album al WHERE al.release_group_id=?
-			AND EXISTS (SELECT 1 FROM track t WHERE t.album_id = al.id)`, rgID).Scan(&rgAlbums); err != nil {
+			AND EXISTS (SELECT 1 FROM track t `+members+` WHERE t.album_id = al.id)`, rgID).Scan(&rgAlbums); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if rgAlbums != len(intents) {
 			continue
 		}
 		var curKey, pid, curTitle string
-		err := tx.QueryRowContext(ctx,
+		err = tx.QueryRowContext(ctx,
 			"SELECT match_key, pid, title FROM release_group WHERE id=?", rgID).Scan(&curKey, &pid, &curTitle)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
@@ -521,14 +685,19 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		titleEdited := true
+		if !slices.ContainsFunc(intents, func(it rgIntent) bool { return it.moved }) {
+			newKey = curKey
+		}
+		titleEdited, retitled := true, false
 		newTitle := intents[0].newTitle
 		for _, it := range intents {
 			if !it.titleEdited || it.newTitle != newTitle {
 				titleEdited = false
 				break
 			}
+			retitled = retitled || it.retitled
 		}
+		titleEdited = titleEdited && takesDisplay(curTitle, newTitle, retitled, basis)
 		if newKey == curKey {
 			// The key does not move (a case-only fold, or an mbid-keyed group):
 			// refresh the display title alone. No marker delete here, matching the
@@ -578,6 +747,11 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 			if err := renameFoldsTx(ctx, tx, model.MergeReleaseGroup, curKey, newKey, model.PID(pid), basis == mergeAsAlias, foldSpelling{name: curTitle}); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
+			// A song found by the group's id alone makes its album key of the group's, and the
+			// edit may be none for that song.
+			if err := groupRekeyedTx(ctx, tx, rgID, curKey, newKey); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 			if err := refreshEntitySortKeyTx(ctx, tx, model.MergeReleaseGroup, rgID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -606,7 +780,10 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 // the role credits now), and the coverage checks below require every reference the
 // catalog holds to be part of the move. Any failure falls back to today's
 // split-and-ghost behavior for that artist.
-func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameMember, books []*bookRenameMember, credits []*creditRenameMember, groups map[int64][]*renameMember, basis mergeBasis, affected *affectedRollups, op string) error {
+//
+// asked is the artist a RenameEntity names, whose name it states, and then the only one the
+// stage moves: the texts it rewrites go on spelling the artists beside it their files' way.
+func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameMember, books []*bookRenameMember, credits []*creditRenameMember, asked *artistRename, basis mergeBasis, affected *affectedRollups, op string) error {
 	type artistRow struct {
 		name, matchKey, pid string
 	}
@@ -640,8 +817,17 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 		targets[id] = n
 	}
 	for _, m := range members {
-		if m.editsArtist {
-			addPair(m.curArtistID, m.creditPrimary)
+		// An artist sent back as it stands moves nobody, though it may spell the row's name
+		// better (takesDisplay). It still says who the track is credited to, which the
+		// coverage below reads.
+		if slices.Contains(m.entry.fields, "artist") && m.curArtistID != 0 {
+			r, err := artistOf(m.curArtistID)
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if takesDisplay(r.name, m.creditPrimary, slices.Contains(m.changed, "artist"), basis) {
+				addPair(m.curArtistID, m.creditPrimary)
+			}
 		}
 		// An anchor pair fires only when the edit actually moved the anchor, never
 		// on drift between the denormalized column and the entity's own spelling: a
@@ -654,12 +840,16 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 		}
 	}
 	for _, m := range books {
-		if m.editsAuthor {
+		// An author left as they stand is not renamed by an edit of the one beside them.
+		if m.editsAuthor && m.authorPrimary != m.preAuthorPrimary {
 			addPair(m.curAuthorID, m.authorPrimary)
 		}
 	}
 	for _, m := range credits {
 		addPair(m.priorID, m.target)
+	}
+	if asked != nil {
+		targets, blocked = map[int64]string{asked.id: asked.name}, nil
 	}
 	if len(targets) == 0 {
 		return nil
@@ -670,9 +860,10 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 	editArtistTarget := map[int64]string{}
 	editArtistNames := map[int64][]string{}
 	anchorTarget := map[int64]string{}
+	albumNames := map[int64][]string{}
 	for _, m := range members {
-		anchorTarget[m.entry.itemID] = m.anchorPrimary
-		if m.editsArtist {
+		anchorTarget[m.entry.itemID], albumNames[m.entry.itemID] = m.anchorPrimary, m.albumNames
+		if slices.Contains(m.entry.fields, "artist") {
 			editArtistTarget[m.entry.itemID] = m.creditPrimary
 			editArtistNames[m.entry.itemID] = m.creditNames
 		}
@@ -694,45 +885,12 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 			creditTarget[itemRoleKey{m.itemID, string(m.role)}] = m.target
 		}
 	}
-	// A release group can back several album groups, so the anchors accumulate with
-	// an explicit veto: a non-uniform group, or two groups disagreeing, blocks the
-	// whole RG rather than letting map iteration order pick a survivor.
-	rgAnchors := map[int64]string{}
-	rgBlocked := map[int64]bool{}
-	for albumID, group := range groups {
-		var rgID sql.NullInt64
-		err := tx.QueryRowContext(ctx,
-			"SELECT release_group_id FROM album WHERE id=?", albumID).Scan(&rgID)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-		if !rgID.Valid {
-			continue
-		}
-		uniform, n := uniformValue(group, func(m *renameMember) string { return m.anchorPrimary })
-		if !uniform {
-			rgBlocked[rgID.Int64] = true
-			continue
-		}
-		if cur, ok := rgAnchors[rgID.Int64]; ok && cur != n {
-			rgBlocked[rgID.Int64] = true
-			continue
-		}
-		rgAnchors[rgID.Int64] = n
-	}
-	for id := range rgBlocked {
-		delete(rgAnchors, id)
-	}
-
 	scope := artistRenameScope{
 		members: members, books: books, credits: credits,
 		editArtistTarget: editArtistTarget, editArtistNames: editArtistNames,
-		anchorTarget:     anchorTarget,
+		anchorTarget: anchorTarget, albumNames: albumNames,
 		bookAuthorTarget: bookAuthorTarget, bookAuthorNames: bookAuthorNames,
-		creditTarget: creditTarget, rgAnchors: rgAnchors,
+		creditTarget: creditTarget,
 	}
 	ids := make([]int64, 0, len(targets))
 	for id := range targets {
@@ -771,10 +929,10 @@ type artistRenameScope struct {
 	editArtistTarget map[int64]string       // item -> overlaid performing-credit primary
 	editArtistNames  map[int64][]string     // item -> every name the overlaid performing credit holds
 	anchorTarget     map[int64]string       // item -> overlaid release-group anchor primary
+	albumNames       map[int64][]string     // item -> every name the overlaid album artist holds
 	bookAuthorTarget map[int64]string       // book item -> overlaid author primary
 	bookAuthorNames  map[int64][]string     // book item -> every name the overlaid author credit holds
 	creditTarget     map[itemRoleKey]string // (item, contributor role) -> the name the pair moves it to
-	rgAnchors        map[int64]string       // release group -> its groups' uniform anchor target
 }
 
 // artistRenameCoveredTx runs the all-references-move checks for one artist rename
@@ -787,7 +945,7 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 	// reference.
 	if identity.MatchKey(n) != curKey {
 		for _, m := range sc.members {
-			for _, nm := range m.creditNames {
+			for _, nm := range slices.Concat(m.creditNames, m.albumNames) {
 				if identity.MatchKey(nm) == curKey {
 					return false, nil
 				}
@@ -830,20 +988,21 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 		}
 	}
 	// Every book whose primary author is this artist is a participant editing author
-	// to n. A book outside the batch, or one editing only its series, blocks.
+	// to n, through the field or the credit. A book outside the batch, or one editing only
+	// its series, blocks.
 	bookRefs, err := queryInt64sTx(ctx, tx, "SELECT item_id FROM book WHERE author_id=?", id)
 	if err != nil {
 		return false, err
 	}
 	for _, itemID := range bookRefs {
-		if t, ok := sc.bookAuthorTarget[itemID]; !ok || t != n {
+		if sc.bookAuthorTarget[itemID] != n && sc.creditTarget[itemRoleKey{itemID, string(model.RoleAuthor)}] != n {
 			return false, nil
 		}
 	}
 	// Contributor rows: a credit covers only when the batch rewrites that exact slot to
-	// this name. A performing credit on a batch track and an author credit on a batch book
-	// are rewritten as a whole field, so the reference moves wherever the artist sits in
-	// the new list, primary or not; the check is membership in the overlaid names. Every
+	// this name. A performing or album credit on a batch track and an author credit on a
+	// batch book are rewritten as a whole field, so the reference moves wherever the artist
+	// sits in the new list, primary or not; the check is membership in the overlaid names. Every
 	// other role needs a credit-batch entry moving that (item, role) pair, and there the
 	// compare is against the pair's single target: membership alone would let a credit row
 	// belonging to an item renaming elsewhere pass, and the file behind it still spells the
@@ -859,33 +1018,28 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 		switch model.ContributorRole(c.role) {
 		case model.RoleArtist:
 			covered = slices.Contains(sc.editArtistNames[c.itemID], n)
+		case model.RoleAlbumArtist:
+			covered = slices.Contains(sc.albumNames[c.itemID], n)
 		case model.RoleAuthor:
-			covered = slices.Contains(sc.bookAuthorNames[c.itemID], n)
+			covered = slices.Contains(sc.bookAuthorNames[c.itemID], n) || sc.creditTarget[itemRoleKey(c)] == n
 		default:
-			t, ok := sc.creditTarget[itemRoleKey(c)]
-			covered = ok && t == n
+			covered = sc.creditTarget[itemRoleKey(c)] == n
 		}
 		if !covered {
 			return false, nil
 		}
 	}
-	// Every release group pointing at this artist must be one of this batch's album
-	// groups whose anchor target is n: a renamed-in-place RG keeps pointing at the
-	// artist, which then spells n, while a merged or re-resolved one gets repointed
-	// by the merge or the per-item on-hit adoption. A group with no track left under it
-	// anchors nothing, and goes on pointing at this row, renamed or merged, until the
-	// orphan sweep.
-	rgRefs, err := queryInt64sTx(ctx, tx, `SELECT rg.id FROM release_group rg WHERE rg.primary_artist_id=?
-		AND EXISTS (SELECT 1 FROM album al JOIN track t ON t.album_id = al.id WHERE al.release_group_id = rg.id)`, id)
-	if err != nil {
-		return false, err
-	}
-	for _, rgID := range rgRefs {
-		if t, ok := sc.rgAnchors[rgID]; !ok || t != n {
-			return false, nil
-		}
-	}
-	return true, nil
+	// A release group's artist is the one most of its tracks are filed under
+	// (settleGroupArtistsTx), so one pointing at this artist goes with those tracks, each
+	// checked above, to the row renamed or merged. One that none of its tracks is filed under
+	// is a reference nothing in the batch moves. A group with no track left under it anchors
+	// nothing, and goes on pointing at this row until the orphan sweep.
+	var stray bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM release_group rg WHERE rg.primary_artist_id = ?1
+		AND EXISTS (SELECT 1 FROM album al JOIN track t ON t.album_id = al.id WHERE al.release_group_id = rg.id)
+		AND NOT EXISTS (SELECT 1 FROM album al JOIN track t ON t.album_id = al.id
+			WHERE al.release_group_id = rg.id AND t.album_artist_id = ?1))`, id).Scan(&stray)
+	return !stray, err
 }
 
 // contributorRef is one credit row naming an artist: the item it sits on and the role
@@ -1166,35 +1320,28 @@ func renameSeriesTx(ctx context.Context, tx *sql.Tx, id int64, n string, basis m
 	return nil
 }
 
-// queryInt64sTx collects one integer column, draining and closing its cursor before
-// returning so the caller can keep using the same single-connection transaction.
+// queryInt64sTx collects one integer column (queryColumnTx).
 func queryInt64sTx(ctx context.Context, tx *sql.Tx, q string, args ...any) ([]int64, error) {
+	return queryColumnTx[int64](ctx, tx, q, args...)
+}
+
+// queryColumnTx collects one column, draining and closing its cursor before returning so the
+// caller can keep using the same single-connection transaction.
+func queryColumnTx[T any](ctx context.Context, tx *sql.Tx, q string, args ...any) ([]T, error) {
 	rows, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []int64
+	var out []T
 	for rows.Next() {
-		var v int64
+		var v T
 		if err := rows.Scan(&v); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
 	}
 	return out, rows.Err()
-}
-
-// uniformValue reports whether one projection agrees across a group, and that value.
-func uniformValue[T comparable](group []*renameMember, proj func(*renameMember) T) (bool, T) {
-	want := proj(group[0])
-	for _, m := range group[1:] {
-		if proj(m) != want {
-			var zero T
-			return false, zero
-		}
-	}
-	return true, want
 }
 
 // renameAlbumChainTx renames or merges one group's release_group and album when the
@@ -1204,33 +1351,28 @@ func uniformValue[T comparable](group []*renameMember, proj func(*renameMember) 
 // keys through the same helpers and hits the renamed or merged rows.
 func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int64, group []*renameMember, basis mergeBasis, affected *affectedRollups, op string) error {
 	// All-members: the batch must cover every track the album has.
-	var total int
-	if err := tx.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM track WHERE album_id=?", albumID).Scan(&total); err != nil {
+	if covered, _, err := coversAlbumTx(ctx, tx, albumID, group, basis); err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
-	}
-	if total != len(group) {
+	} else if !covered {
 		return nil
 	}
 	// Uniformity: one shared target key. An empty key means the edit un-groups the
 	// members (a cleared title, or a cleared anchor through the not-grouped guard),
-	// and the old entities ghost as today. An mbid-keyed member cannot reach the
-	// empty case: the loader's key carryover keys the chain before the title or
-	// anchor is consulted, so clearing those leaves the member grouped, matching a
-	// scan of a file whose MusicBrainz ids outlive its text tags.
-	newAlbumKey := group[0].newAlbumKey
-	for _, m := range group[1:] {
-		if m.newAlbumKey != newAlbumKey {
-			return nil
-		}
+	// and the old entities ghost as today. An album keyed on its release id keeps that key
+	// (renamedAlbumKeyTx). An edit that moves no key asks neither: the row keeps the key it
+	// has and only its display can change.
+	moves := movesChain(group)
+	newAlbumKey, uniform, err := renamedAlbumKeyTx(ctx, tx, albumID, group)
+	if err != nil {
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	if newAlbumKey == "" {
+	if moves && (!uniform || newAlbumKey == "") {
 		return nil
 	}
 
 	var curKey, curPID, curTitle string
 	var curRGID sql.NullInt64
-	err := tx.QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		"SELECT match_key, pid, title, release_group_id FROM album WHERE id=?", albumID).
 		Scan(&curKey, &curPID, &curTitle, &curRGID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !curRGID.Valid) {
@@ -1254,6 +1396,7 @@ func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 	// edited it to one identical value, so a case-divergent batch that still folds to one
 	// key keeps the current display.
 	titleEdited, newTitle := uniformEditedValue(group, "album", func(m *renameMember) string { return m.tr.Album })
+	titleEdited = titleEdited && takesDisplay(curTitle, newTitle, changesField(group, "album"), basis)
 
 	// Release-group fallback. The batch-level RG stage already moved (or merged) a
 	// fully covered group in place, after which the fresh read above sees the new
@@ -1264,17 +1407,34 @@ func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 	// yet, so the row inserts with a NULL primary and the per-item on-hit adoption
 	// fills it and maintains both rollups; artists are never resolved inside the
 	// pre-pass.
-	newRGKey := group[0].newRGKey
-	rgUniform := true
-	for _, m := range group[1:] {
-		if m.newRGKey != newRGKey {
-			rgUniform = false
-			break
-		}
+	newRGKey, rgUniform, err := renamedGroupKeyTx(ctx, tx, curRGKey, group)
+	if err != nil {
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	oldRGID := curRGID.Int64
 	finalRGID := oldRGID
-	if rgUniform && newRGKey != "" && newRGKey != curRGKey {
+	if moves && rgUniform && newRGKey != "" && newRGKey != curRGKey {
+		// Files that name the group's id keep the album in it, and on the key it has there. A
+		// song whose file names none finds it by what the edit calls it.
+		stays := false
+		for _, m := range keyingMembers(group) {
+			if stays, err = namesGroupTx(ctx, tx, m.was.stated, oldRGID); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if stays {
+				moves = false
+				if holder, err := keyHolderTx(ctx, tx, model.MergeAlbum, newAlbumKey, 0); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				} else if holder == "" {
+					if err := foldSongTx(ctx, tx, model.PID(curPID), newAlbumKey, m.tr.Album, m.place); err != nil {
+						return waxerr.Wrap(waxerr.CodeIO, op, err)
+					}
+				}
+				break
+			}
+		}
+	}
+	if moves && rgUniform && newRGKey != "" && newRGKey != curRGKey {
 		rgTitle := curRGTitle
 		if titleEdited {
 			rgTitle = newTitle
@@ -1297,7 +1457,11 @@ func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 	}
 
 	// Album step.
-	if newAlbumKey == curKey {
+	onto, err := retitledOntoTx(ctx, tx, albumID, group)
+	if err != nil {
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	if onto == "" && (!moves || newAlbumKey == curKey) {
 		// Display refresh: covers case-only renames and mbid-keyed albums. Album
 		// markers are not cleared here (or on any album rename): the release match
 		// consults identifiers and the RG's mbid, never the album title or year, so a
@@ -1315,30 +1479,34 @@ func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 			}
 		}
 	} else {
-		// An archived member has no primary file, so the folder segment of its
-		// computed key is empty and no scan of the restored files would ever compute
-		// it; moving the row (or, through a merge, its attachments) onto such a key
-		// would orphan them on the next re-resolve, so the group falls back to the
-		// split the per-item loop performs. The same-key branch above is unaffected,
-		// since an mbid key carries no folder segment.
-		for _, m := range group {
-			if !m.hasPath {
-				return nil
+		// A member with no folder to be keyed by, no file and none on its album's key,
+		// computes a key no scan would, and moving the row (or, through a merge, its
+		// attachments) onto it would orphan them on the next re-resolve, so the group falls
+		// back to the split the per-item loop performs. The same-key branch above is
+		// unaffected, since an mbid key carries no folder segment.
+		if slices.ContainsFunc(keyingMembers(group), func(m *renameMember) bool { return !m.place.known() }) {
+			return nil
+		}
+		incPID := onto
+		if incPID == "" {
+			if incPID, err = keyHolderTx(ctx, tx, model.MergeAlbum, newAlbumKey, albumID); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
-		incPID, err := keyHolderTx(ctx, tx, model.MergeAlbum, newAlbumKey, albumID)
 		switch {
-		case err != nil:
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		case incPID != "":
 			// Taken, or folded into another album: auto-merge into the incumbent, which
 			// repoints the members; the per-item loop then resolves onto it by the shared
-			// key or its fold. Collisions are only ever heuristic against heuristic, since
-			// an mbid-keyed album's new key is its own unchanged key under the loader's
-			// mbid carryover.
+			// key, its fold or the release id its files name. A key made of the release
+			// group its files name is what a scan goes on making of them, so it folds.
 			if _, err := mergeEntityTx(ctx, tx, model.MergeAlbum, "album",
 				incPID, model.PID(curPID), basis); err != nil {
 				return err
+			}
+			if basis != mergeAsAlias && strings.HasPrefix(curKey, heuristicAlbumKeyPrefix+mbidKeyPrefix) {
+				if err := writeFoldTx(ctx, tx, model.MergeAlbum, curKey, incPID, foldSpelling{name: curTitle}); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
 			}
 		default:
 			// Free: rewrite the row in place; the title keeps its current value unless
@@ -1383,8 +1551,21 @@ func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 	return nil
 }
 
-// uniformEditedValue reports whether every member of a group edited one field to the
-// same overlaid value, and that value's projection.
+// takesDisplay reports whether an entity showing cur takes sent, a name every member of it was
+// sent: one new to a member (changed), one asked for on the entity itself, or cur spelled
+// another way. A merge leaves members reading the loser's name, and sent back as it stands
+// that is no name for the survivor.
+func takesDisplay(cur, sent string, changed bool, basis mergeBasis) bool {
+	return changed || basis != mergeByItems || identity.MatchKey(sent) == identity.MatchKey(cur)
+}
+
+// changesField reports whether an edit gives any member of a group another value for field.
+func changesField(group []*renameMember, field string) bool {
+	return slices.ContainsFunc(group, func(m *renameMember) bool { return slices.Contains(m.changed, field) })
+}
+
+// uniformEditedValue reports whether every member of a group was sent one field with the
+// same value, and that value's projection.
 func uniformEditedValue[T comparable](group []*renameMember, field string, proj func(*renameMember) T) (bool, T) {
 	var zero T
 	for _, m := range group {

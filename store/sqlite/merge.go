@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/colespringer/waxbin/model"
@@ -25,7 +26,8 @@ func (s *Store) MergeEntity(ctx context.Context, et model.MergeEntity, survivorP
 // leaves a half-applied merge. For each loser it re-points every child row
 // (tracks, albums, books, item_genre links, contributor credits, aliases, relations,
 // art maps) onto the survivor, unions the MBID, release-group type, and enrichment
-// marker when the survivor lacks one, recomputes the affected rollups, deletes the
+// marker when the survivor lacks one, brings an album's edition values along with the rows
+// naming who set them (carryAlbumValuesTx), recomputes the affected rollups, deletes the
 // loser, and writes change_log deltas: a per-item update for every re-pointed item
 // (so a delta-sync consumer sees the moved item/entity associations), a survivor
 // update, and a loser delete naming the survivor (model.Change.MergedInto). The survivor
@@ -43,11 +45,13 @@ func (s *Store) MergeEntity(ctx context.Context, et model.MergeEntity, survivorP
 // duplicate is created. The loser's own key folds into the survivor (entity_fold, and
 // MergeReport.Folds), so a later scan of a file still spelled the loser's way resolves to
 // the survivor rather than minting the loser again, whether or not an MBID anchors
-// either; folds that named the loser move to the survivor with it. An album's key holds
-// its folder, so merged albums stay merged while their files keep their folders and
-// tags, and a retag or a move elsewhere computes a key no fold names. Merging artists
-// does not auto-collapse two same-titled release groups now sharing the survivor; run
-// `merge release_group` for those.
+// either; folds that named the loser move to the survivor with it. An album's key holds its
+// folder and its names, and the loser's songs take their fold along to another folder, another
+// artist or the survivor's title (albumFollowsFileTx, staysFoldedTx). Under a third title they
+// leave, and the survivor's own songs given one together take it and them along
+// (ownSongsGoneTx). Merging artists moves neither side's release groups or albums, which
+// answer from then on to both spellings (spelledKeys), and does not auto-collapse two
+// same-titled release groups now sharing the survivor; run `merge release_group` for those.
 func (s *Store) MergeEntities(ctx context.Context, et model.MergeEntity, survivorPID model.PID, loserPIDs []model.PID) ([]*model.MergeReport, error) {
 	const op = "store.MergeEntities"
 	if !et.Valid() {
@@ -208,6 +212,12 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 	if err := nameFrontHeirsTx(ctx, tx, table, sid); err != nil {
 		return nil, err
 	}
+	// The values an album's curation rows describe go where the rows do.
+	if et == model.MergeAlbum {
+		if follow.values, err = carryAlbumValuesTx(ctx, tx, sid, lid); err != nil {
+			return nil, err
+		}
+	}
 	// Re-point the entity-curation rows (also polymorphic, no FK) with locked-wins.
 	if err := repointEntityCuration(ctx, tx, table, sid, lid); err != nil {
 		return nil, err
@@ -315,10 +325,23 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 		if err != nil {
 			return nil, err
 		}
-		if err := writeFoldTx(ctx, tx, et, key, survivorPID, spelling); err != nil {
-			return nil, err
-		}
 		rep.Folds = append(rep.Folds, key)
+		// A match leaves its id in the loser's files and its row, and the key as it was.
+		if et == model.MergeAlbum || et == model.MergeReleaseGroup {
+			var id string
+			if err := tx.QueryRowContext(ctx, "SELECT CASE WHEN l.mbid = s.mbid THEN '' ELSE COALESCE(l.mbid, '') END FROM "+table+" l, "+table+" s WHERE l.id = ? AND s.id = ?",
+				lid, sid).Scan(&id); err != nil {
+				return nil, err
+			}
+			if id = mbidKeyPrefix + normMBID(id); id != mbidKeyPrefix && id != key {
+				rep.Folds = append(rep.Folds, id)
+			}
+		}
+		for _, key := range rep.Folds {
+			if err := writeFoldTx(ctx, tx, et, key, survivorPID, spelling); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	// Delete the loser. Remaining child rows still pointing at it (aliases,
@@ -359,10 +382,12 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 }
 
 // mergeFollowers are an album or release-group merge's tracks, the loser's (movers) and
-// the survivor's own, with the ids each side held before it.
+// the survivor's own, with the ids each side held before it and the values the merge
+// brought the survivor with the rows naming who set them.
 type mergeFollowers struct {
 	movers, own           []int64
 	loserIDs, survivorIDs albumIDs
+	values                []carriedValue
 }
 
 // mergeFollowersTx reads, ahead of the re-point, the tracks a merge of et moves and the
@@ -402,11 +427,15 @@ func mergeFollowersTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, sid
 
 // owe runs, once the merge is done, the follow of the ids that moved: a mover follows the
 // survivor's ids that differ from those it sat under, and the survivor's own tracks follow
-// an id the survivor took from the loser, which their files never carried. An album
-// merge also takes the loser's tracks into the survivor's release group.
+// an id the survivor took from the loser, which their files never carried, nor the other
+// values it took. An album merge also takes the loser's tracks into the survivor's release
+// group.
 func (f *mergeFollowers) owe(ctx context.Context, tx *sql.Tx, et model.MergeEntity, sid int64) error {
 	if et != model.MergeAlbum && et != model.MergeReleaseGroup {
 		return nil
+	}
+	if err := f.oweValuesTx(ctx, tx); err != nil {
+		return err
 	}
 	now := f.survivorIDs
 	if et == model.MergeAlbum {
@@ -439,6 +468,38 @@ func (f *mergeFollowers) owe(ctx context.Context, tx *sql.Tx, et model.MergeEnti
 			if err := idsFollowTrackTx(ctx, tx, id, 0, nil, step.which); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// oweValuesTx owes the files of the survivor's own tracks the values the merge brought it, as
+// the edit that set each owed the members it found. A label enrichment filled is written by
+// its own pass, which takes the files up again.
+func (f *mergeFollowers) oweValuesTx(ctx context.Context, tx *sql.Tx) error {
+	if len(f.values) == 0 {
+		return nil
+	}
+	var files []int64
+	for _, item := range f.own {
+		ids, err := owableItemFilesTx(ctx, tx, item)
+		if err != nil {
+			return err
+		}
+		files = append(files, ids...)
+	}
+	for _, v := range f.values {
+		var err error
+		switch {
+		case !model.EntityFieldWritable(model.MergeAlbum, v.field):
+		case v.field == "label" && !v.byHand():
+			_, err = tx.ExecContext(ctx, `UPDATE file SET enrich_settled_at = 0
+				WHERE id IN `+inArray+` AND enrich_settled_at >= ?`, idArray(files), v.at)
+		default:
+			err = noteOwedTx(ctx, tx, files, []string{string(model.MergeAlbum) + "." + v.field}, v.attr)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -703,6 +764,120 @@ func repointArtMap(ctx context.Context, tx *sql.Tx, entityType string, sid, lid 
 	_, err := tx.ExecContext(ctx,
 		"DELETE FROM art_map WHERE entity_type = ? AND entity_id = ?", entityType, lid)
 	return err
+}
+
+// albumValueColumns are the album columns an entity edit sets and a merge carries. The id
+// has a union of its own (unionMBID), and a sort override reaches its column with its row
+// (refreshEntitySortKeyTx).
+var albumValueColumns = []string{"label", "barcode", "catalog_number", "media", "country"}
+
+// carriedValue is a value an album merge brings the survivor with its curation row: the
+// field, and the row's setter, lock and time.
+type carriedValue struct {
+	field  string
+	attr   model.Attribution
+	locked bool
+	at     int64
+}
+
+// byHand reports a value a person holds: one no provider filled, or one a lock keeps.
+func (v carriedValue) byHand() bool { return v.attr.Source != model.SourceEnrichment || v.locked }
+
+// carryAlbumValuesTx brings the survivor of an album merge the loser's edition values, ahead
+// of the curation re-point, so no row or lock ends up over a value it does not describe. The
+// survivor takes a value it has none of and has not locked empty, and one held by hand on
+// the loser where nobody set its own, as a sort override moves. A loser's row describing
+// neither is dropped. It returns the values that came with a row, which the survivor's
+// own files never carried.
+func carryAlbumValuesTx(ctx context.Context, tx *sql.Tx, sid, lid int64) ([]carriedValue, error) {
+	own, err := albumValuesTx(ctx, tx, sid)
+	if err != nil {
+		return nil, err
+	}
+	lost, err := albumValuesTx(ctx, tx, lid)
+	if err != nil {
+		return nil, err
+	}
+	drop := func(id int64, field string) error {
+		_, err := tx.ExecContext(ctx,
+			"DELETE FROM entity_curation WHERE entity_type = 'album' AND entity_id = ? AND field = ?", id, field)
+		return err
+	}
+	var carried []carriedValue
+	var newEvidence bool
+	for _, f := range albumValueColumns {
+		row, curated := own.rows[f]
+		from, brought := lost.rows[f]
+		mine, theirs := own.values[f], lost.values[f]
+		switch {
+		case curated && (row.locked || mine != ""):
+			continue
+		case theirs == "":
+			if brought && mine != "" {
+				err = drop(lid, f)
+			}
+		case mine != "" && mine != theirs && (!brought || !from.byHand()):
+			err = drop(lid, f)
+		case mine != theirs:
+			// An unlocked clear on the survivor goes with the value that replaces it.
+			if err = drop(sid, f); err == nil {
+				_, err = tx.ExecContext(ctx, "UPDATE album SET "+f+" = ? WHERE id = ?", theirs, sid)
+			}
+			if brought {
+				carried = append(carried, from)
+			}
+			newEvidence = newEvidence || slices.Contains(albumMatchEvidence, f)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if from, brought := lost.rows["sort"]; brought && from.byHand() {
+		if _, curated := own.rows["sort"]; !curated {
+			carried = append(carried, from)
+		}
+	}
+	if newEvidence {
+		// A value the release matcher or the art walk asks by, which neither had for this
+		// album (fillAlbumIdentifiersTx).
+		if err := clearUnmatchedAlbumMarkerTx(ctx, tx, sid); err != nil {
+			return nil, err
+		}
+		if err := deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, sid); err != nil {
+			return nil, err
+		}
+	}
+	return carried, nil
+}
+
+// albumValues is an album's edition values and the curation rows on them, by field, with the
+// row of its sort override.
+type albumValues struct {
+	values map[string]string
+	rows   map[string]carriedValue
+}
+
+func albumValuesTx(ctx context.Context, tx *sql.Tx, id int64) (albumValues, error) {
+	out := albumValues{values: map[string]string{}, rows: map[string]carriedValue{}}
+	r, _, err := albumRowTx(ctx, tx, "id = ?", id)
+	if err != nil {
+		return out, err
+	}
+	out.values = map[string]string{"label": r.label, "barcode": r.barcode, "catalog_number": r.catNo, "media": r.media, "country": r.country}
+	rows, err := tx.QueryContext(ctx, `SELECT field, source, COALESCE(provider, ''), locked, updated_at
+		FROM entity_curation WHERE entity_type = 'album' AND entity_id = ?`, id)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v carriedValue
+		if err := rows.Scan(&v.field, &v.attr.Source, &v.attr.Provider, &v.locked, &v.at); err != nil {
+			return out, err
+		}
+		out.rows[v.field] = v
+	}
+	return out, rows.Err()
 }
 
 // repointEntityCuration re-points the loser's entity_curation rows (polymorphic, no

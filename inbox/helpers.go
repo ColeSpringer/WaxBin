@@ -20,27 +20,29 @@ import (
 // acquiredItemView builds the synthetic item view the organization template needs to
 // render a destination for a not-yet-cataloged staged file, for the given media kind.
 // Only the layout fields are populated; DisplayPath carries the source so the
-// extension resolves. A book kind additionally maps the spoken-word tag fields the
-// audiobook template names (author/authorsort/series/seq/narrator/subtitle/asin), mirroring
-// the scanner's book projection, so a book renders under the audiobook layout rather
-// than the music one.
+// extension resolves. A credit reads as the scanner will show it, so the file lands where
+// organize would put it. A book kind additionally maps the spoken-word tag fields the
+// audiobook template names (author/authorsort/series/seq/narrator/subtitle/asin/edition),
+// mirroring the scanner's book projection, so a book renders under the audiobook layout
+// rather than the music one.
 func acquiredItemView(tags model.Tags, src string, kind model.Kind) *model.ItemView {
 	v := &model.ItemView{
 		Kind:        kind,
 		Title:       tags.Title,
-		Artist:      tags.Artist,
-		AlbumArtist: tags.AlbumArtist,
+		Artist:      scan.TrackArtist(tags),
+		AlbumArtist: scan.AlbumFiledUnder(tags),
 		Album:       tags.Album,
 		TrackNo:     tags.TrackNo,
 		DiscNo:      tags.DiscNo,
 		Year:        tags.Year,
 		Genre:       tags.Genre,
+		Composer:    tags.Composer,
 		Compilation: tags.Compilation,
 		Codec:       tags.Codec,
 		DisplayPath: src,
 	}
 	if kind == model.KindBook {
-		author := firstNonEmpty(tags.AlbumArtist, tags.Artist)
+		_, author := scan.BookAuthor(tags)
 		v.Title = scan.BookTitle(tags)
 		v.Artist, v.AlbumArtist = author, author
 		v.AuthorSort = firstNonEmpty(tags.AlbumArtistSort, tags.ArtistSort)
@@ -49,6 +51,7 @@ func acquiredItemView(tags model.Tags, src string, kind model.Kind) *model.ItemV
 		v.SeriesSeq = tags.SeriesSeq
 		v.Subtitle = tags.Subtitle
 		v.ASIN = tags.ASIN
+		v.Edition = tags.Edition
 	}
 	return v
 }
@@ -217,7 +220,7 @@ func assignedTags(asg *Assignment, tags *model.Tags, root, path string) (string,
 	place, _ := scan.PartPosition(&own, root, path)
 	tags.Album, tags.AlbumSort = asg.Title, ""
 	if asg.Author != "" {
-		tags.AlbumArtist, tags.AlbumArtistSort, tags.ArtistSort = asg.Author, "", ""
+		tags.AlbumArtist, tags.AlbumArtists, tags.AlbumArtistSort, tags.ArtistSort = asg.Author, nil, "", ""
 	}
 	if asg.Parts > 0 {
 		tags.TrackTotal = asg.Parts

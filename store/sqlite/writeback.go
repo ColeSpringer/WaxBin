@@ -91,6 +91,9 @@ func (s *Store) rekeyItem(ctx context.Context, op string, itemPID model.PID, wan
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		changed = true
+		if want == model.KindBook {
+			return waxerr.Wrap(waxerr.CodeIO, op, assignTrashedPartsTx(ctx, tx, itemID))
+		}
 		return nil
 	})
 	return changed, err

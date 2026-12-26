@@ -1976,13 +1976,10 @@ func TestEnrichedAlbumFiles(t *testing.T) {
 	}
 }
 
-// TestEnrichmentWritebackDropsALabelTheAlbumNoLongerHolds: the owed test's label term
-// counts only while the album still holds a label. Merging an enriched album into one
-// with no label of its own moves the label's curation row onto the survivor and leaves
-// its label column empty, and a write settles a file at the label's time only when there
-// is a label to write, so an unguarded term hands the same file back on every pass for
-// good.
-func TestEnrichmentWritebackDropsALabelTheAlbumNoLongerHolds(t *testing.T) {
+// TestEnrichmentWritebackFollowsALabelAMergeMoved: a merge takes the label enrichment gave
+// the loser to a survivor that has none, so the survivor's own files are due it, and once
+// each is written nothing is left owing.
+func TestEnrichmentWritebackFollowsALabelAMergeMoved(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st, dbPath, lib := openStoreAt(t)
@@ -2031,43 +2028,32 @@ func TestEnrichmentWritebackDropsALabelTheAlbumNoLongerHolds(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ApplyAlbumFields: %v", err)
 	}
+	settle := func() []model.EnrichedTagRow {
+		t.Helper()
+		rows, err := st.EnrichmentWriteback(ctx, nil)
+		if err != nil {
+			t.Fatalf("writeback: %v", err)
+		}
+		for _, r := range rows {
+			if err := st.SettleEnrichmentWrite(ctx, r.FilePID, max(r.Newest, r.LabelUpdatedAt), 0, 0); err != nil {
+				t.Fatalf("settle %s: %v", r.FilePID, err)
+			}
+		}
+		return rows
+	}
+	settle()
 	if _, err := st.MergeEntity(ctx, model.MergeAlbum, albumPID("Meddle"), albumPID("Animals")); err != nil {
 		t.Fatalf("merge: %v", err)
 	}
-
-	// The state the guard is about: the survivor holds the enrichment label row with no
-	// label of its own.
-	survivor := albumID("Meddle")
-	if got := scalarQueryStr(t, db, "SELECT COALESCE(label,'') FROM album WHERE id = "+strconv.FormatInt(survivor, 10)); got != "" {
-		t.Fatalf("survivor label = %q, want the merge to leave it empty", got)
+	if got := scalarQueryStr(t, db, "SELECT COALESCE(label,'') FROM album WHERE title = 'Meddle'"); got != "Harvest" {
+		t.Fatalf("survivor label = %q, want the one its row names", got)
 	}
-	if n := scalarQueryInt(t, db, "SELECT COUNT(*) FROM entity_curation WHERE entity_type='album' AND field='label'"+
-		" AND source='enrichment' AND entity_id = "+strconv.FormatInt(survivor, 10)); n != 1 {
-		t.Fatalf("enrichment label rows on the survivor = %d, want the merge to have moved the loser's", n)
+	// The loser's file was written with it and is settled; the survivor's own never was.
+	rows := settle()
+	if len(rows) != 1 || rows[0].ItemPID != itemOf["Meddle"] || rows[0].Label != "Harvest" {
+		t.Errorf("files due after the merge = %+v, want the survivor's own with the label", rows)
 	}
-
-	rows, err := st.EnrichmentWriteback(ctx, nil)
-	if err != nil {
-		t.Fatalf("writeback: %v", err)
-	}
-	if len(rows) == 0 {
-		t.Fatal("no files owed their composer")
-	}
-	// Settle each file the way the write-back does: at the newest value it could write,
-	// which is the item's own, since there is no label to carry.
-	for _, r := range rows {
-		if r.Label != "" {
-			t.Fatalf("row %s carries label %q, want none from an album with an empty label", r.FilePID, r.Label)
-		}
-		if err := st.SettleEnrichmentWrite(ctx, r.FilePID, r.Newest, 0, 0); err != nil {
-			t.Fatalf("settle %s: %v", r.FilePID, err)
-		}
-	}
-	again, err := st.EnrichmentWriteback(ctx, nil)
-	if err != nil {
-		t.Fatalf("writeback again: %v", err)
-	}
-	if len(again) != 0 {
+	if again := settle(); len(again) != 0 {
 		t.Errorf("still owed %+v after settling every writable value, want nothing", again)
 	}
 }

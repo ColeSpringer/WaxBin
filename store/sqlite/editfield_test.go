@@ -2,8 +2,11 @@ package sqlite
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
 )
@@ -553,73 +556,39 @@ func TestEditRefusesAnUnknownLockInstruction(t *testing.T) {
 	}
 }
 
-// TestEditKeepsMBIDKeyedAlbum pins the no-fork contract for an MBID-identified album:
-// an item-level edit re-resolves with the release ids the entity rows actually own, so
-// no edit re-keys a member with a heuristic key no row owns. Without the carryover in
-// loadTrackForEditTx, every one of these edits forked the member off the album.
+// TestEditKeepsMBIDKeyedAlbum: the release id a track's file names holds it on the album keyed
+// on that id through an edit of anything but its album title, and nothing re-keys the album.
+// Another title takes that track, and it alone, to an album of its own.
 func TestEditKeepsMBIDKeyedAlbum(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	ctx := context.Background()
-	const rgMBID = "11111111-1111-1111-1111-111111111111"
-	const relMBID = "22222222-2222-2222-2222-222222222222"
-	for i, title := range []string{"T1", "T2"} {
-		putTrack(t, st, lib.ID, trackSpec{
-			path: "/lib/Alpha/One/0" + string(rune('1'+i)) + ".flac", essence: "e" + title, content: "c" + title,
-			title: title, artist: "Alpha", albumArt: "Alpha", album: "One",
-			genre: "Rock", year: 2001, mbReleaseGroup: rgMBID, mbRelease: relMBID,
-		})
+	const release, group = "22222222-2222-2222-2222-222222222222", "11111111-1111-1111-1111-111111111111"
+	var pids []model.PID
+	for _, n := range []string{"1", "2"} {
+		s := xTrack("Alpha", "One", n)
+		s.albumArt, s.genre, s.year, s.mbReleaseGroup, s.mbRelease = "Alpha", "Rock", 2001, group, release
+		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
 	}
-	pid1 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
-	pid2 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T2'"))
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {
-		t.Fatalf("album rows = %d, want 1", n)
-	}
-	albumID := scalarInt(t, st, "SELECT id FROM album")
-	wantKey := "mbid:" + relMBID
-	if k := scalarStr(t, st, "SELECT match_key FROM album"); k != wantKey {
-		t.Fatalf("album match_key = %q, want %q", k, wantKey)
-	}
-
-	check := func(step string) {
-		t.Helper()
-		if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {
-			t.Fatalf("%s: album rows = %d, want 1", step, n)
+	album := albumPIDByItem(t, st, pids[0])
+	for _, edits := range []map[string]string{{"genre": "Jazz"}, {"year": "1999"}, {"artist": "Beta"}, {"album_artist": "Beta"}} {
+		if err := st.EditItemFields(ctx, pids[0], edits, userAttr, model.LockOn, false); err != nil {
+			t.Fatalf("edit %v: %v", edits, err)
 		}
-		if k := scalarStr(t, st, "SELECT match_key FROM album"); k != wantKey {
-			t.Fatalf("%s: album match_key = %q, want %q", step, k, wantKey)
-		}
-		for _, pid := range []model.PID{pid1, pid2} {
-			if id := scalarInt(t, st, `SELECT t.album_id FROM track t
-				JOIN playable_item pi ON pi.id=t.item_id WHERE pi.pid=?`, string(pid)); id != albumID {
-				t.Fatalf("%s: album_id for %s = %d, want %d", step, pid, id, albumID)
-			}
-		}
-		rep, err := st.VerifyDerived(ctx)
-		if err != nil || !rep.Consistent() {
-			t.Fatalf("%s: db verify not clean: %+v (err %v)", step, rep, err)
-		}
+		wantOneAlbum(t, st, album, pids, 1, 1)
 	}
-
-	attr := model.Attribution{Source: model.SourceUser}
-	if err := st.EditItemField(ctx, pid1, "genre", "Jazz", attr, model.LockOf(true), false); err != nil {
-		t.Fatalf("edit genre: %v", err)
-	}
-	check("genre edit")
-	if err := st.EditItemField(ctx, pid2, "album", "Renamed", attr, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, pids[1], "album", "Renamed", userAttr, model.LockOn, false); err != nil {
 		t.Fatalf("edit album: %v", err)
 	}
-	check("album edit")
-	if v, _ := st.ItemByPID(ctx, pid2); v.Album != "Renamed" {
-		t.Fatalf("denormalized album = %q, want Renamed", v.Album)
+	if a, b := albumPIDByItem(t, st, pids[0]), albumPIDByItem(t, st, pids[1]); a != album || b == album {
+		t.Errorf("the tracks sit on %s and %s, want the first alone on %s", a, b, album)
 	}
-	if err := st.EditItemField(ctx, pid1, "year", "1999", attr, model.LockOf(true), false); err != nil {
-		t.Fatalf("edit year: %v", err)
+	for title, key := range map[string]string{"One": "mbid:" + release, "Renamed": "al:rg:alpha\x1frenamed\x1f\x1f\x1flib one"} {
+		if got := scalarStr(t, st, "SELECT match_key FROM album WHERE title = ?", title); got != key {
+			t.Errorf("album %s is keyed %q, want %q", title, got, key)
+		}
 	}
-	check("year edit")
-	if v, _ := st.ItemByPID(ctx, pid1); v.Year != 1999 {
-		t.Fatalf("denormalized year = %d, want 1999", v.Year)
-	}
+	assertVerifyClean(t, st)
 }
 
 // TestEditYearUnderMBIDReleaseGroup is the heuristic-album sibling: with only the
@@ -963,4 +932,265 @@ func TestEditTrackAndDiscTotals(t *testing.T) {
 	if tt, _ := totals(c); tt != 12 {
 		t.Fatalf("track total = %d, want 12 kept while it covers the number", tt)
 	}
+}
+
+// TestAnArtistReSentUnchangedKeepsItsList: a form saving every field sends the artist back
+// as it stands, so a credit the file states one name at a time stays those artists, on the
+// album it was on, whether one track is sent or all of them. The edit is recorded as any
+// other: its provenance, its lock and its change row.
+func TestAnArtistReSentUnchangedKeepsItsList(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		sent int
+	}{{"one track", 1}, {"every track", 2}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			ctx := context.Background()
+			var pids []model.PID
+			for _, n := range []string{"1", "2"} {
+				pids = append(pids, putTrack(t, st, lib.ID, trackSpec{path: "/lib/One/" + n + ".flac", essence: "e" + n, content: "c" + n,
+					title: "T" + n, artist: "Alpha, Beta", artists: []string{"Alpha", "Beta"}, album: "One"}).ItemPID)
+			}
+			album, seq0 := memberAlbumID(t, st, pids[0]), latestSeq(t, st)
+			if _, err := st.EditManyFields(ctx, pids[:c.sent], map[string]string{"artist": "Alpha, Beta", "album": "One"},
+				userAttr, model.LockOn, false, false); err != nil {
+				t.Fatalf("edit: %v", err)
+			}
+			for _, pid := range pids {
+				if got := creditedArtists(t, st, pid); !slices.Equal(got, []string{"Alpha", "Beta"}) {
+					t.Errorf("credited artists = %q, want the file's two", got)
+				}
+				if got := memberAlbumID(t, st, pid); got != album {
+					t.Errorf("album = %d, want %d kept", got, album)
+				}
+			}
+			if n := countRows(t, st, "artist"); n != 2 {
+				t.Errorf("artists = %d, want the two and none named for the whole credit", n)
+			}
+			for _, pid := range pids[:c.sent] {
+				if provenanceLocked(t, st, pid, "artist") != 1 || provenanceLocked(t, st, pid, "album") != 1 {
+					t.Error("the fields sent were not recorded and locked")
+				}
+				if n := changeCountFor(t, st, seq0, "item", string(pid), model.OpUpdate); n != 1 {
+					t.Errorf("item change rows = %d, want the edit's one", n)
+				}
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestAnUnchangedFieldKeepsTheCreditBesideIt: a credit naming the people the file's own
+// text names keeps that text, so sending the text back retires neither the credit's row nor
+// the people it credits. An unlock sent that way still unlocks the credit.
+func TestAnUnchangedFieldKeepsTheCreditBesideIt(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		role        model.ContributorRole
+		field, text string
+		names       []string
+	}{
+		{model.RoleArtist, "artist", "Simon & Garfunkel", []string{"Simon", "Garfunkel"}},
+		{model.RoleComposer, "composer", "Lennon & McCartney", []string{"Lennon", "McCartney"}},
+	} {
+		t.Run(c.field, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			ctx := context.Background()
+			pid := putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1", title: "Song",
+				artist: "Simon & Garfunkel", composer: "Lennon & McCartney", album: "One"}).ItemPID
+			if _, _, err := st.SetItemCredits(ctx, pid, c.role, c.names, userAttr, model.LockOn, false, false); err != nil {
+				t.Fatalf("credit: %v", err)
+			}
+			for _, step := range []struct {
+				lock model.LockChange
+				held int
+			}{{model.LockUnchanged, 1}, {model.LockOff, 0}} {
+				if err := st.EditItemField(ctx, pid, c.field, c.text, userAttr, step.lock, true); err != nil {
+					t.Fatalf("edit: %v", err)
+				}
+				credits, err := st.ItemCredits(ctx, pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, cr := range credits {
+					if cr.Role == c.role {
+						got = append(got, cr.Name)
+					}
+				}
+				if !slices.Equal(got, c.names) {
+					t.Errorf("credits = %q, want %q kept", got, c.names)
+				}
+				if held := provenanceLocked(t, st, pid, model.CreditField(c.role)); held != step.held {
+					t.Errorf("credit row lock = %d after %q, want %d", held, step.lock, step.held)
+				}
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestAMergedArtistsTrackKeepsItsAnchor: a merge renames the artist a track is credited to
+// and not the text its file holds, so the credit is still that text split and the album
+// stays keyed on it. An edit of another field, a scan that keeps a locked artist and an id
+// clear all read it that way.
+func TestAMergedArtistsTrackKeepsItsAnchor(t *testing.T) {
+	t.Parallel()
+	fixture := func(t *testing.T, artist string, spec trackSpec) (*Store, *model.Library, []model.PID, []trackSpec) {
+		t.Helper()
+		st, lib := entityFixture(t)
+		var pids []model.PID
+		var specs []trackSpec
+		for _, n := range []string{"1", "2"} {
+			s := spec
+			s.path, s.essence, s.content, s.title = "/lib/One/"+n+".flac", "e"+n, "c"+n, "T"+n
+			s.artist, s.album = artist, "One"
+			pids, specs = append(pids, putTrack(t, st, lib.ID, s).ItemPID), append(specs, s)
+		}
+		putTrack(t, st, lib.ID, trackSpec{path: "/lib/Two/1.flac", essence: "e3", content: "c3", title: "T3", artist: "X", album: "Two"})
+		if _, err := st.MergeEntity(context.Background(), model.MergeArtist, entityPID(t, st, "artist", "X"), entityPID(t, st, "artist", "The X")); err != nil {
+			t.Fatalf("merge: %v", err)
+		}
+		return st, lib, pids, specs
+	}
+	for _, artist := range []string{"The X", "The X feat. Y", "The X feat. X"} {
+		t.Run("an edit beside "+artist, func(t *testing.T) {
+			t.Parallel()
+			st, _, pids, _ := fixture(t, artist, trackSpec{})
+			key, album := scalarStr(t, st, "SELECT match_key FROM album WHERE title = 'One'"), memberAlbumID(t, st, pids[0])
+			if err := st.EditItemField(context.Background(), pids[0], "album_artist", "", userAttr, model.LockUnchanged, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.EditItemField(context.Background(), pids[0], "genre", "Rock", userAttr, model.LockUnchanged, false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.EditManyFields(context.Background(), pids, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged, false, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, pid := range pids {
+				if got := memberAlbumID(t, st, pid); got != album {
+					t.Errorf("album = %d, want %d renamed in place", got, album)
+				}
+			}
+			if got, want := scalarStr(t, st, "SELECT match_key FROM album WHERE id = ?", album), strings.Replace(key, "\x1fone\x1f", "\x1funo\x1f", 1); got != want {
+				t.Errorf("album key = %q, want %q, keyed on the text its files hold", got, want)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+	t.Run("a scan keeping a locked artist", func(t *testing.T) {
+		t.Parallel()
+		st, lib, pids, specs := fixture(t, "The X", trackSpec{preserveLocks: true})
+		album := memberAlbumID(t, st, pids[0])
+		if err := st.LockField(context.Background(), pids[0], "artist"); err != nil {
+			t.Fatal(err)
+		}
+		specs[0].content = "c1b"
+		putTrack(t, st, lib.ID, specs[0])
+		if got := memberAlbumID(t, st, pids[0]); got != album {
+			t.Errorf("album after the rescan = %d, want %d kept", got, album)
+		}
+		assertVerifyClean(t, st)
+	})
+	t.Run("an id clear", func(t *testing.T) {
+		t.Parallel()
+		const id = "12121212-1212-1212-1212-121212121212"
+		st, _, pids, _ := fixture(t, "The X", trackSpec{mbRelease: id})
+		album := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE title = 'One'"))
+		if _, err := st.EditEntityFields(context.Background(), model.MergeAlbum, album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged, false); err != nil {
+			t.Fatal(err)
+		}
+		want := identity.AlbumKey("", identity.ReleaseGroupKey("", identity.MatchKey("The X"), "One"), 0, "/lib/One")
+		if got := scalarStr(t, st, "SELECT match_key FROM album WHERE pid = ?", string(album)); got != want {
+			t.Errorf("album key after the clear = %q, want %q, what a scan of its files computes", got, want)
+		}
+		if got := memberAlbumID(t, st, pids[1]); got != memberAlbumID(t, st, pids[0]) {
+			t.Error("the clear split the album")
+		}
+	})
+}
+
+// TestAnArtistEditAfterAnOrganizeKeepsTheAlbum: an organize moves files and leaves the
+// album's key naming the old folder until a scan catches up. An artist edit does not touch
+// that key where an album artist holds it, so the tracks stay on their album, edited one at
+// a time or all at once.
+func TestAnArtistEditAfterAnOrganizeKeepsTheAlbum(t *testing.T) {
+	t.Parallel()
+	for _, all := range []bool{false, true} {
+		t.Run(map[bool]string{false: "one at a time", true: "all at once"}[all], func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			ctx := context.Background()
+			put := func(n, folder string) model.PID {
+				return putTrack(t, st, lib.ID, trackSpec{path: "/lib/" + folder + "/" + n + ".flac", essence: "e" + n, content: "c" + n,
+					title: "T" + n, artist: "Alpha", albumArt: "Alpha", album: "Hits"}).ItemPID
+			}
+			// Two editions of one title. The second is organized out of its folder and the
+			// first into it.
+			first, second := []model.PID{put("1", "Hits"), put("2", "Hits")}, put("3", "Hits 2004")
+			organizeMove(t, st, "/lib/Hits 2004/3.flac", "/lib/Alpha/Hits (2004)/3.flac")
+			for _, n := range []string{"1", "2"} {
+				organizeMove(t, st, "/lib/Hits/"+n+".flac", "/lib/Hits 2004/"+n+".flac")
+			}
+			album, other := memberAlbumID(t, st, first[0]), memberAlbumID(t, st, second)
+			edits := map[string]string{"artist": "Alpha feat. Guest"}
+			if all {
+				if _, err := st.EditManyFields(ctx, first, edits, userAttr, model.LockUnchanged, false, false); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				for _, pid := range first {
+					if err := st.EditItemFields(ctx, pid, edits, userAttr, model.LockUnchanged, false); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for _, pid := range first {
+				if got := memberAlbumID(t, st, pid); got != album {
+					t.Errorf("album = %d, want %d kept", got, album)
+				}
+			}
+			if got := memberAlbumID(t, st, second); got != other || other == album {
+				t.Errorf("the other edition's album = %d, want its own %d", got, other)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestRespellingAnAlbumArtistMovesTheGroupsArtist: "AC / DC" splits into two artists and
+// "AC/DC" is one, though both key an album the same way. Correcting the text makes the band
+// the album artist, and the release group's once most of its tracks say so, while each track
+// stays on its album.
+func TestRespellingAnAlbumArtistMovesTheGroupsArtist(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	var pids []model.PID
+	for _, n := range []string{"1", "2"} {
+		pids = append(pids, putTrack(t, st, lib.ID, trackSpec{path: "/lib/Back in Black/" + n + ".flac", essence: "e" + n, content: "c" + n,
+			title: "T" + n, artist: "AC/DC", albumArt: "AC / DC", album: "Back in Black"}).ItemPID)
+	}
+	album := memberAlbumID(t, st, pids[0])
+	for i, want := range []string{"AC", "AC/DC"} {
+		if err := st.EditItemField(ctx, pids[i], "album_artist", "AC/DC", userAttr, model.LockUnchanged, false); err != nil {
+			t.Fatal(err)
+		}
+		if got := scalarStr(t, st, `SELECT a.name FROM track t JOIN artist a ON a.id = t.album_artist_id
+			JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?`, string(pids[i])); got != "AC/DC" {
+			t.Errorf("album artist = %q, want AC/DC", got)
+		}
+		if got := scalarStr(t, st, "SELECT a.name FROM release_group rg JOIN artist a ON a.id = rg.primary_artist_id"); got != want {
+			t.Errorf("%d of 2 corrected: the group's artist = %q, want %s", i+1, got, want)
+		}
+	}
+	for _, pid := range pids {
+		if got := memberAlbumID(t, st, pid); got != album {
+			t.Errorf("album = %d, want %d kept", got, album)
+		}
+	}
+	assertVerifyClean(t, st)
 }

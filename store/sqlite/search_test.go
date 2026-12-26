@@ -351,9 +351,9 @@ func TestSearchStmtZeroPathGolden(t *testing.T) {
 		LEFT JOIN series ser ON ser.id = bk.series_id
 		LEFT JOIN artist art ON art.id = COALESCE(t.artist_id, bk.author_id)
 		LEFT JOIN artist aart ON aart.id = NULLIF(t.album_artist_id, t.artist_id)
-		LEFT JOIN item_contributor ic ON ic.item_id = r.rid
+		LEFT JOIN item_contributor ic ON ic.item_id = r.rid AND NOT (ic.role = 'album_artist' AND ic.position = 0)
 		LEFT JOIN artist ca ON ca.id = ic.artist_id
-		ORDER BY r.score, r.pid, ic.role <> 'artist', ic.role, ic.position`
+		ORDER BY r.score, r.pid, CASE ic.role WHEN 'artist' THEN 0 WHEN 'album_artist' THEN 2 ELSE 1 END, ic.role, ic.position`
 	stmt, args, cap := searchStmt("beatles*", 20, 0, searchScope{})
 	if stmt != want {
 		t.Errorf("zero-option statement drifted:\ngot:\n%s\nwant:\n%s", stmt, want)

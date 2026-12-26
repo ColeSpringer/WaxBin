@@ -78,6 +78,11 @@ CREATE TABLE file (
   front_hash     TEXT,
   front_source   TEXT,
   front_stand_in TEXT NOT NULL DEFAULT '',
+  -- The MusicBrainz release and release group the file's tags name, as its last read or a
+  -- write of them found it, lower case and '' for none. They say which album a track is on
+  -- whatever its artist or its folder, until an edit gives it an album of another title.
+  release_mbid       TEXT NOT NULL DEFAULT '',
+  release_group_mbid TEXT NOT NULL DEFAULT '',
   container    TEXT,
   codec        TEXT,
   duration_ms  INTEGER,

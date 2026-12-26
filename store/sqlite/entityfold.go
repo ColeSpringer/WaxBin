@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -35,41 +36,240 @@ func entityFoldKeyTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id i
 	return key, err
 }
 
-// foldedEntityTx returns the id of the entity a fold of key names, or 0 when none does.
-// The resolvers ask it once the key itself has missed, before they mint a row.
+// foldedEntityTx returns the id of the entity key resolves to once no row holds it, or 0 for
+// none: the one a fold of it names, else, for a release group or an album, the one its key
+// names under other spellings of the artists it is anchored on (spelledKeys). The resolvers
+// ask it before they mint a row.
 func foldedEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, key string) (int64, error) {
-	var id int64
-	err := tx.QueryRowContext(ctx,
-		"SELECT e.id FROM entity_fold f JOIN "+string(et)+" e ON e.pid = f.entity_pid WHERE f.entity_type = ? AND f.key = ?",
-		string(et), key).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+	e, err := entityByFoldTx(ctx, tx, et, key, 0)
+	if err == nil && e.id == 0 {
+		e, err = entityBySpellingTx(ctx, tx, et, key, 0)
 	}
-	return id, err
+	return e.id, err
 }
 
-// keyHolderTx returns the pid of the entity other than self that a key resolves to, the
-// row holding it or else the one a fold of it names; empty when it resolves to nothing but
-// self. A rename or a re-key onto such a key merges into the holder, as a scan of that
-// spelling would land there. It serves the types whose fold key is the match key, which
-// is every type but genre.
+// keyHolderTx returns the pid of the entity other than self that a key resolves to: the row
+// holding it, or else what foldedEntityTx finds. It is empty when the key resolves to
+// nothing but self. A rename or a re-key onto such a key merges into the holder, as a scan
+// of that spelling would land there. It serves the types whose fold key is the match key,
+// which is every type but genre.
 //
 // Only an entity rename that locks folds the key it leaves (renameFoldsTx); an unlocked one
 // yields to its members' files the way every unlocked edit does, and an item or credit
 // edit renaming an entity in place folds nothing.
 func keyHolderTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, key string, self int64) (model.PID, error) {
-	var pid string
-	err := tx.QueryRowContext(ctx,
-		"SELECT pid FROM "+string(et)+" WHERE match_key = ? AND id <> ?", key, self).Scan(&pid)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = tx.QueryRowContext(ctx,
-			"SELECT e.pid FROM entity_fold f JOIN "+string(et)+" e ON e.pid = f.entity_pid"+
-				" WHERE f.entity_type = ? AND f.key = ? AND e.id <> ?", string(et), key, self).Scan(&pid)
+	e, err := entityByKeyTx(ctx, tx, et, key, self)
+	if err == nil && e.id == 0 {
+		e, err = entityByFoldTx(ctx, tx, et, key, self)
 	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+	if err == nil && e.id == 0 {
+		e, err = entityBySpellingTx(ctx, tx, et, key, self)
 	}
-	return model.PID(pid), err
+	return e.pid, err
+}
+
+// entityRow names an entity, by rowid and pid; the zero value is none.
+type entityRow struct {
+	id  int64
+	pid model.PID
+}
+
+// entityByKeyTx finds the entity other than self whose row holds key.
+func entityByKeyTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, key string, self int64) (entityRow, error) {
+	return entityRowTx(ctx, tx, "SELECT id, pid FROM "+string(et)+" WHERE match_key = ? AND id <> ?", key, self)
+}
+
+// entityByFoldTx finds the entity other than self a fold of key names.
+func entityByFoldTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, key string, self int64) (entityRow, error) {
+	return entityRowTx(ctx, tx, "SELECT e.id, e.pid FROM entity_fold f JOIN "+string(et)+" e ON e.pid = f.entity_pid"+
+		" WHERE f.entity_type = ? AND f.key = ? AND e.id <> ?", string(et), key, self)
+}
+
+// entityBySpellingTx finds the entity other than self that key names under other spellings of
+// its artists, a row holding one of those keys before a fold of one.
+func entityBySpellingTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, key string, self int64) (entityRow, error) {
+	keys, err := spelledKeys(ctx, tx, key)
+	if err != nil {
+		return entityRow{}, err
+	}
+	for _, find := range []func(context.Context, *sql.Tx, model.MergeEntity, string, int64) (entityRow, error){entityByKeyTx, entityByFoldTx} {
+		for _, k := range keys {
+			if e, err := find(ctx, tx, et, k, self); err != nil || e.id != 0 {
+				return e, err
+			}
+		}
+	}
+	return entityRow{}, nil
+}
+
+func entityRowTx(ctx context.Context, tx *sql.Tx, q string, args ...any) (entityRow, error) {
+	var e entityRow
+	err := tx.QueryRowContext(ctx, q, args...).Scan(&e.id, &e.pid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return entityRow{}, nil
+	}
+	return e, err
+}
+
+// spelledKeys lists the keys a release-group or album key makes under the other spellings of
+// the artists it is anchored on. A merge folds the loser's spelling into the survivor and
+// moves neither side's albums, so an album keyed on one spelling answers to the rest. The
+// artists' folds are the only record of that: nothing is stored per album, an album scanned
+// after the merge answers the same way, and unfolding the artist ends it.
+func spelledKeys(ctx context.Context, q queryer, key string) ([]string, error) {
+	credit, ok := identity.KeyArtist(key)
+	if !ok {
+		return nil, nil
+	}
+	read, err := readCredits(ctx, q, []string{credit})
+	if err != nil {
+		return nil, err
+	}
+	return read[credit].respell(key), nil
+}
+
+// oneKeyTx returns the key all of keys name, and whether there is one: the same key, or keys
+// that spell the artists they are anchored on differently, which name the key anchored on
+// the artists' own.
+func oneKeyTx(ctx context.Context, tx *sql.Tx, keys []string) (string, bool, error) {
+	keys = slices.Compact(slices.Sorted(slices.Values(keys)))
+	if len(keys) == 1 {
+		return keys[0], true, nil
+	}
+	credits := make([]string, len(keys))
+	for i, key := range keys {
+		var ok bool
+		if credits[i], ok = identity.KeyArtist(key); !ok {
+			return "", false, nil
+		}
+	}
+	read, err := readCredits(ctx, tx, credits)
+	if err != nil {
+		return "", false, err
+	}
+	for i, key := range keys {
+		if keys[i] = identity.RekeyArtist(key, read[credits[i]].own()); keys[i] != keys[0] {
+			return "", false, nil
+		}
+	}
+	return keys[0], true, nil
+}
+
+// creditReading is the folded credit a key is anchored on ("the x feat y") read as the
+// artists it names: for each stretch of it the keys one artist files under, its own first,
+// or a word standing between them as it is.
+type creditReading [][]string
+
+// maxCreditWords is the longest credit read for the artists in it, and maxCreditSpellings
+// the most ways of spelling one that are looked up.
+const (
+	maxCreditWords     = 32
+	maxCreditSpellings = 32
+)
+
+// readCredits reads each of credits, the longest artist from the left first. One too long to
+// read is a stretch of its own.
+func readCredits(ctx context.Context, q queryer, credits []string) (map[string]creditReading, error) {
+	var runs []string
+	words := map[string][]string{}
+	for _, c := range credits {
+		w := strings.Fields(c)
+		if len(w) > maxCreditWords {
+			w = []string{c}
+		}
+		words[c] = w
+		for i := range w {
+			for j := i + 1; j <= len(w); j++ {
+				runs = append(runs, strings.Join(w[i:j], " "))
+			}
+		}
+	}
+	slices.Sort(runs)
+	spellings, err := artistSpellings(ctx, q, slices.Compact(runs))
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]creditReading, len(words))
+	for c, w := range words {
+		var read creditReading
+		for i := 0; i < len(w); {
+			end, part := i+1, w[i:i+1]
+			for j := len(w); j > i; j-- {
+				if s := spellings[strings.Join(w[i:j], " ")]; s != nil {
+					end, part = j, s
+					break
+				}
+			}
+			read, i = append(read, part), end
+		}
+		out[c] = read
+	}
+	return out, nil
+}
+
+// own is the credit with each of its artists under their own key.
+func (r creditReading) own() string {
+	words := make([]string, len(r))
+	for i, part := range r {
+		words[i] = part[0]
+	}
+	return strings.Join(words, " ")
+}
+
+// respell lists the keys key, which is anchored on the credit, makes under its other
+// spellings.
+func (r creditReading) respell(key string) []string {
+	spelled := []string{""}
+	for _, part := range r {
+		var longer []string
+		for _, lead := range spelled {
+			for _, s := range part {
+				longer = append(longer, strings.TrimPrefix(lead+" "+s, " "))
+			}
+		}
+		spelled = longer[:min(len(longer), maxCreditSpellings)]
+	}
+	var out []string
+	for _, s := range spelled {
+		if k := identity.RekeyArtist(key, s); k != key {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// artistSpellings maps each of keys an artist files under to every match key filing under
+// that artist, its own first and then those folded into it, in key order.
+func artistSpellings(ctx context.Context, q queryer, keys []string) (map[string][]string, error) {
+	out := map[string][]string{}
+	err := chunkSlice(keys, idBatchSize, func(chunk []string) error {
+		list, err := json.Marshal(chunk)
+		if err != nil {
+			return err
+		}
+		rows, err := q.QueryContext(ctx, `SELECT k.value, a.match_key, COALESCE(f.key, '') FROM json_each(?) k
+			JOIN artist a ON a.id = COALESCE((SELECT id FROM artist WHERE match_key = k.value),
+				(SELECT e.id FROM entity_fold g JOIN artist e ON e.pid = g.entity_pid WHERE g.entity_type = 'artist' AND g.key = k.value))
+			LEFT JOIN entity_fold f ON f.entity_type = 'artist' AND f.entity_pid = a.pid
+			ORDER BY k.key, f.key`, string(list))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key, own, folded string
+			if err := rows.Scan(&key, &own, &folded); err != nil {
+				return err
+			}
+			for _, s := range []string{own, folded} {
+				if s != "" && !slices.Contains(out[key], s) {
+					out[key] = append(out[key], s)
+				}
+			}
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 // foldSpelling is what a fold keeps of the key it retires, for a person to recognize: the
@@ -113,17 +313,20 @@ func albumFoldFolderTx(ctx context.Context, tx *sql.Tx, albumID int64, sp foldSp
 	case err != nil:
 		return sp, err
 	}
-	// The album's folder as its key reads it, a disc folder's parent for a file in one.
-	dir := identity.AlbumFolder(string(root), string(path))
-	if !pathx.UnderRoot(string(root), dir) || pathx.SamePath(string(root), dir) {
-		return sp, nil
+	return foldSpellingAt(sp, string(root), string(path), libID), nil
+}
+
+// foldSpellingAt fills sp with the folder that keys the album of a file at path, a disc
+// folder's parent for one in a disc folder, below the root of its library.
+func foldSpellingAt(sp foldSpelling, root, path string, libID int64) foldSpelling {
+	dir := identity.AlbumFolder(root, path)
+	if !pathx.UnderRoot(root, dir) || pathx.SamePath(root, dir) {
+		return sp
 	}
-	rel, err := filepath.Rel(string(root), dir)
-	if err != nil {
-		return sp, nil
+	if rel, err := filepath.Rel(root, dir); err == nil {
+		sp.folder, sp.libraryID = []byte(rel), sql.NullInt64{Int64: libID, Valid: true}
 	}
-	sp.folder, sp.libraryID = []byte(rel), sql.NullInt64{Int64: libID, Valid: true}
-	return sp, nil
+	return sp
 }
 
 // writeFoldTx folds key into the entity pid, replacing whatever it folded into before,
@@ -135,6 +338,41 @@ func writeFoldTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, key stri
 			name = excluded.name, folder = excluded.folder, library_id = excluded.library_id`,
 		string(et), key, string(pid), nowNS(), sp.name, sp.folder, sp.libraryID)
 	return err
+}
+
+// foldedIntoTx reports whether own, the key a song computes for the album it is on, is one
+// folded into that album rather than the album's key, albumKey, or another spelling of it. A
+// merge, a locked rename or an organize made such a song the album's.
+func foldedIntoTx(ctx context.Context, tx *sql.Tx, albumID int64, albumKey, own string) (bool, error) {
+	if own == "" || own == albumKey {
+		return false, nil
+	}
+	if _, same, err := oneKeyTx(ctx, tx, []string{own, albumKey}); err != nil || same {
+		return false, err
+	}
+	e, err := entityByFoldTx(ctx, tx, model.MergeAlbum, own, 0)
+	if err == nil && e.id == 0 {
+		e, err = entityBySpellingTx(ctx, tx, model.MergeAlbum, own, 0)
+	}
+	return err == nil && e.id == albumID, err
+}
+
+// namedChainKeys is the chain a track at place makes by its names, without the release ids its
+// album may have lent it. A file that states no id finds the album by nothing else.
+func namedChainKeys(ctx context.Context, tx *sql.Tx, tr model.Track, place trackPlace) (chainKeys, error) {
+	tr.MBReleaseID, tr.MBReleaseGroupID = "", ""
+	return albumChainKeys(ctx, tx, tr, place)
+}
+
+// joinedByNamesTx returns a track's namedChainKeys and whether they are folded into its album
+// (foldedIntoTx).
+func joinedByNamesTx(ctx context.Context, tx *sql.Tx, albumID int64, albumKey string, tr model.Track, place trackPlace) (chainKeys, bool, error) {
+	keys, err := namedChainKeys(ctx, tx, tr, place)
+	if err != nil {
+		return keys, false, err
+	}
+	joined, err := foldedIntoTx(ctx, tx, albumID, albumKey, keys.album)
+	return keys, joined, err
 }
 
 // dropFoldTx forgets a fold of key, for an entity that has just taken the key as its own

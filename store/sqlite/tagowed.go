@@ -130,70 +130,38 @@ func owedStripDetail(key string) string {
 	return key + ": the file still names an id the catalog gave up"
 }
 
-// idsNamedTx works out which of the ids an album or a release group holds each of files
-// can name in its tags, so a clear owes a strip only where one could be. The key's id came
-// from member tags, so every file can. A column id enrichment matched is on the files its
-// tag write reached, stamped at the id's time or later (as is a file a scan found stating
-// it), and one a user set is on the files owing no write of it. An id of any other origin,
-// such as one a merge brought in, is taken to be on every file.
-func idsNamedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, entityID int64, held heldIDs, files []int64) (map[int64][]string, error) {
+// idsNamedTx lists, for each of files that names one, the ids an album or a release group holds
+// that the file's tags name (file.release_mbid), so a clear owes a strip only there.
+func idsNamedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, held heldIDs, files []int64) (map[int64][]string, error) {
 	named := make(map[int64][]string, len(files))
-	if held.col != "" && held.col != held.key {
-		reached, _, err := columnIDReachTx(ctx, tx, et, entityID, held.col, files)
+	for _, id := range held.ids() {
+		naming, err := filesNamingTx(ctx, tx, et, id, files)
 		if err != nil {
 			return nil, err
 		}
-		for _, f := range reached {
-			named[f] = append(named[f], held.col)
-		}
-	}
-	if held.key != "" {
-		for _, f := range files {
-			named[f] = append(named[f], held.key)
+		for _, f := range naming {
+			named[f] = append(named[f], id)
 		}
 	}
 	return named, nil
 }
 
-// columnIDReachTx lists the files of files that the id in an entity's column can be on,
-// by what set it there (idsNamedTx), and returns that setter, "" for none recorded.
-func columnIDReachTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, entityID int64, id string, files []int64) ([]int64, model.ProvenanceSource, error) {
-	stamp, key := "enrich_album_id_settled_at", model.OwedAlbumMBID
+// filesNamingTx lists those of files whose tags name id as the release or, for a release
+// group, as its id.
+func filesNamingTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id string, files []int64) ([]int64, error) {
+	col := "release_mbid"
 	if et == model.MergeReleaseGroup {
-		stamp, key = "enrich_group_id_settled_at", model.OwedReleaseGroupMBID
+		col = "release_group_mbid"
 	}
-	var source model.ProvenanceSource
-	var at int64
-	err := tx.QueryRowContext(ctx, `SELECT source, updated_at FROM entity_curation
-		WHERE entity_type = ? AND entity_id = ? AND field = 'mbid' AND value = ? COLLATE NOCASE`,
-		string(et), entityID, id).Scan(&source, &at)
-	if errors.Is(err, sql.ErrNoRows) {
-		return files, "", nil
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	var reached []int64
-	switch source {
-	case model.SourceEnrichment:
-		reached, err = queryInt64sTx(ctx, tx, `SELECT id FROM file WHERE id IN `+inArray+` AND `+stamp+` >= ?`, idArray(files), at)
-	case model.SourceUser:
-		reached, err = queryInt64sTx(ctx, tx, `SELECT f.id FROM file f WHERE f.id IN `+inArray+`
-			AND NOT EXISTS (SELECT 1 FROM file_diagnostic d WHERE d.file_id = f.id AND d.origin = ? AND d.code = ? AND d.tag_key = ?)`,
-			idArray(files), string(model.OriginEdit), string(model.DiagTagWriteOwed), key)
-	default:
-		reached = files
-	}
-	return reached, source, err
+	return queryInt64sTx(ctx, tx, `SELECT id FROM file WHERE id IN `+inArray+` AND `+col+` = ? ORDER BY id`, idArray(files), id)
 }
 
 // keepIDReachTx carries over where the id an album or a release group holds reached, for an
-// edit that keeps the id under attr, read before the edit's curation row replaces the one
-// columnIDReachTx reads it by. Kept by another hand, an id enrichment set is owed on the
-// member files its tag write never reached, as owed rows track a hand's id. Kept as
-// enrichment's, the files it reached are returned, for the caller to stamp at the new
-// row's time, as stamps track enrichment's. An id the key holds came from member tags and
-// needs neither.
+// edit that keeps the id under attr, read before the edit's curation row replaces the one it
+// had. Kept by another hand, an id enrichment set is owed on the member files that do not name
+// it, as owed rows track a hand's id. Kept as enrichment's, the files that do are returned, for
+// the caller to stamp at the new row's time, as stamps track enrichment's. An id the key holds
+// came from member tags and needs neither.
 func keepIDReachTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table string, entityID int64, id string, attr model.Attribution) ([]int64, error) {
 	held, err := heldIDsTx(ctx, tx, table, entityID)
 	if err != nil || held.key == id {
@@ -203,17 +171,21 @@ func keepIDReachTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 	if err != nil {
 		return nil, err
 	}
-	reached, source, err := columnIDReachTx(ctx, tx, et, entityID, id, files)
-	switch {
-	case err != nil:
-		return nil, err
-	case attr.Source == model.SourceEnrichment:
-		return reached, nil
-	case source != model.SourceEnrichment:
+	naming, err := filesNamingTx(ctx, tx, et, id, files)
+	if err != nil || attr.Source == model.SourceEnrichment {
+		return naming, err
+	}
+	var source string
+	err = tx.QueryRowContext(ctx, `SELECT source FROM entity_curation WHERE entity_type = ? AND entity_id = ? AND field = 'mbid' AND value = ? COLLATE NOCASE`,
+		string(et), entityID, id).Scan(&source)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && source != string(model.SourceEnrichment) {
 		return nil, nil
 	}
-	unreached := slices.DeleteFunc(slices.Clone(files), func(f int64) bool { return slices.Contains(reached, f) })
-	return nil, noteOwedTx(ctx, tx, unreached, []string{string(et) + ".mbid"}, attr)
+	if err != nil {
+		return nil, err
+	}
+	lacking := slices.DeleteFunc(slices.Clone(files), func(f int64) bool { return slices.Contains(naming, f) })
+	return nil, noteOwedTx(ctx, tx, lacking, []string{string(et) + ".mbid"}, attr)
 }
 
 // idStampColumn is the file column that records enrichment's id of the album or the release
@@ -240,8 +212,8 @@ func stampIDTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, files []in
 
 // SettleEntityIDWrite records that a write-back put the id an album or a release group holds
 // on files, stamping them as enrichment's own tag write does when the id is enrichment's, so
-// a later clear knows they name it (idsNamedTx). The owed rows a hand's id is tracked by are
-// paid by the write itself (SettleTagWriteOwed).
+// that none owes it again. The owed rows a hand's id is tracked by are paid by the write itself
+// (SettleTagWriteOwed).
 func (s *Store) SettleEntityIDWrite(ctx context.Context, et model.MergeEntity, entityPID model.PID, files []model.PID) error {
 	const op = "store.SettleEntityIDWrite"
 	table, ok := entityTableFor(et)
@@ -350,34 +322,40 @@ func (s *Store) SettleOwedStrips(ctx context.Context, filePID model.PID, keys []
 	if len(keys) == 0 {
 		return nil
 	}
-	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+	return s.writeTx(ctx, func(tx *sql.Tx) error {
 		fileID, err := idByPIDTx(ctx, tx, "file", filePID, op)
 		if err != nil {
 			return err
 		}
-		var albumSet, groupSet bool
-		err = tx.QueryRowContext(ctx, `SELECT `+userIDSetOn("album", "al")+`, `+userIDSetOn("release_group", "rg")+`
-			FROM item_file itf JOIN track t ON t.item_id = itf.item_id JOIN album al ON al.id = t.album_id
-			LEFT JOIN release_group rg ON rg.id = al.release_group_id
-			WHERE itf.file_id = ? LIMIT 1`, fileID).Scan(&albumSet, &groupSet)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-		for _, key := range keys {
-			held := key == model.OwedAlbumMBID && albumSet || key == model.OwedReleaseGroupMBID && groupSet
-			q := `DELETE FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ?`
-			args := []any{fileID, string(model.OriginEdit), string(model.DiagTagWriteOwed), key}
-			if held {
-				q = `UPDATE file_diagnostic SET strip = '', detail = ? WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ?`
-				args = append([]any{owedDetail(key)}, args...)
-			}
-			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
-				return waxerr.Wrap(waxerr.CodeIO, op, err)
-			}
-		}
-		return nil
+		return waxerr.Wrap(waxerr.CodeIO, op, settleOwedStripsTx(ctx, tx, fileID, keys))
 	})
-	return err
+}
+
+func settleOwedStripsTx(ctx context.Context, tx *sql.Tx, fileID int64, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	var albumSet, groupSet bool
+	err := tx.QueryRowContext(ctx, `SELECT `+userIDSetOn("album", "al")+`, `+userIDSetOn("release_group", "rg")+`
+		FROM item_file itf JOIN track t ON t.item_id = itf.item_id JOIN album al ON al.id = t.album_id
+		LEFT JOIN release_group rg ON rg.id = al.release_group_id
+		WHERE itf.file_id = ? LIMIT 1`, fileID).Scan(&albumSet, &groupSet)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	for _, key := range keys {
+		held := key == model.OwedAlbumMBID && albumSet || key == model.OwedReleaseGroupMBID && groupSet
+		q := `DELETE FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND strip <> ''`
+		args := []any{fileID, string(model.OriginEdit), string(model.DiagTagWriteOwed), key}
+		if held {
+			q = `UPDATE file_diagnostic SET strip = '', detail = ? WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND strip <> ''`
+			args = append([]any{owedDetail(key)}, args...)
+		}
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SettleTagWriteOwed clears a file's owed rows for fields, once a write-back landed them.
@@ -408,7 +386,7 @@ func settleTagWriteOwedTx(ctx context.Context, tx *sql.Tx, fileID int64, fields 
 var owedTwins = func() map[string]string {
 	twins := map[string]string{}
 	for col, role := range map[string]model.ContributorRole{
-		"artist": model.RoleArtist, "composer": model.RoleComposer,
+		"artist": model.RoleArtist, "album_artist": model.RoleAlbumArtist, "composer": model.RoleComposer,
 		"author": model.RoleAuthor, "narrator": model.RoleNarrator,
 	} {
 		twins[col] = model.CreditField(role)
@@ -608,13 +586,7 @@ func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s
 			}
 			here = append(here, f)
 		default:
-			col := f
-			switch f {
-			case model.CreditField(model.RoleArtist):
-				col = "artist"
-			case model.CreditField(model.RoleComposer):
-				col = "composer"
-			}
+			col := trackColumnOf(f)
 			if !slices.Contains(scanFields, col) || scanFieldValue(col, s.fileTitle, s.fileTrack) != scanFieldValue(col, s.title, s.track) {
 				continue
 			}

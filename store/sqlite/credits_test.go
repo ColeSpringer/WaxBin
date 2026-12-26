@@ -2,6 +2,9 @@ package sqlite
 
 import (
 	"context"
+	"runtime"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/colespringer/waxbin/identity"
@@ -481,10 +484,10 @@ func TestSetCreditsTwoArtistsRenamesOntoFirst(t *testing.T) {
 	assertVerifyClean(t, st)
 }
 
-// TestSetCreditsRefusedRenameLeavesChainKeys: a credit set runs the artist stage alone.
-// Nothing re-resolves the chain behind this call, so a refused artist rename must not
-// leave the release group and album keyed on a name their columns no longer spell.
-func TestSetCreditsRefusedRenameLeavesChainKeys(t *testing.T) {
+// TestSetCreditsRefusedRenameMovesTheAlbumAlone: a credit that leaves an artist on another
+// album renames nobody, and its own album goes to the new name, keys, artist and all, so no
+// key names a credit the columns under it do not spell.
+func TestSetCreditsRefusedRenameMovesTheAlbumAlone(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	ctx := context.Background()
@@ -504,8 +507,7 @@ func TestSetCreditsRefusedRenameLeavesChainKeys(t *testing.T) {
 	alphaPID := entityPID(t, st, "artist", "Alpha")
 	rgID := entityIDByCol(t, st, "release_group", "title", "One")
 	albumID := entityIDByCol(t, st, "album", "title", "One")
-	rgKey0 := scalarStr(t, st, "SELECT match_key FROM release_group WHERE id=?", rgID)
-	albumKey0 := scalarStr(t, st, "SELECT match_key FROM album WHERE id=?", albumID)
+	was := scalarStr(t, st, "SELECT match_key FROM album WHERE title='Two'")
 
 	if _, _, err := st.SetItemCredits(ctx, pid1, model.RoleArtist, []string{"Beta"},
 		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false, false); err != nil {
@@ -515,11 +517,17 @@ func TestSetCreditsRefusedRenameLeavesChainKeys(t *testing.T) {
 	if p := entityPID(t, st, "artist", "Alpha"); p != alphaPID {
 		t.Fatalf("Alpha pid = %s, want kept %s", p, alphaPID)
 	}
-	if k := scalarStr(t, st, "SELECT match_key FROM release_group WHERE id=?", rgID); k != rgKey0 {
-		t.Errorf("release_group match_key = %q, want the unchanged %q", k, rgKey0)
+	if k := scalarStr(t, st, "SELECT match_key FROM release_group WHERE id=?", rgID); k != "rg:beta\x1fone" {
+		t.Errorf("release_group match_key = %q, want it on Beta", k)
 	}
-	if k := scalarStr(t, st, "SELECT match_key FROM album WHERE id=?", albumID); k != albumKey0 {
-		t.Errorf("album match_key = %q, want the unchanged %q", k, albumKey0)
+	if k := scalarStr(t, st, "SELECT match_key FROM album WHERE id=?", albumID); k != "al:rg:beta\x1fone\x1f\x1f\x1flib alpha one" {
+		t.Errorf("album match_key = %q, want it on Beta", k)
+	}
+	if n := scalarStr(t, st, "SELECT a.name FROM release_group rg JOIN artist a ON a.id = rg.primary_artist_id WHERE rg.id=?", rgID); n != "Beta" {
+		t.Errorf("the group's artist = %q, want Beta", n)
+	}
+	if k := scalarStr(t, st, "SELECT match_key FROM album WHERE title='Two'"); k != was {
+		t.Errorf("the other album's match_key = %q, want the unchanged %q", k, was)
 	}
 	assertVerifyClean(t, st)
 }
@@ -907,6 +915,76 @@ func TestExportCreditsStreamsInItemOrder(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("credits[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// TestAVeryLongArtistNameIsEditedLikeAnother: a file can hold anything for an artist, here
+// twenty thousand commas beside a second value, and a form save of its track or a rename of
+// either artist holds the catalog's writer no longer for it. The test counts the bytes the
+// process allocates, which a slow machine does not change, so nothing runs beside it.
+func TestAVeryLongArtistNameIsEditedLikeAnother(t *testing.T) {
+	ctx := context.Background()
+	long := strings.Repeat("a, ", 20_000) + "a"
+	for _, artists := range [][]string{{long, "beta"}, {"beta", long}} {
+		st, lib := entityFixture(t)
+		putTrack(t, st, lib.ID, xTrack("Beta", "Solo", "1"))
+		spec := xTrack("Guest", "One", "1")
+		spec.artist, spec.artists = identity.JoinCredits(artists), artists
+		pid := putTrack(t, st, lib.ID, spec).ItemPID
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if err := st.EditItemField(ctx, pid, "genre", "Rock", userAttr, model.LockUnchanged, false); err != nil {
+			t.Fatal(err)
+		}
+		for from, to := range map[string]string{"Beta": "Gamma", long: "Alpha"} {
+			if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", from), map[string]string{"name": to}, userAttr, model.LockUnchanged, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runtime.ReadMemStats(&after)
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 500 {
+			t.Errorf("an edit and two renames allocated %d MB", mb)
+		}
+		want := "Alpha, Gamma"
+		if artists[0] == "beta" {
+			want = "Gamma, Alpha"
+		}
+		if got, _ := trackCredit(t, st, pid); got != want {
+			t.Errorf("artist = %.60q, want %q", got, want)
+		}
+	}
+}
+
+// TestSpellCredit: a credit's artists come back named as its display names them, whichever
+// spelling a merge has since retired, and by their own names where the display is no list of
+// them.
+func TestSpellCredit(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	for i, artist := range []string{"Alpha", "The Alpha", "Beta", "Tyler, The Creator"} {
+		putTrack(t, st, lib.ID, xTrack(artist, "One", string(rune('1'+i))))
+	}
+	if _, err := st.MergeEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Alpha"), entityPID(t, st, "artist", "The Alpha")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		display string
+		names   []string
+		want    []string
+	}{
+		{"Alpha, Beta", []string{"Alpha", "Beta"}, []string{"Alpha", "Beta"}},
+		{"The Alpha, beta", []string{"Alpha", "Beta"}, []string{"The Alpha", "beta"}},
+		{"The Alpha, Beta, Alpha", []string{"Alpha", "Beta"}, []string{"The Alpha", "Beta", "Alpha"}},
+		{"Tyler, The Creator, The Alpha", []string{"Tyler, The Creator", "Alpha"}, []string{"Tyler, The Creator", "The Alpha"}},
+		{"The Alpha & Beta", []string{"Alpha", "Beta"}, []string{"Alpha", "Beta"}},
+		{"The Alpha", []string{"Alpha", "Beta"}, []string{"Alpha", "Beta"}},
+		{"The Alpha, Beta, Gamma", []string{"Alpha", "Beta"}, []string{"Alpha", "Beta"}},
+	} {
+		got, err := spellCredit(ctx, st.rdb(), c.display, creditState{names: c.names})
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("spellCredit(%q, %q) = %q (err %v), want %q", c.display, c.names, got, err, c.want)
 		}
 	}
 }

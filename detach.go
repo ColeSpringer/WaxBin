@@ -75,7 +75,7 @@ func (l *Library) writeBackDetach(ctx context.Context, rep *model.DetachReport) 
 	if len(files) == 0 {
 		return wbErr.noFiles()
 	}
-	if err := l.stripOwedIDs(ctx, "waxbin.Detach", files, releaseIDsOwed, nil, nil, wbErr); err != nil {
+	if err := l.stripOwedIDs(ctx, "waxbin.Detach", files, releaseIDsOwed, nil, nil, nil, wbErr); err != nil {
 		return err
 	}
 	return wbErr.result()

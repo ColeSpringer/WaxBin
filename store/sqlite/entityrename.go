@@ -55,10 +55,11 @@ var renameKeyFields = map[model.MergeEntity]map[string]bool{
 // count and produce exactly the split this verb exists to prevent. A locked member is a
 // refusal (or a force), never a skip.
 //
-// Four conditions that today cause a silent split are refused up front instead:
-// an archived member with no primary file, a locked keying field on any member without
-// force, a rename to an empty name, and, at the release-group rung, a group whose albums
-// do not share a title. See the checks below for what each one would otherwise do.
+// Three conditions that today cause a silent split are refused up front instead: a locked
+// keying field on any member without force, a rename to an empty name, and, at the
+// release-group rung, a group whose albums do not share a title. See the checks below for
+// what each one would otherwise do. A member with no file, one deleted and kept for its play
+// history, is renamed with the rest (trackPlace).
 //
 // The anchor moves with an album_artist rename, and that is not a surprise to hide: a
 // blank album_artist anchors the release group on the first credited artist, which is
@@ -97,10 +98,16 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 	// resolveArtist drops every name it cannot key, so the credits are deleted and not
 	// rebuilt. The member-key check catches this for an artist with field references, and
 	// reaches nothing for one held by credits alone.
-	if entityType == model.MergeArtist && identity.MatchKey(fields["name"]) == "" {
-		return nil, waxerr.New(waxerr.CodeInvalid, op,
-			"cannot rename to "+strconv.Quote(fields["name"])+
-				": it carries no letters or digits, so it folds to an empty key that groups nothing")
+	name := strings.TrimSpace(fields["name"])
+	if entityType == model.MergeArtist {
+		if identity.MatchKey(name) == "" {
+			return nil, waxerr.New(waxerr.CodeInvalid, op,
+				"cannot rename to "+strconv.Quote(name)+
+					": it carries no letters or digits, so it folds to an empty key that groups nothing")
+		}
+		if err := oneArtistName(name, "credit", identity.SplitPerformerCredit, op); err != nil {
+			return nil, err
+		}
 	}
 
 	attr, err := checkFieldAttribution(attr, op)
@@ -125,8 +132,12 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 		}
 		var targets []editEntry
 		var creditTargets []creditEntry
+		var renamed *artistRename
 		if entityType == model.MergeArtist {
-			targets, creditTargets, err = artistRenameTargetsTx(ctx, tx, entityID, fields["name"], force, op)
+			if renamed, err = artistRenameTx(ctx, tx, entityID, name); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			targets, creditTargets, err = renamed.targetsTx(ctx, tx, force, op)
 		} else {
 			var members []model.PID
 			members, err = entityMemberPIDsTx(ctx, tx, entityType, entityID, op)
@@ -146,8 +157,10 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 		for _, t := range targets {
 			members = append(members, t.pid)
 		}
-		if err := checkRenameMembersTx(ctx, tx, entityType, entityID, entityPID, members, op); err != nil {
-			return err
+		if entityType == model.MergeReleaseGroup {
+			if err := checkRenameTitlesTx(ctx, tx, entityID, entityPID, op); err != nil {
+				return err
+			}
 		}
 
 		before, err := albumGroupsTx(ctx, tx, members)
@@ -185,25 +198,37 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 			basis = mergeAsAlias
 		}
 		affected := newAffectedRollups()
-		if err := renameEntitiesForEditsTx(ctx, tx, s.log, entries, creditTargets, basis, affected, op); err != nil {
+		if err := renameEntitiesForEditsTx(ctx, tx, s.log, entries, creditTargets, renamed, basis, affected, op); err != nil {
 			return err
 		}
 		rep.MemberEdits = make([]model.ItemFieldEdit, 0, len(entries))
 		for i, e := range entries {
-			cleared, err := applyItemEditTx(ctx, tx, s.log, e.pid, e.itemID, e.kind, e.fields, e.norm,
-				attr, lock, op, affected)
+			rep.MemberEdits = append(rep.MemberEdits, model.ItemFieldEdit{ItemPID: e.pid, Fields: e.norm})
+			if e.fields = e.writes(); len(e.fields) == 0 {
+				if err := renamed.reindexTx(ctx, tx, e.itemID, e.kind); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+				continue
+			}
+			cleared, err := applyItemEditTx(ctx, tx, s.log, e, attr, lock, op, affected)
 			if err != nil {
 				return err
 			}
 			if err := noteOwedEntryTx(ctx, tx, e, valuesBefore[i], cleared, attr); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			rep.MemberEdits = append(rep.MemberEdits, model.ItemFieldEdit{ItemPID: e.pid, Fields: e.norm})
 		}
 		// The credit half rides the same affected set, so the one maintainRollupsTx below
 		// still covers both. applyItemCreditsTx deliberately does not call it itself.
 		rep.CreditEdits = make([]model.ItemCreditEdit, 0, len(creditTargets))
 		for i, e := range creditTargets {
+			if e.settled {
+				rep.CreditEdits = append(rep.CreditEdits, model.ItemCreditEdit{ItemPID: e.pid, Role: e.role, Names: e.clean})
+				if err := renamed.reindexTx(ctx, tx, e.itemID, e.kind); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+				continue
+			}
 			stored, err := applyItemCreditsTx(ctx, tx, e, creditsBefore[i], attr, lock, affected, op)
 			if err != nil {
 				return err
@@ -229,6 +254,22 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 		return nil, err
 	}
 	return rep, nil
+}
+
+// oneArtistName refuses a new name for an artist that the reader of a credit, splitting it by
+// split, takes for several people: each credit spelled that way would file under every one of
+// them, and none under the artist.
+func oneArtistName(name, credit string, split func(string) []string, op string) error {
+	several := split(name)
+	if len(several) <= 1 {
+		return nil
+	}
+	quoted := make([]string, len(several))
+	for i, n := range several {
+		quoted[i] = strconv.Quote(n)
+	}
+	return waxerr.New(waxerr.CodeInvalid, op, "cannot rename an artist to "+strconv.Quote(name)+": a "+credit+
+		" reading that names "+strconv.Itoa(len(several))+" artists, "+strings.Join(quoted, ", "))
 }
 
 // entityMemberPIDsTx lists every item the entity is made of, in id order. For an album
@@ -266,9 +307,51 @@ func entityMemberPIDsTx(ctx context.Context, tx *sql.Tx, entityType model.MergeE
 	return out, nil
 }
 
-// artistRenameTargetsTx derives the per-item edits an artist rename needs, one entry per
-// referring item carrying every field that item credits the artist through, plus one
-// credit entry per contributor role that backs no field of its own.
+// artistRename is an artist and the name a rename gives it, with every match key its credits
+// may spell it by: its own, and those merges and locked renames folded into it. holder is
+// the artist the new name files under now, which the rename merges it into, and 0 for none.
+type artistRename struct {
+	id, holder int64
+	was, name  string
+	keys       map[string]bool
+}
+
+func artistRenameTx(ctx context.Context, tx *sql.Tx, artistID int64, name string) (*artistRename, error) {
+	r := &artistRename{id: artistID, name: name}
+	var key string
+	if err := tx.QueryRowContext(ctx, "SELECT name, match_key FROM artist WHERE id = ?", artistID).Scan(&r.was, &key); err != nil {
+		return nil, err
+	}
+	var err error
+	if r.holder, err = artistByKey(ctx, tx, identity.MatchKey(name)); err != nil {
+		return nil, err
+	}
+	spellings, err := artistSpellings(ctx, tx, []string{key})
+	if err != nil {
+		return nil, err
+	}
+	r.keys = map[string]bool{}
+	for _, k := range spellings[key] {
+		r.keys[k] = true
+	}
+	return r, nil
+}
+
+// is reports whether a name in a credit is the artist's, under any of its spellings.
+func (r *artistRename) is(name string) bool { return r.keys[identity.MatchKey(name)] }
+
+// reindexTx rebuilds the search row of an item whose credits the rename left as they were:
+// the row names each credited artist, which now goes by another name.
+func (r *artistRename) reindexTx(ctx context.Context, tx *sql.Tx, itemID int64, kind string) error {
+	if r == nil || r.was == r.name {
+		return nil
+	}
+	return rebuildItemSearchFTSTx(ctx, tx, itemID, kind)
+}
+
+// targetsTx derives the per-item edits the rename needs, one entry per track carrying each
+// field that credits the artist, plus one credit entry per contributor role with no track
+// field of its own.
 //
 // An artist is referenced five ways and artistRenameCoveredTx checks all five before the
 // pre-pass will move the row: track.artist_id, track.album_artist_id, book.author_id, the
@@ -276,54 +359,40 @@ func entityMemberPIDsTx(ctx context.Context, tx *sql.Tx, entityType model.MergeE
 // by enumerating them here. The fifth needs nothing of its own: a group is anchored on
 // its members' album-artist credit, and those members are in the album_artist set.
 //
-// Each referring row's new value is its own credit list with the old name substituted,
-// not the new name alone. A track credited to "Alpha; Beta" renaming Alpha keeps Beta,
-// and the substitution is what makes the fold-back guard meaningful: a list that still
-// spells the old name somewhere else keeps the artist referenced while its curation
-// moves, and the pre-pass refuses to move the row at all in that case.
+// Each credit's new value is its own text with the new name where the old one stands, so
+// the other names and the marks between them stay as written. A credit that reads the new
+// name already is settled: it stays an entry, since the pre-pass counts it and a write-back
+// still puts it in the file, and nothing of it is written to the catalog.
 //
 // A track whose album_artist column is empty is deliberately left out of the album_artist
 // set even when it points at this artist: the anchor falls back to the track artist when
 // the column is blank, so editing artist already moves it, and writing an album_artist
 // that was never there would change the album's key shape rather than its name.
-func artistRenameTargetsTx(ctx context.Context, tx *sql.Tx, artistID int64, newName string,
-	force bool, op string) ([]editEntry, []creditEntry, error) {
-	refs, err := contributorRefsTx(ctx, tx, artistID)
+func (r *artistRename) targetsTx(ctx context.Context, tx *sql.Tx, force bool, op string) ([]editEntry, []creditEntry, error) {
+	refs, err := contributorRefsTx(ctx, tx, r.id)
 	if err != nil {
 		return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	curKey, err := entityMatchKeyTx(ctx, tx, "artist", artistID)
-	if err != nil {
-		return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
-	}
-	// The two roles that back an item field ride that field. Every other role has no
-	// field to ride, so it becomes an entry on the credit surface, applied in this same
-	// transaction beside the field edits.
 	byItem := map[int64]map[string]bool{}
 	var credits []creditEntry
 	for _, c := range refs {
-		switch model.ContributorRole(c.role) {
-		case model.RoleArtist:
-			addRenameField(byItem, c.itemID, "artist")
-		case model.RoleAuthor:
-			addRenameField(byItem, c.itemID, "author")
-		default:
-			e, err := creditRenameEntryTx(ctx, tx, c, artistID, curKey, newName, force, op)
-			if err != nil {
-				return nil, nil, err
-			}
-			credits = append(credits, e)
+		// A track's two artist credits ride their fields. Every other role, a book's author
+		// among them, is written as a list of names.
+		if filingRole(model.ContributorRole(c.role)) {
+			addRenameField(byItem, c.itemID, c.role)
+			continue
 		}
+		e, err := r.creditEntryTx(ctx, tx, c, force, op)
+		if err != nil {
+			return nil, nil, err
+		}
+		credits = append(credits, e)
 	}
-	for _, ref := range []struct {
-		q     string
-		field string
-	}{
+	for _, ref := range []struct{ q, field string }{
 		{"SELECT item_id FROM track WHERE artist_id=?", "artist"},
 		{"SELECT item_id FROM track WHERE album_artist_id=? AND album_artist <> ''", "album_artist"},
-		{"SELECT item_id FROM book WHERE author_id=?", "author"},
 	} {
-		ids, err := queryInt64sTx(ctx, tx, ref.q, artistID)
+		ids, err := queryInt64sTx(ctx, tx, ref.q, r.id)
 		if err != nil {
 			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -338,83 +407,156 @@ func artistRenameTargetsTx(ctx context.Context, tx *sql.Tx, artistID int64, newN
 		if err != nil {
 			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		fields := make([]string, 0, len(byItem[itemID]))
-		norm := make(map[string]string, len(byItem[itemID]))
-		for _, f := range slices.Sorted(maps.Keys(byItem[itemID])) {
-			names, err := renameCreditListTx(ctx, tx, itemID, f)
+		e := editEntry{pid: pid, fields: slices.Sorted(maps.Keys(byItem[itemID])), norm: map[string]string{}}
+		for _, f := range e.fields {
+			ok, err := r.fieldTx(ctx, tx, itemID, f, &e)
 			if err != nil {
 				return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			v, ok := substituteCredit(names, curKey, newName)
 			if !ok {
-				// The reference says this item credits the artist through this field, but
-				// the field's own credit list does not name it. Writing the list back
-				// unchanged would leave the reference behind while the entity moved, so
-				// the disagreement is a refusal rather than a silent no-op.
-				if f == "album_artist" {
-					continue
-				}
+				// The reference says this item credits the artist through this field, but the
+				// field's own text does not name it. Writing it back unchanged would leave the
+				// reference behind while the entity moved, so the disagreement is a refusal
+				// rather than a silent no-op.
 				return nil, nil, waxerr.New(waxerr.CodeConflict, op,
 					"item "+string(pid)+" credits this artist through "+f+
-						", but its "+f+" list does not name it, so the rename cannot be written there")
+						", but its "+f+" does not name it, so the rename cannot be written there")
 			}
-			fields = append(fields, f)
-			norm[f] = v
 		}
-		if len(fields) == 0 {
-			continue
-		}
-		out = append(out, editEntry{pid: pid, fields: fields, norm: norm})
+		out = append(out, e)
 	}
 	return out, credits, nil
 }
 
-// creditRenameEntryTx turns one contributor row into the credit-surface entry that moves
-// it, its names being the role's current credit list with the old spelling substituted so
-// the role's other credits survive. It is the credit twin of the field entries above.
+// fieldTx works out what a track's artist or album artist reads once renamed and adds it to
+// e, the field settled where that is what it reads now. It is false for a field that does
+// not name the artist.
+func (r *artistRename) fieldTx(ctx context.Context, tx *sql.Tx, itemID int64, field string, e *editEntry) (bool, error) {
+	var text string
+	if err := tx.QueryRowContext(ctx, "SELECT "+field+" FROM track WHERE item_id = ?", itemID).Scan(&text); err != nil {
+		return false, err
+	}
+	value, ok := r.replaced(text)
+	settled := value == text
+	credited, err := roleCredit(ctx, tx, itemID, model.ContributorRole(field))
+	if err != nil {
+		return false, err
+	}
+	derived, err := creditsNames(ctx, tx, credited, identity.SplitPerformerCredit(text))
+	if err != nil {
+		return false, err
+	}
+	if len(credited.ids) > 0 && (!derived || !ok) {
+		// The credit is a list of its own, so the list is what is renamed, and the text
+		// keeps its marks where the old name stands in it once.
+		var names []string
+		if names, ok = r.renamedList(credited); !ok {
+			return false, nil
+		}
+		if e.lists == nil {
+			e.lists = map[string][]string{}
+		}
+		e.lists[field], value = names, text
+		if at := identity.CreditNameSpans(text, r.keys); len(at) == 1 && len(names) == len(credited.names) {
+			value = text[:at[0].Start] + r.name + text[at[0].End:]
+		} else if !slices.Equal(names, credited.names) {
+			value = identity.JoinCredits(names)
+		}
+		settled = value == text
+	}
+	e.norm[field] = value
+	if settled {
+		e.settled = append(e.settled, field)
+	}
+	return ok, nil
+}
+
+// replaced returns a credit's text with the new name wherever the artist's stands, the rest
+// left byte for byte, and whether the artist stands in it. The result has to split into the
+// names the text did with the new one in place, which the check at the end holds it to.
+func (r *artistRename) replaced(text string) (string, bool) {
+	spans := identity.PerformerCreditSpans(text)
+	want := make([]string, len(spans))
+	var b strings.Builder
+	end := 0
+	for i, sp := range spans {
+		if want[i] = sp.Name; r.is(sp.Name) {
+			want[i] = r.name
+			b.WriteString(text[end:sp.Start])
+			b.WriteString(r.name)
+			end = sp.End
+		}
+	}
+	b.WriteString(text[end:])
+	return b.String(), end > 0 && slices.EqualFunc(identity.PerformerCreditSpans(b.String()), want,
+		func(sp identity.CreditSpan, name string) bool { return sp.Name == name })
+}
+
+// renamedList is a credit's names with the artist's replaced, false when the credit does not
+// hold the artist. Somebody credited beside the artist who has the new name already is one
+// with it from then on, and is named once, where the first of the two stood.
+func (r *artistRename) renamedList(c creditState) ([]string, bool) {
+	names, placed := make([]string, 0, len(c.ids)), false
+	for i, id := range c.ids {
+		switch {
+		case id != r.id && id != r.holder:
+			names = append(names, c.names[i])
+		case !placed:
+			names, placed = append(names, r.name), true
+		}
+	}
+	return names, slices.Contains(c.ids, r.id)
+}
+
+// creditEntryTx turns one contributor row into the credit-surface entry that moves it, its
+// names being the role's current credit list with the artist's replaced so the role's other
+// credits survive. It is the credit twin of the field entries.
 //
 // The lock is checked here rather than at apply because collectEditEntriesTx already
 // checks the field half up front, and a rename that refused halfway would have moved some
 // of an artist's references and not others. skipLocked has no counterpart: a skipped
 // credit leaves a reference behind, which is the split this verb exists to prevent.
-func creditRenameEntryTx(ctx context.Context, tx *sql.Tx, c contributorRef, artistID int64,
-	curKey, newName string, force bool, op string) (creditEntry, error) {
+func (r *artistRename) creditEntryTx(ctx context.Context, tx *sql.Tx, c contributorRef, force bool, op string) (creditEntry, error) {
 	pid, err := pidByIDTx(ctx, tx, "playable_item", c.itemID)
 	if err != nil {
 		return creditEntry{}, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	role := model.ContributorRole(c.role)
-	if !force {
-		locked, err := fieldLockedTx(ctx, tx, c.itemID, model.CreditField(role))
-		if err != nil {
-			return creditEntry{}, err
-		}
-		if locked {
-			return creditEntry{}, waxerr.New(waxerr.CodeLocked, op,
-				"item "+string(pid)+" has a locked "+c.role+" credit (use force to override)")
-		}
-	}
-	var kind string
-	if err := tx.QueryRowContext(ctx,
-		"SELECT kind FROM playable_item WHERE id=?", c.itemID).Scan(&kind); err != nil {
+	e := creditEntry{pid: pid, itemID: c.itemID, role: model.ContributorRole(c.role), renamePriorID: r.id, renameTarget: r.name}
+	if err := tx.QueryRowContext(ctx, "SELECT kind FROM playable_item WHERE id=?", c.itemID).Scan(&e.kind); err != nil {
 		return creditEntry{}, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	names, err := contributorNamesForRoleTx(ctx, tx, c.itemID, role)
+	credited, err := creditStateTx(ctx, tx, e)
+	if err == nil {
+		credited, err = spelledCredit(ctx, tx, e.role, credited)
+	}
 	if err != nil {
 		return creditEntry{}, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	clean, ok := substituteCreditNames(names, curKey, newName)
-	if !ok {
-		// The row says this item credits the artist in this role, but the role's own list
-		// does not name it. Same disagreement the field half refuses on.
-		return creditEntry{}, waxerr.New(waxerr.CodeConflict, op,
-			"item "+string(pid)+" credits this artist as "+c.role+
-				", but its "+c.role+" list does not name it, so the rename cannot be written there")
+	// The row being walked is one of the list's, so the list holds the artist.
+	e.clean, _ = r.renamedList(credited)
+	if at := identity.CreditNameSpans(credited.display, r.keys); len(at) == 1 && len(e.clean) == len(credited.names) {
+		e.shown = credited.display[:at[0].Start] + r.name + credited.display[at[0].End:]
 	}
-	return creditEntry{
-		pid: pid, itemID: c.itemID, kind: kind, role: role, clean: clean,
-		renamePriorID: artistID, renameTarget: newName,
-	}, nil
+	if e.settled = slices.Equal(credited.names, e.clean); e.settled {
+		return e, nil
+	}
+	if e.role == model.RoleAuthor || e.role == model.RoleNarrator {
+		if err := oneArtistName(r.name, "book's "+c.role+" credit", identity.SplitCredits, op); err != nil {
+			return creditEntry{}, err
+		}
+	}
+	if force {
+		return e, nil
+	}
+	locked, err := fieldLockedTx(ctx, tx, c.itemID, model.CreditField(e.role))
+	if err != nil {
+		return creditEntry{}, err
+	}
+	if locked {
+		return creditEntry{}, waxerr.New(waxerr.CodeLocked, op,
+			"item "+string(pid)+" has a locked "+c.role+" credit (use force to override)")
+	}
+	return e, nil
 }
 
 // pidByIDTx is the inverse of idByPIDTx, for the reference enumerations that come back
@@ -432,112 +574,18 @@ func addRenameField(byItem map[int64]map[string]bool, itemID int64, field string
 	byItem[itemID][field] = true
 }
 
-// renameCreditListTx reads the names an item currently credits in the role a rename
-// field writes, in credited order. field is a caller constant, never caller text.
-//
-// It reads the contributor rows rather than re-splitting the display column, and the
-// difference is where a whole credit used to be lost. A file that states its own artist
-// list resolves each name to an entity while the column keeps the joined display, and
-// SplitPerformerCredit does not break on a comma or an ampersand, so re-splitting
-// "Alpha, Beta" or "Alpha & Beta" yields one name matching neither artist. The
-// substitution below then found nothing, returned the string untouched, and the pre-pass
-// renamed the artist row onto that whole string while the co-credit was dropped.
-//
-// album_artist has no contributor rows: it is a single entity resolved from the first
-// name of the anchor credit, so its own split is the faithful reading.
-func renameCreditListTx(ctx context.Context, tx *sql.Tx, itemID int64, field string) ([]string, error) {
-	switch field {
-	case "artist":
-		return contributorNamesForRoleTx(ctx, tx, itemID, model.RoleArtist)
-	case "author":
-		return contributorNamesForRoleTx(ctx, tx, itemID, model.RoleAuthor)
-	}
-	var v string
-	err := tx.QueryRowContext(ctx, "SELECT album_artist FROM track WHERE item_id=?", itemID).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return identity.SplitPerformerCredit(v), nil
-}
-
-// substituteCredit replaces the name matching curKey in a credit list and rejoins it,
-// reporting false when the list names no such artist.
-//
-// The rejoin separator is "; " because that is what both splitters read back: an item
-// edit stores the joined display and drops any stated list (applyTrackEdit), so
-// resolution re-splits the column, and only a separator the splitter understands keeps
-// the other credits as entities of their own. A list that arrived comma-joined therefore
-// comes back semicolon-joined; that is a visible change to the credit's punctuation, and
-// the only spelling of it this surface can store without losing a name.
-func substituteCredit(names []string, curKey, newName string) (string, bool) {
-	out, ok := substituteCreditNames(names, curKey, newName)
-	if !ok {
-		return "", false
-	}
-	return strings.Join(out, "; "), true
-}
-
-// substituteCreditNames is the same substitution kept as a list, for the credit surface,
-// which stores the names rather than a joined display and does its own resolution.
-func substituteCreditNames(names []string, curKey, newName string) ([]string, bool) {
-	out := make([]string, len(names))
-	replaced := false
-	for i, n := range names {
-		if identity.MatchKey(n) == curKey {
-			out[i] = newName
-			replaced = true
-			continue
-		}
-		out[i] = n
-	}
-	if !replaced {
-		return nil, false
-	}
-	return out, true
-}
-
-// checkRenameMembersTx refuses the conditions that would otherwise make the rename fall
-// back to a split without saying so. It runs over the derived member list, so the artist
-// rung gets the same answers as the chain rungs: an artist rename edits its members'
-// keying fields too, so an archived member vetoes the album stage there exactly as it
-// does for an album rename.
-func checkRenameMembersTx(ctx context.Context, tx *sql.Tx, entityType model.MergeEntity,
-	entityID int64, entityPID model.PID, members []model.PID, op string) error {
-	// An archived member has no primary file, so the folder segment of its computed key
-	// is empty and no scan of the restored files would compute the key the rename lands
-	// on. renameAlbumChainTx vetoes the whole in-place move on one such member and says
-	// nothing, so the caller sees a split instead of a refusal.
-	for _, pid := range members {
-		var present int
-		err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM item_file f
-			JOIN playable_item pi ON pi.id = f.item_id
-			WHERE pi.pid = ? AND f.role = 'primary'`, string(pid)).Scan(&present)
-		if err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-		if present == 0 {
-			return waxerr.New(waxerr.CodeConflict, op,
-				"member "+string(pid)+" has no primary file (archived), so the rename cannot derive a key its "+
-					"restored files would compute; restore it or detach it first")
-		}
-	}
-	if entityType != model.MergeReleaseGroup {
-		return nil
-	}
-	// At the group rung the field vocabulary reaches the members' own ALBUM tags, so a
-	// title rename is per-member album edits. A group whose editions are deliberately
-	// titled apart would be flattened into one album by it, which is a merge, not a
-	// rename. dependentAlbumsTx contemplates exactly this shape.
-	titles, err := distinctAlbumTitleKeysTx(ctx, tx, entityID)
+// checkRenameTitlesTx refuses a group rename that would flatten its editions. At the group
+// rung the field vocabulary reaches the members' own ALBUM tags, so a title rename is
+// per-member album edits, and a group whose editions are deliberately titled apart would come
+// out as one album: a merge, not a rename. dependentAlbumsTx contemplates exactly this shape.
+func checkRenameTitlesTx(ctx context.Context, tx *sql.Tx, groupID int64, groupPID model.PID, op string) error {
+	titles, err := distinctAlbumTitleKeysTx(ctx, tx, groupID)
 	if err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	if len(titles) > 1 {
 		return waxerr.New(waxerr.CodeConflict, op,
-			"release group "+string(entityPID)+" holds editions titled differently ("+
+			"release group "+string(groupPID)+" holds editions titled differently ("+
 				strings.Join(titles, ", ")+"), and renaming the group retitles every member, "+
 				"which would flatten them into one album; rename each album instead")
 	}
@@ -545,7 +593,8 @@ func checkRenameMembersTx(ctx context.Context, tx *sql.Tx, entityType model.Merg
 }
 
 // renameTargetKeys are the identity keys a rename's members compute once their edits are
-// overlaid: one album key per current album, and the group key they share.
+// overlaid: one album key per current album, and the group key they share. A key the rename
+// leaves as it was is not among them.
 type renameTargetKeys struct {
 	albumKeys map[int64]string
 	rgKey     string
@@ -561,7 +610,8 @@ type renameTargetKeys struct {
 // entity. Coverage alone does not guarantee uniformity: the heuristic album key carries
 // the member's folder, so an album whose members live in different folders (one that a
 // shared MusicBrainz id united, say) computes a different key per folder no matter how
-// complete the batch is.
+// complete the batch is. Members a fold joined to the album are no part of that: they go
+// where the rest do (keyingMembers).
 //
 // It derives the keys through buildRenameMember, the same function the pre-pass uses, so
 // the condition checked here is the condition tested there rather than a restatement of
@@ -588,6 +638,7 @@ func checkRenameKeysUniformTx(ctx context.Context, tx *sql.Tx, entityType model.
 			byAlbum[m.curAlbumID] = append(byAlbum[m.curAlbumID], m)
 		}
 	}
+	moves := false
 	// Ascending album id, so a catalog with more than one offending album names the same
 	// pair every run instead of whichever the map happened to yield first.
 	for _, albumID := range slices.Sorted(maps.Keys(byAlbum)) {
@@ -596,42 +647,78 @@ func checkRenameKeysUniformTx(ctx context.Context, tx *sql.Tx, entityType model.
 		// move, and only a move can split. An artist rename reaches albums it covers in
 		// part (a compilation where the artist has two of twelve tracks); the chain stage
 		// leaves those alone, so their members' keys are none of this check's business.
-		var total int
-		if err := tx.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM track WHERE album_id=?", albumID).Scan(&total); err != nil {
+		covered, _, err := coversAlbumTx(ctx, tx, albumID, group, mergeByEntity)
+		if err != nil {
 			return out, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		if total != len(group) {
+		if !covered {
 			continue
 		}
+		group = keyingMembers(group)
 		want := group[0]
-		if want.newAlbumKey == "" {
-			return out, waxerr.New(waxerr.CodeInvalid, op,
-				"the renamed values leave member "+string(want.entry.pid)+
-					" with nothing to group on, which would un-group the whole entity")
-		}
-		for _, m := range group[1:] {
-			if m.newAlbumKey != want.newAlbumKey {
+		// An album no member's key moves on stays where it is, whatever folders its members
+		// are keyed by.
+		if movesChain(group) {
+			moves = true
+			if want.keys.album == "" && !want.was.identified {
+				return out, waxerr.New(waxerr.CodeInvalid, op,
+					"the renamed values leave member "+string(want.entry.pid)+
+						" with nothing to group on, which would un-group the whole entity")
+			}
+			key, uniform, err := renamedAlbumKeyTx(ctx, tx, albumID, group)
+			if err != nil {
+				return out, waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if !uniform {
+				other := group[slices.IndexFunc(group, func(m *renameMember) bool { return m.keys.album != want.keys.album })]
 				return out, waxerr.New(waxerr.CodeConflict, op,
-					"members "+string(want.entry.pid)+" and "+string(m.entry.pid)+
+					"members "+string(want.entry.pid)+" and "+string(other.entry.pid)+
 						" would land on different album keys after the rename, which splits the "+
 						string(entityType)+" instead of moving it; their files sit in different "+
 						"folders, so no single key covers them")
 			}
+			out.albumKeys[albumID] = key
 		}
-		out.albumKeys[albumID] = want.newAlbumKey
 		// One release group across the whole batch is a chain-rung expectation only. An
 		// artist spans as many groups as it has albums, and that is not a split.
 		if entityType == model.MergeArtist {
 			continue
 		}
-		if out.rgKey == "" {
-			out.rgKey = want.newRGKey
-		} else if out.rgKey != want.newRGKey {
+		var keys []string
+		if out.rgKey != "" {
+			keys = append(keys, out.rgKey)
+		}
+		if want.was.identified {
+			// Its songs may name different artists, and its group goes with one of them.
+			var cur string
+			err := tx.QueryRowContext(ctx, "SELECT rg.match_key FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.id = ?", albumID).Scan(&cur)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err == nil {
+				cur, _, err = renamedGroupKeyTx(ctx, tx, cur, group)
+			}
+			if err != nil {
+				return out, waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			keys = append(keys, cur)
+		} else {
+			for _, m := range group {
+				keys = append(keys, m.keys.group)
+			}
+		}
+		key, agree, err := oneKeyTx(ctx, tx, keys)
+		if err != nil {
+			return out, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if out.rgKey = key; !agree {
 			return out, waxerr.New(waxerr.CodeConflict, op,
 				"member "+string(want.entry.pid)+" would land under a different release group "+
 					"than the rest, which splits the "+string(entityType)+" instead of moving it")
 		}
+	}
+	if !moves {
+		out.rgKey = ""
 	}
 	return out, nil
 }
@@ -648,7 +735,8 @@ func checkRenameKeysUniformTx(ctx context.Context, tx *sql.Tx, entityType model.
 // no copy of the rules.
 //
 // A merged entity is not checked here: its row is gone, which is a move by any reading,
-// and the survivor is what the report names.
+// and the survivor is what the report names. An album its files keep in a release group that
+// others hold in place has no new key, and answers to the one it was to have by a fold.
 func checkRenameLandedTx(ctx context.Context, tx *sql.Tx, entityType model.MergeEntity,
 	entityID int64, table string, fields map[string]string, keys renameTargetKeys, op string) error {
 	want := keys.rgKey
@@ -670,6 +758,13 @@ func checkRenameLandedTx(ctx context.Context, tx *sql.Tx, entityType model.Merge
 	}
 	if got == want {
 		return nil
+	}
+	if entityType == model.MergeAlbum {
+		if e, err := entityByFoldTx(ctx, tx, entityType, want, 0); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		} else if e.id == entityID {
+			return nil
+		}
 	}
 	return waxerr.New(waxerr.CodeConflict, op,
 		"the rename did not move "+string(entityType)+" onto its new identity: some reference to it "+

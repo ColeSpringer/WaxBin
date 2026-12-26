@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/colespringer/waxbin/internal/testaudio"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
+	waxlabel "github.com/colespringer/waxlabel"
 	"github.com/colespringer/waxlabel/tag"
 	wlerr "github.com/colespringer/waxlabel/waxerr"
 )
@@ -452,5 +454,55 @@ func TestCheckProbesBeforeItParses(t *testing.T) {
 	_, err := NewWriter().Check(ctx, path, []TagEdit{{Key: "TITLE", Values: []string{"x"}}})
 	if !waxerr.Is(err, waxerr.CodeIO) {
 		t.Errorf("Check on an unreadable file it cannot replace = %v (code %s), want the replace refused first", err, waxerr.CodeOf(err))
+	}
+}
+
+// TestApplyLeavesAValueReadFromAnotherKey: a file states its year only as an original date, or
+// its tempo only in the TBPM ffmpeg carries over. An edit giving the value a scan already reads
+// leaves the file as it is, and one giving another writes it.
+func TestApplyLeavesAValueReadFromAnotherKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, c := range []struct{ held, field, same, other string }{
+		{"ORIGINALDATE", "year", "1999", "2001"},
+		{"RELEASEDATE", "year", "1999", "2001"},
+		{"TBPM", "bpm", "128", "130"},
+	} {
+		t.Run(c.held, func(t *testing.T) {
+			t.Parallel()
+			p := writeTemp(t, "converted.flac", testaudio.EncodeAs(t, "flac", "", 8000, testaudio.ReferenceSignal(8000, time.Second)))
+			doc, err := waxlabel.ParseFile(ctx, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := c.same
+			if c.field == "year" {
+				held += "-03-01"
+			}
+			plan, err := doc.Edit().Set(tag.Key(c.held), held).Prepare()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := plan.Execute(ctx, waxlabel.SaveBack()); err != nil {
+				t.Fatal(err)
+			}
+			key, _ := TagKeyForField(c.field)
+			for _, v := range []string{c.same, c.other} {
+				res, err := NewWriter().Apply(ctx, p, []TagEdit{{Key: key, Values: []string{v}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if res.Changed != (v == c.other) {
+					t.Errorf("%s = %s: changed = %v", c.field, v, res.Changed)
+				}
+				fm, err := NewReader().Read(ctx, p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := map[string]int{"year": fm.Tags.Year, "bpm": fm.Tags.BPM}[c.field]; strconv.Itoa(got) != v {
+					t.Errorf("%s reads %d, want %s", c.field, got, v)
+				}
+			}
+		})
 	}
 }

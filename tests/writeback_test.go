@@ -2096,9 +2096,9 @@ func TestRenameArtistWriteBackRefusesBookTranslator(t *testing.T) {
 	if len(wbErr.Failures) != 1 || !strings.Contains(wbErr.Failures[0].Reason, "translator") {
 		t.Fatalf("failures = %+v, want the translator role refused", wbErr.Failures)
 	}
-	// The catalog rename stands, both halves of it.
-	if rep == nil || rep.Members != 1 || rep.Credits != 1 {
-		t.Fatalf("report = %+v, want the rename to stand with one member and one credit", rep)
+	// The catalog rename stands, both credits of it.
+	if rep == nil || rep.Members != 0 || rep.Credits != 2 {
+		t.Fatalf("report = %+v, want the rename to stand with its author and translator credits", rep)
 	}
 	if got := catalogScalar[string](t, ctx, db, "SELECT name FROM artist WHERE pid = ?", string(artistPID)); got != "J.R.R. Tolkien" {
 		t.Errorf("artist name = %q, want the rename to stand", got)
@@ -3220,5 +3220,43 @@ func TestARecreditWriteBackStripsTheFilesArtistIDs(t *testing.T) {
 				t.Errorf("artist id after the rescan = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// TestAnEditToAMergedArtistsOtherNameKeepsTheFilesIDs: "The Alpha" was merged into "Alpha", and
+// a song whose file says the first is edited to say the second, with write-back. They are one
+// artist, so the ids the file lists beside the credit stay.
+func TestAnEditToAMergedArtistsOtherNameKeepsTheFilesIDs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const alphaID = "f1f1f1f1-f1f1-f1f1-f1f1-f1f1f1f1f1f1"
+	root := t.TempDir()
+	db := filepath.Join(t.TempDir(), "catalog.db")
+	src := filepath.Join(root, "song.mp3")
+	writeFile(t, src, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: "Song", Artist: "The Alpha", AlbumArtist: "The Alpha", Album: "One", Track: 1,
+		TXXX: []testaudio.TXXXFrame{{Desc: "MusicBrainz Artist Id", Value: alphaID}, {Desc: "MusicBrainz Album Artist Id", Value: alphaID}}}))
+	writeFile(t, filepath.Join(root, "other.mp3"), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: "Other", Artist: "Alpha", AlbumArtist: "Alpha", Album: "Two", Track: 1,
+		Audio: testaudio.AudioWithSeed(2)}))
+	lib := openManaged(t, ctx, db, root)
+	scanLib(t, ctx, lib)
+	artist := func(name string) model.PID {
+		return model.PID(catalogScalar[string](t, ctx, db, "SELECT pid FROM artist WHERE name = ?", name))
+	}
+	if _, err := lib.Merge(ctx, model.MergeArtist, artist("Alpha"), artist("The Alpha")); err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.EditFields(ctx, itemPIDByTitle(t, ctx, lib, "Song"), map[string]string{"artist": "Alpha", "album_artist": "Alpha"},
+		waxbin.EditOptions{Lock: model.LockUnchanged, WriteBack: true}); err != nil {
+		t.Fatal(err)
+	}
+	fm, err := meta.NewReader().Read(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fm.Tags.Artist != "Alpha" || fm.Tags.AlbumArtist != "Alpha" {
+		t.Errorf("the file says %q and %q, want Alpha", fm.Tags.Artist, fm.Tags.AlbumArtist)
+	}
+	if got := append(slices.Clone(fm.Tags.MBArtistIDs), fm.Tags.MBAlbumArtistIDs...); !slices.Equal(got, []string{alphaID, alphaID}) {
+		t.Errorf("artist ids on disk = %q, want both kept", got)
 	}
 }

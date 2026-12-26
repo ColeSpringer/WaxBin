@@ -130,7 +130,7 @@ func TestPutScannedBookSingleFile(t *testing.T) {
 	res := putBook(t, st, lib.ID, bookSpec{
 		path: "/lib/Tolkien/The Hobbit/hobbit.m4b", essence: "be1", content: "bc1",
 		title: "The Hobbit", author: "J.R.R. Tolkien", narrators: []string{"Rob Inglis"},
-		series: "Middle-earth", seq: "0", asin: "B0001", year: 1937, genres: []string{"Fantasy"},
+		series: "Middle-earth", seq: "0", asin: "B0001", edition: "Unabridged", year: 1937, genres: []string{"Fantasy"},
 		durationMS: 3000,
 		chapters: []model.Chapter{
 			{Position: 0, Title: "An Unexpected Party", FileStartMS: 0},
@@ -152,6 +152,9 @@ func TestPutScannedBookSingleFile(t *testing.T) {
 	}
 	if v.Artist != "J.R.R. Tolkien" {
 		t.Errorf("artist (author) = %q, want Tolkien", v.Artist)
+	}
+	if v.ASIN != "B0001" || v.Edition != "Unabridged" {
+		t.Errorf("asin, edition = %q, %q, want B0001, Unabridged", v.ASIN, v.Edition)
 	}
 	if v.Narrator != "" { // joined narrator display only set from the denormalized column
 		// narrator column is set via Book.Narrator (joined); putBook left it empty, so
@@ -2470,4 +2473,92 @@ func TestTheExtentRuleReadsTheSameInGoAndSQL(t *testing.T) {
 			t.Errorf("part %d: Go %d, SQL %d, want %d", n, got, sql, w)
 		}
 	}
+}
+
+// TestEditingOneOfABooksPeopleKeepsAMergedOnes: a book by "Ann, The Cy" goes on showing the name
+// a merge has since retired for the second. Correcting the first in its text, or renaming
+// them, changes that name alone, for the author and the narrator as for a track's artist.
+func TestEditingOneOfABooksPeopleKeepsAMergedOnes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, rename := range []bool{false, true} {
+		t.Run(map[bool]string{false: "an edit", true: "a rename"}[rename], func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			people := []string{"Ann", "The Cy"}
+			book := putBook(t, st, lib.ID, bookSpec{path: "/lib/b/1.m4b", essence: "b1", content: "b1", title: "Book", authors: people, narrators: people}).ItemPID
+			spec := xTrack("Ann, The Cy", "One", "1")
+			spec.artists, spec.composer = people, "Ann & The Cy"
+			track := putTrack(t, st, lib.ID, spec).ItemPID
+			putTrack(t, st, lib.ID, xTrack("Cy", "Two", "1"))
+			composer := "Ann & The Cy"
+			if rename {
+				composer = "Anne & The Cy"
+				if _, _, err := st.SetItemCredits(ctx, track, model.RoleComposer, people, userAttr, model.LockUnchanged, false, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cy := entityPID(t, st, "artist", "Cy")
+			if _, err := st.MergeEntity(ctx, model.MergeArtist, cy, entityPID(t, st, "artist", "The Cy")); err != nil {
+				t.Fatal(err)
+			}
+			ann := entityPID(t, st, "artist", "Ann")
+			var err error
+			if rename {
+				_, err = st.RenameEntity(ctx, model.MergeArtist, ann, map[string]string{"name": "Anne"}, userAttr, model.LockUnchanged, false)
+			} else {
+				_, err = st.EditItemsFields(ctx, []model.ItemFieldEdit{
+					{ItemPID: book, Fields: map[string]string{"author": "Anne, The Cy", "narrator": "Anne, The Cy"}},
+					{ItemPID: track, Fields: map[string]string{"artist": "Anne, The Cy"}},
+				}, userAttr, model.LockUnchanged, false, false)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			shown := scalarStr(t, st, `SELECT (SELECT author || ' | ' || narrator FROM book) || ' | ' || artist || ' | ' || composer FROM track JOIN playable_item pi ON pi.id = item_id WHERE pi.pid = ?`, string(track))
+			if want := "Anne, The Cy | Anne, The Cy | Anne, The Cy | " + composer; shown != want {
+				t.Errorf("author, narrator, artist and composer read %q, want %q", shown, want)
+			}
+			credited := `SELECT COALESCE(GROUP_CONCAT(x, ' | '), '') FROM (SELECT ic.role || ' ' || GROUP_CONCAT(a.name, '+' ORDER BY ic.position) AS x FROM item_contributor ic
+				JOIN artist a ON a.id = ic.artist_id JOIN playable_item pi ON pi.id = ic.item_id WHERE pi.pid = ? GROUP BY ic.role ORDER BY ic.role)`
+			if got := scalarStr(t, st, credited, string(book)); got != "author Anne+Cy | narrator Anne+Cy" {
+				t.Errorf("the book credits %q, want Anne and Cy for both", got)
+			}
+			if got := entityPID(t, st, "artist", "Cy"); got != cy {
+				t.Errorf("Cy = %s, want %s kept under that name", got, cy)
+			}
+			if got := entityPID(t, st, "artist", "Anne"); rename && got != ann {
+				t.Errorf("Anne = %s, want Ann's pid %s", got, ann)
+			}
+			wantSearchInStep(t, st)
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestAnEditOfABooksSecondAuthorRenamesNobodyElse: the first author of a book reads a name a
+// merge retired. An edit of the author beside them does not hand the artist that name back.
+func TestAnEditOfABooksSecondAuthorRenamesNobodyElse(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	book := putBook(t, st, lib.ID, bookSpec{path: "/lib/b/1.m4b", essence: "b1", content: "b1", title: "Book", authors: []string{"The Cy", "Ann"}}).ItemPID
+	solo := putTrack(t, st, lib.ID, xTrack("Cy", "Two", "1")).ItemPID
+	cy := entityPID(t, st, "artist", "Cy")
+	if _, err := st.MergeEntity(ctx, model.MergeArtist, cy, entityPID(t, st, "artist", "The Cy")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EditItemField(ctx, solo, "artist", "Somebody", userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EditItemField(ctx, book, "author", "The Cy, Anne", userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := entityPID(t, st, "artist", "Cy"); got != cy {
+		t.Errorf("Cy = %s, want %s under that name", got, cy)
+	}
+	if got := scalarStr(t, st, "SELECT author FROM book"); got != "The Cy, Anne" {
+		t.Errorf("author reads %q, want %q", got, "The Cy, Anne")
+	}
+	assertVerifyClean(t, st)
 }

@@ -251,6 +251,9 @@ var rollupKinds = []rollupKind{
 		}, func(r *model.RollupSettle) *int { return &r.Artists }},
 	{"release_group", func(a *affectedRollups) map[int64]bool { return a.rgs },
 		func(ctx context.Context, tx *sql.Tx, ids []int64, now int64) error {
+			if err := settleGroupArtistsTx(ctx, tx, ids, now); err != nil {
+				return err
+			}
 			if err := refreshRollupSubset(ctx, tx, ids, releaseGroupRollupSelect, now); err != nil {
 				return err
 			}

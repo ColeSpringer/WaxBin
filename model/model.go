@@ -216,6 +216,10 @@ type Track struct {
 	// not state one.
 	BPM int
 
+	// AlbumArtists is the album credit's list, as Artists is the performing credit's. The
+	// first of them anchors the album, so a file stating one more files with the rest.
+	AlbumArtists []string
+
 	// External identifiers anchor MBID-first entity identity and enrichment
 	// lookups. MBID is the recording id (kept for back-compat); the
 	// release/release-group/artist ids populate the matching entity rows.
@@ -275,6 +279,9 @@ type Tags struct {
 	// catalog holds one number per track whatever the file's format. 0 means the file
 	// stated nothing usable.
 	BPM int
+
+	// AlbumArtists are the album artists of a file stating several, AlbumArtist the first.
+	AlbumArtists []string
 
 	// Release identifiers (album-level), carried into album resolution. They are
 	// stored on the album entity, not the track row. Media is the physical medium
@@ -520,6 +527,7 @@ type ItemView struct {
 	SeriesSeq  string
 	Subtitle   string
 	ASIN       string
+	Edition    string
 	// PartTotal is the number of parts the book's primary file says it has (its
 	// TRACKTOTAL), 0 when it states none; organize pads part numbers to it.
 	PartTotal int

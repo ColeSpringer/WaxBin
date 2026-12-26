@@ -454,6 +454,10 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 		if err := replaceFileDiagnosticsTx(ctx, tx, fileID, model.OriginScan, in.Diagnostics); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
+		named, err := readReleaseIDsTx(ctx, tx, fileID, releaseIDsOf(in.Track))
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 		if err := stampDiagVersionTx(ctx, tx, fileID); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -478,7 +482,15 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 		// onto the scanned values before any writer runs (overlayStoredTrackTx). Runs
 		// after the essence-algorithm re-key above so it resolves the (possibly re-keyed)
 		// existing item.
-		prior, err := overlayStoredTrackTx(ctx, tx, s.log, fileID, &in.Track, &in.Item, in.Derived, in.PreserveLocks, key)
+		back := int64(0) // the file, where it has a row only from this put
+		if res.FileCreated {
+			back = fileID
+		}
+		prior, err := overlayStoredTrackTx(ctx, tx, s.log, fileID, back, &in.Track, &in.Item, in.Derived, in.PreserveLocks, key)
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		disowned, err := disownReleaseIDsTx(ctx, tx, prior, fileTrack, &in.Track, trackPlace{path: in.File.Path}, in.PreserveLocks)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -558,6 +570,14 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 		}
 		res.MetadataChanged = len(rederived) > 0 || rekinded
 
+		oldPath := in.File.Path
+		if res.RelinkedFrom != "" {
+			oldPath = []byte(res.RelinkedFrom)
+		}
+		held, err := heldTx(ctx, tx, itemID, oldPath, stateChanged, named)
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 		if err := upsertTrack(ctx, tx, itemID, in.Track); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -592,7 +612,7 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 			if err := affected.collect(ctx, tx, itemID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if err := resolveAndLinkEntities(ctx, tx, s.log, itemID, in.Track, in.File.Path, res.RelinkedFrom, fileID, affected); err != nil {
+			if err := resolveAndLinkEntities(ctx, tx, s.log, itemID, in.Track, trackPlace{path: in.File.Path}, res.RelinkedFrom, fileID, held, false, affected); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			if err := affected.collect(ctx, tx, itemID); err != nil {
@@ -697,6 +717,21 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 		// A cover that changed alone touched no rollup, and its album is named all the same.
 		if err := affected.announceFrontsTx(ctx, tx); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if err := oweUnreadTx(ctx, tx, itemID, fileID, prior); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		// Which of the release ids the file names go with where the track is now.
+		if entitiesResolved {
+			owes, err := owesReleaseStripTx(ctx, tx, fileID)
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if disowned || owes {
+				if err := releaseStripsFollowTx(ctx, tx, itemID, model.Attribution{Source: model.SourceUser}); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+			}
 		}
 		if err := settleOwedByScanTx(ctx, tx, fileID, itemID, scanSettle{
 			fileTitle: fileTitle, title: titleOf(in.Item), fileTrack: fileTrack, track: in.Track,
@@ -1303,17 +1338,17 @@ func (s *Store) CommitMove(ctx context.Context, journalPID model.PID, in model.R
 		if err != nil {
 			return err
 		}
-		if err := commitMoveTx(ctx, tx, fileID, string(journalPID), in); err != nil {
+		if err := commitMoveTx(ctx, tx, s.log, fileID, string(journalPID), in); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		return nil
 	})
 }
 
-// commitMoveTx points a file row at its journaled move's destination, marks the journal
-// row committed and logs the file's change, for CommitMove and for recovery. A move onto
-// the path the row already holds logs nothing.
-func commitMoveTx(ctx context.Context, tx *sql.Tx, fileID int64, journalPID string, in model.RelocateInput) error {
+// commitMoveTx points a file row at its journaled move's destination, the album of a track
+// with it (albumFollowsFileTx), marks the journal row committed and logs the file's change,
+// for CommitMove and for recovery. A move onto the path the row already holds logs nothing.
+func commitMoveTx(ctx context.Context, tx *sql.Tx, log logger, fileID int64, journalPID string, in model.RelocateInput) error {
 	var path, rel []byte
 	var from string
 	if err := tx.QueryRowContext(ctx, "SELECT path, display_path, rel_path FROM file WHERE id = ?", fileID).Scan(&path, &from, &rel); err != nil {
@@ -1333,6 +1368,9 @@ func commitMoveTx(ctx context.Context, tx *sql.Tx, fileID int64, journalPID stri
 	}
 	if !changed {
 		return nil
+	}
+	if err := albumFollowsFileTx(ctx, tx, log, fileID, path, in.NewPath); err != nil {
+		return err
 	}
 	return appendChange(ctx, tx, "file", in.FilePID, model.OpUpdate)
 }

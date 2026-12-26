@@ -18,7 +18,8 @@ func newDetachCmd(g *globals) *cobra.Command {
 		Long: "Pulls a single track off the album a MusicBrainz id ties it to, its own release id " +
 			"or the release group above it, and onto the album its own tags and folder imply, " +
 			"leaving that album and its other members alone. Use it when one file was tagged with " +
-			"the wrong release; to disown the whole thing instead, clear that id with " +
+			"the wrong release and its album title is right; giving it another title " +
+			"(`waxbin edit PID --set album=...`) takes it off by itself. To disown the whole thing instead, clear that id with " +
 			"`waxbin entity edit album <pid> --set mbid=` or the release_group equivalent, which " +
 			"is also what an album's last member is pointed at.\n\n" +
 			"A member's linkage comes from the tags on its file, so a catalog-only detach lasts " +

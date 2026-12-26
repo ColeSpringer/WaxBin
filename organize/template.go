@@ -46,10 +46,10 @@ var knownFields = map[string]bool{
 	// Music.
 	"albumartist": true, "artist": true, "album": true, "title": true,
 	"genre": true, "ext": true, "track": true, "disc": true, "year": true,
-	"edition": true, "composer": true,
+	"composer": true,
 	// Audiobook fields.
 	"author": true, "authorsort": true, "series": true, "seq": true,
-	"narrator": true, "subtitle": true, "asin": true,
+	"narrator": true, "subtitle": true, "asin": true, "edition": true,
 	// Podcast fields.
 	"podcast": true, "season": true, "episode": true, "pubdate": true,
 }
@@ -146,6 +146,7 @@ func itemFields(p Profile, item *model.ItemView) map[string]fieldVal {
 	f["album"] = fieldVal{s: foldField(item.Album)}
 	f["title"] = fieldVal{s: foldField(item.Title)}
 	f["genre"] = fieldVal{s: foldField(item.Genre)}
+	f["composer"] = fieldVal{s: foldField(item.Composer)}
 	f["ext"] = fieldVal{s: foldField(ext)}
 	f["track"] = fieldVal{n: item.TrackNo, isNum: true}
 	f["disc"] = fieldVal{n: item.DiscNo, isNum: true}
@@ -163,6 +164,7 @@ func itemFields(p Profile, item *model.ItemView) map[string]fieldVal {
 	f["narrator"] = fieldVal{s: foldField(item.Narrator)}
 	f["subtitle"] = fieldVal{s: foldField(item.Subtitle)}
 	f["asin"] = fieldVal{s: foldField(item.ASIN)}
+	f["edition"] = fieldVal{s: foldField(item.Edition)}
 
 	// Podcast tokens. For an episode, Album is the podcast title in the shared item
 	// view and Title is the episode title.

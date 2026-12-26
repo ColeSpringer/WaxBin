@@ -466,7 +466,7 @@ func (h *heldPart) state(tags *model.Tags) {
 	}
 	tags.Album = h.title
 	if h.author != "" {
-		tags.AlbumArtist, tags.AlbumArtistSort, tags.ArtistSort = h.author, "", ""
+		tags.AlbumArtist, tags.AlbumArtists, tags.AlbumArtistSort, tags.ArtistSort = h.author, nil, "", ""
 	}
 }
 

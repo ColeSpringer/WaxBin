@@ -1193,10 +1193,40 @@ func TestAlbumFillsStayWithTheirAlbum(t *testing.T) {
 	if y, g := trackColumn(t, st, onePID, "year"), trackColumn(t, st, onePID, "genre"); (y != "" && y != "0") || g != "" {
 		t.Errorf("retagged member = year %q genre %q, want the old album's fills left behind", y, g)
 	}
-	two.content, two.preserveLocks = "c2b", true
-	putTrack(t, st, lib.ID, two)
-	if y, g := trackColumn(t, st, twoPID, "year"), trackColumn(t, st, twoPID, "genre"); y != "1990" || g != "Synthpop" {
-		t.Errorf("member that stayed = year %q genre %q, want the fills kept", y, g)
+	// The one that stayed is read again as it was, then stating a second album artist, then
+	// the first alone as its own artist. Its album is filed under Alpha throughout.
+	two.preserveLocks = true
+	for i, artists := range [][]string{{"Alpha"}, {"Alpha", "Beta"}, nil} {
+		two.content = fmt.Sprint("c2", i)
+		two.albumArt, two.albumArtists = identity.JoinCredits(artists), artists
+		putTrack(t, st, lib.ID, two)
+		if y, g := trackColumn(t, st, twoPID, "year"), trackColumn(t, st, twoPID, "genre"); y != "1990" || g != "Synthpop" {
+			t.Errorf("member that stayed, stating album artists %q = year %q genre %q, want the fills kept", artists, y, g)
+		}
+	}
+}
+
+// TestAlbumFillsSurviveARespelledArtist: a file retagged from the name a merge retired to the
+// one that stands is on the album it was on, whose fills stay with it.
+func TestAlbumFillsSurviveARespelledArtist(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	track := xTrack("The X", "One", "1")
+	pid := putTrack(t, st, lib.ID, track).ItemPID
+	putTrack(t, st, lib.ID, xTrack("X", "Two", "1"))
+	album := albumPIDByItem(t, st, pid)
+	if err := st.ApplyAlbumFields(ctx, model.AlbumFieldsEnrichment{AlbumID: int64(scalarInt(t, st, "SELECT id FROM album WHERE pid = ?", string(album))),
+		PID: album, Matched: true, Provider: "mb", Fields: map[string]string{"year": "1990"}}); err != nil {
+		t.Fatalf("fill year: %v", err)
+	}
+	if _, err := st.MergeEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "X"), entityPID(t, st, "artist", "The X")); err != nil {
+		t.Fatal(err)
+	}
+	track.artist, track.content, track.preserveLocks = "X", "again", true
+	putTrack(t, st, lib.ID, track)
+	if got, y := albumPIDByItem(t, st, pid), trackColumn(t, st, pid, "year"); got != album || y != "1990" {
+		t.Errorf("retagged as X: album %s with year %q, want %s with 1990", got, y, album)
 	}
 }
 

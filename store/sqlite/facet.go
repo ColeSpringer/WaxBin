@@ -93,10 +93,10 @@ func facetSpecFor(g read.GroupBy, userID int64) (facetSpec, bool) {
 			entity: true, unknown: read.UnknownArtist, kindWhere: notEpisodes,
 		}, true
 	case read.GroupCreditArtist:
-		// This is the performing credit, the only music role a scan writes. A book
-		// shares the table under its own roles and has its own dimensions for them
-		// below; here it has no row and lands in the unknown bucket, as it does for
-		// album.
+		// This is the performing credit alone, whatever other roles credit an artist on
+		// the track. A book shares the table under its own roles and has its own
+		// dimensions for them below; here it has no row and lands in the unknown bucket,
+		// as it does for album.
 		return contributorFacetSpec(model.RoleArtist, read.UnknownArtist, notEpisodes), true
 	case read.GroupAuthor:
 		// A book counts under every author it credits, where GroupArtist files it

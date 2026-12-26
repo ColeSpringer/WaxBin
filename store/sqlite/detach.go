@@ -10,14 +10,12 @@ import (
 	"github.com/colespringer/waxbin/waxerr"
 )
 
-// This file holds the per-member detach. A track's MusicBrainz linkage is not stored on
-// its own row: it is derived from the mbid: prefix on the album and release group it sits
-// under, which adoptEntityKeyMBIDs carries into every re-resolve so an edit can never
-// fork a member off an identified chain. That carryover leaves no way to take one member
-// out, and clearing the entity's id (the whole-entity escape hatch in entityedit.go)
-// takes every member with it. Detach is the item-level gesture: it re-resolves one member
-// with both ids forced empty, so the member lands on the chain a scan of its tags and
-// folder alone would compute.
+// This file holds the per-member detach. The release id a track's file names ties it to the
+// album that leads to (releaseids.go), and an edit takes it off only by giving it an album of
+// another title. Clearing the entity's id (the whole-entity escape hatch in entityedit.go)
+// takes every member with it. Detach is the item-level gesture for a member that keeps its
+// title: it re-resolves one member with both ids forced empty, so the member lands on the
+// chain a scan of its tags and folder alone would compute.
 //
 // The reverse direction ghosts by design. When a retag re-adopts a detached member, the
 // heuristic album it leaves drains, and the scan re-key reconciliation deliberately does
@@ -146,7 +144,7 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 			return refuse(model.ReasonDetachNoID, why+", so it already resolves from its own tags")
 		}
 
-		tr, _, filePath, err := loadTrackForEditTx(ctx, tx, itemID)
+		tr, _, place, err := loadTrackForEditTx(ctx, tx, itemID)
 		if err != nil {
 			return err
 		}
@@ -159,12 +157,13 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 		// holds its id in its column alone, as enrichment or a hand set leaves one, and for a
 		// member of a folder a merge folded in; only a member a file's own id adopted from
 		// elsewhere leaves.
-		_, _, own, err := albumChainKeys(ctx, tx, tr, filePath)
+		keys, err := albumChainKeys(ctx, tx, tr, place)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		folded := false
-		if own != "" && own != albumKey.String {
+		own := keys.album
+		ownTags, folded := own == albumKey.String, false
+		if own != "" && !ownTags {
 			var held bool
 			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM album WHERE match_key = ?)", own).Scan(&held); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -174,11 +173,18 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 				if err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
+				// Its tags may key the album under another spelling of its merged artist,
+				// which is their own key and no fold of the album's.
+				_, respelled, err := oneKeyTx(ctx, tx, []string{own, albumKey.String})
+				if err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
 				folded = into == albumID.Int64
+				ownTags = folded && respelled
 			}
 		}
 		switch {
-		case own == albumKey.String:
+		case ownTags:
 			why := "this item's own tags and folder place it on album " + albumPID.String + ", which holds its MusicBrainz id in its column alone"
 			if done, err := stays(why); done {
 				return err
@@ -240,7 +246,7 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 		if err := affected.collect(ctx, tx, itemID); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		if err := resolveAndLinkEntities(ctx, tx, s.log, itemID, tr, filePath, "", 0, affected); err != nil {
+		if err := resolveAndLinkEntities(ctx, tx, s.log, itemID, tr, place, "", 0, filing{}, false, affected); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := affected.collect(ctx, tx, itemID); err != nil {
@@ -303,5 +309,5 @@ func detachNamedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id sql
 	if err != nil {
 		return nil, err
 	}
-	return idsNamedTx(ctx, tx, et, id.Int64, held, files)
+	return idsNamedTx(ctx, tx, et, held, files)
 }

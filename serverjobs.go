@@ -450,13 +450,13 @@ func (l *Library) Organize(ctx context.Context, q query.Query, opts OrganizeOpti
 // where it stands to where the job found it, its own sidecars with it, and the covers and
 // other folder companions the job carried come back as its journal records them: a move
 // goes back and a copy goes, while it still holds its original's bytes. Tags the organize
-// wrote stay. A file standing where the job found it already is in place; one moved again
-// since, one the catalog no longer holds, one whose old place another file now holds and
-// one gone from disk are held, and so is a move in a read-only library. The job
-// must be a finished organize or undo with committed moves in its journal: CodeNotFound
-// when there is no such job or nothing to undo, CodeInvalid for another kind of job and
-// CodeConflict while it still runs, all before the undo's job starts. The job reads the
-// journal again for its plan, as it finds it.
+// wrote stay, and two albums it made one (ApplyOrganize) stay one. A file standing where the
+// job found it already is in place; one moved again since, one the catalog no longer holds,
+// one whose old place another file now holds and one gone from disk are held, and so is a
+// move in a read-only library. The job must be a finished organize or undo with committed
+// moves in its journal: CodeNotFound when there is no such job or nothing to undo,
+// CodeInvalid for another kind of job and CodeConflict while it still runs, all before the
+// undo's job starts. The job reads the journal again for its plan, as it finds it.
 func (l *Library) UndoOrganize(ctx context.Context, jobPID model.PID) (*organize.Report, error) {
 	if err := l.checkOrganizeUndo(ctx, jobPID); err != nil {
 		return nil, err

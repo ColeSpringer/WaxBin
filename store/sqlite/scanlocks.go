@@ -1,9 +1,11 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -102,18 +104,22 @@ func existingItemIDByIdentityTx(ctx context.Context, tx *sql.Tx, log logger, kin
 
 // storedRow is one provenance row a scan overlay reads: where the value came from,
 // whether it is locked, the value it records (when it records one), and when it was
-// written.
+// written. unread marks one the item's files have had no chance to say (markUnreadTx).
 type storedRow struct {
-	source    string
-	locked    bool
-	value     sql.NullString
-	updatedAt int64
+	source, provider string
+	locked, unread   bool
+	value            sql.NullString
+	updatedAt        int64
 }
 
-// storedRowsTx reads an item's provenance rows by field.
-func storedRowsTx(ctx context.Context, tx *sql.Tx, itemID int64) (map[string]storedRow, error) {
+// holds reports whether a scan leaves the value to the catalog, honouring locks or not.
+func (r storedRow) holds(preserveLocks bool) bool { return (r.locked || r.unread) && preserveLocks }
+
+// storedRowsTx reads an item's provenance rows by field, for a put of the file back, or 0 for
+// one the catalog has a row of already (markUnreadTx).
+func storedRowsTx(ctx context.Context, tx *sql.Tx, itemID, back int64) (map[string]storedRow, error) {
 	rows, err := tx.QueryContext(ctx,
-		"SELECT field, source, locked, value, updated_at FROM field_provenance WHERE item_id = ?", itemID)
+		"SELECT field, source, COALESCE(provider, ''), locked, value, updated_at FROM field_provenance WHERE item_id = ?", itemID)
 	if err != nil {
 		return nil, err
 	}
@@ -122,12 +128,72 @@ func storedRowsTx(ctx context.Context, tx *sql.Tx, itemID int64) (map[string]sto
 	for rows.Next() {
 		var f string
 		var r storedRow
-		if err := rows.Scan(&f, &r.source, &r.locked, &r.value, &r.updatedAt); err != nil {
+		if err := rows.Scan(&f, &r.source, &r.provider, &r.locked, &r.value, &r.updatedAt); err != nil {
 			return nil, err
 		}
 		out[f] = r
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, markUnreadTx(ctx, tx, itemID, back, out)
+}
+
+// markUnreadTx marks the fields and credits a person has set on an item since the trash took
+// the file back, which a put returns to it, or since it took the first of its files where none
+// is left. Such a file was in no place to be written, so its tags say nothing against them: the
+// put keeps them as it keeps a locked value, and owes them to the file (oweUnreadTx).
+func markUnreadTx(ctx context.Context, tx *sql.Tx, itemID, back int64, rows map[string]storedRow) error {
+	var kind string
+	var since sql.NullInt64
+	for f, r := range rows {
+		if r.source == string(model.SourceTag) || fillSource(r.source) {
+			continue
+		}
+		if kind == "" {
+			err := tx.QueryRowContext(ctx, `SELECT pi.kind, (SELECT MIN(t.trashed_at) FROM trash t JOIN trash_item ti ON ti.trash_id = t.id
+				LEFT JOIN file f ON f.id = ?2 WHERE t.restored_at IS NULL AND ti.item_pid = pi.pid
+				AND (pi.state = 'archived' OR t.orig_path = f.path OR t.essence_hash = f.essence_hash)) FROM playable_item pi WHERE pi.id = ?1`,
+				itemID, back).Scan(&kind, &since)
+			if err != nil {
+				return err
+			}
+		}
+		if !since.Valid {
+			return nil
+		}
+		role, credit := model.CutCreditPrefix(f)
+		if r.updatedAt > since.Int64 && (editableFieldsForKind(kind)[f] || credit && model.CreditWritable(model.ContributorRole(role))) {
+			r.unread = true
+			rows[f] = r
+		}
+	}
+	return nil
+}
+
+// oweUnreadTx owes a file that came back to an item what markUnreadTx found it could not say. A
+// value it states after all is settled with the rest the scan reads (settleOwedByScanTx).
+func oweUnreadTx(ctx context.Context, tx *sql.Tx, itemID, fileID int64, prior *scanPrior) error {
+	if prior = prior.priorFor(itemID); prior == nil {
+		return nil
+	}
+	var file []int64
+	for _, f := range slices.Sorted(maps.Keys(prior.rows)) {
+		r := prior.rows[f]
+		if !r.unread {
+			continue
+		}
+		if file == nil {
+			var err error
+			if file, err = queryInt64sTx(ctx, tx, "SELECT f.id FROM file f WHERE f.id = ? AND NOT "+fileSharedOrVirtualExpr, fileID); err != nil || len(file) == 0 {
+				return err
+			}
+		}
+		if err := noteOwedTx(ctx, tx, file, []string{f}, model.Attribution{Source: model.ProvenanceSource(r.source), Provider: r.provider}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // scanPrior is what a scan overlay read about the existing item a put lands on: its
@@ -153,7 +219,7 @@ func (p *scanPrior) priorFor(itemID int64) *scanPrior {
 func (p *scanPrior) rederivable(preserveLocks bool) map[string]rederivable {
 	out := map[string]rederivable{}
 	for f, r := range p.rows {
-		if r.source == string(model.SourceTag) || !r.value.Valid || strings.HasPrefix(f, "tag.") || (r.locked && preserveLocks) {
+		if r.source == string(model.SourceTag) || !r.value.Valid || strings.HasPrefix(f, "tag.") || r.holds(preserveLocks) {
 			continue
 		}
 		out[f] = rederivable{value: r.value.String, source: r.source}
@@ -169,12 +235,12 @@ func fillSource(source string) bool {
 }
 
 // partitionStoredRows splits an item's provenance rows into the locked fields a scan
-// honours and the fields a scan carries over a silent file, which are the ones a fill
-// source wrote and no lock holds.
+// honours, those set while the item had no file beside them, and the fields a scan carries
+// over a silent file, which are the ones a fill source wrote and no lock holds.
 func partitionStoredRows(rows map[string]storedRow, preserveLocks bool) (locked map[string]bool, fills []string) {
 	locked = map[string]bool{}
 	for f, r := range rows {
-		if r.locked && preserveLocks {
+		if r.holds(preserveLocks) {
 			locked[f] = true
 		} else if fillSource(r.source) {
 			fills = append(fills, f)
@@ -197,11 +263,8 @@ func keepLockedTitle(item *model.PlayableItem, cur itemTitle, locked map[string]
 // trackColumnOf maps a provenance field onto the track column it describes: a credit
 // writes the same denormalized column as its scalar twin.
 func trackColumnOf(field string) string {
-	switch field {
-	case model.CreditField(model.RoleArtist):
-		return "artist"
-	case model.CreditField(model.RoleComposer):
-		return "composer"
+	if _, credit := model.CutCreditPrefix(field); credit {
+		return cmp.Or(owedTwins[field], field)
 	}
 	return field
 }
@@ -217,7 +280,7 @@ func trackColumnOf(field string) string {
 // before upsertItem, which writes the title. It returns what it read of the existing item,
 // nil for a new one. A non-nil known is the caller's resolution of the item's key, used in
 // place of resolving it again.
-func overlayStoredTrackTx(ctx context.Context, tx *sql.Tx, log logger, fileID int64, tr *model.Track, item *model.PlayableItem, derived []string, preserveLocks bool, known *resolvedItem) (*scanPrior, error) {
+func overlayStoredTrackTx(ctx context.Context, tx *sql.Tx, log logger, fileID, back int64, tr *model.Track, item *model.PlayableItem, derived []string, preserveLocks bool, known *resolvedItem) (*scanPrior, error) {
 	if known == nil {
 		var err error
 		if known, err = resolveItemTx(ctx, tx, log, item.Kind, item.IdentityKey, bookAdoptKey{}); err != nil {
@@ -228,7 +291,7 @@ func overlayStoredTrackTx(ctx context.Context, tx *sql.Tx, log logger, fileID in
 	if id == 0 {
 		return nil, nil
 	}
-	rows, err := storedRowsTx(ctx, tx, id)
+	rows, err := storedRowsTx(ctx, tx, id, back)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +323,10 @@ func overlayStoredTrackTx(ctx context.Context, tx *sql.Tx, log logger, fileID in
 
 	// A year or genre filled for an album belongs to that album, so a file retagged onto
 	// another one leaves them behind.
-	sameAlbum := sameAlbumTags(*tr, cur)
+	sameAlbum, err := sameAlbumTagsTx(ctx, tx, *tr, cur)
+	if err != nil {
+		return nil, err
+	}
 	var carried []string
 	for _, f := range fills {
 		col := trackColumnOf(f)
@@ -307,17 +373,10 @@ func fillRowsHold(fields []string, rows map[string]storedRow, reproduces func(fi
 	return true
 }
 
-// trackFillHolds is fillRowsHold for a track column, the credit row behind the artist or
-// composer display included.
+// trackFillHolds is fillRowsHold for a track column, the credit row behind an artist, album
+// artist or composer display included.
 func trackFillHolds(col string, rows map[string]storedRow, curTitle itemTitle, cur model.Track) bool {
-	fields := []string{col}
-	switch col {
-	case "artist":
-		fields = append(fields, model.CreditField(model.RoleArtist))
-	case "composer":
-		fields = append(fields, model.CreditField(model.RoleComposer))
-	}
-	return fillRowsHold(fields, rows, func(f, value string) bool {
+	return fillRowsHold(lockSpellings(col), rows, func(f, value string) bool {
 		_, ok := rowReproduces(f, value, curTitle, cur)
 		return ok
 	})
@@ -344,16 +403,19 @@ func trackFieldSilent(col string, tr model.Track, derived []string) bool {
 	return scanFieldValue(col, itemTitle{}, tr) == ""
 }
 
-// sameAlbumTags reports whether a scanned track names the album its stored columns do,
-// by the album title and album artist, or the artist when neither has an album artist.
-func sameAlbumTags(tr, cur model.Track) bool {
-	if identity.MatchKey(tr.Album) != identity.MatchKey(cur.Album) {
-		return false
+// sameAlbumTagsTx reports whether a scanned track names the album its stored columns do, by
+// the album title and the credit the album is filed under (anchorCredit), in any spelling of
+// its artists.
+func sameAlbumTagsTx(ctx context.Context, tx *sql.Tx, tr, cur model.Track) (bool, error) {
+	title, artist, was := identity.MatchKey(tr.Album), identity.MatchKey(anchorCredit(tr)), identity.MatchKey(anchorCredit(cur))
+	if title != identity.MatchKey(cur.Album) {
+		return false, nil
 	}
-	if tr.AlbumArtist != "" || cur.AlbumArtist != "" {
-		return identity.MatchKey(tr.AlbumArtist) == identity.MatchKey(cur.AlbumArtist)
+	if artist == was || title == "" {
+		return artist == was, nil
 	}
-	return identity.MatchKey(tr.Artist) == identity.MatchKey(cur.Artist)
+	_, same, err := oneKeyTx(ctx, tx, []string{identity.ReleaseGroupKey("", artist, tr.Album), identity.ReleaseGroupKey("", was, tr.Album)})
+	return same, err
 }
 
 // reopenLostFillsTx owes a file the enrichment write again when a scan carried a fill
@@ -395,7 +457,7 @@ func copyTrackField(tr *model.Track, cur model.Track, field string) {
 	case "artist":
 		tr.Artist, tr.ArtistSort, tr.Artists = cur.Artist, cur.ArtistSort, cur.Artists
 	case "album_artist":
-		tr.AlbumArtist, tr.AlbumArtistSort = cur.AlbumArtist, cur.AlbumArtistSort
+		tr.AlbumArtist, tr.AlbumArtistSort, tr.AlbumArtists = cur.AlbumArtist, cur.AlbumArtistSort, cur.AlbumArtists
 	case "album":
 		tr.Album, tr.AlbumSort = cur.Album, cur.AlbumSort
 	case "album_sort":
@@ -442,8 +504,8 @@ func keepCreditIDsOfTheSamePeople(tr *model.Track, file model.Track, col string)
 			tr.MBArtistIDs = nil
 		}
 	case "album_artist":
-		was, _ := creditNames(file.AlbumArtist, nil, file.MBAlbumArtistIDs)
-		now, _ := creditNames(tr.AlbumArtist, nil, file.MBAlbumArtistIDs)
+		was, _ := creditNames(file.AlbumArtist, file.AlbumArtists, file.MBAlbumArtistIDs)
+		now, _ := creditNames(tr.AlbumArtist, tr.AlbumArtists, file.MBAlbumArtistIDs)
 		if !foldedNamesEqual(was, now) {
 			tr.MBAlbumArtistIDs = nil
 		}
@@ -471,7 +533,7 @@ func bookColumnOf(field string) string {
 // assigned part's put into a standing book (held) keeps the book's title, author and
 // identifiers as the catalog holds them, and its count of parts unless the assignment gives
 // one: the part's tags name another book, if any, so they say nothing of this one.
-func overlayStoredBookTx(ctx context.Context, tx *sql.Tx, log logger, fileID int64, b *model.Book, item *model.PlayableItem, derived []string, preserveLocks bool, held *model.AssignedPlace, known *resolvedItem) (*scanPrior, error) {
+func overlayStoredBookTx(ctx context.Context, tx *sql.Tx, log logger, fileID, back int64, b *model.Book, item *model.PlayableItem, derived []string, preserveLocks bool, held *model.AssignedPlace, known *resolvedItem) (*scanPrior, error) {
 	if known == nil {
 		var err error
 		if known, err = resolveItemTx(ctx, tx, log, item.Kind, item.IdentityKey, bookAdoptKey{author: b.Author, title: item.Title}); err != nil {
@@ -482,7 +544,7 @@ func overlayStoredBookTx(ctx context.Context, tx *sql.Tx, log logger, fileID int
 	if id == 0 {
 		return nil, nil
 	}
-	rows, err := storedRowsTx(ctx, tx, id)
+	rows, err := storedRowsTx(ctx, tx, id, back)
 	if err != nil {
 		return nil, err
 	}

@@ -527,6 +527,7 @@ func TestDetachOwesTheEnrichedIDOnlyWhereItWasWritten(t *testing.T) {
 	if err := st.SettleEnrichmentWrite(ctx, memberFile(t, st, pid1), 0, at, 0); err != nil {
 		t.Fatalf("settle the write: %v", err)
 	}
+	writeReleaseIDs(t, st, memberFile(t, st, pid1), model.ReleaseIDs{Release: release, Group: group})
 	for _, c := range []struct {
 		item  model.PID
 		album bool

@@ -227,8 +227,8 @@ func TestAnAlbumSortEditTouchesTheAlbumChainOnly(t *testing.T) {
 	itemID := int64(scalarInt(t, st, "SELECT id FROM playable_item WHERE pid = ?", string(pid)))
 	aff := newAffectedRollups()
 	if err := st.writeTx(ctx, func(tx *sql.Tx) error {
-		_, err := editTrackFieldsTx(ctx, tx, st.log, itemID, []string{"album_sort"}, map[string]string{"album_sort": "Uno"},
-			"test", aff)
+		_, _, err := editTrackFieldsTx(ctx, tx, st.log,
+			editEntry{itemID: itemID, fields: []string{"album_sort"}, norm: map[string]string{"album_sort": "Uno"}}, "test", aff)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -249,8 +249,8 @@ func TestAGenreEditTouchesTheGenresOnly(t *testing.T) {
 	itemID := int64(scalarInt(t, st, "SELECT id FROM playable_item WHERE pid = ?", string(pid)))
 	aff := newAffectedRollups()
 	if err := st.writeTx(ctx, func(tx *sql.Tx) error {
-		if _, err := editTrackFieldsTx(ctx, tx, st.log, itemID, []string{"genre"}, map[string]string{"genre": "Jazz; Blues"},
-			"test", aff); err != nil {
+		if _, _, err := editTrackFieldsTx(ctx, tx, st.log,
+			editEntry{itemID: itemID, fields: []string{"genre"}, norm: map[string]string{"genre": "Jazz; Blues"}}, "test", aff); err != nil {
 			return err
 		}
 		return maintainRollupsTx(ctx, tx, aff, nowNS())

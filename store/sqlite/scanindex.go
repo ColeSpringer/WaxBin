@@ -566,12 +566,17 @@ func (s *Store) UpdateFileStateIfUnchanged(ctx context.Context, in model.FileSta
 			// read to say so. A cover the disk gave an item the file backs follows it. The
 			// write put the catalog's own picture in the file, so it replaces no cover a
 			// user or a provider set, as a read of the file could.
-			if in.Cover == nil {
-				return nil
-			}
 			var fileID int64
 			if err := tx.QueryRowContext(ctx, "SELECT id FROM file WHERE pid = ?", string(in.FilePID)).Scan(&fileID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if in.ReleaseIDs != nil {
+				if err := s.writtenReleaseIDsTx(ctx, tx, fileID, *in.ReleaseIDs); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+			}
+			if in.Cover == nil {
+				return nil
 			}
 			if err := recordFileFrontTx(ctx, tx, fileID, &seen); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)

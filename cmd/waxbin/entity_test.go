@@ -361,3 +361,20 @@ func TestEntityMergeViewsJSON(t *testing.T) {
 		t.Errorf("view = %s, want no merges key when nothing merged", b)
 	}
 }
+
+// TestRenameOutcomeLineNamesWhatMoved: the line counts the halves a rename has, so an author
+// credited on books alone does not read as having moved no member. The counts are of what
+// carries the rename, which a second run of it finds in place, so the line does not say they
+// were renamed.
+func TestRenameOutcomeLineNamesWhatMoved(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		members, credits int
+		want             string
+	}{{2, 0, "2 member(s) carry the rename; "}, {2, 1, "2 member(s) and 1 credit(s) carry the rename; "}, {0, 3, "3 credit(s) carry the rename; "}} {
+		got := renameOutcomeLine(model.MergeArtist, "p", &model.EntityRenameReport{Outcome: model.EntityRenamed, Members: c.members, Credits: c.credits})
+		if !strings.HasPrefix(got, c.want) {
+			t.Errorf("line for %d members and %d credits = %q, want it to open %q", c.members, c.credits, got, c.want)
+		}
+	}
+}

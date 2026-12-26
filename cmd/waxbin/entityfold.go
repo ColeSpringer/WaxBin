@@ -30,10 +30,11 @@ func newEntityFoldsCmd(g *globals) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "folds <artist|release_group|album|genre|series>",
-		Short: "List the keys merges folded into an entity",
+		Short: "List the keys folded into an entity",
 		Long: "A merge folds each loser's key into the survivor, so a file still spelled the " +
 			"loser's way resolves to the survivor when it is read again instead of bringing the " +
-			"loser back; a locked rename folds the key it left the same way. This lists them a " +
+			"loser back; a locked rename folds the key it left the same way, and an organize " +
+			"each folder but one of an album it spread over several. This lists them a " +
 			"page at a time in key order, with the spelling each key was read from (and an " +
 			"album's folder) beside the entity it names now. A key holding separators (an " +
 			"album's or a release group's) is printed quoted, the form `entity unfold` takes back.",

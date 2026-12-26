@@ -76,6 +76,9 @@ type EntityMerge struct {
 // before it, "genre:hip hop"). Name is the spelling the key was read from, for a person to
 // recognize, and for an album Folder is the folder its members sat in below the root of
 // the library LibraryPID names (both empty when none sat under one).
+//
+// An album's own key names one folder, so an organize that puts its files in several folds
+// the others into it, until the last file there leaves.
 type EntityFold struct {
 	EntityType MergeEntity
 	Key        string

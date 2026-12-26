@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,28 +41,45 @@ type TagEdit struct {
 	// surrounding space as identifiers are written: the file keeps any other value the key
 	// holds, and one naming none of them is left as it was. Apply honors it.
 	Drop []string
+	// Book marks an edit of a book's field, which a scan reads by the audiobook conventions.
+	// A file naming the same authors or narrators (identity.SplitCredits) keeps its own marks
+	// between them, and one saying "(Unabridged)" after its title goes on saying it.
+	Book bool
+	// people, set by CreditEdit, are the people Values name.
+	people []string
 	// credit, set by CreditIDsClear, holds a clear back from a file whose credit already
 	// names these people.
 	credit *creditNames
 }
 
-// creditNames is the people a credit names, under its catalog field.
+// CreditEdit is the edit that credits names on a track under key, a role's (RoleTagKey), or
+// clears it for none. A file crediting them already keeps the marks it has between them
+// ("feat."), as the catalog keeps the display it shows.
+func CreditEdit(key string, names []string) TagEdit {
+	return TagEdit{Key: key, Values: CreditTagValues(key, names), people: names}
+}
+
+// creditNames is the people a credit names, under its catalog field, and for each the match
+// keys the catalog knows that artist by.
 type creditNames struct {
 	field string
 	names []string
+	known [][]string
 }
 
 // CreditIDsClear is the edit clearing the MusicBrainz ids a file lists beside its artist
 // credit (field "artist") or album artist credit ("album_artist"), applied only where the
 // credit the file states before the write names other people than names. The file pairs
 // its ids with its names by position, so a credit rewritten to name others would hand them
-// to whoever it names now, while a respelling keeps them. ok is false for another field.
-func CreditIDsClear(field string, names []string) (TagEdit, bool) {
+// to whoever it names now, while a respelling keeps them. known is the match keys the
+// catalog knows each of names by (Catalog.ArtistSpellings), nil for none: a name merged into
+// another is the same artist. ok is false for another field.
+func CreditIDsClear(field string, names []string, known [][]string) (TagEdit, bool) {
 	key := map[string]string{"artist": ArtistIDTagKey, "album_artist": AlbumArtistIDTagKey}[field]
 	if key == "" {
 		return TagEdit{}, false
 	}
-	return TagEdit{Key: key, credit: &creditNames{field: field, names: names}}, true
+	return TagEdit{Key: key, credit: &creditNames{field: field, names: names, known: known}}, true
 }
 
 // fieldTagKeys maps a catalog metadata field name to its canonical WaxLabel tag key.
@@ -189,30 +207,32 @@ func DerivedSortPairs(kind model.Kind) []DerivedSortPair {
 }
 
 // roleTagKeys maps a contributor role to its canonical WaxLabel tag key for on-disk
-// write-back. Only a track's credit write-back reads it (writeBackItemEdits, the track
-// branch). A book's credits never come here: they write through the book field path
-// (bookRoleField in credits.go), where author rides ALBUMARTIST, narrator NARRATOR and
-// COMPOSER, and translator or editor are refused. The narrator entry stays so every role
-// with a canonical key is listed, and nothing reaches it.
+// write-back. What reads it is the write of a track's credit that the item shows in no text of
+// its own (creditShown in credits.go), a producer or a lyricist, and of a composer credit set
+// anew. Every credit an item does show is written as an edit of the field that shows it
+// (creditsAsFields): a track's artist and album artist, and a book's author and narrator. A
+// book's translator and editor are refused. The entries nothing reaches stay so that every
+// role with a canonical key is listed.
 var roleTagKeys = map[model.ContributorRole]string{
-	model.RoleArtist:    string(tag.Artist),
-	model.RoleComposer:  string(tag.Composer),
-	model.RoleLyricist:  string(tag.Lyricist),
-	model.RoleConductor: string(tag.Conductor),
-	model.RolePerformer: string(tag.Performer),
-	model.RoleRemixer:   string(tag.Remixer),
-	model.RoleProducer:  string(tag.Producer),
-	model.RoleEngineer:  string(tag.Engineer),
-	model.RoleMixer:     string(tag.Mixer),
-	model.RoleArranger:  string(tag.Arranger),
-	model.RoleWriter:    string(tag.Writer),
-	model.RoleDJMixer:   string(tag.DJMixer),
-	model.RoleNarrator:  string(tag.Narrator),
+	model.RoleArtist:      string(tag.Artist),
+	model.RoleAlbumArtist: string(tag.AlbumArtist),
+	model.RoleComposer:    string(tag.Composer),
+	model.RoleLyricist:    string(tag.Lyricist),
+	model.RoleConductor:   string(tag.Conductor),
+	model.RolePerformer:   string(tag.Performer),
+	model.RoleRemixer:     string(tag.Remixer),
+	model.RoleProducer:    string(tag.Producer),
+	model.RoleEngineer:    string(tag.Engineer),
+	model.RoleMixer:       string(tag.Mixer),
+	model.RoleArranger:    string(tag.Arranger),
+	model.RoleWriter:      string(tag.Writer),
+	model.RoleDJMixer:     string(tag.DJMixer),
+	model.RoleNarrator:    string(tag.Narrator),
 }
 
 // RoleTagKey returns the canonical WaxLabel tag key an on-disk write uses for a
-// contributor role, and whether the role has one wired for write-back. Only a track's
-// credits are written through it; a book's go through the book field path instead.
+// contributor role, and whether the role has one wired for write-back. Only the credits of
+// a track that no field of its own shows are written through it.
 func RoleTagKey(role model.ContributorRole) (string, bool) {
 	k, ok := roleTagKeys[role]
 	return k, ok
@@ -220,15 +240,16 @@ func RoleTagKey(role model.ContributorRole) (string, bool) {
 
 // CreditTagValues shapes a track credit's names for its on-disk key. A multivalued
 // key (ARTIST, PERFORMER, PRODUCER) takes one value per holder, which is what the key
-// means and what every reader expects. A single-valued key (CONDUCTOR, REMIXER,
-// NARRATOR) takes the names joined with "; ", the separator identity.SplitCredits
-// splits back apart: the tag library stores several values on such a key faithfully,
-// but its typed projection, WaxBin's own reader included, sees only the first, so two
-// conductors written as two values read back as one. The book path joins every key
-// the same way for its own reason (its scanner reads a single string), see the
-// KindBook arm of writeBackItemEdits.
+// means and what every reader expects. So does ALBUMARTIST, whose values WaxBin reads one
+// by one: joined, they would file the album under the whole text rather than its first
+// artist. Any other single-valued key (CONDUCTOR, REMIXER, NARRATOR) takes the names
+// joined with "; ", the separator identity.SplitCredits splits back apart: the tag
+// library stores several values on such a key faithfully, but its typed projection,
+// WaxBin's own reader included, sees only the first, so two conductors written as two
+// values read back as one. The book path joins every key and leaves the writer to keep
+// apart what a file states apart (keptApart), see the KindBook arm of writeBackItemEdits.
 func CreditTagValues(key string, names []string) []string {
-	if len(names) <= 1 || tag.Key(key).Multivalued() {
+	if k := tag.Key(key); len(names) <= 1 || k.Multivalued() || k == tag.AlbumArtist {
 		return names
 	}
 	return []string{strings.Join(names, "; ")}
@@ -386,6 +407,9 @@ type WriteResult struct {
 	// cover once the write is in, nil for none. After a clear that is a back cover or a
 	// booklet scan the file still holds, which a read falls back to.
 	Cover *model.ArtImage
+	// ReleaseIDs is set by a write that named the tags of the release or its group: the ids
+	// a read finds in the file once the write is in.
+	ReleaseIDs *model.ReleaseIDs
 }
 
 // unrepresentedCodes are the WaxLabel warning codes that mean the write was lossy:
@@ -531,6 +555,10 @@ func writeWarnings(ws []waxlabel.Warning) []model.TagWriteWarning {
 		for _, k := range w.Keys {
 			e := mw
 			e.Key = string(k)
+			// Several album artists are read back, whatever other readers make of them.
+			if w.Code == waxlabel.WarnSingleValuedMulti && k == tag.AlbumArtist {
+				e.Unrepresented = false
+			}
 			out = append(out, e)
 		}
 	}
@@ -557,6 +585,9 @@ func WithOutputGain(q78 int) ApplyOption {
 // hash so the caller can update the catalog's file row through the optimistic
 // file-state seam. A no-op edit set reports Changed=false without rewriting.
 //
+// A tag a scan reads as the value it is given is left as it stands (readsAs), whatever more it
+// says, and a list a file states in a value each stays apart (keptApart).
+//
 // An error means the file was not rewritten, apart from the one narrow exception
 // commitPlan documents (a landed write whose hash cannot be read; the next scan
 // heals it). A write whose bytes landed but whose post-commit step failed reports
@@ -569,7 +600,23 @@ func (w *Writer) Apply(ctx context.Context, path string, edits []TagEdit, opts .
 	if len(edits) == 0 && o.outputGain == nil {
 		return &WriteResult{Changed: false}, nil
 	}
-	return writeTags(ctx, "meta.Writer.Apply", path, applyEdits(edits, o), nil)
+	res, err := writeTags(ctx, "meta.Writer.Apply", path, applyEdits(edits, o), nil)
+	if err != nil || !res.Changed || !slices.ContainsFunc(edits, namesRelease) {
+		return res, err
+	}
+	doc, err := waxlabel.ParseFile(ctx, path)
+	if err != nil {
+		// The bytes are in, and the next scan reads what they say.
+		return res, nil
+	}
+	ids := doc.Fields().MusicBrainz
+	res.ReleaseIDs = &model.ReleaseIDs{Release: strings.TrimSpace(ids.ReleaseID), Group: strings.TrimSpace(ids.ReleaseGroupID)}
+	return res, nil
+}
+
+// namesRelease reports whether an edit is of a tag that names the file's release or its group.
+func namesRelease(e TagEdit) bool {
+	return e.Key == string(tag.MBReleaseID) || e.Key == string(tag.MBReleaseGroupID)
 }
 
 // Check prepares the write Apply would make of edits to the file at path and writes
@@ -614,15 +661,21 @@ func applyEdits(edits []TagEdit, o applyOptions) func(*waxlabel.Document, *waxla
 			stated = statedCredits(doc)
 		}
 		for _, e := range edits {
-			if e.credit != nil && samePeople(stated[e.credit.field], e.credit.names) {
+			if e.credit != nil && e.credit.sameAs(stated[e.credit.field]) {
 				continue
 			}
-			k := tag.Key(e.Key)
+			k := waxlabel.ResolveAlias(tag.Key(e.Key))
+			held, _ := doc.Get(k)
 			switch {
+			case len(e.people) > 0 && slices.Equal(creditedIn(k, held), e.people):
+			case len(e.Values) == 1 && readsAs(k, readFrom(doc, k, held), e):
+			case len(e.Values) == 1 && len(held) > 1 && keptApart(k, e.Book):
+				ed.Set(k, trimAll(strings.Split(e.Values[0], ";"))...)
+			case e.Book && k == tag.Album && len(e.Values) == 1:
+				ed.Set(k, keepAbridged(e.Values[0], first(held)))
 			case len(e.Values) > 0:
 				ed.Set(k, e.Values...)
 			case len(e.Drop) > 0:
-				held, _ := doc.Get(k)
 				kept := slices.DeleteFunc(slices.Clone(held), func(v string) bool {
 					return slices.ContainsFunc(e.Drop, func(d string) bool {
 						return strings.EqualFold(strings.TrimSpace(v), strings.TrimSpace(d))
@@ -645,24 +698,109 @@ func applyEdits(edits []TagEdit, o applyOptions) func(*waxlabel.Document, *waxla
 	}
 }
 
-// statedCredits is the people a file's artist and album artist credits name, as a scan
-// reads them: a stated list of several, else the one credit split.
-func statedCredits(doc *waxlabel.Document) map[string][]string {
-	f := doc.Fields()
-	artists := trimAll(f.Artists)
-	if len(artists) < 2 {
-		artists = identity.SplitPerformerCredit(strings.TrimSpace(first(f.Artists)))
+// readsAs reports whether a scan of a file holding held under k reads the one value an edit
+// gives it already. A tag can say more than the catalog shows of it (the day of a date, a
+// second comment, genres in a value each), and a value sent back as it was shown says nothing
+// against the rest. A list read value by value, a credit's artists or their ids, never does:
+// "Tyler, The Creator" is one artist or two by how many values state it.
+func readsAs(k tag.Key, held []string, e TagEdit) bool {
+	held = trimAll(held)
+	if len(held) == 0 {
+		return false
 	}
-	return map[string][]string{
-		"artist":       artists,
-		"album_artist": identity.SplitPerformerCredit(strings.TrimSpace(f.AlbumArtist)),
+	read := held[0]
+	switch {
+	case keptApart(k, e.Book):
+		read = joinValues(held)
+	case k == tag.RecordingDate:
+		read = strconv.Itoa(leadingYear(read))
+	case k.NumberPair():
+		n, _ := tag.ParseNumPair(read, "")
+		read = strconv.Itoa(n)
+	case k == tag.BPM:
+		read = strconv.Itoa(bpmFromTag(read))
+	case k == tag.Grouping:
+		read = PackSeriesGrouping(parseSeries(read))
+	case k == tag.AlbumArtist && len(held) > 1, k != tag.Comment && (!k.Known() || k.Multivalued()):
+		return false
 	}
+	if e.Book && (k == tag.AlbumArtist || k == tag.Narrator || k == tag.Composer) {
+		return slices.Equal(SplitCredits(read), SplitCredits(e.Values[0]))
+	}
+	return read == e.Values[0]
 }
 
-// samePeople reports whether two credits name the same people in the same order, by match
-// key.
-func samePeople(a, b []string) bool {
-	return slices.EqualFunc(a, b, func(x, y string) bool { return identity.MatchKey(x) == identity.MatchKey(y) })
+// readFrom is the values a scan reads the field of k from: held, those under it, or the ones
+// under a key the reader takes the field from where k states none (tagsFromDoc), a year from
+// the release or original date and a tempo from TBPM.
+func readFrom(doc *waxlabel.Document, k tag.Key, held []string) []string {
+	switch k {
+	case tag.RecordingDate:
+		for _, from := range []tag.Key{k, tag.ReleaseDate, tag.OriginalDate} {
+			if v, _ := doc.Get(from); leadingYear(first(trimAll(v))) > 0 {
+				return v
+			}
+		}
+	case tag.BPM:
+		if len(trimAll(held)) == 0 {
+			held, _ = doc.Get(tbpmKey)
+		}
+	}
+	return held
+}
+
+// keptApart reports a key whose list an edit writes as one text, "; " between the names, and
+// a scan reads the same whether the file holds that text or a value for each. A track's
+// album artist is not one: the text is what its album is filed under, or the first value.
+func keptApart(k tag.Key, book bool) bool {
+	return k == tag.Genre || k == tag.Composer || book && k == tag.AlbumArtist
+}
+
+// keepAbridged is a book's new title with the abridged marker held, the title the file states,
+// ends in, unless the new one ends in one of its own.
+func keepAbridged(title, held string) string {
+	_, marker := CutAbridged(held)
+	if _, own := CutAbridged(title); marker == "" || own != "" {
+		return title
+	}
+	return title + " " + marker
+}
+
+// statedCredits is the people a file's artist and album artist credits name.
+func statedCredits(doc *waxlabel.Document) map[string][]string {
+	out := map[string][]string{}
+	for field, k := range map[string]tag.Key{"artist": tag.Artist, "album_artist": tag.AlbumArtist} {
+		held, _ := doc.Get(k)
+		out[field] = creditedIn(k, held)
+	}
+	return out
+}
+
+// creditedIn is the people a track's file credits in the values held under k, read as a scan
+// reads them: an artist or album artist by a value each, one value and every other role split.
+func creditedIn(k tag.Key, held []string) []string {
+	if held = trimAll(held); k != tag.Artist && k != tag.AlbumArtist {
+		return identity.SplitCredits(joinValues(held))
+	}
+	if len(held) > 1 {
+		return held
+	}
+	return identity.SplitPerformerCredit(first(held))
+}
+
+// sameAs reports whether a file's credit names the same people in the same order: each by the
+// match key of the name, or one the catalog knows that artist by.
+func (c *creditNames) sameAs(stated []string) bool {
+	if len(stated) != len(c.names) {
+		return false
+	}
+	for i, name := range stated {
+		key := identity.MatchKey(name)
+		if key != identity.MatchKey(c.names[i]) && (i >= len(c.known) || !slices.Contains(c.known[i], key)) {
+			return false
+		}
+	}
+	return true
 }
 
 // ErrNotCustomTag is the cause of an ApplyCustomTags refusal that no later write-back

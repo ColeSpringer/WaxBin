@@ -83,10 +83,12 @@ func (o EntityEditOptions) Attribution() model.Attribution {
 // write put it on, enrichment's tag write or a set's write-back. The strip is what makes
 // the clear durable: without it those files still name the id, so the linkage returns on
 // the next scan that re-resolves them, which is their next retag, move, or content change
-// rather than every scan. A clear without write-back, or one whose strip a file refused, leaves the strip
-// owed on those files, and the next clear with write-back takes it off them too, so
-// repeating the clear (with opts.Force while the field is locked) is how it is paid; the
-// report's StripsOwed counts the member files still owing it once the call is done. A set
+// rather than every scan. The songs stay on the album without the id, but for one of another
+// title that nothing else had put there, which goes to the album its tags name. A clear
+// without write-back, or one whose strip a file refused, leaves the strip owed on those files,
+// and the next clear with write-back takes it off them too, so repeating the clear (with
+// opts.Force while the field is locked) is how it is paid; the report's StripsOwed counts the
+// member files still owing it once the call is done. A set
 // id is written only when every member file can take it, and is otherwise held from all
 // of them and left owed. Write-back runs after the catalog edit committed, so a file that
 // cannot be written, or an id held, is reported through a *WriteBackError while the entity
@@ -210,7 +212,7 @@ func (l *Library) writeBackEntity(ctx context.Context, entityType model.MergeEnt
 	case clears:
 		// A file strips what its owed row holds: the ids this clear took back that it can
 		// name, and an earlier clear's.
-		err = l.stripOwedIDs(ctx, "waxbin.EditEntity", files, []string{idKey}, tagEdits, owed, wbErr)
+		err = l.stripOwedIDs(ctx, "waxbin.EditEntity", files, []string{idKey}, tagEdits, nil, owed, wbErr)
 	case len(tagEdits) > 0:
 		err = l.writeBackFiles(ctx, "waxbin.EditEntity", model.OriginEdit, files, wbErr, nil, owed,
 			wholeFile(func(w *meta.Writer, path string) (*meta.WriteResult, error) {
@@ -294,7 +296,7 @@ var releaseIDTags = map[string]string{
 // taking the same edits are written in one pass, and a file with nothing to write is left
 // out.
 func (l *Library) stripOwedIDs(ctx context.Context, op string, files []model.ItemFileRef, keys []string,
-	values []meta.TagEdit, settles []string, wbErr *WriteBackError) error {
+	values []meta.TagEdit, refusals, settles []string, wbErr *WriteBackError) error {
 	pids := make([]model.PID, len(files))
 	for i, ref := range files {
 		pids[i] = ref.FilePID
@@ -343,7 +345,7 @@ func (l *Library) stripOwedIDs(ctx context.Context, op string, files []model.Ite
 		p.files = append(p.files, ref)
 	}
 	for _, p := range passes {
-		if err := l.writeBackFiles(ctx, op, model.OriginEdit, p.files, wbErr, nil, settles,
+		if err := l.writeBackFiles(ctx, op, model.OriginEdit, p.files, wbErr, refusals, settles,
 			func(w *meta.Writer, path string) (fileWrite, error) {
 				res, err := w.Apply(ctx, path, p.edits)
 				return fileWrite{res: res, strips: p.strips}, err

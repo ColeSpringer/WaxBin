@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -130,6 +131,10 @@ func normalizeEdits(edits map[string]string, op string) ([]string, map[string]st
 // the lock, and LockUnchanged leaves whatever was there. One item change delta is
 // emitted at the end.
 //
+// A track's artist, album artist or album set to the value it holds is recorded like any
+// other field and re-resolves nothing: the artists a file states one by one stay those
+// artists, and the track stays on its album (editEntry.overlayTrack).
+//
 // The edit is DB-only. On-disk tags are left alone; the facade's opt-in write-back
 // handles those. A locked field is refused with CodeLocked unless force is set. A
 // field that does not apply to the item's kind, such as artist on a book or author on
@@ -187,12 +192,12 @@ func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []e
 		}
 	}
 	affected := newAffectedRollups()
-	if err := renameEntitiesForEditsTx(ctx, tx, log, entries, nil, mergeByItems, affected, op); err != nil {
+	if err := renameEntitiesForEditsTx(ctx, tx, log, entries, nil, nil, mergeByItems, affected, op); err != nil {
 		return nil, err
 	}
 	edited := make([]model.PID, 0, len(entries))
 	for i, e := range entries {
-		cleared, err := applyItemEditTx(ctx, tx, log, e.pid, e.itemID, e.kind, e.fields, e.norm, attr, lock, op, affected)
+		cleared, err := applyItemEditTx(ctx, tx, log, e, attr, lock, op, affected)
 		if err != nil {
 			return nil, err
 		}
@@ -219,11 +224,47 @@ type editEntry struct {
 	kind   string
 	fields []string
 	norm   map[string]string
-	// credits is the credit path's already-cleaned name list, used by the rename
-	// pre-pass verbatim. The norm value is the joined display, and no splitter can
-	// recover the list from it: "Gaiman & Pratchett" is one author, and "A, B" is two.
-	// Nil on the scalar edit path, which splits the value as it always did.
-	credits []string
+	// lists holds the names of a field whose credit somebody states name by name: the
+	// credit path's already-cleaned list, or a rename's. The norm value is the joined
+	// display, and no splitter can recover the list from it: "Gaiman & Pratchett" is one
+	// author, and "A, B" is two. The scalar edit path has none and splits the value as it
+	// always did.
+	lists map[string][]string
+	// settled are the fields of an artist rename's entry whose value the item holds already.
+	// They count for the pre-pass and the report, and are neither applied nor refused over a
+	// lock.
+	settled []string
+	// was is how a track was filed before the batch's rename pre-pass, which has since renamed
+	// the artists its stored credits name and moved its album (buildRenameMember). It is nil
+	// for an entry that edits no key.
+	was *filing
+}
+
+// writes lists the entry's fields less the settled ones, those an edit writes to the item.
+func (e editEntry) writes() []string {
+	return slices.DeleteFunc(slices.Clone(e.fields), func(f string) bool { return slices.Contains(e.settled, f) })
+}
+
+// overlayTrack applies the entry's value for field f to tr, and reports whether the value
+// is one tr did not hold. A chain-key field sent as it stands is not applied, so the artists
+// a file states one by one stay those artists and nothing files the track again.
+func (e editEntry) overlayTrack(tr *model.Track, f, op string) (bool, error) {
+	changed := e.norm[f] != scanFieldValue(f, itemTitle{}, *tr)
+	names := e.lists[f]
+	if !changed && names == nil && editKeyFields[f] {
+		return false, nil
+	}
+	if err := applyTrackEdit(tr, f, e.norm[f], op); err != nil {
+		return false, err
+	}
+	switch {
+	case names == nil:
+	case f == "artist":
+		tr.Artists = names
+	case f == "album_artist":
+		tr.AlbumArtists = names
+	}
+	return changed || names != nil, nil
 }
 
 // collectEditEntriesTx resolves and validates every edit target in caller order, ahead
@@ -241,7 +282,7 @@ func collectEditEntriesTx(ctx context.Context, tx *sql.Tx, targets []editEntry, 
 		if err != nil {
 			return nil, err
 		}
-		if err := validateEditTargetTx(ctx, tx, itemID, kind, e.fields, force, op); err != nil {
+		if err := validateEditTargetTx(ctx, tx, itemID, kind, e.writes(), force, op); err != nil {
 			// A locked field is skippable when skipLocked is set; a kind mismatch
 			// always aborts the batch (the field set is wrong for that item).
 			if skipLocked && waxerr.Is(err, waxerr.CodeLocked) {
@@ -293,23 +334,20 @@ func validateEditTargetTx(ctx context.Context, tx *sql.Tx, itemID int64, kind st
 // row per field, and emits one item change delta. It does NOT call maintainRollupsTx.
 // It returns the totals it cleared beside a renumbered track's number, which the edit
 // changed as surely as the fields it names.
-func applyItemEditTx(ctx context.Context, tx *sql.Tx, log logger, itemPID model.PID, itemID int64, kind string, fields []string, norm map[string]string, attr model.Attribution, lock model.LockChange, op string, affected *affectedRollups) ([]string, error) {
+func applyItemEditTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry, attr model.Attribution, lock model.LockChange, op string, affected *affectedRollups) ([]string, error) {
 	var cleared []string
-	switch kind {
+	var kept map[string]bool
+	var err error
+	switch e.kind {
 	case string(model.KindTrack):
-		c, err := editTrackFieldsTx(ctx, tx, log, itemID, fields, norm, op, affected)
-		if err != nil {
-			return nil, err
-		}
-		cleared = c
+		cleared, kept, err = editTrackFieldsTx(ctx, tx, log, e, op, affected)
 	case string(model.KindBook):
-		if err := editBookFieldsTx(ctx, tx, itemID, fields, norm, op, affected); err != nil {
-			return nil, err
-		}
+		err = editBookFieldsTx(ctx, tx, e.itemID, e.fields, e.norm, op, affected)
 	case string(model.KindEpisode):
-		if err := editEpisodeFieldsTx(ctx, tx, itemID, fields, norm, op); err != nil {
-			return nil, err
-		}
+		err = editEpisodeFieldsTx(ctx, tx, e.itemID, e.fields, e.norm, op)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	// Record a provenance row for every edited field with the caller's attribution and
@@ -317,11 +355,11 @@ func applyItemEditTx(ctx context.Context, tx *sql.Tx, log logger, itemPID model.
 	// names the service that supplied the value. This runs in the same transaction as
 	// the column writes, so the whole edit commits or rolls back together.
 	now := nowNS()
-	for _, f := range fields {
-		if err := upsertEditProvenanceTx(ctx, tx, itemID, f, attr, norm[f], lock, now); err != nil {
+	for _, f := range e.fields {
+		if err := upsertEditProvenanceTx(ctx, tx, e.itemID, f, attr, e.norm[f], lock, now); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		if err := supersedeTwinTx(ctx, tx, itemID, f, lock, affected); err != nil {
+		if err := supersedeTwinTx(ctx, tx, e.itemID, f, lock, kept[f], affected); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
@@ -329,11 +367,11 @@ func applyItemEditTx(ctx context.Context, tx *sql.Tx, log logger, itemPID model.
 	// locked by it: the next edit sets that total without force, and a locked number
 	// keeps it clear on a rescan by the same rule (overlayStoredTrackTx).
 	for _, f := range cleared {
-		if err := upsertEditProvenanceTx(ctx, tx, itemID, f, attr, "", model.LockUnchanged, now); err != nil {
+		if err := upsertEditProvenanceTx(ctx, tx, e.itemID, f, attr, "", model.LockUnchanged, now); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
-	return cleared, appendChange(ctx, tx, "item", itemPID, model.OpUpdate)
+	return cleared, appendChange(ctx, tx, "item", e.pid, model.OpUpdate)
 }
 
 // entryValuesTx reads each entry's edited fields (editFieldValuesTx) before anything in
@@ -452,7 +490,8 @@ func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits 
 	err = s.writeTx(ctx, func(tx *sql.Tx) error {
 		targets := make([]editEntry, 0, len(unique))
 		for _, pid := range unique {
-			targets = append(targets, editEntry{pid: pid, fields: fields, norm: norm})
+			// A map each, since a book's edit records in it the display the text made there.
+			targets = append(targets, editEntry{pid: pid, fields: fields, norm: maps.Clone(norm)})
 		}
 		entries, err := collectEditEntriesTx(ctx, tx, targets, force, skipLocked, op, &res.Skipped)
 		if err != nil {
@@ -532,15 +571,19 @@ func (s *Store) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit
 // editTrackFieldsTx applies the edits to a track item. It mutates the loaded track,
 // updates the title on playable_item, and when an entity field changed re-resolves
 // the entities and their rollups and rebuilds the FTS row. It returns the totals it
-// cleared beside a renumbering (clearStaleTotalsTx).
-func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, fields []string, edits map[string]string, op string, affected *affectedRollups) ([]string, error) {
-	tr, title, filePath, err := loadTrackForEditTx(ctx, tx, itemID)
+// cleared beside a renumbering (clearStaleTotalsTx), and the fields whose value was the one
+// the track held (editEntry.overlayTrack).
+func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry, op string, affected *affectedRollups) (cleared []string, kept map[string]bool, err error) {
+	itemID, fields, edits := e.itemID, e.fields, e.norm
+	tr, title, place, err := loadTrackForEditTx(ctx, tx, itemID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	loaded := tr
+	kept = map[string]bool{}
 	origComposerSort, origAlbumSort := tr.ComposerSort, tr.AlbumSort
 
-	var touchTitle, touchTrack, touchEntities, relink, editedComposer, editedComposerSort, editedYear bool
+	var touchTitle, touchTrack, touchEntities, relink, resent, editedComposer, editedComposerSort, editedYear bool
 	var editedAlbum, editedAlbumSort bool
 	newTitle := title
 	for _, f := range fields {
@@ -549,8 +592,14 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64
 			touchTitle = true
 			continue
 		}
-		if err := applyTrackEdit(&tr, f, edits[f], op); err != nil {
-			return nil, err
+		changed, err := e.overlayTrack(&tr, f, op)
+		if err != nil {
+			return nil, nil, err
+		}
+		kept[f] = !changed
+		if kept[f] && editKeyFields[f] {
+			resent = true
+			continue
 		}
 		touchTrack = true
 		editedComposer = editedComposer || f == "composer"
@@ -585,78 +634,164 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64
 		}
 		locked, err := fieldLockedTx(ctx, tx, itemID, side.field)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if locked {
 			side.restore()
 		}
 	}
-	cleared, err := clearStaleTotalsTx(ctx, tx, itemID, &tr, edits)
-	if err != nil {
-		return nil, err
+	if cleared, err = clearStaleTotalsTx(ctx, tx, itemID, &tr, edits); err != nil {
+		return nil, nil, err
 	}
 
 	// Title first, so the FTS rebuild below (which reads the item's title from
 	// playable_item) picks up the new value.
 	if touchTitle {
 		if err := writeItemTitleTx(ctx, tx, itemID, newTitle); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
 	if touchTrack {
 		if err := upsertTrack(ctx, tx, itemID, tr); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := setReleaseYearTx(ctx, tx, itemID, tr.Year); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
 	// The album's year follows its members' years, and the album and its release group
 	// take their spellings from what members state.
 	if editedYear || editedAlbumSort {
 		if err := affected.collectAlbumOf(ctx, tx, itemID, editedAlbumSort); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
 
 	switch {
 	case touchEntities && !relink:
 		if err := affected.collectGenres(ctx, tx, itemID); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := syncItemGenres(ctx, tx, itemID, tr.Genres, tr.Genre); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := syncSearchFTS(ctx, tx, itemID, tr); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := affected.collectGenres(ctx, tx, itemID); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	case touchEntities:
-		// Collect the entities the item belongs to now, re-resolve its FKs and genres
-		// from the mutated track (this also rebuilds FTS), and collect the entities it
-		// belongs to after into the caller-supplied set. The caller finalizes the rollups
-		// so a batch unions every item's touched entities and recomputes once.
-		if err := affected.collect(ctx, tx, itemID); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		from := e.was
+		if from == nil {
+			f, err := filingTx(ctx, tx, itemID, loaded, place)
+			if err != nil {
+				return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			from = &f
 		}
-		// No prior path and no file id: an edit moves no file, so the folder the album
-		// key names is the one the item still sits in.
-		if err := resolveAndLinkEntities(ctx, tx, log, itemID, tr, filePath, "", 0, affected); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		if err := refileTrackTx(ctx, tx, log, itemID, *from, tr, place, affected); err != nil {
+			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		if err := affected.collect(ctx, tx, itemID); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-	case touchTitle || editedComposer:
-		// The title and the composer feed the search row too, and the entity branch
+	case touchTitle || editedComposer || resent:
+		// The title and the composer feed the search row too, and so does the name of an
+		// artist the batch renamed around a track that read it already. The entity branch
 		// above is what rebuilds it otherwise.
 		if err := syncSearchFTS(ctx, tx, itemID, tr); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
-	return cleared, nil
+	return cleared, kept, nil
+}
+
+// refileTrackTx re-resolves the FKs and genres of a track an edit left as now, which also
+// rebuilds its search row, and adds the entities it belongs to before and after to the
+// caller-supplied set. from is how it was filed before the edit and before anything the edit
+// renamed. Release ids of its files that lead to another album than the edit's are owed a
+// strip. The caller finalizes the rollups, so a batch unions every item's touched entities and
+// recomputes once.
+func refileTrackTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, from filing, now model.Track, place trackPlace, affected *affectedRollups) error {
+	if err := affected.collect(ctx, tx, itemID); err != nil {
+		return err
+	}
+	keepAlbum, err := editKeepsAlbumTx(ctx, tx, itemID, from, &now, place)
+	if err != nil {
+		return err
+	}
+	// No prior path and no file id: an edit moves no file, so the folder the album
+	// key names is the one the item still sits in.
+	if err := resolveAndLinkEntities(ctx, tx, log, itemID, now, place, "", 0, from, keepAlbum, affected); err != nil {
+		return err
+	}
+	if !keepAlbum && from.stated != (model.ReleaseIDs{}) {
+		if err := releaseStripsFollowTx(ctx, tx, itemID, model.Attribution{Source: model.SourceUser}); err != nil {
+			return err
+		}
+	}
+	return affected.collect(ctx, tx, itemID)
+}
+
+// editKeepsAlbumTx reports whether an edit that left a track, filed as from, as now leaves it on
+// its album, and gives now the release ids that go with where it is.
+//
+// The ids its file names hold a track on the album they lead to (albumByIDsTx) under the title
+// it had or the album's own, and take it there when the edit gives it that album's. Under a
+// third title the edit has taken it off that release, and one detached from it stays off
+// through any other. A track no id holds goes by its names: it stays while its key does
+// not move, moves to another spelling of the same artists that no other album answers to, or is
+// one the album goes on answering by a fold (staysFoldedTx). Both keys are taken under the
+// file's one path, so a folder an organize moved it out of, which the album's key goes on naming
+// while any of it is still there, is no reason to leave.
+func editKeepsAlbumTx(ctx context.Context, tx *sql.Tx, itemID int64, from filing, now *model.Track, place trackPlace) (bool, error) {
+	now.MBReleaseID, now.MBReleaseGroupID = "", ""
+	title := identity.MatchKey(now.Album)
+	var al rekeyAlbum
+	err := tx.QueryRowContext(ctx, "SELECT al.id, al.title, al.match_key FROM track t JOIN album al ON al.id = t.album_id WHERE t.item_id = ?", itemID).Scan(&al.id, &al.title, &al.key)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	kept := title == from.title || title == identity.MatchKey(al.title)
+	led, err := albumByIDsTx(ctx, tx, from.stated, place)
+	if err != nil {
+		return false, err
+	}
+	if led != nil && (led.id == al.id && kept || title != from.title && title == identity.MatchKey(led.title)) {
+		now.MBReleaseID, now.MBReleaseGroupID = from.stated.Release, from.stated.Group
+		return led.id == al.id, nil
+	}
+	if kept {
+		now.MBReleaseGroupID = from.groupID
+	}
+	named, err := namedChainKeys(ctx, tx, *now, place)
+	if err != nil {
+		return false, err
+	}
+	if from.foldKey != "" {
+		if stays, err := staysFoldedTx(ctx, tx, itemID, from.title, named.album, now.Album, place); err != nil || stays {
+			return stays, err
+		}
+	}
+	to, err := albumChainKeys(ctx, tx, *now, place)
+	if err != nil || from.same(to) || to.album != "" && to.album == al.key {
+		return err == nil, err
+	}
+	_, respelled, err := oneKeyTx(ctx, tx, []string{from.album, to.album})
+	if err != nil {
+		return false, err
+	}
+	holder, err := keyHolderTx(ctx, tx, model.MergeAlbum, to.album, al.id)
+	if err != nil || holder != "" || respelled {
+		return respelled && holder == "", err
+	}
+	// Names its own album answers to by a fold, as a rename that merged it there leaves them.
+	if mine, err := entityByFoldTx(ctx, tx, model.MergeAlbum, to.album, 0); err != nil || mine.id == al.id && al.id != 0 {
+		return err == nil, err
+	}
+	into, err := identifiedAlbumNamedTx(ctx, tx, named.album)
+	if err != nil || into == nil {
+		return false, err
+	}
+	return into.id == al.id, foldSongTx(ctx, tx, model.PID(into.pid), named.album, now.Album, place)
 }
 
 // editBookFieldsTx applies the edits to a book item. It mutates the loaded book,
@@ -803,18 +938,20 @@ func applyTrackEdit(tr *model.Track, field, value, op string) error {
 		// contributor rows still follow through resolveAndLinkEntities, and the
 		// release-group anchor falls back to the raw string rather than the split
 		// primary, so a credit edit cannot move a grouping key the same value in a
-		// tag would not move. A new name drops the sort spelling of the one it replaced.
+		// tag would not move. A list stated name by name is edited as the list it is
+		// (identity.EditedCredit). A new name drops the sort spelling of the one it replaced.
 		if value != tr.Artist {
 			tr.ArtistSort = ""
 		}
 		tr.Artist = value
-		tr.Artists = nil
+		tr.Artists = identity.EditedCredit(value, tr.Artists, identity.SplitPerformerCredit)
 	case "album_artist":
 		// A new album artist drops the spelling of the one it replaced, as the artist does.
 		if value != tr.AlbumArtist {
 			tr.AlbumArtistSort = ""
 		}
 		tr.AlbumArtist = value
+		tr.AlbumArtists = identity.EditedCredit(value, tr.AlbumArtists, identity.SplitPerformerCredit)
 	case "album":
 		// So does a new album; editTrackFieldsTx restores a locked album_sort.
 		if value != tr.Album {
@@ -905,6 +1042,15 @@ func applyTrackEdit(tr *model.Track, field, value, op string) error {
 	return nil
 }
 
+// editedPeople is the people an edit of a book's credit to value names, and the display they
+// make: the list the credit held with the names the edit changed, or value split.
+func editedPeople(value string, held []string) ([]string, string) {
+	if names := identity.EditedCredit(value, held, identity.SplitCredits); names != nil {
+		return names, identity.JoinCredits(names)
+	}
+	return identity.CreditDisplay(value)
+}
+
 // applyBookEdit mutates one field of b in place. An author or narrator value splits
 // into contributor entities the same way the scanner splits a credit. It never handles
 // title, which lives on playable_item and is applied by the caller.
@@ -915,12 +1061,12 @@ func applyBookEdit(b *model.Book, field, value, op string) error {
 		// (identity.CreditDisplay): "A & B" is two authors shown as "A, B", and text
 		// naming nobody clears the role. A comma is not a separator, so restating the
 		// display the catalog shows makes the same display again, and then the credits
-		// stand as they are rather than becoming one artist named after the line;
-		// changing the people goes through the credit surface. A new author drops the
-		// sort spelling of the name it replaced, so the key follows the new author. When
+		// stand as they are rather than becoming one artist named after the line, and an
+		// edit of one name in it leaves the others theirs (editedPeople). A new author drops
+		// the sort spelling of the name it replaced, so the key follows the new author. When
 		// author_sort is locked and not itself edited, editBookFieldsTx restores the
 		// locked spelling after the apply loop.
-		names, display := identity.CreditDisplay(value)
+		names, display := editedPeople(value, b.Authors)
 		if display == b.Author {
 			return nil
 		}
@@ -932,7 +1078,7 @@ func applyBookEdit(b *model.Book, field, value, op string) error {
 		b.AuthorSort = value
 	case "narrator":
 		// The author's rule, without a sort spelling to drop.
-		names, display := identity.CreditDisplay(value)
+		names, display := editedPeople(value, b.Narrators)
 		if display == b.Narrator {
 			return nil
 		}
@@ -1020,67 +1166,56 @@ func isCanonicalUUID(s string) bool { return model.IsMBID(s) }
 // primary-file path so an edit can change one field and re-resolve. Genres come from
 // the item_genre links by display name rather than from re-splitting the joined genre
 // column, so an edit that does not touch genre re-applies the same set it read. The
-// file path anchors the folder-keyed AlbumKey, which keeps the album identity stable
-// across re-resolution. The path is nil when the item has no primary file.
-func loadTrackForEditTx(ctx context.Context, tx *sql.Tx, itemID int64) (model.Track, itemTitle, []byte, error) {
-	tr, err := readTrackColumnsTx(ctx, tx, itemID)
+// place anchors the folder-keyed AlbumKey, which keeps the album identity stable across
+// re-resolution.
+func loadTrackForEditTx(ctx context.Context, tx *sql.Tx, itemID int64) (model.Track, itemTitle, trackPlace, error) {
+	const op = "store.EditItemFields"
+	// The primary file's path anchors the folder-keyed album identity, and a track without
+	// one (an archived item) stays keyed by the folder of the album it is on.
+	var place trackPlace
+	err := tx.QueryRowContext(ctx, `SELECT f.path FROM item_file itf JOIN file f ON f.id = itf.file_id
+		WHERE itf.item_id = ? AND itf.role = 'primary'`, itemID).Scan(&place.path)
 	if errors.Is(err, sql.ErrNoRows) {
-		return tr, itemTitle{}, nil, waxerr.New(waxerr.CodeNotFound, "store.EditItemFields", "item has no track row")
+		var key string
+		err = tx.QueryRowContext(ctx, "SELECT al.match_key, "+inTrashExpr+` FROM track t
+			JOIN playable_item pi ON pi.id = t.item_id JOIN album al ON al.id = t.album_id WHERE t.item_id = ?`, itemID).Scan(&key, &place.trashed)
+		place.folder = albumKeyFolder(key)
 	}
-	if err != nil {
-		return tr, itemTitle{}, nil, waxerr.Wrap(waxerr.CodeIO, "store.EditItemFields", err)
-	}
-
-	genres, err := currentItemGenresTx(ctx, tx, itemID)
-	if err != nil {
-		return tr, itemTitle{}, nil, waxerr.Wrap(waxerr.CodeIO, "store.EditItemFields", err)
-	}
-	tr.Genres = genres
-
-	// The credited artists in credited order, exactly as Genres comes from item_genre.
-	// The scan-lock overlay carries this list, so it cannot be left to a re-derive.
-	artists, err := contributorNamesForRoleTx(ctx, tx, itemID, model.RoleArtist)
-	if err != nil {
-		return tr, itemTitle{}, nil, waxerr.Wrap(waxerr.CodeIO, "store.EditItemFields", err)
-	}
-	tr.Artists = artists
-
-	// When the list folds to what splitting the credit yields, it was derived from
-	// the credit rather than stated or curated, so re-resolution must re-split it the
-	// way the scan did: the release-group anchor then falls back to the raw credit
-	// string instead of the split primary, and an unrelated edit (or the scan-lock
-	// overlay on a forced rescan) cannot move the grouping key. A differing list is a
-	// curated credit or a file-stated multi-value one and is kept. The compare folds
-	// each name through MatchKey because the list holds entity display names, and
-	// resolution keeps the first-seen casing: a credit "alpha feat. beta" whose names
-	// resolved onto an existing "Alpha" would never compare equal as spellings. A
-	// merge that renamed an entity away from the credit's name still reads as
-	// stated (the fold differs), which re-anchors that member on the merged name;
-	// the merge doc already owns that a heuristic merge can be re-derived over.
-	if artistListDerived(tr.Artists, identity.SplitPerformerCredit(tr.Artist)) {
-		tr.Artists = nil
-	}
-
-	// The primary file's path anchors the folder-keyed album identity. A missing primary
-	// (an archived item) is fine here. Re-resolution then keys the album by folder ".",
-	// the same as a fully rootless scan would. It is read before the id adoption below,
-	// which needs it to work out which key this member computes on its own.
-	var path []byte
-	err = tx.QueryRowContext(ctx, `SELECT f.path FROM item_file itf JOIN file f ON f.id = itf.file_id
-		WHERE itf.item_id = ? AND itf.role = 'primary'`, itemID).Scan(&path)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return tr, itemTitle{}, nil, waxerr.Wrap(waxerr.CodeIO, "store.EditItemFields", err)
+		return model.Track{}, itemTitle{}, trackPlace{}, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-
-	if err := adoptEntityKeyMBIDs(ctx, tx, itemID, path, &tr); err != nil {
-		return tr, itemTitle{}, nil, waxerr.Wrap(waxerr.CodeIO, "store.EditItemFields", err)
+	tr, err := loadTrackAtTx(ctx, tx, itemID, place)
+	if err != nil {
+		return tr, itemTitle{}, trackPlace{}, err
 	}
-
 	title, err := readItemTitleTx(ctx, tx, itemID)
 	if err != nil {
-		return tr, itemTitle{}, nil, waxerr.Wrap(waxerr.CodeIO, "store.EditItemFields", err)
+		return tr, itemTitle{}, trackPlace{}, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	return tr, title, path, nil
+	return tr, title, place, nil
+}
+
+// loadTrackAtTx is the track of loadTrackForEditTx for a file at place, which says whether its
+// album knows it by a release id (adoptEntityKeyMBIDs).
+func loadTrackAtTx(ctx context.Context, tx *sql.Tx, itemID int64, place trackPlace) (model.Track, error) {
+	const op = "store.EditItemFields"
+	tr, err := readTrackColumnsTx(ctx, tx, itemID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return tr, waxerr.New(waxerr.CodeNotFound, op, "item has no track row")
+	}
+	if err != nil {
+		return tr, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	if tr.Genres, err = currentItemGenresTx(ctx, tx, itemID); err != nil {
+		return tr, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	if tr.Artists, err = statedList(ctx, tx, itemID, model.RoleArtist, tr.Artist, identity.SplitPerformerCredit); err == nil {
+		tr.AlbumArtists, err = statedList(ctx, tx, itemID, model.RoleAlbumArtist, tr.AlbumArtist, identity.SplitPerformerCredit)
+	}
+	if err == nil {
+		err = adoptEntityKeyMBIDs(ctx, tx, itemID, place, &tr)
+	}
+	return tr, waxerr.Wrap(waxerr.CodeIO, op, err)
 }
 
 // applyTitleEdit applies a title or title_sort edit. A new title drops the spelling of the
@@ -1138,9 +1273,56 @@ func readTrackColumnsTx(ctx context.Context, q queryer, itemID int64) (model.Tra
 	return tr, nil
 }
 
-// artistListDerived reports whether a contributor list is the split of the credit,
-// folded element-wise through MatchKey since the list carries entity display names.
-func artistListDerived(names, split []string) bool { return foldedNamesEqual(names, split) }
+// statedList returns the artists an item credits in role, in credited order and spelled as
+// text, the credit's display, spells them, where splitting the text does not give them: a
+// curated credit, or one its file states name by name. It is nil for a list the text gives,
+// which was split from it: re-resolution has to split it again the way the scan did, so the
+// release-group anchor is the raw credit and an edit of another field (or the scan-lock
+// overlay on a forced rescan) cannot move the grouping key.
+func statedList(ctx context.Context, q queryer, itemID int64, role model.ContributorRole, text string, split func(string) []string) ([]string, error) {
+	credited, err := roleCredit(ctx, q, itemID, role)
+	if err != nil {
+		return nil, err
+	}
+	if given, err := creditsNames(ctx, q, credited, split(text)); err != nil || given {
+		return nil, err
+	}
+	return spellCredit(ctx, q, text, credited)
+}
+
+// creditsNames reports whether a credit's artists are the ones names file under, one named
+// twice counted once. It goes by the artists where the names differ, since a credit's text
+// goes on spelling what its file does after a merge or a respelling renamed the artist.
+func creditsNames(ctx context.Context, q queryer, credited creditState, names []string) (bool, error) {
+	if foldedNamesEqual(credited.names, names) {
+		return true, nil
+	}
+	keys := matchKeys(names)
+	spellings, err := artistSpellings(ctx, q, keys)
+	if err != nil {
+		return false, err
+	}
+	var filed []string
+	seen := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		s := spellings[k]
+		if s == nil {
+			return false, nil
+		}
+		if !seen[s[0]] {
+			seen[s[0]], filed = true, append(filed, s[0])
+		}
+	}
+	return slices.Equal(matchKeys(credited.names), filed), nil
+}
+
+// artistByKey returns the id of the artist a match key files under, the one holding it or
+// else the one a fold of it names, and 0 for none.
+func artistByKey(ctx context.Context, q queryer, key string) (int64, error) {
+	var id int64
+	err := q.QueryRowContext(ctx, "SELECT COALESCE("+artistByKeySQL+", 0)", key).Scan(&id)
+	return id, err
+}
 
 // foldedNamesEqual reports whether two name lists match element-wise through MatchKey.
 func foldedNamesEqual(a, b []string) bool {
@@ -1155,51 +1337,61 @@ func foldedNamesEqual(a, b []string) bool {
 	return true
 }
 
-// adoptEntityKeyMBIDs carries the release ids an item's current album and release_group
-// rows are keyed on into the loaded track, so re-resolution computes the keys those rows
-// actually own and an MBID-identified album is never re-keyed heuristically. Keys store
-// the id lowercase and the identity functions lowercase again, so the round trip is
-// stable. An item with no album is a no-op.
+// matchKeys folds each of names (identity.MatchKey).
+func matchKeys(names []string) []string {
+	keys := make([]string, len(names))
+	for i, n := range names {
+		keys[i] = identity.MatchKey(n)
+	}
+	return keys
+}
+
+// adoptEntityKeyMBIDs gives a loaded track the release ids its album knows it by: those its file
+// names (file.release_mbid), where they lead to the album and the group it is on. They then
+// make the keys a scan of the file does, and an album keyed on its release id is not re-keyed
+// by the names of its tracks.
 //
-// It reads the match_key prefix first, and the mbid column only as a fallback, for a
-// member whose own computed key would not find the album it is on. The column alone is
-// not enough evidence: enrichment fills it on heuristically keyed rows too, and lending
-// it to every member would make the whole album compute an mbid: key, which the chain
-// rename would then write onto the row, and the album's untagged members would miss it
-// forever. Lending it only where the heuristic key misses is exactly the population
-// resolve-time adoption creates, a member joined to a heuristically keyed album by the id
-// in its own file. Without the fallback that member drops its ids on any entity-touching
-// edit and forks onto an album of its own until something re-resolves it.
-//
-// Taking one member out of an identified album is therefore a gesture of its own rather
-// than something an edit can express: DetachItemFromMBIDAlbum (detach.go) re-resolves the
-// member with both ids emptied.
-func adoptEntityKeyMBIDs(ctx context.Context, tx *sql.Tx, itemID int64, path []byte, tr *model.Track) error {
-	var albumKey, rgKey, albumMBID sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT al.match_key, rg.match_key, al.mbid FROM track t
+// A track of an album keyed by its names is lent the id only where its own names miss that
+// key. The album's other tracks may have no id, and were all of them to compute the id's key,
+// the chain rename would write it onto the row and lose those for good. One whose file names
+// no more than the release group is lent that id the same way.
+func adoptEntityKeyMBIDs(ctx context.Context, tx *sql.Tx, itemID int64, place trackPlace, tr *model.Track) error {
+	stated, err := place.statedTx(ctx, tx, itemID)
+	if err != nil || stated == (model.ReleaseIDs{}) {
+		return err
+	}
+	var albumID, rgID sql.NullInt64
+	var albumKey, rgKey sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT al.id, al.match_key, rg.id, rg.match_key FROM track t
 		LEFT JOIN album al ON al.id = t.album_id
 		LEFT JOIN release_group rg ON rg.id = al.release_group_id
-		WHERE t.item_id = ?`, itemID).Scan(&albumKey, &rgKey, &albumMBID)
-	if err != nil {
+		WHERE t.item_id = ?`, itemID).Scan(&albumID, &albumKey, &rgID, &rgKey); err != nil {
 		return err
 	}
-	if id, ok := strings.CutPrefix(rgKey.String, "mbid:"); ok {
-		tr.MBReleaseGroupID = id
+	if strings.HasPrefix(rgKey.String, mbidKeyPrefix) {
+		if named, err := namesGroupTx(ctx, tx, stated, rgID.Int64); err != nil {
+			return err
+		} else if named {
+			tr.MBReleaseGroupID = stated.Group
+		}
 	}
-	if id, ok := strings.CutPrefix(albumKey.String, "mbid:"); ok {
-		tr.MBReleaseID = id
-		return nil
-	}
-	if albumKey.String == "" || albumMBID.String == "" {
-		return nil
-	}
-	_, _, own, err := albumChainKeys(ctx, tx, *tr, path)
-	if err != nil {
+	led, err := albumByIDsTx(ctx, tx, stated, place)
+	if err != nil || led == nil || led.id != albumID.Int64 {
 		return err
 	}
-	if own != albumKey.String {
-		tr.MBReleaseID = albumMBID.String
+	if !strings.HasPrefix(albumKey.String, mbidKeyPrefix) {
+		own, err := albumChainKeys(ctx, tx, *tr, place)
+		if err != nil {
+			return err
+		}
+		if _, keyed, err := oneKeyTx(ctx, tx, []string{own.album, albumKey.String}); err != nil || keyed {
+			return err
+		}
 	}
+	if stated.Release == "" {
+		tr.MBReleaseGroupID = stated.Group
+	}
+	tr.MBReleaseID = stated.Release
 	return nil
 }
 
@@ -1237,6 +1429,13 @@ func loadBookForEditTx(ctx context.Context, tx *sql.Tx, itemID int64) (model.Boo
 	}
 
 	if err := loadBookContributorsTx(ctx, tx, itemID, &b); err != nil {
+		return b, itemTitle{}, waxerr.Wrap(waxerr.CodeIO, "store.EditItemFields", err)
+	}
+	// The people a display shows are named as it names them, as a track's are (statedList).
+	if b.Authors, err = spellCredit(ctx, tx, b.Author, creditState{names: b.Authors}); err == nil {
+		b.Narrators, err = spellCredit(ctx, tx, b.Narrator, creditState{names: b.Narrators})
+	}
+	if err != nil {
 		return b, itemTitle{}, waxerr.Wrap(waxerr.CodeIO, "store.EditItemFields", err)
 	}
 

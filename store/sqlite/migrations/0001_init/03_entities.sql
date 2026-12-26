@@ -109,6 +109,24 @@ CREATE INDEX album_title_joined_key ON album(title_joined_key);
 -- predicate stopping at IS NOT NULL.
 CREATE INDEX album_mbid ON album(mbid) WHERE mbid IS NOT NULL;
 
+-- The songs that went from one album to another, less those that went the other way since,
+-- and the same between release groups. A scan that empties one into the other reads the
+-- count to tell which of the two is the one the songs were on (destinationStandsTx).
+CREATE TABLE album_refiled (
+  prior_id INTEGER NOT NULL REFERENCES album(id) ON DELETE CASCADE,
+  dest_id  INTEGER NOT NULL REFERENCES album(id) ON DELETE CASCADE,
+  songs    INTEGER NOT NULL,
+  PRIMARY KEY (prior_id, dest_id)
+) WITHOUT ROWID;
+CREATE INDEX album_refiled_dest ON album_refiled(dest_id);
+CREATE TABLE release_group_refiled (
+  prior_id INTEGER NOT NULL REFERENCES release_group(id) ON DELETE CASCADE,
+  dest_id  INTEGER NOT NULL REFERENCES release_group(id) ON DELETE CASCADE,
+  songs    INTEGER NOT NULL,
+  PRIMARY KEY (prior_id, dest_id)
+) WITHOUT ROWID;
+CREATE INDEX release_group_refiled_dest ON release_group_refiled(dest_id);
+
 -- Normalized genre/mood entity. One table serves both facets, with uniqueness
 -- scoped by facet and match_key rather than by display name.
 CREATE TABLE genre (

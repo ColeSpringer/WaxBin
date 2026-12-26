@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
@@ -331,5 +332,22 @@ func TestProfileSetAll(t *testing.T) {
 	}
 	if all[2].Music != "{title}.{ext}" || all[2].Audiobook != nativeProfile.Audiobook {
 		t.Errorf("zeta = %+v, want its music template and the inherited rest", all[2])
+	}
+}
+
+// TestEveryTemplateFieldRenders: a field the vocabulary accepts and nothing fills would drop
+// its folder from every path without a word.
+func TestEveryTemplateFieldRenders(t *testing.T) {
+	t.Parallel()
+	item := &model.ItemView{
+		Title: "Title", Artist: "Artist", AlbumArtist: "Album Artist", Album: "Album", Genre: "Genre", Composer: "Composer",
+		TrackNo: 1, DiscNo: 1, Year: 2001, Codec: "flac", AuthorSort: "Author, An", Series: "Series", SeriesSeq: "1", Narrator: "Narrator",
+		Subtitle: "Subtitle", ASIN: "B000000000", Edition: "Unabridged", Season: 1, PubDateNS: time.Date(2001, 2, 3, 0, 0, 0, 0, time.UTC).UnixNano(),
+	}
+	fields := itemFields(Profile{}, item)
+	for name := range knownFields {
+		if got, err := renderTemplate("{"+name+"?}", fields); err != nil || got == "" {
+			t.Errorf("{%s} renders %q (err %v), want the item's value", name, got, err)
+		}
 	}
 }

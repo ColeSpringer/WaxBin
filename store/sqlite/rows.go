@@ -139,12 +139,12 @@ const (
 // fifth probe and another 797 -> 842 us, 5.6% over 8 runs (p=0.01). A rowid seek into a
 // one-row table is not free, so measure before adding a sixth. The file's size and
 // bitrate and the added time cost no probe (606 -> 616 us over 5 interleaved runs, within
-// this machine's noise). The archive reason, last, probes the trash only for an item the
-// trash archived, and a page reads in the same 600 us with it as with the plain column
-// (602 and 615 us medians over 5 interleaved runs). The tax also falls on readers that
-// never want the column, since every splicer of this list pays it: the playback queue,
-// share's resolve ladders, portable's identity selects, and port's export, which
-// discards the library pid outright.
+// this machine's noise), nor does a book's edition (631 -> 641 us over 3). The archive
+// reason, last, probes the trash only for an item the trash archived, and a page reads in
+// the same 600 us with it as with the plain column (602 and 615 us medians over 5
+// interleaved runs). The tax also falls on readers that never want the column, since every
+// splicer of this list pays it: the playback queue, share's resolve ladders, portable's
+// identity selects, and port's export, which discards the library pid outright.
 //
 // Serving the artist pair from two more joins instead cuts it to two probes but costs
 // album_pid its track_album_id seek, which TestLoweredIdentityFieldPlans catches, so a
@@ -165,7 +165,7 @@ const itemViewCols = `pi.pid, pi.kind, pi.state, pi.title,
 	COALESCE(NULLIF(t.genre,''), bk.genre, ''), t.compilation, COALESCE(t.artist_sort,''),
 	COALESCE(t.composer,''), COALESCE(t.composer_sort,''),
 	COALESCE(bk.author_sort,''), COALESCE(bk.narrator,''), COALESCE(srs.name,''),
-	COALESCE(bk.series_seq,''), COALESCE(bk.subtitle,''), COALESCE(bk.asin,''),
+	COALESCE(bk.series_seq,''), COALESCE(bk.subtitle,''), COALESCE(bk.asin,''), COALESCE(bk.edition,''),
 	ep.season, ep.pub_date, ep.explicit, COALESCE(pod.explicit, 0),
 	COALESCE(acq.source_type, pod.source_type, 'local'),
 	f.pid, f.path, f.display_path,
@@ -231,7 +231,7 @@ func itemViewDests(v *model.ItemView, n *itemViewNulls) []any {
 		&v.PID, &v.Kind, &v.State, &v.Title,
 		&v.Artist, &v.AlbumArtist, &v.Album, &n.trackNo, &n.trackTotal, &n.discNo, &n.discTotal, &n.year, &v.Genre, &n.compilation,
 		&v.ArtistSort, &v.Composer, &v.ComposerSort,
-		&v.AuthorSort, &v.Narrator, &v.Series, &v.SeriesSeq, &v.Subtitle, &v.ASIN,
+		&v.AuthorSort, &v.Narrator, &v.Series, &v.SeriesSeq, &v.Subtitle, &v.ASIN, &v.Edition,
 		&n.season, &n.pubDate, &n.explicit, &n.podcastExplicit, &v.Source,
 		&n.fpid, &n.fpath, &n.fdisp, &n.dur, &n.container, &n.codec, &n.sampleRate,
 		&n.startFrames, &n.endFrames,

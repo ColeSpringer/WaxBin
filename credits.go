@@ -2,6 +2,8 @@ package waxbin
 
 import (
 	"context"
+	"maps"
+	"strings"
 
 	"github.com/colespringer/waxbin/model"
 )
@@ -10,7 +12,8 @@ import (
 type CreditEditOptions struct {
 	// WriteBack also writes the role's names into each backing file's on-disk tag: a
 	// track's music role, or a book's author (ALBUMARTIST) / narrator (NARRATOR+COMPOSER).
-	// A book translator/editor credit has no round-trippable tag and is refused.
+	// A credit naming the people the item credited already leaves the tag as it was. A
+	// book translator/editor credit has no round-trippable tag and is refused.
 	WriteBack bool
 	// Lock is the instruction for the credit.<role> field's lock, which guards it
 	// against enrichment and organize. The zero value leaves the stored lock alone;
@@ -133,17 +136,39 @@ func (l *Library) writeBackCredit(ctx context.Context, itemPID model.PID, roles 
 	return l.writeBackItemEdits(ctx, "waxbin.SetCredits", itemPID, nil, roles, nil, true)
 }
 
-// bookRoleField maps a book contributor role to the book metadata field whose on-disk
-// tag a scan reads it back from, and whether the role round-trips at all. Only author
-// (ALBUMARTIST) and narrator (NARRATOR+COMPOSER) are reconstructed from a tag; a
-// translator or editor credit has no scanner tag and stays DB-only.
-func bookRoleField(role model.ContributorRole) (string, bool) {
-	switch role {
-	case model.RoleAuthor:
-		return "author", true
-	case model.RoleNarrator:
-		return "narrator", true
-	default:
-		return "", false
+// creditsAsFields moves each credit an item shows over to the field edits, under the field
+// of its name with the text the item shows, so the file gets it as an edit of the field
+// would put it there. A credit naming the people the item credited already leaves that text
+// as it was, and so the file. A composer credit set anew stays, to go in name by name.
+func creditsAsFields(item *model.ItemView, edits map[string]string, roles []creditRoleEdit) (map[string]string, []creditRoleEdit) {
+	fields := make(map[string]string, len(edits)+len(roles))
+	maps.Copy(fields, edits)
+	var rest []creditRoleEdit
+	for _, r := range roles {
+		text, ok := creditShown(item, r.role)
+		if !ok || r.role == model.RoleComposer && text == strings.Join(r.names, "; ") {
+			rest = append(rest, r)
+			continue
+		}
+		fields[string(r.role)] = text
 	}
+	return fields, rest
+}
+
+// creditShown is the text an item shows a role's credit in, false for a role it shows none
+// for: a track's in every other role, whose tag takes the names (meta.RoleTagKey), and a
+// book's translator or editor, which no scan reads from a tag and which stays in the
+// catalog alone.
+func creditShown(item *model.ItemView, role model.ContributorRole) (string, bool) {
+	switch role {
+	case model.RoleArtist, model.RoleAuthor:
+		return item.Artist, true
+	case model.RoleAlbumArtist:
+		return item.AlbumArtist, true
+	case model.RoleComposer:
+		return item.Composer, true
+	case model.RoleNarrator:
+		return item.Narrator, true
+	}
+	return "", false
 }

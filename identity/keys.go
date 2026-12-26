@@ -1,8 +1,11 @@
 package identity
 
 import (
+	"iter"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -117,9 +120,73 @@ func SplitCredits(s string) []string {
 
 // JoinCredits is the display the catalog stores beside a split credit's contributor
 // rows: the names joined with ", ", so a column names exactly the people linked. A
-// comma is not a separator SplitCredits knows, so the display does not split back;
-// changing the people goes through the credit surface, which takes a list.
-func JoinCredits(names []string) string { return strings.Join(names, ", ") }
+// comma is not a separator SplitCredits knows, so the display does not split back; an edit
+// of it is read against the list it shows (EditedCredit).
+func JoinCredits(names []string) string { return strings.Join(names, creditJoin) }
+
+const creditJoin = ", "
+
+// EditedCredit is the names a credit of several reads once its display (JoinCredits) was
+// edited to text. A name the edit left standing is one still, and what stands beside it is
+// split as any credit is, by split. It is nil for text that is a credit of its own: one
+// naming none of them, or closing on several of them made one ("Earth, Wind & Fire").
+func EditedCredit(text string, names []string, split func(string) []string) []string {
+	if len(names) < 2 {
+		return nil
+	}
+	held := make(map[string]bool, len(names))
+	for _, n := range names {
+		held[MatchKey(n)] = true
+	}
+	var out []string
+	from, stood := 0, false
+	for _, sp := range divideCredit(text, creditCommaRe).names(held) {
+		out = append(out, split(strings.Trim(text[from:sp.Start], creditJoin))...)
+		out = append(out, sp.Name)
+		from, stood = sp.End, true
+	}
+	if !stood {
+		return nil
+	}
+	last := split(strings.Trim(text[from:], creditJoin))
+	if slices.ContainsFunc(last, func(n string) bool { return len(CreditNameSpans(n, held)) > 1 }) {
+		return nil
+	}
+	return append(out, last...)
+}
+
+// SpelledCredit takes a credit's display (JoinCredits) apart into the names it joins, each as
+// the display spells it. artists holds the match keys each artist of the credit goes by, in
+// credited order; one the display names twice, as it does two a merge made one, is named
+// twice. It is nil for a display that is not those names joined.
+func SpelledCredit(display string, artists [][]string) []string {
+	who := make(map[string]int, len(artists))
+	for i, keys := range artists {
+		for _, k := range keys {
+			who[k] = i
+		}
+	}
+	c, sizes := divideCredit(display, creditCommaRe), wordCounts(maps.Keys(who))
+	var out []string
+	due := 0 // how many of the artists were named so far
+	for i := 0; i < len(c.parts); {
+		at := 0
+		end := c.name(i, sizes, func(key string) bool {
+			a, ok := who[key]
+			at = a
+			return ok && a <= due
+		})
+		if end == i {
+			return nil
+		}
+		out = append(out, c.span(i, end).Name)
+		i, due = end, max(due, at+1)
+	}
+	if due < len(artists) {
+		return nil
+	}
+	return out
+}
 
 // CreditDisplay splits a credit into the people it names (SplitCredits) and the display
 // stored beside them (JoinCredits): "A & B" is two people shown as "A, B". Text naming
@@ -150,19 +217,128 @@ var performerSplitRe = regexp.MustCompile(`(?i)(?:\s+(?:feat|ft|featuring|vs)\.?
 // already was, which a user can fix with `credit --role artist`. So a real joint
 // credit like "Jay-Z & Alicia Keys" stays whole, and that is the cheaper mistake.
 func SplitPerformerCredit(s string) []string {
-	if strings.TrimSpace(s) == "" {
-		return nil
-	}
 	var out []string
 	seen := make(map[string]bool, 4)
-	for _, part := range performerSplitRe.Split(s, -1) {
-		name := strings.TrimSpace(part)
-		mk := MatchKey(name)
-		if mk == "" || seen[mk] {
+	for _, sp := range PerformerCreditSpans(s) {
+		mk := MatchKey(sp.Name)
+		if seen[mk] {
 			continue
 		}
 		seen[mk] = true
-		out = append(out, name)
+		out = append(out, sp.Name)
+	}
+	return out
+}
+
+// CreditSpan is one name of a credit and the bytes of the text it stands on.
+type CreditSpan struct {
+	Name       string
+	Start, End int
+}
+
+// PerformerCreditSpans returns the names SplitPerformerCredit finds in a music artist
+// credit with where each stands, a repeated name every time, so one name can be replaced
+// and the rest of the text left as written.
+func PerformerCreditSpans(s string) []CreditSpan {
+	out := spansBetween(performerSplitRe, s)
+	return slices.DeleteFunc(out, func(sp CreditSpan) bool { return MatchKey(sp.Name) == "" })
+}
+
+// creditMarkRe are the marks and words a display puts between the people it credits. They
+// are wider than what either splitter divides by, since they only bound a name already
+// known to be credited (CreditNameSpans) and never make one.
+var creditMarkRe = regexp.MustCompile(`(?i)\s*[,;/&+]\s*|\s+(?:feat|ft|featuring|vs|and|with|(?-i:x))\.?\s+`)
+
+// CreditNameSpans returns the places in a credit's display where a name folding to one of
+// keys stands whole, from one mark between people to another.
+func CreditNameSpans(display string, keys map[string]bool) []CreditSpan {
+	return divideCredit(display, creditMarkRe).names(keys)
+}
+
+// creditCommaRe is the mark JoinCredits puts between names, with or without the space a
+// person typing it leaves.
+var creditCommaRe = regexp.MustCompile(`\s*,\s*`)
+
+// dividedCredit is a credit's display taken apart at its marks, beside the words of its match
+// key. A name can hold a mark itself ("Tyler, The Creator") and be longer than most credits,
+// so names are looked for by their words, over as many parts as those take.
+type dividedCredit struct {
+	text  string
+	parts []CreditSpan
+	words []string // every word of the text, its marks' own included
+	from  []int    // where the words of each part begin and end
+	to    []int
+}
+
+func divideCredit(text string, mark *regexp.Regexp) *dividedCredit {
+	c := &dividedCredit{text: text, parts: spansBetween(mark, text)}
+	end := 0
+	for _, p := range c.parts {
+		c.words = append(c.words, strings.Fields(MatchKey(text[end:p.Start]))...)
+		c.from = append(c.from, len(c.words))
+		c.words = append(c.words, strings.Fields(MatchKey(p.Name))...)
+		c.to = append(c.to, len(c.words))
+		end = p.End
+	}
+	return c
+}
+
+// name returns the end of the longest name beginning at part i, or i for none. A name is a
+// match key is accepts, of a number of words among sizes, which run from the greatest down.
+func (c *dividedCredit) name(i int, sizes []int, is func(key string) bool) int {
+	from := c.from[i]
+	if from == c.to[i] {
+		return i
+	}
+	for _, n := range sizes {
+		if j, ok := slices.BinarySearch(c.to[i:], from+n); ok && is(strings.Join(c.words[from:from+n], " ")) {
+			return i + j + 1
+		}
+	}
+	return i
+}
+
+// span is the parts from i up to end as one.
+func (c *dividedCredit) span(i, end int) CreditSpan {
+	from, to := c.parts[i].Start, c.parts[end-1].End
+	return CreditSpan{c.text[from:to], from, to}
+}
+
+// names returns the places where a name of keys stands.
+func (c *dividedCredit) names(keys map[string]bool) []CreditSpan {
+	sizes := wordCounts(maps.Keys(keys))
+	var out []CreditSpan
+	for i := 0; i < len(c.parts); i++ {
+		if end := c.name(i, sizes, func(key string) bool { return keys[key] }); end > i {
+			out = append(out, c.span(i, end))
+			i = end - 1
+		}
+	}
+	return out
+}
+
+// wordCounts lists the numbers of words that keys have, the greatest first.
+func wordCounts(keys iter.Seq[string]) []int {
+	has := map[int]bool{}
+	for k := range keys {
+		has[len(strings.Fields(k))] = true
+	}
+	counts := slices.Sorted(maps.Keys(has))
+	slices.Reverse(counts)
+	return counts
+}
+
+// spansBetween returns the stretches of s between the matches of re, trimmed of space.
+func spansBetween(re *regexp.Regexp, s string) []CreditSpan {
+	var out []CreditSpan
+	start := 0
+	for _, m := range append(re.FindAllStringIndex(s, -1), []int{len(s), len(s)}) {
+		part := s[start:m[0]]
+		from := start + len(part) - len(strings.TrimLeftFunc(part, unicode.IsSpace))
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, CreditSpan{part, from, from + len(part)})
+		}
+		start = m[1]
 	}
 	return out
 }
@@ -215,6 +391,40 @@ func AlbumKey(mbid, releaseGroupKey string, discTotal int, folder string) string
 	b.WriteByte(0x1f)
 	b.WriteString(MatchKey(folder))
 	return b.String()
+}
+
+// KeyArtist returns the artist match key a release-group or album key is anchored on, and
+// whether it is anchored on one: a key built on a MusicBrainz id is not.
+func KeyArtist(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(strings.TrimPrefix(key, "al:"), "rg:")
+	if !ok {
+		return "", false
+	}
+	artist, _, ok := strings.Cut(rest, "\x1f")
+	return artist, ok && artist != ""
+}
+
+// KeyTitle returns the match key of the title a release-group or album key names, empty for a
+// key built on a MusicBrainz id.
+func KeyTitle(key string) string {
+	rest, ok := strings.CutPrefix(strings.TrimPrefix(key, "al:"), "rg:")
+	if !ok {
+		return ""
+	}
+	_, rest, _ = strings.Cut(rest, "\x1f")
+	title, _, _ := strings.Cut(rest, "\x1f")
+	return title
+}
+
+// RekeyArtist returns key, a release-group or album key, anchored on artistMatchKey: the
+// key ReleaseGroupKey and AlbumKey make of the same title, disc total and folder under that
+// artist. A key KeyArtist reads no artist in comes back as it is.
+func RekeyArtist(key, artistMatchKey string) string {
+	artist, ok := KeyArtist(key)
+	if !ok {
+		return key
+	}
+	return strings.Replace(key, "rg:"+artist+"\x1f", "rg:"+artistMatchKey+"\x1f", 1)
 }
 
 // discFolderRe matches a subfolder holding one disc of an album: "CD1", "Disc 2", "disk3".

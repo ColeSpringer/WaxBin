@@ -357,14 +357,16 @@ func readFailure(err error) error {
 func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 	props := doc.Properties()
 	at := props.First()
+	albumArtists, _ := doc.Get(tag.AlbumArtist)
 
 	t := model.Tags{
 		Title:           strings.TrimSpace(fields.Title),
 		Artist:          strings.TrimSpace(first(fields.Artists)),
 		Artists:         trimAll(fields.Artists),
 		AlbumArtist:     strings.TrimSpace(fields.AlbumArtist),
+		AlbumArtists:    trimAll(albumArtists),
 		Album:           strings.TrimSpace(fields.Album),
-		Composer:        strings.TrimSpace(first(fields.Composers)),
+		Composer:        joinValues(fields.Composers),
 		Comment:         strings.TrimSpace(first(fields.Comment)),
 		TrackNo:         fields.TrackNumber,
 		TrackTotal:      fields.TrackTotal,
@@ -409,7 +411,7 @@ func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 			AcquiredAt: parseAcquiredAt(fields.AcquisitionDate),
 		},
 	}
-	t.Genre = strings.Join(t.Genres, "; ")
+	t.Genre = joinValues(t.Genres)
 	if at.Bitrate > 0 {
 		t.Bitrate = at.Bitrate / 1000 // bits/sec -> kbps for display
 	}
@@ -748,19 +750,20 @@ func applyLegacyFallback(t *model.Tags, doc *waxlabel.Document) []tag.Key {
 	}
 	if t.AlbumArtist == "" {
 		t.AlbumArtist = firstVal(tag.AlbumArtist)
+		t.AlbumArtists = allVals(tag.AlbumArtist)
 	}
 	if t.Album == "" {
 		t.Album = firstVal(tag.Album)
 	}
 	if t.Composer == "" {
-		t.Composer = firstVal(tag.Composer)
+		t.Composer = joinValues(allVals(tag.Composer))
 	}
 	if t.Comment == "" {
 		t.Comment = firstVal(tag.Comment)
 	}
 	if len(t.Genres) == 0 {
 		t.Genres = allVals(tag.Genre)
-		t.Genre = strings.Join(t.Genres, "; ")
+		t.Genre = joinValues(t.Genres)
 	}
 	if t.Year == 0 {
 		t.Year = firstYear(firstVal(tag.RecordingDate))
@@ -1150,6 +1153,22 @@ func PackSeriesGrouping(name, seq string) string {
 // "un" capture decides the flag without depending on match order.
 var abridgedRe = regexp.MustCompile(`(?i)[\(\[]\s*(un)?abridged\s*[\)\]]`)
 
+// abridgedMarkerRe matches such a marker at the end of a title.
+var abridgedMarkerRe = regexp.MustCompile(`(?i)\s*[\(\[]\s*(?:un)?abridged\s*[\)\]]\s*$`)
+
+// CutAbridged takes the marker audiobook taggers append off the end of a book's title and
+// returns both, the title whole where it is nothing but the marker. Requiring the brackets
+// keeps a title that genuinely ends in the word, which cutting would also shift the identity
+// key of.
+func CutAbridged(title string) (cut, marker string) {
+	title = strings.TrimSpace(title)
+	marker = abridgedMarkerRe.FindString(title)
+	if cut = strings.TrimSpace(strings.TrimSuffix(title, marker)); cut == "" {
+		return title, ""
+	}
+	return cut, strings.TrimSpace(marker)
+}
+
 // parseAbridged reads the conventional "(Unabridged)"/"(Abridged)" marker that
 // audiobook taggers put in the album or title. It returns the abridged flag (nil
 // when unmarked) and a matching edition label so the layout's {edition} and the
@@ -1178,6 +1197,10 @@ func abridgedWord(edition string) (abridged, ok bool) {
 	}
 	return false, false
 }
+
+// joinValues is the values a file states under one key as the one text a column holds them in:
+// "; " between them, which the splitters of genres and credits take apart again.
+func joinValues(values []string) string { return strings.Join(trimAll(values), "; ") }
 
 // trimAll trims each element and drops the empties, preserving order.
 func trimAll(in []string) []string {

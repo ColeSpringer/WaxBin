@@ -1017,3 +1017,141 @@ func TestAMergeKeepsASpellingTheLoserKept(t *testing.T) {
 	}
 	assertVerifyClean(t, st)
 }
+
+// TestAnAlbumMergeCarriesTheValuesItsRowsDescribe: the row saying who set a label moves with
+// the merge, so the label it names has to come too, onto an album that has none or one its
+// files gave. The survivor's own files never held it, so they owe it as the edit's own
+// members did. A value the survivor's owner set or locked away stays.
+func TestAnAlbumMergeCarriesTheValuesItsRowsDescribe(t *testing.T) {
+	t.Parallel()
+	enriched := model.Attribution{Source: model.SourceEnrichment, Provider: "discogs"}
+	type side struct {
+		tag  string            // the LABEL its file states
+		set  *string           // an edit of the album's label
+		attr model.Attribution // who made it
+		lock model.LockChange
+	}
+	v := func(s string) *string { return &s }
+	for _, c := range []struct {
+		name            string
+		survivor, loser side
+		label           string // the survivor's label after the merge
+		source          string // its row's source, "" for no row
+		locked          bool
+		owed            bool // the survivor's own file owes the label
+		due             bool // and is due the enrichment write again
+	}{
+		{name: "a hand-set label onto none", loser: side{set: v("Harvest"), attr: userAttr, lock: model.LockOn},
+			label: "Harvest", source: "user", locked: true, owed: true},
+		{name: "a hand-set label onto a file's", survivor: side{tag: "Harvst"}, loser: side{tag: "Harvst", set: v("Harvest"), attr: userAttr},
+			label: "Harvest", source: "user", owed: true},
+		{name: "a hand-set label onto one cleared without a lock", survivor: side{tag: "Harvst", set: v(""), attr: userAttr}, loser: side{set: v("Harvest"), attr: userAttr, lock: model.LockOn},
+			label: "Harvest", source: "user", locked: true, owed: true},
+		{name: "a file's label onto none", loser: side{tag: "Harvest"}, label: "Harvest"},
+		{name: "a file's label onto one locked empty", survivor: side{tag: "Harvst", set: v(""), attr: userAttr, lock: model.LockOn}, loser: side{tag: "Harvest"},
+			label: "", source: "user", locked: true, owed: true},
+		{name: "a label locked empty onto a file's", survivor: side{tag: "Harvest"}, loser: side{tag: "Harvst", set: v(""), attr: userAttr, lock: model.LockOn},
+			label: "Harvest"},
+		{name: "an enriched label onto none", loser: side{set: v("Harvest"), attr: enriched},
+			label: "Harvest", source: "enrichment", due: true},
+		{name: "an enriched label onto a file's", survivor: side{tag: "Harvest"}, loser: side{set: v("Capitol"), attr: enriched},
+			label: "Harvest"},
+		{name: "two hand-set labels", survivor: side{set: v("Harvest"), attr: userAttr}, loser: side{set: v("Capitol"), attr: userAttr, lock: model.LockOn},
+			label: "Harvest", source: "user", locked: true, owed: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st, lib := entityFixture(t)
+			put := func(n string, s side) (model.PID, model.PID) {
+				spec := xTrack("Pink Floyd", "Animals", n)
+				spec.path, spec.label = "/lib/Animals "+n+"/1.flac", s.tag
+				res := putTrack(t, st, lib.ID, spec)
+				album := albumPIDByItem(t, st, res.ItemPID)
+				if s.set != nil {
+					if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"label": *s.set}, s.attr, s.lock, false); err != nil {
+						t.Fatalf("set the label: %v", err)
+					}
+				}
+				return album, res.FilePID
+			}
+			survivor, file := put("1", c.survivor)
+			loser, _ := put("2", c.loser)
+			if _, err := st.wdb().ExecContext(ctx, "UPDATE file SET enrich_settled_at = ?", nowNS()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.MergeEntity(ctx, model.MergeAlbum, survivor, loser); err != nil {
+				t.Fatalf("merge: %v", err)
+			}
+			if got := scalarStr(t, st, "SELECT COALESCE(label, '') FROM album WHERE pid = ?", string(survivor)); got != c.label {
+				t.Errorf("label = %q, want %q", got, c.label)
+			}
+			rows, err := st.EntityCuration(ctx, model.MergeAlbum, survivor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.source == "" && len(rows) != 0 {
+				t.Errorf("curation rows = %+v, want none naming a value the album does not hold", rows)
+			}
+			if c.source != "" && (len(rows) != 1 || string(rows[0].Source) != c.source || rows[0].Value != c.label || rows[0].Locked != c.locked) {
+				t.Errorf("curation rows = %+v, want %q by %s, locked %v", rows, c.label, c.source, c.locked)
+			}
+			owed, err := owedKeysOf(ctx, st, file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(owed, "album.label"); got != c.owed {
+				t.Errorf("the survivor's file owes %v, want album.label among them %v", owed, c.owed)
+			}
+			if got := scalarInt(t, st, "SELECT enrich_settled_at FROM file WHERE pid = ?", string(file)) == 0; got != c.due {
+				t.Errorf("the survivor's file due the enrichment write = %v, want %v", got, c.due)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestAnAlbumMergeCarriesEveryEditionValue: the other values an album edit sets come with
+// their rows as the label does. The medium stays in the catalog, so no file owes it, and an
+// album that failed to match without a barcode is asked again with one.
+func TestAnAlbumMergeCarriesEveryEditionValue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	var albums, files []model.PID
+	for _, n := range []string{"1", "2"} {
+		spec := xTrack("Pink Floyd", "Animals", n)
+		spec.path = "/lib/Animals " + n + "/1.flac"
+		res := putTrack(t, st, lib.ID, spec)
+		albums, files = append(albums, albumPIDByItem(t, st, res.ItemPID)), append(files, res.FilePID)
+	}
+	set := map[string]string{"barcode": "0123456789012", "catalog_number": "SHVL 815", "country": "GB", "media": "CD", "sort": "Animals, The"}
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albums[1], set, userAttr, model.LockOn, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.wdb().ExecContext(ctx, `INSERT INTO entity_enrichment(entity_type, entity_id, provider, matched, mbid, enriched_at)
+		SELECT 'album', id, 'musicbrainz', 0, NULL, 1 FROM album WHERE pid = ?`, string(albums[0])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.MergeEntity(ctx, model.MergeAlbum, albums[0], albums[1]); err != nil {
+		t.Fatal(err)
+	}
+	if got := scalarStr(t, st, "SELECT barcode || '|' || catalog_number || '|' || country || '|' || media FROM album WHERE pid = ?", string(albums[0])); got != "0123456789012|SHVL 815|GB|CD" {
+		t.Errorf("the survivor's values = %q, want the loser's", got)
+	}
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_curation WHERE entity_type = 'album' AND locked = 1"); n != len(set) {
+		t.Errorf("locked rows = %d, want the %d set", n, len(set))
+	}
+	owed, err := owedKeysOf(ctx, st, files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(owed)
+	if want := []string{"album.barcode", "album.catalog_number", "album.country", "album.sort"}; !slices.Equal(owed, want) {
+		t.Errorf("the survivor's file owes %v, want %v", owed, want)
+	}
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_enrichment WHERE entity_type = 'album' AND matched = 0"); n != 0 {
+		t.Error("the survivor's failed match was kept beside its new barcode")
+	}
+	assertVerifyClean(t, st)
+}

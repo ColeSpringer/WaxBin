@@ -360,6 +360,10 @@ func TestSearchTracksBringEveryCredit(t *testing.T) {
 		title: "Trio", artist: "Anna Smith & Zed Smith", artists: []string{"Anna Smith", "Zed Smith"},
 		albumArt: "Smith Family", album: "Three"})
 	credit(trio.ItemPID, model.RoleArranger, "Bob Smith")
+	// An album by two, whose second artist no link of the track names.
+	split := putTrack(t, st, lib.ID, trackSpec{path: "/lib/6.flac", essence: "e6", content: "c6",
+		title: "Opening", artist: "Openers", albumArt: "North Quay, South Quay", albumArtists: []string{"North Quay", "South Quay"}, album: "Split"})
+	credit(split.ItemPID, model.RoleProducer, "Quay Records")
 	// A word of the title begins with the query, and the producer's name only holds it.
 	zula := putTrack(t, st, lib.ID, trackSpec{path: "/lib/5.flac", essence: "e5", content: "c5",
 		title: "Song for Zula", artist: "Phosphorescent", album: "Muchacho"})
@@ -380,6 +384,8 @@ func TestSearchTracksBringEveryCredit(t *testing.T) {
 		{"resident", []string{"Resident Band", "Visiting Singer"}},
 		{"guest spot", []string{"Visiting Singer"}},
 		{"smith", []string{"Anna Smith", "Zed Smith", "Bob Smith", "Smith Family"}},
+		{"south", []string{"South Quay", "Openers"}},
+		{"quay", []string{"Quay Records", "North Quay", "South Quay", "Openers"}},
 		{"son", []string{"Phosphorescent"}},
 		{"bigs", []string{"Jason Bigson", "Phosphorescent"}},
 		{"krit", []string{"Big K.R.I.T.", "Phosphorescent"}},

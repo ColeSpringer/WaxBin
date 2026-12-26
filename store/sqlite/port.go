@@ -272,9 +272,9 @@ func (s *Store) ExportSessions(ctx context.Context, keep func(itemPID model.PID)
 // path, for a portable restore onto a different machine or mount. File rel paths
 // are preserved, so path = newRoot/rel. The other paths stored under the old root move
 // too: the trash journal's (the trash folder is inside the root), so a restore after the
-// move puts a file back under the new one, its files' sidecar observations, and the
-// organize journal's moves, those of files deleted since included. The new root must be
-// absolute.
+// move puts a file back under the new one, its files' sidecar observations, the folders its
+// album keys name, and the organize journal's moves, those of files deleted since included.
+// The new root must be absolute.
 func (s *Store) RelocateLibraryRoot(ctx context.Context, libPID model.PID, newRoot string) error {
 	const op = "store.RelocateLibraryRoot"
 	if !filepath.IsAbs(newRoot) {
@@ -295,6 +295,11 @@ func (s *Store) RelocateLibraryRoot(ctx context.Context, libPID model.PID, newRo
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE library SET root=?, display_root=? WHERE id=?",
 			[]byte(newRoot), newRoot, libID); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+
+		// The keys go first, by the folders the files and the trash still name.
+		if err := relocateAlbumKeysTx(ctx, tx, libID, string(oldRoot), newRoot); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 

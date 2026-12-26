@@ -41,11 +41,12 @@ func searchFetchCap(limit int) int {
 // an item's own credits. A row holds the item's own fields and the entities it brings to
 // the groups, by their own names: the album, series or show it sits in with that one's
 // byline (a track's album artist, a show's author), its first artist or author, a
-// track's album artist where that is someone else, and one artist it credits. So an item
-// repeats once for each credit, a track's artist credit before its other credits and each
-// role in credited order, and comes once when it has none. The joins sit outside the
-// ranking so that a match the limit drops pays for none of them, and every item statement
-// is built here so the row shapes can never drift.
+// track's first album artist where that is someone else, and one other artist it credits.
+// So an item repeats once for each credit, a track's artist credit before its other
+// credits, its further album artists after them and each role in credited order, and comes
+// once when it has none. The joins sit outside the ranking so that a match the limit drops
+// pays for none of them, and every item statement is built here so the row shapes can never
+// drift.
 func searchRowsQ(ranked, order string) string {
 	return `SELECT r.pid, r.kind, r.title,
 		COALESCE(NULLIF(t.artist,''), bk.author, pod.title, ''), COALESCE(t.album_artist, pod.author, ''),
@@ -61,9 +62,9 @@ func searchRowsQ(ranked, order string) string {
 		LEFT JOIN series ser ON ser.id = bk.series_id
 		LEFT JOIN artist art ON art.id = ` + itemArtistIDExpr + `
 		LEFT JOIN artist aart ON aart.id = NULLIF(t.album_artist_id, t.artist_id)
-		LEFT JOIN item_contributor ic ON ic.item_id = r.rid
+		LEFT JOIN item_contributor ic ON ic.item_id = r.rid AND NOT (ic.role = 'album_artist' AND ic.position = 0)
 		LEFT JOIN artist ca ON ca.id = ic.artist_id
-		ORDER BY ` + order + `, ic.role <> 'artist', ic.role, ic.position`
+		ORDER BY ` + order + `, CASE ic.role WHEN 'artist' THEN 0 WHEN 'album_artist' THEN 2 ELSE 1 END, ic.role, ic.position`
 }
 
 // rankedCols is what a ranked statement selects beside its score, from its pi.
@@ -451,8 +452,8 @@ func (r *itemRow) entity(pid, title string) read.SearchHit {
 
 // readItems files the rows of an item statement, the item where a row begins one and the
 // credit every row holds, and stops at the first item past scanCap, which marks the
-// result truncated. A track's album artist waits for the track's last row, so that it
-// follows the credits.
+// result truncated. A track's first album artist waits for its other credits, so that it
+// follows them and comes before the further ones.
 func (g *searchGroups) readItems(rows *sql.Rows, scanCap int) error {
 	items, last := 0, ""
 	var albumArtist read.SearchHit
@@ -463,9 +464,11 @@ func (g *searchGroups) readItems(rows *sql.Rows, scanCap int) error {
 			&r.role, &r.creditPID, &r.creditName, &r.score); err != nil {
 			return err
 		}
-		if r.pid != last {
+		if r.pid != last || model.ContributorRole(r.role) == model.RoleAlbumArtist {
 			g.addNamed(albumArtist)
 			albumArtist = read.SearchHit{}
+		}
+		if r.pid != last {
 			if items == scanCap {
 				g.res.Truncated = true
 				break
@@ -519,11 +522,10 @@ func (g *searchGroups) addItem(r *itemRow) {
 }
 
 // addCredit files the artist a row credits its item with. The artists of a track's artist
-// credit join Artists whatever their names. Its album artist (readItems) and the artists
-// it credits in any other role, a performer's included, join only when the query names
-// them, so a title match does not list its producers. A book's authors and narrators
-// fill their groups, from the rows the author and narrator facets read, and its other
-// credits have no group.
+// credit join Artists whatever their names. Those it credits in any other role, its album
+// artists and a performer included, join only when the query names them, so a title match
+// does not list its producers. A book's authors and narrators fill their groups, from the
+// rows the author and narrator facets read, and its other credits have no group.
 func (g *searchGroups) addCredit(r *itemRow) {
 	credit, role := r.entity(r.creditPID, r.creditName), model.ContributorRole(r.role)
 	switch book := r.kind == string(model.KindBook); {

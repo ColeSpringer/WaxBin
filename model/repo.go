@@ -385,8 +385,9 @@ type ItemFileRef struct {
 	Path        []byte // raw bytes of the current path
 	DisplayPath string
 	Position    int
-	// Assigned says a host assigned this file's audio to the book (AssignedPart), so a scan
-	// files it there whatever its tags say, as a part or an alternate.
+	// Assigned says this file's audio is assigned to the book (AssignedPart), by a host or as
+	// a part that was in the trash while the book took another title, so a scan files it there
+	// whatever its tags say, as a part or an alternate.
 	Assigned bool
 	// Role is the file's edge role: "primary", "part", or "alternate" for a file that
 	// backs the item without owning its metadata (a copy of its audio, or a lesser
@@ -681,7 +682,15 @@ type FileStateUpdate struct {
 	// file's cover unknown. Nil is every other write, which leaves the cover as the last
 	// read found it.
 	Cover *FileCover
+	// ReleaseIDs is set by a write that changed the release ids the file's tags name, and is
+	// what they name from then on. The file's songs stay on their albums, though the ids may
+	// have been what found them.
+	ReleaseIDs *ReleaseIDs
 }
+
+// ReleaseIDs are the MusicBrainz release and release group a file's tags name, each empty
+// for none.
+type ReleaseIDs struct{ Release, Group string }
 
 // FileCover is the cover a file states, in its tags or beside it: a picture, or none.
 // With neither set it says nothing. Sidecar is the cover beside the file when Art is a
@@ -797,6 +806,13 @@ type Catalog interface {
 	// LockedFields returns an item's locked fields in one query, so a writer checking
 	// several fields avoids a per-field round trip.
 	LockedFields(ctx context.Context, itemPID PID) (map[string]bool, error)
+	// CreditList returns the names behind the display of a credit that was stated name by
+	// name, nil where splitting the display gives them. text is the display.
+	CreditList(ctx context.Context, itemPID PID, role ContributorRole, text string) ([]string, error)
+	// ArtistSpellings returns, for each name, the match keys of the artist it names: the
+	// artist's own and each spelling a merge folded into it. A name no artist answers to has
+	// none.
+	ArtistSpellings(ctx context.Context, names []string) ([][]string, error)
 	// SettleTagWriteOwed clears a file's DiagTagWriteOwed rows for fields, once a write
 	// landed them.
 	SettleTagWriteOwed(ctx context.Context, filePID PID, fields []string) error

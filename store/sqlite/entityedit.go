@@ -205,14 +205,11 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		// setReleaseGroupMBIDTx refuses to set a duplicate), so a user edit must not
 		// deliberately create the collision that would make those lookups ambiguous.
 		if v := norm["mbid"]; v != "" {
-			var other int64
-			switch err := tx.QueryRowContext(ctx,
-				"SELECT id FROM "+table+" WHERE mbid = ? AND id <> ?", v, entityID).Scan(&other); {
-			case err == nil:
+			if other, err := idHolderTx(ctx, tx, entityType, v, entityID); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			} else if other != 0 {
 				return waxerr.New(waxerr.CodeConflict, op,
 					"mbid "+v+" is already used by another "+string(entityType)+"; merge them instead")
-			case !errors.Is(err, sql.ErrNoRows):
-				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
 
@@ -273,10 +270,13 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 			files, err := owableMemberFilesTx(ctx, tx, entityType, entityID)
 			var named map[int64][]string
 			if err == nil {
-				named, err = idsNamedTx(ctx, tx, entityType, entityID, held, files)
+				named, err = idsNamedTx(ctx, tx, entityType, held, files)
 			}
 			if err == nil {
 				err = noteNamedStripsTx(ctx, tx, files, named, string(entityType)+".mbid", false, attr)
+			}
+			if err == nil {
+				err = foldByNameTx(ctx, tx, entityType, entityID)
 			}
 			if err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -362,7 +362,18 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 				var err error
-				if survivor, err = rekeyAlbumHeuristicTx(ctx, tx, entityID); err != nil {
+				affected := newAffectedRollups()
+				if survivor, err = rekeyAlbumHeuristicTx(ctx, tx, s.log, entityID, affected); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+				// The key it took may be that of songs merged into it, where none of its own
+				// is left to state the title it has.
+				if survivor == "" {
+					if err := titleFollowsRestTx(ctx, tx, s.log, entityID, affected); err != nil {
+						return waxerr.Wrap(waxerr.CodeIO, op, err)
+					}
+				}
+				if err := maintainRollupsTx(ctx, tx, affected, nowNS()); err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 			case model.MergeReleaseGroup:
@@ -473,36 +484,59 @@ func (h heldIDs) ids() []string {
 // derives no key at all.
 //
 // The folder in the derived key is the representative member's, so an album whose members
-// span folders lands on that one folder's key and the others re-resolve into rows of their
-// own on the next scan. That is the heuristic shape those files would have had all along
-// without the release id holding them together.
-func rekeyAlbumHeuristicTx(ctx context.Context, tx *sql.Tx, albumID int64) (model.PID, error) {
+// span folders lands on that one folder's key. The others stay with it by a fold once the id
+// is off their files too (writtenReleaseIDsTx).
+func rekeyAlbumHeuristicTx(ctx context.Context, tx *sql.Tx, log logger, albumID int64, affected *affectedRollups) (model.PID, error) {
 	var curKey, pid string
-	if err := tx.QueryRowContext(ctx,
-		"SELECT match_key, pid FROM album WHERE id=?", albumID).Scan(&curKey, &pid); err != nil {
+	var groupKey sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT al.match_key, al.pid, rg.match_key FROM album al
+		LEFT JOIN release_group rg ON rg.id = al.release_group_id WHERE al.id=?`, albumID).Scan(&curKey, &pid, &groupKey); err != nil {
 		return "", err
 	}
 	if !strings.HasPrefix(curKey, mbidKeyPrefix) {
 		return "", nil
 	}
-	tr, filePath, _, err := representativeMemberTx(ctx, tx,
-		`SELECT t.item_id FROM track t
-			JOIN item_file f ON f.item_id = t.item_id AND f.role = 'primary'
-			WHERE t.album_id=? ORDER BY t.item_id LIMIT 1`, albumID)
+	tr, place, itemID, err := representativeMemberTx(ctx, tx, representativeQ("t.album_id = ?1", "release_mbid"),
+		albumID, strings.TrimPrefix(curKey, mbidKeyPrefix))
 	if err != nil || tr == nil {
 		return "", err
 	}
 	// Only the release id goes. The group's is carried, so an album under an mbid-keyed
 	// release group re-keys to al:mbid:<group>… exactly as a scan of these files would.
 	tr.MBReleaseID = ""
-	_, _, newKey, err := albumChainKeys(ctx, tx, *tr, filePath)
+	keys, err := albumChainKeys(ctx, tx, *tr, place)
 	if err != nil {
 		return "", err
 	}
+	newKey := keys.album
 	if newKey == "" || newKey == curKey || albumKeyFolder(newKey) == "" {
 		return "", nil
 	}
-	return rewriteOrMergeEntityKeyTx(ctx, tx, model.MergeAlbum, albumID, model.PID(pid), newKey)
+	// A release holds songs of any names together, and its group may be the one another of
+	// them made. The key names the group of the songs it is made from, so the album goes there.
+	d := dependentAlbum{id: albumID, pid: pid, rgKey: keys.group, rgTitle: tr.Album, newKey: newKey}
+	stays := !groupKey.Valid || keys.group == ""
+	if !stays {
+		if _, stays, err = oneKeyTx(ctx, tx, []string{groupKey.String, keys.group}); err != nil {
+			return "", err
+		}
+	}
+	if stays {
+		return rewriteOrMergeEntityKeyTx(ctx, tx, model.MergeAlbum, albumID, model.PID(pid), newKey)
+	}
+	if d.albumArtistID, err = trackAnchorArtistTx(ctx, tx, itemID); err != nil {
+		return "", err
+	}
+	// An album that answers to the key already takes this one in, as rewriteOrMergeEntityKeyTx
+	// reports it.
+	survivor, err := keyHolderTx(ctx, tx, model.MergeAlbum, newKey, albumID)
+	if err != nil {
+		return "", err
+	}
+	if _, err := settleDependentAlbumTx(ctx, tx, log, d, groupKey.String, affected); err != nil {
+		return "", err
+	}
+	return survivor, nil
 }
 
 // rekeyReleaseGroupHeuristicTx rewrites a release group whose key is a MusicBrainz id onto
@@ -526,18 +560,17 @@ func rekeyReleaseGroupHeuristicTx(ctx context.Context, tx *sql.Tx, log logger, r
 	if !strings.HasPrefix(curKey, mbidKeyPrefix) {
 		return "", nil, nil
 	}
-	tr, filePath, _, err := representativeMemberTx(ctx, tx,
-		`SELECT t.item_id FROM track t JOIN album al ON al.id = t.album_id
-			JOIN item_file f ON f.item_id = t.item_id AND f.role = 'primary'
-			WHERE al.release_group_id=? ORDER BY t.item_id LIMIT 1`, rgID)
+	tr, place, _, err := representativeMemberTx(ctx, tx, representativeQ("al.release_group_id = ?1", "release_group_mbid"),
+		rgID, strings.TrimPrefix(curKey, mbidKeyPrefix))
 	if err != nil || tr == nil {
 		return "", nil, err
 	}
 	tr.MBReleaseGroupID = ""
-	_, newKey, _, err := albumChainKeys(ctx, tx, *tr, filePath)
+	keys, err := albumChainKeys(ctx, tx, *tr, place)
 	if err != nil {
 		return "", nil, err
 	}
+	newKey := keys.group
 	if newKey == "" || newKey == curKey {
 		return "", nil, nil
 	}
@@ -637,27 +670,36 @@ func settleDependentAlbumTx(ctx context.Context, tx *sql.Tx, log logger, d depen
 	return "", nil
 }
 
-// representativeMemberTx loads the member a chain re-key derives its heuristic keys from,
-// which the callers' queries pick as the lowest item id under the entity that still has a
-// primary file. The folder anchoring an album key comes from that path, so a member
-// without one derives a key no scan of the restored files would compute, and an archived
-// member is not the whole entity's answer while its siblings are on disk. A nil track
-// means no member qualified, which leaves the key standing. The item id comes back so a
-// caller can read further columns off the same row rather than picking a second member.
-func representativeMemberTx(ctx context.Context, tx *sql.Tx, q string, args ...any) (*model.Track, []byte, int64, error) {
+// representativeQ picks the member a chain re-key derives its heuristic keys from, of those
+// where holds for ?1 that still have a primary file: one whose file names in column the id ?2
+// that the key was anchored on, ahead of one that states its album's title, ahead of the
+// oldest. A song merged in under another release or title is not what the entity is keyed by.
+func representativeQ(where, column string) string {
+	return `SELECT t.item_id FROM track t JOIN album al ON al.id = t.album_id
+		JOIN item_file f ON f.item_id = t.item_id AND f.role = 'primary' JOIN file fl ON fl.id = f.file_id
+		WHERE ` + where + ` ORDER BY fl.` + column + ` <> ?2, t.album <> al.title, t.item_id LIMIT 1`
+}
+
+// representativeMemberTx loads the member representativeQ picks. The folder anchoring an album
+// key comes from its path, so a member without one derives a key no scan of the restored files
+// would compute, and an archived member is not the whole entity's answer while its siblings are
+// on disk. A nil track means no member qualified, which leaves the key standing. The item id
+// comes back so a caller can read further columns off the same row rather than picking a second
+// member.
+func representativeMemberTx(ctx context.Context, tx *sql.Tx, q string, args ...any) (*model.Track, trackPlace, int64, error) {
 	var itemID int64
 	err := tx.QueryRowContext(ctx, q, args...).Scan(&itemID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, 0, nil
+		return nil, trackPlace{}, 0, nil
 	}
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, trackPlace{}, 0, err
 	}
-	tr, _, filePath, err := loadTrackForEditTx(ctx, tx, itemID)
+	tr, _, place, err := loadTrackForEditTx(ctx, tx, itemID)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, trackPlace{}, 0, err
 	}
-	return &tr, filePath, itemID, nil
+	return &tr, place, itemID, nil
 }
 
 // dependentAlbum is one album whose key embeds a release group's, with the chain a scan
@@ -714,10 +756,8 @@ func dependentAlbumsTx(ctx context.Context, tx *sql.Tx, rgID int64, oldRGKey str
 	// waits until the cursor above is closed.
 	var out []dependentAlbum
 	for _, c := range candidates {
-		tr, filePath, itemID, err := representativeMemberTx(ctx, tx,
-			`SELECT t.item_id FROM track t
-				JOIN item_file f ON f.item_id = t.item_id AND f.role = 'primary'
-				WHERE t.album_id=? ORDER BY t.item_id LIMIT 1`, c.id)
+		tr, place, itemID, err := representativeMemberTx(ctx, tx, representativeQ("t.album_id = ?1", "release_group_mbid"),
+			c.id, strings.TrimPrefix(oldRGKey, mbidKeyPrefix))
 		if err != nil {
 			return nil, err
 		}
@@ -725,11 +765,11 @@ func dependentAlbumsTx(ctx context.Context, tx *sql.Tx, rgID int64, oldRGKey str
 			continue
 		}
 		tr.MBReleaseGroupID, tr.MBReleaseID = "", ""
-		_, rgKey, albumKey, err := albumChainKeys(ctx, tx, *tr, filePath)
+		keys, err := albumChainKeys(ctx, tx, *tr, place)
 		if err != nil {
 			return nil, err
 		}
-		if rgKey == "" || albumKey == "" || albumKeyFolder(albumKey) == "" {
+		if keys.group == "" || keys.album == "" || albumKeyFolder(keys.album) == "" {
 			continue
 		}
 		anchorID, err := trackAnchorArtistTx(ctx, tx, itemID)
@@ -737,8 +777,8 @@ func dependentAlbumsTx(ctx context.Context, tx *sql.Tx, rgID int64, oldRGKey str
 			return nil, err
 		}
 		out = append(out, dependentAlbum{
-			id: c.id, pid: c.pid, rgKey: rgKey, rgTitle: tr.Album,
-			albumArtistID: anchorID, newKey: albumKey,
+			id: c.id, pid: c.pid, rgKey: keys.group, rgTitle: tr.Album,
+			albumArtistID: anchorID, newKey: keys.album,
 		})
 	}
 	return out, nil

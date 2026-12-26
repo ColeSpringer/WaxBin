@@ -135,8 +135,8 @@ type ItemExport struct {
 
 	// Artist is the combined display string.
 	//
-	// Credits are the item's role-tagged contributors (the split artist credit, the
-	// composer, a book's narrator), in role then position order. They carry what
+	// Credits are the item's role-tagged contributors (a track's artists and album
+	// artists, a book's narrators), in role then position order. They carry what
 	// Artist's combined display cannot bring back: a curated credit joins with a comma,
 	// which the splitter never splits on, so a consumer re-deriving credits from Artist
 	// would collapse it to one name. Omitted when the item has none.

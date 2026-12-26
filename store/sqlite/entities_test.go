@@ -36,7 +36,9 @@ type trackSpec struct {
 	title, artist, albumArt string
 	// artists is the split credit the scanner supplies alongside the raw artist
 	// string. Leaving it nil is a pre-split caller, which the store re-splits.
+	// albumArtists is the album artist's, for a file stating several.
 	artists       []string
+	albumArtists  []string
 	preserveLocks bool
 	album, genre  string
 	composer      string
@@ -98,7 +100,7 @@ func trackSpecInput(libID int64, s trackSpec) model.PutScannedTrackInput {
 		},
 		Track: model.Track{
 			Artist: s.artist, Artists: s.artists, ArtistSort: s.artistSort, Album: s.album,
-			AlbumSort: s.albumSort, AlbumArtist: s.albumArt, AlbumArtistSort: s.albumArtistSort,
+			AlbumSort: s.albumSort, AlbumArtist: s.albumArt, AlbumArtists: s.albumArtists, AlbumArtistSort: s.albumArtistSort,
 			Composer: s.composer, ComposerSort: s.composerSort,
 			Genre:            s.genre,
 			Genres:           identity.SplitGenres(s.genre),

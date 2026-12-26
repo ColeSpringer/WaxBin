@@ -1587,13 +1587,25 @@ func wantStrips(t *testing.T, st *Store, key string, want map[model.PID][]string
 	}
 }
 
-// TestAClearOwesItsStripWhereAFileCanNameTheID: a clear owes its strip only on the member
-// files that can name the id it took back. An id enrichment matched is on the files its
-// tag write reached and an id a user set on the files it was written to, so a file neither
-// reached owes nothing, and the row that owed it the set goes. The id the key came from,
-// read from member tags, is owed on every file, beside a hand-set column's where that
-// landed, and so is an id whose origin is unknown, such as one a merge brought in.
-func TestAClearOwesItsStripWhereAFileCanNameTheID(t *testing.T) {
+// writeReleaseIDs has a file's tags name ids from now on, as a tag write that landed records it.
+func writeReleaseIDs(t *testing.T, st *Store, file model.PID, ids model.ReleaseIDs) {
+	t.Helper()
+	ctx := context.Background()
+	var size, mtime int64
+	if err := st.rdb().QueryRowContext(ctx, "SELECT size, mtime_ns FROM file WHERE pid = ?", string(file)).Scan(&size, &mtime); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.UpdateFileStateIfUnchanged(ctx, model.FileStateUpdate{FilePID: file, ExpectedSize: size, ExpectedMTimeNS: mtime,
+		NewSize: size, NewMTimeNS: mtime + 1, NewContentHash: "written " + string(file), ReleaseIDs: &ids}); err != nil || !ok {
+		t.Fatalf("record the write: %v, %v", ok, err)
+	}
+}
+
+// TestAClearOwesItsStripWhereAFileNamesTheID: a clear owes its strip on the member files that
+// name the id it took back and on no other, whether enrichment's tag write or a hand set's put
+// it there, the files brought it themselves, or a merge did with its own. The row that owed a
+// file the set goes.
+func TestAClearOwesItsStripWhereAFileNamesTheID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const id, keyed = "4c4c4c4c-4c4c-4c4c-4c4c-4c4c4c4c4c4c", "4d4d4d4d-4d4d-4d4d-4d4d-4d4d4d4d4d4d"
@@ -1610,6 +1622,7 @@ func TestAClearOwesItsStripWhereAFileCanNameTheID(t *testing.T) {
 		if err := st.SettleTagWriteOwed(ctx, file, []string{model.OwedAlbumMBID}); err != nil {
 			t.Fatalf("settle the set: %v", err)
 		}
+		writeReleaseIDs(t, st, file, model.ReleaseIDs{Release: id})
 	}
 
 	t.Run("enrichment, never written", func(t *testing.T) {
@@ -1631,6 +1644,7 @@ func TestAClearOwesItsStripWhereAFileCanNameTheID(t *testing.T) {
 		if err := st.SettleEnrichmentWrite(ctx, files[0], 0, at, 0); err != nil {
 			t.Fatalf("settle the write: %v", err)
 		}
+		writeReleaseIDs(t, st, files[0], model.ReleaseIDs{Release: id})
 		clearEntityMBID(t, st, model.MergeAlbum, album)
 		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {id}})
 	})
@@ -1665,7 +1679,7 @@ func TestAClearOwesItsStripWhereAFileCanNameTheID(t *testing.T) {
 		setByHand(t, st, album, id)
 		landed(t, st, files[0])
 		clearEntityMBID(t, st, model.MergeAlbum, album)
-		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {id, keyed}, files[1]: {keyed}})
+		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {id}, files[1]: {keyed}})
 	})
 	t.Run("merged in", func(t *testing.T) {
 		t.Parallel()
@@ -1683,7 +1697,7 @@ func TestAClearOwesItsStripWhereAFileCanNameTheID(t *testing.T) {
 		}
 		files := catalogFiles(t, st)
 		clearEntityMBID(t, st, model.MergeAlbum, survivor)
-		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {keyed}, files[1]: {keyed}})
+		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[1]: {keyed}})
 	})
 }
 
@@ -1700,6 +1714,7 @@ func TestAHandSetKeepingAnEnrichedIDOwesItWhereItIsNotWritten(t *testing.T) {
 	if err := st.SettleEnrichmentWrite(ctx, files[0], 0, at, 0); err != nil {
 		t.Fatalf("settle the write: %v", err)
 	}
+	writeReleaseIDs(t, st, files[0], model.ReleaseIDs{Release: id})
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": id},
 		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
 		t.Fatalf("set the same id by hand: %v", err)
@@ -1739,6 +1754,7 @@ func TestASameIDSetAsEnrichmentKeepsWhereItReached(t *testing.T) {
 		if err := st.SettleEnrichmentWrite(ctx, files[0], 0, at, 0); err != nil {
 			t.Fatalf("settle the write: %v", err)
 		}
+		writeReleaseIDs(t, st, files[0], model.ReleaseIDs{Release: id})
 		reassert(t, st, album)
 		reclearEntityMBID(t, st, model.MergeAlbum, album)
 		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {id}})
@@ -1753,6 +1769,7 @@ func TestASameIDSetAsEnrichmentKeepsWhereItReached(t *testing.T) {
 		if err := st.SettleTagWriteOwed(ctx, files[0], []string{model.OwedAlbumMBID}); err != nil {
 			t.Fatalf("settle the set: %v", err)
 		}
+		writeReleaseIDs(t, st, files[0], model.ReleaseIDs{Release: id})
 		reassert(t, st, album)
 		reclearEntityMBID(t, st, model.MergeAlbum, album)
 		wantStrips(t, st, model.OwedAlbumMBID, map[model.PID][]string{files[0]: {id}})

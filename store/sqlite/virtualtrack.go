@@ -103,6 +103,12 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 		if err := replaceFileDiagnosticsTx(ctx, tx, fileID, model.OriginScan, in.Diagnostics); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
+		var named *namedBefore
+		if len(in.Tracks) > 0 {
+			if named, err = readReleaseIDsTx(ctx, tx, fileID, releaseIDsOf(in.Tracks[0].Track)); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
 		if err := stampDiagVersionTx(ctx, tx, fileID); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -201,6 +207,14 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 		}
 		setChanged = setChanged || dropped
 
+		// The tracks of a moved rip went together, whether or not the sheet gives them anything
+		// new to resolve, and their albums go with them.
+		if res.RelinkedFrom != "" {
+			if err := albumFollowsFileTx(ctx, tx, s.log, fileID, []byte(res.RelinkedFrom), in.File.Path); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
+
 		var copyOf *standingPrimary
 		copies, joined := 0, false
 		for _, vt := range in.Tracks {
@@ -253,8 +267,12 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 			// scanned virtual track before the change comparison, so a forced rescan
 			// neither reverts them nor counts them as a reason to rewrite the track. vt is
 			// a loop-local copy, so mutating it is safe.
-			prior, err := overlayStoredTrackTx(ctx, tx, s.log, 0, &vt.Track, &vt.Item, nil, in.PreserveLocks, keys[vt.Item.IdentityKey])
+			sheet := vt.Track
+			prior, err := overlayStoredTrackTx(ctx, tx, s.log, 0, 0, &vt.Track, &vt.Item, nil, in.PreserveLocks, keys[vt.Item.IdentityKey])
 			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if _, err := disownReleaseIDsTx(ctx, tx, prior, sheet, &vt.Track, trackPlace{path: in.File.Path}, in.PreserveLocks); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			// Rewriting the track re-derives what the sheet now says, so the provenance of
@@ -270,7 +288,7 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 			}
-			metaChanged := !had || len(rederived) > 0
+			metaChanged := !had || len(rederived) > 0 || named != nil
 			offsetChanged := !had || ex.startFrames != vt.StartFrames || ex.endFrames != vt.EndFrames
 			if !metaChanged && !offsetChanged {
 				// The rip read again at its path brings a missing track back.
@@ -319,6 +337,10 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 			}
+			held, err := heldTx(ctx, tx, itemID, in.File.Path, stateChanged, named)
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 			if err := upsertTrack(ctx, tx, itemID, vt.Track); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -333,7 +355,7 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 			if _, err := settleRederivedTx(ctx, tx, itemID, rederived, prov, in.PreserveLocks, affected); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if err := resolveAndLinkEntities(ctx, tx, s.log, itemID, vt.Track, in.File.Path, res.RelinkedFrom, fileID, affected); err != nil {
+			if err := resolveAndLinkEntities(ctx, tx, s.log, itemID, vt.Track, trackPlace{path: in.File.Path}, res.RelinkedFrom, fileID, held, false, affected); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			if err := affected.collect(ctx, tx, itemID); err != nil {

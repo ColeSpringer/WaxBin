@@ -31,9 +31,12 @@ const itemYearExpr = "COALESCE(t.year, bk.year, ep.year)"
 // the stored one, except that an item the trash archived reads purge once no active trash
 // entry restores it. That half is read rather than stored, so a path that drops or
 // restores journal rows has nothing of its own to keep true.
-const archiveReasonExpr = `CASE WHEN pi.archive_reason = 'trash' AND NOT EXISTS (SELECT 1 FROM trash_item tiq
-	JOIN trash tq ON tq.id = tiq.trash_id WHERE tiq.item_pid = pi.pid AND tq.restored_at IS NULL)
+const archiveReasonExpr = `CASE WHEN pi.archive_reason = 'trash' AND NOT ` + inTrashExpr + `
 	THEN 'purge' ELSE pi.archive_reason END`
+
+// inTrashExpr is whether an active trash entry restores the item pi.
+const inTrashExpr = `EXISTS (SELECT 1 FROM trash_item tiq
+	JOIN trash tq ON tq.id = tiq.trash_id WHERE tiq.item_pid = pi.pid AND tq.restored_at IS NULL)`
 
 // itemArtSlotExpr selects the art_map entity_type slot an item's own art lives
 // under. Tracks and books both store item art under the 'track' slot (the shared
