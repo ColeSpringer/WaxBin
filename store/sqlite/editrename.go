@@ -747,11 +747,6 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 			if err := renameFoldsTx(ctx, tx, model.MergeReleaseGroup, curKey, newKey, model.PID(pid), basis == mergeAsAlias, foldSpelling{name: curTitle}); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			// A song found by the group's id alone makes its album key of the group's, and the
-			// edit may be none for that song.
-			if err := groupRekeyedTx(ctx, tx, rgID, curKey, newKey); err != nil {
-				return waxerr.Wrap(waxerr.CodeIO, op, err)
-			}
 			if err := refreshEntitySortKeyTx(ctx, tx, model.MergeReleaseGroup, rgID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -1564,17 +1559,12 @@ func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 		case incPID != "":
 			// Taken, or folded into another album: auto-merge into the incumbent, which
 			// repoints the members; the per-item loop then resolves onto it by the shared
-			// key, its fold or the release id its files name. A key made of the release
-			// group its files name is what a scan goes on making of them, so it folds.
+			// key, its fold or the release id its files name.
 			if _, err := mergeEntityTx(ctx, tx, model.MergeAlbum, "album",
 				incPID, model.PID(curPID), basis); err != nil {
 				return err
 			}
-			if basis != mergeAsAlias && strings.HasPrefix(curKey, heuristicAlbumKeyPrefix+mbidKeyPrefix) {
-				if err := writeFoldTx(ctx, tx, model.MergeAlbum, curKey, incPID, foldSpelling{name: curTitle}); err != nil {
-					return waxerr.Wrap(waxerr.CodeIO, op, err)
-				}
-			}
+			curPID = string(incPID)
 		default:
 			// Free: rewrite the row in place; the title keeps its current value unless
 			// the batch edited it.
@@ -1606,6 +1596,9 @@ func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 		}
 	}
 
+	if _, err := foldGroupedTx(ctx, tx, model.PID(curPID), true); err != nil {
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
 	// The chain ids that still exist land in the shared affected set (the merge
 	// branches maintained their own rollups and per-item deltas already; the edited
 	// members then also emit their item OpUpdate from applyItemEditTx, and duplicate

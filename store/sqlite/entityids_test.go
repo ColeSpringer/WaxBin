@@ -296,3 +296,309 @@ func TestARefusalLiftsWhenTheFileChanges(t *testing.T) {
 		t.Errorf("files owed once other bytes replaced the refused file = %d, want the one", n)
 	}
 }
+
+// groupHeld is a catalog whose album, a song a spec, took its release group's id into its files.
+type groupHeld struct {
+	st    *Store
+	lib   *model.Library
+	specs []trackSpec
+	pids  []model.PID
+	album model.PID
+}
+
+const heldGroup = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0a"
+
+// newGroupHeld puts specs, merges what is not the first one's album into that, gives its release
+// group an id and has every file name it.
+func newGroupHeld(t *testing.T, specs ...trackSpec) *groupHeld {
+	t.Helper()
+	ctx := context.Background()
+	g := &groupHeld{specs: specs}
+	g.st, g.lib = entityFixture(t)
+	for _, s := range specs {
+		g.pids = append(g.pids, putTrack(t, g.st, g.lib.ID, s).ItemPID)
+	}
+	g.album = albumPIDByItem(t, g.st, g.pids[0])
+	for _, pid := range g.pids {
+		if other := albumPIDByItem(t, g.st, pid); other != g.album {
+			if _, err := g.st.MergeEntity(ctx, model.MergeAlbum, g.album, other); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := g.st.EditEntityFields(ctx, model.MergeReleaseGroup, g.group(t, g.pids[0]), map[string]string{"mbid": heldGroup}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	for i := range g.specs {
+		g.read(t, i, func(s *trackSpec) { s.mbReleaseGroup = heldGroup })
+	}
+	g.want(t, "given the group's id")
+	return g
+}
+
+// group is the release group of the album item is on.
+func (g *groupHeld) group(t *testing.T, item model.PID) model.PID {
+	t.Helper()
+	return model.PID(scalarStr(t, g.st, `SELECT rg.pid FROM track t JOIN playable_item pi ON pi.id = t.item_id
+		JOIN album al ON al.id = t.album_id JOIN release_group rg ON rg.id = al.release_group_id WHERE pi.pid = ?`, string(item)))
+}
+
+// read has a scan read song i again as change leaves its file.
+func (g *groupHeld) read(t *testing.T, i int, change func(s *trackSpec)) {
+	t.Helper()
+	change(&g.specs[i])
+	g.specs[i].content += "x"
+	putTrack(t, g.st, g.lib.ID, g.specs[i])
+}
+
+// want checks that every song is on the album, and is again once each file is read alone.
+func (g *groupHeld) want(t *testing.T, step string) {
+	t.Helper()
+	for i := -1; i < len(g.specs); i++ {
+		if i >= 0 {
+			g.read(t, i, func(*trackSpec) {})
+		}
+		for j, pid := range g.pids {
+			if got := albumPIDByItem(t, g.st, pid); got != g.album {
+				t.Errorf("%s, %d read again: song %d is on %s, want %s", step, i+1, j+1, got, g.album)
+			}
+		}
+	}
+	assertVerifyClean(t, g.st)
+}
+
+// joins checks that a file added beside each song, tagged like it, is on the album.
+func (g *groupHeld) joins(t *testing.T) {
+	t.Helper()
+	for i, s := range g.specs {
+		s.path, s.essence, s.content = s.path+".new.flac", s.essence+"new", s.content+"new"
+		if got := albumPIDByItem(t, g.st, putTrack(t, g.st, g.lib.ID, s).ItemPID); got != g.album {
+			t.Errorf("a file added beside song %d is on %s, want %s", i+1, got, g.album)
+		}
+	}
+	assertVerifyClean(t, g.st)
+}
+
+// TestARetitledAlbumKeepsTheSongsItsGroupHolds: every file of an album names its release group,
+// and no release. Another program gives them all another title. The album is the one it was, and
+// stays so when one file is read alone afterwards.
+func TestARetitledAlbumKeepsTheSongsItsGroupHolds(t *testing.T) {
+	t.Parallel()
+	g := newGroupHeld(t, xTrack("Alfa", "One", "1"), xTrack("Alfa", "One", "2"))
+	for i := range g.specs {
+		g.read(t, i, func(s *trackSpec) { s.album = "Two" })
+	}
+	g.want(t, "retitled")
+	g.joins(t)
+	if got := scalarStr(t, g.st, "SELECT GROUP_CONCAT(title, ' | ') FROM album"); got != "Two" {
+		t.Errorf("albums = %q, want Two alone", got)
+	}
+}
+
+// TestAMergedSongItsGroupHoldsFollowsARenamedAlbum: an album had another merged into it, and all
+// the files name its release group. The folder of the merged one is renamed by hand, and the
+// album is renamed. The songs are on it when they are read again, and renaming the artist is
+// not refused over a song thought to key the album from another folder.
+func TestAMergedSongItsGroupHoldsFollowsARenamedAlbum(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	g := newGroupHeld(t, xTrack("Alfa", "One", "1"), xTrack("Alfa", "One", "2"), xTrack("Alfa", "Bonus", "3"), xTrack("Alfa", "Bonus", "4"))
+	for _, i := range []int{2, 3} {
+		g.read(t, i, func(s *trackSpec) { s.path = "/lib/Bonus renamed/" + s.title + ".flac" })
+	}
+	g.want(t, "its folder renamed")
+	if _, err := g.st.RenameEntity(ctx, model.MergeAlbum, g.album, map[string]string{"album": "Bonus"}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	for i := range g.specs {
+		g.specs[i].album = "Bonus"
+	}
+	g.want(t, "the album renamed")
+	if _, err := g.st.RenameEntity(ctx, model.MergeArtist, entityPID(t, g.st, "artist", "Alfa"), map[string]string{"name": "Alpha"}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatalf("rename the artist: %v", err)
+	}
+	for i := range g.specs {
+		g.specs[i].artist = "Alpha"
+	}
+	g.want(t, "the artist renamed")
+	g.joins(t)
+}
+
+// TestAnotherAlbumsFoldDoesNotTakeASongItsGroupHolds: an album whose files name its release group
+// is retitled by another program. An album of its old names is then merged into another one, which
+// so answers to the key the group once made. The songs of the group stay where they are.
+func TestAnotherAlbumsFoldDoesNotTakeASongItsGroupHolds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	g := newGroupHeld(t, xTrack("Alfa", "One", "1"), xTrack("Alfa", "One", "2"))
+	g.specs[1].path = "/lib/apart/2.flac"
+	organizeMove(t, g.st, "/lib/One/2.flac", g.specs[1].path)
+	for i := range g.specs {
+		g.read(t, i, func(s *trackSpec) { s.album = "Two" })
+	}
+	late := xTrack("Alfa", "One", "8")
+	survivor := albumPIDByItem(t, g.st, putTrack(t, g.st, g.lib.ID, xTrack("Beta", "Else", "9")).ItemPID)
+	if _, err := g.st.MergeEntity(ctx, model.MergeAlbum, survivor, albumPIDByItem(t, g.st, putTrack(t, g.st, g.lib.ID, late).ItemPID)); err != nil {
+		t.Fatal(err)
+	}
+	g.want(t, "another album answers to its old names")
+	g.joins(t)
+}
+
+// TestAGroupsKeyFollowsItsTitle: a release group whose id is in its files takes the title another
+// program gives them. An album that comes with the old names later is no album of that group.
+func TestAGroupsKeyFollowsItsTitle(t *testing.T) {
+	t.Parallel()
+	g := newGroupHeld(t, xTrack("Alfa", "One", "1"), xTrack("Alfa", "One", "2"))
+	for i := range g.specs {
+		g.read(t, i, func(s *trackSpec) { s.album = "Two" })
+	}
+	late := xTrack("Alfa", "One", "8")
+	late.path = "/lib/late/8.flac"
+	if got := g.group(t, putTrack(t, g.st, g.lib.ID, late).ItemPID); got == g.group(t, g.pids[0]) {
+		t.Errorf("an album named One is in the group that is called Two now")
+	}
+	g.want(t, "an album of its old names beside it")
+}
+
+// TestTwoAlbumsOfAGroupInOneFolderKeepTheirSongs: a folder holds two albums of one release group,
+// the older one on a release id with a song of other names merged into it, the other of files that
+// name the group alone. Each song is on the album its own key names.
+func TestTwoAlbumsOfAGroupInOneFolderKeepTheirSongs(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Alfa", "One", "2"), xTrack("Beta", "Bonus", "3")}
+	specs[0].mbRelease, specs[0].mbReleaseGroup = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0b", heldGroup
+	specs[1].mbReleaseGroup = heldGroup
+	specs[2].path = "/lib/One/3.flac"
+	var pids, on []model.PID
+	for _, s := range specs {
+		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+		on = append(on, albumPIDByItem(t, st, pids[len(pids)-1]))
+	}
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album WHERE release_group_id = (SELECT id FROM release_group WHERE mbid = ?)", heldGroup); n != 2 {
+		t.Fatalf("albums of the group = %d, want two; the test's premise is gone", n)
+	}
+	if _, err := st.MergeEntity(context.Background(), model.MergeAlbum, on[0], on[2]); err != nil {
+		t.Fatal(err)
+	}
+	on[2] = on[0]
+	for i, pid := range pids {
+		specs[i].content += "x"
+		putTrack(t, st, lib.ID, specs[i])
+		if got := albumPIDByItem(t, st, pid); got != on[i] {
+			t.Errorf("song %d is on %s read again, want %s", i+1, got, on[i])
+		}
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestASongItsGroupHoldsFollowsItsAlbumToAnotherGroup: an album whose files name its release group
+// and no release goes to another group, merged into an album of one or renamed out of its own. The
+// songs are on it when they are read again, once the group they name is swept too.
+func TestASongItsGroupHoldsFollowsItsAlbumToAnotherGroup(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, how := range []string{"merged", "renamed", "retitled", "retitled under its release"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			bonus := xTrack("Beta", "Bonus", "2")
+			bonus.mbReleaseGroup = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0b" // of its own, until the merge
+			own := xTrack("Alfa", "One", "1")
+			if how == "retitled under its release" {
+				own.mbRelease = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0c"
+			}
+			g := newGroupHeld(t, own, bonus)
+			if how == "merged" {
+				survivor := albumPIDByItem(t, g.st, putTrack(t, g.st, g.lib.ID, xTrack("Gamma", "Else", "9")).ItemPID)
+				if _, err := g.st.MergeEntity(ctx, model.MergeAlbum, survivor, g.album); err != nil {
+					t.Fatal(err)
+				}
+				g.album = survivor
+			} else {
+				// The group has another album, so it is not renamed along, and the album's own song
+				// names no group, so nothing keeps the album in it.
+				beside := xTrack("Alfa", "One", "8")
+				beside.path = "/lib/One again/8.flac"
+				putTrack(t, g.st, g.lib.ID, beside)
+				g.read(t, 0, func(s *trackSpec) { s.mbReleaseGroup = "" })
+				if how == "renamed" {
+					if err := g.st.EditItemFields(ctx, g.pids[0], map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged, false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				g.read(t, 0, func(s *trackSpec) { s.album = "Uno" })
+				if got := scalarStr(t, g.st, "SELECT rg.title FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(g.album)); got != "Uno" {
+					t.Fatalf("the album is in the group %s, want one of its own; the test's premise is gone", got)
+				}
+			}
+			g.want(t, how)
+			if _, err := g.st.GCOrphans(ctx, 0); err != nil {
+				t.Fatal(err)
+			}
+			g.want(t, how+", its old group swept")
+			g.joins(t)
+		})
+	}
+}
+
+// TestAGroupsTitleTakenByAnotherLeavesItsKey: a release group whose album is retitled by another
+// program takes a title that another group of its artist goes by. They stay two groups, and the
+// songs of each stay where they are.
+func TestAGroupsTitleTakenByAnotherLeavesItsKey(t *testing.T) {
+	t.Parallel()
+	g := newGroupHeld(t, xTrack("Alfa", "One", "1"), xTrack("Alfa", "One", "2"))
+	other := putTrack(t, g.st, g.lib.ID, xTrack("Alfa", "Two", "8")).ItemPID
+	was := g.group(t, other)
+	for i := range g.specs {
+		g.read(t, i, func(s *trackSpec) { s.album = "Two" })
+	}
+	g.want(t, "retitled")
+	if got := g.group(t, other); got != was || got == g.group(t, g.pids[0]) {
+		t.Errorf("the other album is in the group %s, want %s, its own", got, was)
+	}
+	g.joins(t)
+}
+
+// TestADetachedSongReadAgainLeavesTheOthers: two songs are detached from the album of a release and
+// their files not written. Another program changes one of the files, which takes that song back. The
+// other's was not read, and its detach stands.
+func TestADetachedSongReadAgainLeavesTheOthers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	var specs []trackSpec
+	var pids []model.PID
+	for _, n := range []string{"1", "2", "3", "4"} {
+		s := xTrack("Alfa", "One", n)
+		s.mbRelease, s.preserveLocks = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", true
+		specs, pids = append(specs, s), append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+	}
+	release := albumPIDByItem(t, st, pids[0])
+	for _, i := range []int{2, 3} {
+		if _, err := st.DetachItemFromMBIDAlbum(ctx, pids[i], false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	own := albumPIDByItem(t, st, pids[3])
+	// An edit of its other fields is no edit of its album.
+	if err := st.EditItemFields(ctx, pids[3], map[string]string{"title": "Fourth"}, userAttr, model.LockOn, false); err != nil {
+		t.Fatal(err)
+	}
+	specs[2].content += "x"
+	putTrack(t, st, lib.ID, specs[2])
+	if got := albumPIDByItem(t, st, pids[2]); got != release {
+		t.Errorf("the song whose file was read is on %s, want the release's %s", got, release)
+	}
+	if got := albumPIDByItem(t, st, pids[3]); got != own || own == release {
+		t.Errorf("the other detached song is on %s, want %s still", got, own)
+	}
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM file_diagnostic WHERE code = ? AND strip = ?", string(model.DiagTagWriteOwed), owedStripAll); n != 1 {
+		t.Errorf("files owing a strip = %d, want the other song's", n)
+	}
+	// The last of them takes the album it had since along.
+	specs[3].content += "x"
+	putTrack(t, st, lib.ID, specs[3])
+	wantOneAlbum(t, st, release, pids, 1, 1)
+	assertVerifyClean(t, st)
+}

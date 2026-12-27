@@ -88,7 +88,8 @@ func entityColumnForField(field string) string {
 // from enrichment by another hand, it is owed on the member files enrichment's tag write
 // never reached, and kept as enrichment's, the files it reached are stamped as reached.
 //
-// The undo is only as durable as the tags on disk. The members still carry the release id,
+// The undo is only as durable as the tags on disk, but for an album's under a lock, which holds
+// its songs whatever they carry (lockedReleaseIDs). The members still carry the release id,
 // so the next scan that re-resolves them, meaning a retag, move, or content change rather
 // than every scan, computes the mbid key again and forks a fresh identified chain while the
 // re-keyed row drains. Stripping those tags is the durable fix and this edit is DB-only:
@@ -375,7 +376,14 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		// release group's match key goes back to its heuristic form, so the members follow
 		// the row rather than staying pinned to the id.
 		var survivor model.PID
+		var songs []int64 // those the id held
 		if cleared && moved("mbid") {
+			if of := map[model.MergeEntity]string{model.MergeAlbum: "t.album_id", model.MergeReleaseGroup: "al.release_group_id"}[entityType]; of != "" {
+				var err error
+				if songs, err = queryInt64sTx(ctx, tx, "SELECT t.item_id FROM track t JOIN album al ON al.id = t.album_id WHERE "+of+" = ? ORDER BY t.item_id", entityID); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+			}
 			switch entityType {
 			case model.MergeAlbum:
 				if err := clearAlbumMarkerTx(ctx, tx, entityID); err != nil {
@@ -405,6 +413,9 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 				rep.MovedAlbums = moved
+			}
+			if err := settleClearedTx(ctx, tx, entityType, songs); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
 		// The sibling fields of a merging clear were written to a row that no longer

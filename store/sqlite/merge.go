@@ -349,7 +349,7 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 			}
 		}
 		for _, key := range rep.Folds {
-			if err := writeFoldTx(ctx, tx, et, key, survivorPID, spelling); err != nil {
+			if err := writeFoldTx(ctx, tx, et, key, survivorPID, spelling, false); err != nil {
 				return nil, err
 			}
 		}
@@ -360,6 +360,13 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 	// we care to keep was already re-pointed above.
 	if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE id = ?", lid); err != nil {
 		return nil, err
+	}
+	if fold && et == model.MergeAlbum {
+		keys, err := foldGroupedTx(ctx, tx, survivorPID, false)
+		if err != nil {
+			return nil, err
+		}
+		rep.Folds = append(rep.Folds, keys...)
 	}
 	for _, it := range credited {
 		if err := rebuildItemSearchFTSTx(ctx, tx, it.id, it.kind); err != nil {
@@ -875,7 +882,7 @@ type albumValues struct {
 
 func albumValuesTx(ctx context.Context, tx *sql.Tx, id int64) (albumValues, error) {
 	out := albumValues{values: map[string]string{}, rows: map[string]carriedValue{}}
-	r, _, err := albumRowTx(ctx, tx, "id = ?", id)
+	r, err := albumRowTx(ctx, tx, id)
 	if err != nil {
 		return out, err
 	}
@@ -997,9 +1004,10 @@ func repointEntityPlayState(ctx context.Context, tx *sql.Tx, entityType string, 
 }
 
 // unionMBID copies the loser's MBID onto the survivor when the survivor has none,
-// so a merge that unifies a heuristic row with an MBID-carrying one keeps the id. It
-// reports whether the survivor actually took one, which is new evidence for the walks
-// keyed on an identifier.
+// so a merge that unifies a heuristic row with an MBID-carrying one keeps the id. One locked
+// as having none takes none: its row says so by now, over the loser's (repointEntityCuration).
+// It reports whether the survivor actually took one, which is new evidence for the walks keyed
+// on an identifier.
 func unionMBID(ctx context.Context, tx *sql.Tx, table string, sid, lid int64) (bool, error) {
 	var loserMBID sql.NullString
 	if err := tx.QueryRowContext(ctx, "SELECT mbid FROM "+table+" WHERE id = ?", lid).Scan(&loserMBID); err != nil {
@@ -1009,8 +1017,9 @@ func unionMBID(ctx context.Context, tx *sql.Tx, table string, sid, lid int64) (b
 		return false, nil
 	}
 	r, err := tx.ExecContext(ctx,
-		"UPDATE "+table+" SET mbid = ? WHERE id = ? AND (mbid IS NULL OR mbid = '')",
-		loserMBID.String, sid)
+		"UPDATE "+table+` SET mbid = ? WHERE id = ? AND (mbid IS NULL OR mbid = '')
+			AND NOT EXISTS (SELECT 1 FROM entity_curation c WHERE c.entity_type = ? AND c.entity_id = `+table+`.id AND c.field = 'mbid' AND c.locked = 1 AND c.value = '')`,
+		loserMBID.String, sid, table)
 	if err != nil {
 		return false, err
 	}

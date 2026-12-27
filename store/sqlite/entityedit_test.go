@@ -516,7 +516,7 @@ func TestEntityEditClearAlbumMBIDRetagRescanReadopts(t *testing.T) {
 	first := trackSpec{
 		path: "/lib/Alpha/One/01.flac", essence: "eT1", content: "cT1", title: "T1",
 		artist: "Alpha", albumArt: "Alpha", album: "One", genre: "Rock",
-		year: 2001, mbRelease: relMBID, durationMS: 100,
+		year: 2001, mbRelease: relMBID, durationMS: 100, preserveLocks: true,
 	}
 	putTrack(t, st, lib.ID, first)
 	putTrack(t, st, lib.ID, trackSpec{
@@ -527,7 +527,10 @@ func TestEntityEditClearAlbumMBIDRetagRescanReadopts(t *testing.T) {
 	albumPID := entityPIDByCol(t, st, "album", "match_key", "mbid:"+relMBID)
 	albumID := entityIDByCol(t, st, "album", "match_key", "mbid:"+relMBID)
 
-	clearEntityMBID(t, st, model.MergeAlbum, albumPID)
+	// Locked, the clear would hold the songs itself (lockedReleaseIDs).
+	if _, err := st.EditEntityFields(context.Background(), model.MergeAlbum, albumPID, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
 
 	// A byte-identical re-put: same path, essence, and content hash. The entity block
 	// never runs, so the release id still in the file's tags is not consulted.

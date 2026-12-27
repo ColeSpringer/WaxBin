@@ -13,9 +13,10 @@ import (
 // DetachOptions controls a detach.
 type DetachOptions struct {
 	// WriteBack also strips from the member's own files the release and release-group
-	// ids they name of what it left. Without it the catalog change is the whole detach,
-	// and a file naming the release still does, so a scan that re-resolves the item adopts
-	// it back until a detach with WriteBack strips them.
+	// ids they name of what it left, or that lead back to it by a merge's fold. Without it
+	// the catalog change is the whole detach, and a file naming the release still does, so
+	// a scan that re-resolves the item adopts it back until a detach with WriteBack strips
+	// them.
 	WriteBack bool
 }
 
@@ -28,6 +29,9 @@ type DetachOptions struct {
 // album's last member are all refused with CodeInvalid, each refusal saying what to do
 // instead, with a model.ReasonDetach reason of its own and a *model.DetachRefusal naming the
 // album and release group and which of them holds the id.
+//
+// A member that stays on an album only because its id, or its group's, is locked
+// (EntityEditOptions.Lock) goes to the album its files name, which keep their ids.
 //
 // With opts.WriteBack the member's files also lose the MUSICBRAINZ_ALBUMID tag, and the
 // MUSICBRAINZ_RELEASEGROUPID tag when the member left its release group too, each on a

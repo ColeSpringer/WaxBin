@@ -18,7 +18,13 @@ import (
 // catalog unread, the key itself is moved: on the folder they left, the next song read again or
 // added there would find no album and start another. The songs an album holds by a fold, those
 // merged into it above all, are keyed by nothing else, so their folds follow every move and
-// every change of name that leaves them on it (staysFoldedTx).
+// every change of name that leaves them on it (staysFoldedTx). A song whose file names a release
+// group and no release needs no fold while the album is that group's and answers for the song's
+// folder (albumOfGroupTx), and one of the id itself once it is not (foldGroupedTx).
+//
+// An album that holds a release id is one album wherever its files are. Those naming the id lead
+// to it from any folder, so the ones that do not are kept on it too when they are moved by hand
+// (movedOnlyTx), and the key or a fold follows them as for an organize.
 
 // albumFollowsFileTx has the album of a track answer to the folder its file has just gone to,
 // from one path to another. The key names a folder the album has files in, so it stays while
@@ -134,7 +140,7 @@ func (m *albumMove) takeKeyTx(ctx context.Context, tx *sql.Tx, log logger, al *r
 					return err
 				}
 			}
-			if err := writeFoldTx(ctx, tx, model.MergeAlbum, key, model.PID(al.pid), m.sp); err != nil {
+			if err := writeFoldTx(ctx, tx, model.MergeAlbum, key, model.PID(al.pid), m.sp, keyNamesID(key)); err != nil {
 				return err
 			}
 		}
@@ -191,17 +197,18 @@ func (m *albumMove) joinTx(ctx context.Context, tx *sql.Tx, al *rekeyAlbum, key 
 	if err != nil || dest == nil {
 		return err
 	}
-	return carryAlbumTx(ctx, tx, al, dest, m.affected)
+	return carryAlbumTx(ctx, tx, al, dest, false, m.affected)
 }
 
 // groupedTx is the ids a song's file names where that is a release group and no release, and
 // they found the album in the folder the file left. A scan goes by them ahead of the names.
 func (m *albumMove) groupedTx(ctx context.Context, tx *sql.Tx, album, song int64) (model.ReleaseIDs, error) {
-	ids, err := statedReleaseIDsTx(ctx, tx, song)
+	place := trackPlace{path: m.oldPath}
+	ids, err := place.statedTx(ctx, tx, song)
 	if err != nil || ids.Release != "" || ids.Group == "" {
 		return model.ReleaseIDs{}, err
 	}
-	led, err := albumByIDsTx(ctx, tx, ids, trackPlace{path: m.oldPath})
+	led, err := albumByIDsTx(ctx, tx, ids, place)
 	if err != nil || led == nil || led.id != album {
 		return model.ReleaseIDs{}, err
 	}
@@ -223,7 +230,7 @@ func (m *albumMove) refileTx(ctx context.Context, tx *sql.Tx, log logger, album,
 	if err := m.affected.collect(ctx, tx, song); err != nil {
 		return err
 	}
-	if err := resolveAndLinkEntities(ctx, tx, log, song, tr, trackPlace{path: m.newPath}, string(m.oldPath), 0, filing{}, false, m.affected); err != nil {
+	if _, err := resolveAndLinkEntities(ctx, tx, log, resolveIn{itemID: song, tr: tr, place: trackPlace{path: m.newPath}, priorPath: string(m.oldPath)}, m.affected); err != nil {
 		return err
 	}
 	if err := appendItemUpdateTx(ctx, tx, song); err != nil {
@@ -287,7 +294,7 @@ func (m *albumMove) foldedKeyTx(ctx context.Context, tx *sql.Tx, al *rekeyAlbum,
 }
 
 // leaveTx forgets the album's folds of the folder the file left, once no other file of the
-// album is there.
+// album is there, and until then those that stood for the song that went.
 func (m *albumMove) leaveTx(ctx context.Context, tx *sql.Tx, albumID int64) error {
 	const there = ` FROM entity_fold WHERE entity_type = 'album' AND entity_pid = (SELECT pid FROM album WHERE id = ?1) AND substr(key, -length(?2)) = ?2`
 	left := "\x1f" + m.from
@@ -295,11 +302,15 @@ func (m *albumMove) leaveTx(ctx context.Context, tx *sql.Tx, albumID int64) erro
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1"+there+")", albumID, left).Scan(&folds); err != nil || !folds {
 		return err
 	}
-	if stays, err := m.holdsFileTx(ctx, tx, albumID, m.from); err != nil || stays {
+	if stays, err := m.holdsFileTx(ctx, tx, albumID, m.from); err != nil {
+		return err
+	} else if stays {
+		return dropNamedFoldsTx(ctx, tx, albumID, "", m.affected)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE"+there, albumID, left); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "DELETE"+there, albumID, left)
-	return err
+	return groupUnfoldedTx(ctx, tx, albumID, m.affected)
 }
 
 // holdsFileTx reports whether any file an album has on disk sits in folder. It reads the
@@ -329,12 +340,13 @@ func (m *albumMove) holdsFileTx(ctx context.Context, tx *sql.Tx, albumID int64, 
 	return false, rows.Err()
 }
 
-// staysFoldedTx reports whether a track that a fold held on its album stays there under key, the
-// one it makes at place now, and folds that into the album if so, once it has a file there. It
+// staysFoldedTx reports whether a track that a fold held on its album stays there under k, the
+// keys it makes at place now, and folds them into the album if so, once it has a file there. It
 // does while the album title it states has the match key had, or has become the album's own:
 // another artist or another folder says nothing about the album. A key another album answers to
-// is that album's.
-func staysFoldedTx(ctx context.Context, tx *sql.Tx, itemID int64, had, key, title string, place trackPlace) (bool, error) {
+// is that album's, and one that leads here without a fold needs none.
+func staysFoldedTx(ctx context.Context, tx *sql.Tx, itemID int64, had string, k chainKeys, title string, place trackPlace) (bool, error) {
+	key := k.album
 	var al rekeyAlbum
 	if err := tx.QueryRowContext(ctx, "SELECT al.id, al.pid, al.match_key, al.title FROM track t JOIN album al ON al.id = t.album_id WHERE t.item_id = ?", itemID).
 		Scan(&al.id, &al.pid, &al.key, &al.title); err != nil {
@@ -348,6 +360,9 @@ func staysFoldedTx(ctx context.Context, tx *sql.Tx, itemID int64, had, key, titl
 		if led, err := albumByReleaseIDTx(ctx, tx, release); err != nil || led != nil {
 			return led != nil && led.id == al.id, err
 		}
+	}
+	if led, _, err := albumLedTx(ctx, tx, quietLog, k, 0, onGroup); err != nil || led.id != 0 {
+		return led.id == al.id, err
 	}
 	if holder, err := keyHolderTx(ctx, tx, model.MergeAlbum, key, 0); err != nil || holder != "" {
 		return holder == model.PID(al.pid), err
@@ -366,7 +381,7 @@ func foldSongTx(ctx context.Context, tx *sql.Tx, pid model.PID, key, title strin
 	if err != nil {
 		return err
 	}
-	return writeFoldTx(ctx, tx, model.MergeAlbum, key, pid, foldSpellingAt(foldSpelling{name: title}, root, path, libID))
+	return writeFoldTx(ctx, tx, model.MergeAlbum, key, pid, foldSpellingAt(foldSpelling{name: title}, root, path, libID), true)
 }
 
 // titleFollowsFilesTx gives an album the title most of its songs state, once none states the one
@@ -461,8 +476,11 @@ func titleFollowsRestTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 
 // groupFollowsTitleTx takes an album just given the title of tr, a song of it, out of a release
 // group that answers to its old one and that no file of the song's names, into the group key
-// names, along with what the group had when that leaves none there. A group the album stays in
-// takes the title once none of its songs states its own.
+// names, along with what the group had when that leaves none there. One whose id is locked keeps the
+// album as one the song's file names does. A group the album stays in
+// takes the title once none of its songs states its own, and where it is keyed by its names the
+// key goes with it, unless another group answers to that: an album that comes with the old names
+// later is no album of this group.
 func groupFollowsTitleTx(ctx context.Context, tx *sql.Tx, log logger, al *rekeyAlbum, tr model.Track, key string, artistID int64, affected *affectedRollups) error {
 	if !al.rgID.Valid {
 		return nil
@@ -473,6 +491,9 @@ func groupFollowsTitleTx(ctx context.Context, tx *sql.Tx, log logger, al *rekeyA
 	}
 	if t := identity.KeyTitle(group.key); t != "" && t != identity.KeyTitle(key) {
 		named, err := namesGroupTx(ctx, tx, releaseIDsOf(tr), group.id)
+		if err == nil && !named {
+			named, err = entityFieldLockedTx(ctx, tx, string(model.MergeReleaseGroup), group.id, "mbid")
+		}
 		if err != nil {
 			return err
 		}
@@ -484,12 +505,19 @@ func groupFollowsTitleTx(ctx context.Context, tx *sql.Tx, log logger, al *rekeyA
 			if _, err := tx.ExecContext(ctx, "UPDATE album SET release_group_id = ? WHERE id = ?", to.rgID.Int64, al.id); err != nil {
 				return err
 			}
+			if err := noteRegroupedTx(ctx, tx, al.id, group.id, to.rgID.Int64); err != nil {
+				return err
+			}
 			for _, id := range []int64{group.id, to.rgID.Int64} {
 				if err := addRGChainToAffected(ctx, tx, id, affected); err != nil {
 					return err
 				}
 			}
-			return foldDrainedReleaseGroupTx(ctx, tx, al, &to, false, affected)
+			if err := foldDrainedReleaseGroupTx(ctx, tx, al, &to, false, false, affected); err != nil {
+				return err
+			}
+			_, err = foldGroupedTx(ctx, tx, model.PID(al.pid), true)
+			return err
 		}
 	}
 	var stated bool
@@ -497,7 +525,19 @@ func groupFollowsTitleTx(ctx context.Context, tx *sql.Tx, log logger, al *rekeyA
 		group.id, group.title).Scan(&stated); err != nil || stated {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE release_group SET title = ? WHERE id = ?", tr.Album, group.id); err != nil {
+	to := group.key
+	if t := identity.KeyTitle(to); t != "" && identity.MatchKey(tr.Album) != "" {
+		to = strings.TrimSuffix(to, t) + identity.MatchKey(tr.Album)
+		if holder, err := keyHolderTx(ctx, tx, model.MergeReleaseGroup, to, group.id); err != nil {
+			return err
+		} else if holder != "" {
+			to = group.key
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE release_group SET title = ?, match_key = ? WHERE id = ?", tr.Album, to, group.id); err != nil {
+		return err
+	}
+	if err := dropFoldTx(ctx, tx, model.MergeReleaseGroup, to); err != nil {
 		return err
 	}
 	if err := refreshEntitySortKeyTx(ctx, tx, model.MergeReleaseGroup, group.id); err != nil {

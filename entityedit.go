@@ -53,6 +53,16 @@ type EntityEditOptions struct {
 	// Lock is the instruction for each edited field's lock, which guards it against an
 	// enrichment overwrite. The zero value leaves the stored lock alone; the CLI states
 	// LockOn or LockOff explicitly.
+	//
+	// A locked mbid of an album, one locked empty included, also holds the songs on it: a scan
+	// reads their files as naming it, whatever release or title another program has written into
+	// them since, and each file owes it. A song leaves by an edit, a Detach or an unlock. A scan
+	// with IgnoreLocks takes the files' word, and the album goes with them, its field still locked.
+	//
+	// That of a release group holds the albums in it. An album whose files all come to name a
+	// release takes the release and stays in the group, and a file that names another group and no
+	// release is read as naming this one, where that keeps its song on the album. A song given
+	// the release of another album goes to that album, in its own group.
 	Lock model.LockChange
 	// Force overrides a locked entity field.
 	Force bool
@@ -96,17 +106,17 @@ func (o EntityEditOptions) Attribution() model.Attribution {
 // write put it on, enrichment's tag write or a set's write-back. The strip is what makes
 // the clear durable: without it those files still name the id, so the linkage returns on
 // the next scan that re-resolves them, which is their next retag, move, or content change
-// rather than every scan. The songs stay on the album without the id, but for one of another
-// title that nothing else had put there, which goes to the album its tags name. A clear
-// without write-back, or one whose strip a file refused, leaves the strip owed on those files,
-// and the next clear with write-back takes it off them too, so repeating the clear (with
-// opts.Force while the field is locked) is how it is paid; the report's StripsOwed counts the
-// member files still owing it once the call is done. A set
-// id is written only when every member file can take it, and is otherwise held from all
-// of them and left owed. Write-back runs after the catalog edit committed, so a file that
-// cannot be written, or an id held, is reported through a *WriteBackError while the entity
-// edit stands. A value edited to what the entity holds changes nothing in the catalog, so
-// the same edit with write-back pays it.
+// rather than every scan, unless it is an album's and locked (opts.Lock). The songs stay
+// on the album without the id, but for one of another title that nothing else had put
+// there, which goes to the album its tags name. A clear without write-back, or one whose
+// strip a file refused, leaves the strip owed on those files, and the next clear with
+// write-back takes it off them too, so repeating the clear (with opts.Force while the
+// field is locked) is how it is paid; the report's StripsOwed counts the member files
+// still owing it once the call is done. A set id is written only when every member file
+// can take it, and is otherwise held from all of them and left owed. Write-back runs after
+// the catalog edit committed, so a file that cannot be written, or an id held, is reported
+// through a *WriteBackError while the entity edit stands. A value edited to what the
+// entity holds changes nothing in the catalog, so the same edit with write-back pays it.
 func (l *Library) EditEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, edits map[string]string, opts EntityEditOptions) (*model.EntityEditReport, error) {
 	rep, err := l.store.EditEntityFields(ctx, entityType, entityPID, edits,
 		opts.Attribution(), opts.Lock, opts.Force)

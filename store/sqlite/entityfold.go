@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -41,6 +42,10 @@ func entityFoldKeyTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id i
 // names under other spellings of the artists it is anchored on (spelledKeys). The resolvers
 // ask it before they mint a row.
 func foldedEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, key string) (int64, error) {
+	if et == model.MergeAlbum {
+		e, _, err := albumLedTx(ctx, tx, quietLog, chainKeys{album: key}, 0, onFold|onSpelling)
+		return e.id, err
+	}
 	e, err := entityByFoldTx(ctx, tx, et, key, 0)
 	if err == nil && e.id == 0 {
 		e, err = entityBySpellingTx(ctx, tx, et, key, 0)
@@ -58,6 +63,10 @@ func foldedEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, key s
 // yields to its members' files the way every unlocked edit does, and an item or credit
 // edit renaming an entity in place folds nothing.
 func keyHolderTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, key string, self int64) (model.PID, error) {
+	if et == model.MergeAlbum {
+		e, _, err := albumLedTx(ctx, tx, quietLog, chainKeys{album: key}, self, onKey|onFold|onSpelling)
+		return e.pid, err
+	}
 	e, err := entityByKeyTx(ctx, tx, et, key, self)
 	if err == nil && e.id == 0 {
 		e, err = entityByFoldTx(ctx, tx, et, key, self)
@@ -66,6 +75,457 @@ func keyHolderTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, key stri
 		e, err = entityBySpellingTx(ctx, tx, et, key, self)
 	}
 	return e.pid, err
+}
+
+// ledHow says what led to an album (albumLedTx).
+type ledHow int
+
+const (
+	ledNone     ledHow = iota
+	ledKey             // its row holds the key
+	ledSpelling        // its row or a fold of it holds the key under another spelling of the artists in it
+	ledFold            // a fold of the key
+	ledGroup           // the release group a file names, in the file's folder
+	ledID              // its row holds the release id that is the key
+)
+
+// ledRungs is the ways of finding an album a caller asks for.
+type ledRungs uint8
+
+const (
+	onGroup ledRungs = 1 << iota
+	onKey
+	onFold
+	onSpelling
+	onID
+)
+
+// albumLedTx finds the album other than self that a track's keys lead to, and how: by the first
+// that finds one of the album of the release group its file names (albumOfGroupTx), the row
+// holding the album key, a fold of it, the key under other spellings of its artists, and for a
+// key that is a release id the row holding that. Everything that asks which album a song belongs
+// to asks here, with the rungs that count for it, so that they are tried in one order.
+func albumLedTx(ctx context.Context, tx *sql.Tx, log logger, k chainKeys, self int64, rungs ledRungs) (entityRow, ledHow, error) {
+	if rungs&onGroup != 0 {
+		if e, how, err := albumOfGroupTx(ctx, tx, k, self); err != nil || e.id != 0 {
+			return e, how, err
+		}
+	}
+	for _, rung := range []struct {
+		on   ledRungs
+		how  ledHow
+		find func() (entityRow, error)
+	}{
+		{onKey, ledKey, func() (entityRow, error) { return entityByKeyTx(ctx, tx, model.MergeAlbum, k.album, self) }},
+		{onFold, ledFold, func() (entityRow, error) { return entityByFoldTx(ctx, tx, model.MergeAlbum, k.album, self) }},
+		{onSpelling, ledSpelling, func() (entityRow, error) { return entityBySpellingTx(ctx, tx, model.MergeAlbum, k.album, self) }},
+		{onID, ledID, func() (entityRow, error) {
+			id, err := adoptEntityByMBIDTx(ctx, tx, log, "album", k.album)
+			return entityRow{id: id}, err
+		}},
+	} {
+		if rungs&rung.on == 0 {
+			continue
+		}
+		if e, err := rung.find(); err != nil || e.id != 0 {
+			return e, rung.how, err
+		}
+	}
+	return entityRow{}, ledNone, nil
+}
+
+// albumOfGroupTx finds the album other than self that a file naming a release group and no
+// release belongs on: the group's in the folder the file is in, as the album's key or a fold of
+// it says. The key such a file makes begins with the key of the group (albumChainKeys), which
+// moves on under the album whenever the group is called or merged otherwise, so the key alone
+// would lose the song. Of two such albums it is the one with the file's key, then the one with a
+// fold of it, then the older. An album that went to another group with such songs on it has a
+// fold for them that is made of the id and the folder (foldGroupedTx), which is asked next. One
+// that only a fold has in the folder is led to by that.
+func albumOfGroupTx(ctx context.Context, tx *sql.Tx, k chainKeys, self int64) (entityRow, ledHow, error) {
+	var e entityRow
+	folder := albumKeyFolder(k.album)
+	if folder == "" || !strings.HasPrefix(k.group, mbidKeyPrefix) {
+		return e, ledNone, nil
+	}
+	group, _, err := findReleaseGroupTx(ctx, tx, quietLog, k.group)
+	if err != nil || group == 0 {
+		return e, ledNone, err
+	}
+	var here, keyed, folded bool
+	err = tx.QueryRowContext(ctx, `SELECT al.id, al.pid, substr(al.match_key, -length(?4)) = ?4, al.match_key = ?1 AS keyed,
+			EXISTS(SELECT 1 FROM entity_fold f WHERE f.entity_type = 'album' AND f.key = ?1 AND f.entity_pid = al.pid) AS folded
+		FROM album al WHERE al.release_group_id = ?2 AND al.id <> ?3 AND (substr(al.match_key, -length(?4)) = ?4
+			OR EXISTS(SELECT 1 FROM entity_fold f WHERE f.entity_type = 'album' AND f.entity_pid = al.pid AND substr(f.key, -length(?4)) = ?4))
+		ORDER BY keyed DESC, folded DESC, al.id LIMIT 1`, k.album, group, self, "\x1f"+folder).Scan(&e.id, &e.pid, &here, &keyed, &folded)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return albumLedTx(ctx, tx, quietLog, chainKeys{album: groupIDKey(k)}, self, onKey|onFold)
+	case keyed:
+		return e, ledKey, err
+	case here:
+		return e, ledGroup, err
+	}
+	return e, ledFold, err
+}
+
+// groupIDKey is the album key that the release group id a file names makes with its folder, as
+// it stands before a row holds the id (albumChainKeys).
+func groupIDKey(k chainKeys) string {
+	return identity.AlbumKey("", k.group, 0, albumKeyFolder(k.album))
+}
+
+// namingSong is a song of an album as its file names it: the ids, and what a fold of one is spelled
+// with.
+type namingSong struct {
+	ids        model.ReleaseIDs
+	title      string
+	path, root []byte
+	libraryID  int64
+}
+
+// spelling is the fold's, for a key the song's file makes.
+func (s namingSong) spelling() foldSpelling {
+	return foldSpellingAt(foldSpelling{name: s.title}, string(s.root), string(s.path), s.libraryID)
+}
+
+// namingSongsTx reads the songs of an album whose files name a release or a release group, one for
+// each of those and each folder. A file owed the strip of an id is no word for it.
+func namingSongsTx(ctx context.Context, tx *sql.Tx, album model.PID) ([]namingSong, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT f.release_mbid, f.release_group_mbid, t.album, f.path, l.root, l.id FROM album al
+		JOIN track t ON t.album_id = al.id JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary'
+		JOIN file f ON f.id = jf.file_id JOIN library l ON l.id = f.library_id
+		WHERE al.pid = ? AND (f.release_mbid <> '' OR f.release_group_mbid <> '') AND NOT EXISTS (SELECT 1 FROM file_diagnostic d
+			WHERE d.file_id = f.id AND d.origin = ? AND d.code = ? AND d.tag_key IN (?, ?) AND d.strip <> '')
+		ORDER BY t.item_id`, string(album), string(model.OriginEdit), string(model.DiagTagWriteOwed), model.OwedAlbumMBID, model.OwedReleaseGroupMBID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type naming struct {
+		ids model.ReleaseIDs
+		dir string
+	}
+	var out []namingSong
+	seen := map[naming]bool{}
+	for rows.Next() {
+		var s namingSong
+		if err := rows.Scan(&s.ids.Release, &s.ids.Group, &s.title, &s.path, &s.root, &s.libraryID); err != nil {
+			return nil, err
+		}
+		if n := (naming{s.ids, filepath.Dir(string(s.path))}); !seen[n] {
+			seen[n] = true
+			out = append(out, s)
+		}
+	}
+	return out, rows.Err()
+}
+
+// foldGroupedTx has an album go on answering to the files of its songs that name a release group
+// and no release, once it is in another group than theirs or has taken them in from one, and
+// returns the keys it folds. A fold is of the id they name, which no name and no other group's key
+// is part of. It stays only while a file names that (named), but for one a merge writes.
+func foldGroupedTx(ctx context.Context, tx *sql.Tx, album model.PID, named bool) ([]string, error) {
+	songs, err := namingSongsTx(ctx, tx, album)
+	if err != nil {
+		return nil, err
+	}
+	var keysFolded []string
+	for _, s := range songs {
+		if s.ids.Release != "" {
+			continue
+		}
+		keys, err := albumChainKeys(ctx, tx, model.Track{MBReleaseGroupID: s.ids.Group}, trackPlace{path: s.path})
+		if err != nil {
+			return nil, err
+		}
+		if led, _, err := albumLedTx(ctx, tx, quietLog, keys, 0, onGroup); err != nil {
+			return nil, err
+		} else if led.id != 0 {
+			continue
+		}
+		key := groupIDKey(keys)
+		if err := writeFoldTx(ctx, tx, model.MergeAlbum, key, album, s.spelling(), named); err != nil {
+			return nil, err
+		}
+		keysFolded = append(keysFolded, key)
+	}
+	return keysFolded, nil
+}
+
+// foldReleasesTx has an album its own songs took to another release id go on answering to the ids
+// that the songs merged into it name, where no album does. Files take an album to another id
+// in one place, carryAlbumTx, so nothing else has to: an edit's id goes into every file, a match
+// fills only an empty one, and a merge gives one only to a survivor that has none.
+func foldReleasesTx(ctx context.Context, tx *sql.Tx, album model.PID) error {
+	songs, err := namingSongsTx(ctx, tx, album)
+	if err != nil {
+		return err
+	}
+	for _, s := range songs {
+		if s.ids.Release == "" {
+			continue
+		}
+		if led, err := albumByReleaseIDTx(ctx, tx, s.ids.Release); err != nil {
+			return err
+		} else if led != nil {
+			continue
+		}
+		if err := writeFoldTx(ctx, tx, model.MergeAlbum, mbidKeyPrefix+s.ids.Release, album, s.spelling(), true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keyNamesID reports whether an album key is made of a release id, or of a release group's and a
+// folder, which only a file that names it makes.
+func keyNamesID(key string) bool {
+	return strings.HasPrefix(key, mbidKeyPrefix) || strings.HasPrefix(key, heuristicAlbumKeyPrefix+mbidKeyPrefix)
+}
+
+// idAlbumKeyTx is the album key a file at path makes by the ids it names, empty for one naming none:
+// the release's, or its group's with the folder (groupIDKey).
+func idAlbumKeyTx(ctx context.Context, tx *sql.Tx, ids model.ReleaseIDs, path []byte) (string, error) {
+	switch {
+	case ids.Release != "":
+		return mbidKeyPrefix + ids.Release, nil
+	case ids.Group == "":
+		return "", nil
+	}
+	keys, err := albumChainKeys(ctx, tx, model.Track{MBReleaseGroupID: ids.Group}, trackPlace{path: path})
+	return groupIDKey(keys), err
+}
+
+// settleNamedFoldsTx is dropNamedFoldsTx for the album that key, which a track made until now, is
+// folded into, and for the one the track is on. now is the key it makes, where the catalog may not
+// say so yet, as for one coming back from the trash.
+func settleNamedFoldsTx(ctx context.Context, tx *sql.Tx, itemID int64, key, now string, affected *affectedRollups) error {
+	albums, err := queryInt64sTx(ctx, tx, `SELECT al.id FROM entity_fold f JOIN album al ON al.pid = f.entity_pid WHERE f.entity_type = 'album' AND f.key = ?1 AND f.named = 1
+		UNION SELECT album_id FROM track WHERE item_id = ?2 AND album_id IS NOT NULL`, key, itemID)
+	if err != nil {
+		return err
+	}
+	for _, album := range albums {
+		if err := dropNamedFoldsTx(ctx, tx, album, now, affected); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropNamedFoldsTx drops the folds of an album that stood for what songs of it name (writeFoldTx),
+// where none names that any more. A carry writes one from what the catalog knows of the files, and
+// a scan may not have read them all by then. A fold had said as well that its folder is the album's
+// (albumOfGroupTx), so a song that nothing else leads there is folded by what it names now. The one
+// of keep stays.
+func dropNamedFoldsTx(ctx context.Context, tx *sql.Tx, albumID int64, keep string, affected *affectedRollups) error {
+	folds, err := queryColumnTx[string](ctx, tx, `SELECT f.key FROM album al JOIN entity_fold f ON f.entity_type = 'album' AND f.entity_pid = al.pid
+		WHERE al.id = ? AND f.named = 1 AND f.key <> ? ORDER BY f.key`, albumID, keep)
+	if err != nil || len(folds) == 0 {
+		return err
+	}
+	songs, err := foldSongsTx(ctx, tx, albumID)
+	if err != nil {
+		return err
+	}
+	dropped := false
+	for _, key := range folds {
+		// The first song that makes it still ends the search, however many there are.
+		made := false
+		for _, s := range songs {
+			if made, err = s.makesTx(ctx, tx, key); err != nil {
+				return err
+			} else if made {
+				break
+			}
+		}
+		if !made {
+			dropped = true
+			if err := dropFoldTx(ctx, tx, model.MergeAlbum, key); err != nil {
+				return err
+			}
+		}
+	}
+	if !dropped {
+		return nil
+	}
+	if err := groupUnfoldedTx(ctx, tx, albumID, affected); err != nil {
+		return err
+	}
+	var album model.PID
+	if err := tx.QueryRowContext(ctx, "SELECT pid FROM album WHERE id = ?", albumID).Scan(&album); err != nil {
+		return err
+	}
+	for _, s := range songs {
+		ids, err := trackPlace{path: s.path}.statedTx(ctx, tx, s.item)
+		if err != nil {
+			return err
+		}
+		// An id owed its strip is no word for the song, unless a lock has the file read otherwise.
+		if ids == s.named && s.owes {
+			ids = model.ReleaseIDs{}
+		}
+		tr, place, k, err := s.keysTx(ctx, tx, ids)
+		if err != nil {
+			return err
+		}
+		if k.album == "" {
+			continue
+		}
+		if led, _, err := albumLedTx(ctx, tx, quietLog, k, 0, onGroup|onKey|onFold|onSpelling|onID); err != nil {
+			return err
+		} else if led.id == 0 {
+			if err := foldSongTx(ctx, tx, album, k.album, tr.Album, place); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// settleClearedTx settles the albums of songs that an album's id, or a release group's, held until a
+// clear took it. A song whose file never named the id, as one a lock held, has no write coming that
+// would have its album answer to its names (keepWrittenTx), so where nothing leads it there any more
+// and it states the album's title, its names are folded now. And the albums answer for no key that
+// was made of the id (dropNamedFoldsTx).
+func settleClearedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, songs []int64) error {
+	albums := map[int64]bool{}
+	for _, song := range songs {
+		var album int64
+		var pid, title string
+		err := tx.QueryRowContext(ctx, "SELECT al.id, al.pid, al.title FROM track t JOIN album al ON al.id = t.album_id WHERE t.item_id = ?", song).Scan(&album, &pid, &title)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		albums[album] = true
+		ids, err := statedReleaseIDsTx(ctx, tx, song)
+		if err != nil {
+			return err
+		}
+		if named := map[model.MergeEntity]string{model.MergeAlbum: ids.Release, model.MergeReleaseGroup: ids.Group}[et]; named != "" {
+			continue
+		}
+		tr, _, place, err := loadTrackForEditTx(ctx, tx, song)
+		if err != nil {
+			return err
+		}
+		tr.MBReleaseID, tr.MBReleaseGroupID = ids.Release, ids.Group
+		k, err := albumChainKeys(ctx, tx, tr, place)
+		if err != nil {
+			return err
+		}
+		if k.album == "" || identity.MatchKey(tr.Album) != identity.MatchKey(title) {
+			continue
+		}
+		if led, _, err := albumLedTx(ctx, tx, quietLog, k, 0, onGroup|onKey|onFold|onSpelling|onID); err != nil {
+			return err
+		} else if led.id == 0 {
+			if err := foldSongTx(ctx, tx, model.PID(pid), k.album, tr.Album, place); err != nil {
+				return err
+			}
+		}
+	}
+	affected := newAffectedRollups()
+	for _, album := range slices.Sorted(maps.Keys(albums)) {
+		if err := dropNamedFoldsTx(ctx, tx, album, "", affected); err != nil {
+			return err
+		}
+	}
+	return maintainRollupsTx(ctx, tx, affected, nowNS())
+}
+
+// groupUnfoldedTx has the release group of an album that lost a fold settle its artist again, which
+// it keeps against the most of its tracks while a merge is known (settleGroupArtistsTx).
+func groupUnfoldedTx(ctx context.Context, tx *sql.Tx, albumID int64, affected *affectedRollups) error {
+	var group sql.NullInt64
+	if err := tx.QueryRowContext(ctx, "SELECT release_group_id FROM album WHERE id = ?", albumID).Scan(&group); err != nil || !group.Valid {
+		return err
+	}
+	return addRGChainToAffected(ctx, tx, group.Int64, affected)
+}
+
+// foldSong is a song of an album titled title, whose file at path names the ids named. That is
+// reason to keep a fold of one, but none to write one where the file owes the strip of an id.
+type foldSong struct {
+	item  int64
+	title string
+	named model.ReleaseIDs
+	path  []byte
+	owes  bool
+}
+
+// foldSongsTx reads the songs of an album that have a file.
+func foldSongsTx(ctx context.Context, tx *sql.Tx, albumID int64) ([]foldSong, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT t.item_id, t.album, f.release_mbid, f.release_group_mbid, f.path, EXISTS (SELECT 1 FROM file_diagnostic d
+			WHERE d.file_id = f.id AND d.origin = ? AND d.code = ? AND d.tag_key IN (?, ?) AND d.strip <> '')
+		FROM track t `+liveMembers+` JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id
+		WHERE t.album_id = ? ORDER BY t.item_id`,
+		string(model.OriginEdit), string(model.DiagTagWriteOwed), model.OwedAlbumMBID, model.OwedReleaseGroupMBID, albumID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []foldSong
+	for rows.Next() {
+		var s foldSong
+		if err := rows.Scan(&s.item, &s.title, &s.named.Release, &s.named.Group, &s.path, &s.owes); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// makesTx reports whether the song makes an album key: by the release its file names, by the group
+// it names alone or a lock has it read as, or by its names, whatever id leads there ahead of
+// those, which may be taken from the file again.
+func (s foldSong) makesTx(ctx context.Context, tx *sql.Tx, key string) (bool, error) {
+	if strings.HasPrefix(key, mbidKeyPrefix) {
+		return key == mbidKeyPrefix+s.named.Release, nil
+	}
+	var groups []string
+	if s.named.Release == "" {
+		groups = append(groups, s.named.Group)
+	}
+	if keyNamesID(key) {
+		view, err := trackPlace{path: s.path}.statedTx(ctx, tx, s.item)
+		if err != nil {
+			return false, err
+		}
+		groups = append(groups, view.Group)
+	}
+	for _, id := range slices.Compact(groups) {
+		if id == "" {
+			continue
+		}
+		group := model.ReleaseIDs{Group: id}
+		if k, err := idAlbumKeyTx(ctx, tx, group, s.path); err != nil || k == key {
+			return err == nil, err
+		}
+		if _, _, k, err := s.keysTx(ctx, tx, group); err != nil || k.album == key {
+			return err == nil, err
+		}
+	}
+	if keyNamesID(key) || identity.KeyTitle(key) != identity.MatchKey(s.title) {
+		return false, nil
+	}
+	_, _, k, err := s.keysTx(ctx, tx, model.ReleaseIDs{})
+	return err == nil && k.album == key, err
+}
+
+// keysTx is the song under the ids, where its file is, and the keys that makes.
+func (s foldSong) keysTx(ctx context.Context, tx *sql.Tx, ids model.ReleaseIDs) (model.Track, trackPlace, chainKeys, error) {
+	tr, _, place, err := loadTrackForEditTx(ctx, tx, s.item)
+	if err != nil {
+		return tr, place, chainKeys{}, err
+	}
+	tr.MBReleaseID, tr.MBReleaseGroupID = ids.Release, ids.Group
+	k, err := albumChainKeys(ctx, tx, tr, place)
+	return tr, place, k, err
 }
 
 // entityRow names an entity, by rowid and pid; the zero value is none.
@@ -330,13 +790,15 @@ func foldSpellingAt(sp foldSpelling, root, path string, libID int64) foldSpellin
 }
 
 // writeFoldTx folds key into the entity pid, replacing whatever it folded into before,
-// and keeps sp as the key's spelling.
-func writeFoldTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, key string, pid model.PID, sp foldSpelling) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO entity_fold(entity_type, key, entity_pid, created_at, name, folder, library_id)
-		VALUES (?,?,?,?,?,?,?)
+// and keeps sp as the key's spelling. named marks an album's fold that stands only while a song on
+// the album makes the key (dropNamedFoldsTx), and one there already for good stays that.
+func writeFoldTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, key string, pid model.PID, sp foldSpelling, named bool) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO entity_fold(entity_type, key, entity_pid, created_at, name, folder, library_id, named)
+		VALUES (?,?,?,?,?,?,?,?)
 		ON CONFLICT(entity_type, key) DO UPDATE SET entity_pid = excluded.entity_pid, created_at = excluded.created_at,
-			name = excluded.name, folder = excluded.folder, library_id = excluded.library_id`,
-		string(et), key, string(pid), nowNS(), sp.name, sp.folder, sp.libraryID)
+			name = excluded.name, folder = excluded.folder, library_id = excluded.library_id,
+			named = CASE WHEN entity_pid = excluded.entity_pid THEN MIN(named, excluded.named) ELSE excluded.named END`,
+		string(et), key, string(pid), nowNS(), sp.name, sp.folder, sp.libraryID, named)
 	return err
 }
 
@@ -350,10 +812,7 @@ func foldedIntoTx(ctx context.Context, tx *sql.Tx, albumID int64, albumKey, own 
 	if _, same, err := oneKeyTx(ctx, tx, []string{own, albumKey}); err != nil || same {
 		return false, err
 	}
-	e, err := entityByFoldTx(ctx, tx, model.MergeAlbum, own, 0)
-	if err == nil && e.id == 0 {
-		e, err = entityBySpellingTx(ctx, tx, model.MergeAlbum, own, 0)
-	}
+	e, _, err := albumLedTx(ctx, tx, quietLog, chainKeys{album: own}, 0, onFold|onSpelling)
 	return err == nil && e.id == albumID, err
 }
 
@@ -389,7 +848,7 @@ func renameFoldsTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, oldKey
 	if err := dropFoldTx(ctx, tx, et, newKey); err != nil || !fold {
 		return err
 	}
-	return writeFoldTx(ctx, tx, et, oldKey, pid, old)
+	return writeFoldTx(ctx, tx, et, oldKey, pid, old, false)
 }
 
 // EntityFolds pages an entity type's folds in key order, each with the spelling it keeps
@@ -439,6 +898,9 @@ func (s *Store) EntityFolds(ctx context.Context, et model.MergeEntity, afterKey 
 // its own entity again, and an artist forgets the alias a key was read from (one whose
 // name folds to it). It is all or nothing: CodeNotFound names the keys no fold holds, and
 // then nothing is forgotten.
+//
+// A scan leaves the songs on an album whose id is locked where they are, whatever their files
+// say, so those a fold held there are filed by their tags at once (unfoldLockedTx).
 func (s *Store) UnfoldEntity(ctx context.Context, et model.MergeEntity, keys ...string) error {
 	const op = "store.UnfoldEntity"
 	if !et.Valid() {
@@ -449,6 +911,7 @@ func (s *Store) UnfoldEntity(ctx context.Context, et model.MergeEntity, keys ...
 	}
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
 		var missing []string
+		var locked []int64 // the albums with a locked id that a key is folded into
 		seen := make(map[string]bool, len(keys))
 		for _, key := range keys {
 			// A key named twice is unfolded once.
@@ -456,10 +919,19 @@ func (s *Store) UnfoldEntity(ctx context.Context, et model.MergeEntity, keys ...
 				continue
 			}
 			seen[key] = true
-			if et == model.MergeArtist {
+			switch et {
+			case model.MergeArtist:
 				if err := dropFoldAliasTx(ctx, tx, key); err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
+			case model.MergeAlbum:
+				ids, err := queryInt64sTx(ctx, tx, `SELECT al.id FROM entity_fold f JOIN album al ON al.pid = f.entity_pid
+					JOIN entity_curation c ON c.entity_type = 'album' AND c.entity_id = al.id AND c.field = 'mbid' AND c.locked = 1
+					WHERE f.entity_type = 'album' AND f.key = ?`, key)
+				if err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+				locked = append(locked, ids...)
 			}
 			r, err := tx.ExecContext(ctx, "DELETE FROM entity_fold WHERE entity_type = ? AND key = ?", string(et), key)
 			if err != nil {
@@ -471,8 +943,81 @@ func (s *Store) UnfoldEntity(ctx context.Context, et model.MergeEntity, keys ...
 				missing = append(missing, strconv.Quote(key))
 			}
 		}
-		return noFoldOf(op, et, missing)
+		if err := noFoldOf(op, et, missing); err != nil {
+			return err
+		}
+		slices.Sort(locked)
+		for _, album := range slices.Compact(locked) {
+			if err := unfoldLockedTx(ctx, tx, s.log, album, seen); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
+		return nil
 	})
+}
+
+// unfoldLockedTx files the songs of an album whose id is locked by their tags, where a fold of one
+// of keys, forgotten now, led them there. One that something else leads there as well stays.
+func unfoldLockedTx(ctx context.Context, tx *sql.Tx, log logger, album int64, keys map[string]bool) error {
+	songs, err := queryInt64sTx(ctx, tx, "SELECT t.item_id FROM track t "+liveMembers+" WHERE t.album_id = ? ORDER BY t.item_id", album)
+	if err != nil {
+		return err
+	}
+	affected := newAffectedRollups()
+	for _, song := range songs {
+		tr, _, place, err := loadTrackForEditTx(ctx, tx, song)
+		if err != nil {
+			return err
+		}
+		ids, err := statedReleaseIDsTx(ctx, tx, song)
+		if err != nil {
+			return err
+		}
+		// What its file names, and its names alone, by which it is found once an id is taken off.
+		held := false
+		for _, named := range []model.ReleaseIDs{ids, {}} {
+			tr.MBReleaseID, tr.MBReleaseGroupID = named.Release, named.Group
+			k, err := albumChainKeys(ctx, tx, tr, place)
+			if err != nil {
+				return err
+			}
+			held = held || keys[k.album] || keys[groupIDKey(k)]
+		}
+		if !held {
+			continue
+		}
+		if err := refileTx(ctx, tx, log, song, affected); err != nil {
+			return err
+		}
+	}
+	return maintainRollupsTx(ctx, tx, affected, nowNS())
+}
+
+// refileTx files a song by its tags and the release ids its file names, whatever a lock on the
+// album it is on has them read as.
+func refileTx(ctx context.Context, tx *sql.Tx, log logger, song int64, affected *affectedRollups) error {
+	tr, _, place, err := loadTrackForEditTx(ctx, tx, song)
+	if err != nil {
+		return err
+	}
+	ids, err := statedReleaseIDsTx(ctx, tx, song)
+	if err != nil {
+		return err
+	}
+	tr.MBReleaseID, tr.MBReleaseGroupID = ids.Release, ids.Group
+	if err := affected.collect(ctx, tx, song); err != nil {
+		return err
+	}
+	if _, err := resolveAndLinkEntities(ctx, tx, log, resolveIn{itemID: song, tr: tr, place: place}, affected); err != nil {
+		return err
+	}
+	if err := releaseStripsFollowTx(ctx, tx, song, model.Attribution{Source: model.SourceUser}); err != nil {
+		return err
+	}
+	if err := appendItemUpdateTx(ctx, tx, song); err != nil {
+		return err
+	}
+	return affected.collect(ctx, tx, song)
 }
 
 // CheckFolds refuses keys no fold of et holds as UnfoldEntity would, forgetting nothing, so

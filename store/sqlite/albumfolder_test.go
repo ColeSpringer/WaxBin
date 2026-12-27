@@ -414,3 +414,86 @@ func TestAMatchedAlbumOfMixedFilesFollowsItsFolder(t *testing.T) {
 		})
 	}
 }
+
+// movedByHand is a catalog of an album with a release id set by hand, of songs in /lib/one, whose
+// files do not all name it.
+func movedByHand(t *testing.T, named ...bool) (*Store, *model.Library, []trackSpec, []model.PID) {
+	t.Helper()
+	const release = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f01"
+	st, lib := entityFixture(t)
+	var specs []trackSpec
+	var pids []model.PID
+	for i := range named {
+		s := xTrack("Alfa", "One", strconv.Itoa(i+1))
+		s.path = "/lib/one/" + s.title + ".flac"
+		specs = append(specs, s)
+		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+	}
+	if _, err := st.EditEntityFields(context.Background(), model.MergeAlbum, albumPIDByItem(t, st, pids[0]), map[string]string{"mbid": release},
+		userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	for i, is := range named {
+		if is {
+			specs[i].mbRelease, specs[i].content = release, specs[i].content+"a"
+			putTrack(t, st, lib.ID, specs[i])
+		}
+	}
+	return st, lib, specs, pids
+}
+
+// TestAnIdentifiedAlbumOfMixedFilesMovedByHandStaysOne: an album has a release id that one of its
+// files names, one does not, and one, organized into another folder, does not either. The first two
+// are moved together by hand and scanned, whichever first. It is one album, keyed on the folder
+// they went to, and answers for the third's folder still.
+func TestAnIdentifiedAlbumOfMixedFilesMovedByHandStaysOne(t *testing.T) {
+	t.Parallel()
+	for _, order := range [][]int{{0, 1}, {1, 0}} {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			t.Parallel()
+			st, lib, specs, pids := movedByHand(t, true, false, false)
+			album := albumPIDByItem(t, st, pids[0])
+			organizeMove(t, st, specs[2].path, "/lib/apart/3.flac")
+			specs[2].path = "/lib/apart/3.flac"
+			for _, i := range order {
+				specs[i].path = "/lib/one 2001/" + specs[i].title + ".flac"
+				putTrack(t, st, lib.ID, specs[i])
+			}
+			for _, when := range []string{"moved", "read again"} {
+				wantOneAlbum(t, st, album, pids, 1, 1)
+				if got := albumKeyFolder(scalarStr(t, st, "SELECT match_key FROM album")); got != identity.MatchKey("/lib/one 2001") {
+					t.Errorf("%s: the album is keyed on the folder %q", when, got)
+				}
+				if got := scalarStr(t, st, "SELECT COALESCE(GROUP_CONCAT(folder), '') FROM entity_fold WHERE entity_type = 'album'"); got != "apart" {
+					t.Errorf("%s: the album answers for the folders %q as well, want apart", when, got)
+				}
+				for i := range specs {
+					specs[i].content += "b"
+					putTrack(t, st, lib.ID, specs[i])
+				}
+			}
+		})
+	}
+}
+
+// TestPartOfAnIdentifiedAlbumMovedByHandStaysOnIt: one of two files of an album that has a release
+// id is moved to another folder by hand. It is on the album still, which answers for both.
+func TestPartOfAnIdentifiedAlbumMovedByHandStaysOnIt(t *testing.T) {
+	t.Parallel()
+	st, lib, specs, pids := movedByHand(t, false, false)
+	album := albumPIDByItem(t, st, pids[0])
+	specs[0].path, specs[0].label, specs[0].content = "/lib/apart/1.flac", "Label", specs[0].content+"b"
+	putTrack(t, st, lib.ID, specs[0])
+	wantOneAlbum(t, st, album, pids, 1, 1)
+	if got := scalarStr(t, st, "SELECT COALESCE(label, '') FROM album"); got != "Label" {
+		t.Errorf("the album has the label %q, want the one the moved file states", got)
+	}
+	beside := xTrack("Alfa", "One", "9")
+	for _, folder := range []string{"one", "apart"} {
+		beside.path, beside.essence, beside.content = "/lib/"+folder+"/9.flac", folder+"9", folder+"9"
+		if got := albumPIDByItem(t, st, putTrack(t, st, lib.ID, beside).ItemPID); got != album {
+			t.Errorf("a song added in %s is on %s, want %s", folder, got, album)
+		}
+	}
+	assertVerifyClean(t, st)
+}

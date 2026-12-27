@@ -720,10 +720,16 @@ func refileTrackTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, fr
 	}
 	// No prior path and no file id: an edit moves no file, so the folder the album
 	// key names is the one the item still sits in.
-	if err := resolveAndLinkEntities(ctx, tx, log, itemID, now, place, "", 0, from, keepAlbum, affected); err != nil {
+	if _, err := resolveAndLinkEntities(ctx, tx, log, resolveIn{itemID: itemID, tr: now, place: place, held: from, keepAlbum: keepAlbum}, affected); err != nil {
 		return err
 	}
-	if !keepAlbum && from.stated != (model.ReleaseIDs{}) {
+	if keepAlbum {
+		return affected.collect(ctx, tx, itemID)
+	}
+	// What the file itself names, which a lock on the album it left may have set aside.
+	if stated, err := statedReleaseIDsTx(ctx, tx, itemID); err != nil {
+		return err
+	} else if stated != (model.ReleaseIDs{}) {
 		if err := releaseStripsFollowTx(ctx, tx, itemID, model.Attribution{Source: model.SourceUser}); err != nil {
 			return err
 		}
@@ -767,7 +773,7 @@ func editKeepsAlbumTx(ctx context.Context, tx *sql.Tx, itemID int64, from filing
 		return false, err
 	}
 	if from.foldKey != "" {
-		if stays, err := staysFoldedTx(ctx, tx, itemID, from.title, named.album, now.Album, place); err != nil || stays {
+		if stays, err := staysFoldedTx(ctx, tx, itemID, from.title, named, now.Album, place); err != nil || stays {
 			return stays, err
 		}
 	}

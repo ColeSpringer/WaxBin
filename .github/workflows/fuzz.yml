@@ -58,6 +58,14 @@ jobs:
           done <<< "$targets"
           exit "$status"
 
+      # These are made from a seed, so each week tries others. A failure prints the sequence
+      # as Go to pin beside the ones in tests/albumsequence_pinned_test.go.
+      - name: Try random album sequences
+        if: success() || failure()
+        env:
+          WAXBIN_TEST_SEQUENCES: ${{ github.run_number }}000,5,14,all
+        run: go test -count=1 -timeout 20m -run '^TestAlbumSequenceRange$' ./tests/
+
       # Saved after a failure too, since the other targets' progress still counts.
       - uses: actions/cache/save@v6
         if: always()

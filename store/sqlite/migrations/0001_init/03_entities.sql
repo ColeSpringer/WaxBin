@@ -180,7 +180,9 @@ CREATE INDEX item_contributor_artist ON item_contributor(artist_id);
 -- entity rowids are reused and a fold must never reach a stranger; every delete of an
 -- entity takes its folds with it, and a merge carries the loser's onto the survivor.
 -- name, folder and library_id are the spelling the folded key was read from, for a person
--- to recognize: the name, and for an album the folder and library it was found in.
+-- to recognize: the name, and for an album the folder and library it was found in. named says
+-- that nobody asked for the fold: it keeps a song of the album there by the names or the id the
+-- song has, and goes once none of the album has them.
 CREATE TABLE entity_fold (
   entity_type TEXT    NOT NULL,
   key         TEXT    NOT NULL,
@@ -189,6 +191,7 @@ CREATE TABLE entity_fold (
   name        TEXT    NOT NULL DEFAULT '',
   folder      BLOB,
   library_id  INTEGER REFERENCES library(id) ON DELETE SET NULL,
+  named       INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (entity_type, key)
 );
 CREATE INDEX entity_fold_entity ON entity_fold(entity_type, entity_pid);

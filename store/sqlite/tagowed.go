@@ -125,6 +125,17 @@ func noteOwedStripTx(ctx context.Context, tx *sql.Tx, fileIDs []int64, key strin
 	return nil
 }
 
+// owedStripTx is what a file's owed row of key takes off it, nothing where it has none.
+func owedStripTx(ctx context.Context, tx *sql.Tx, fileID int64, key string) (model.OwedStrip, error) {
+	var strip string
+	err := tx.QueryRowContext(ctx, "SELECT strip FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ?",
+		fileID, string(model.OriginEdit), string(model.DiagTagWriteOwed), key).Scan(&strip)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return parseOwedStrip(strip), err
+}
+
 // owedStripDetail is the detail of an owed row whose payment strips an id from the file.
 func owedStripDetail(key string) string {
 	return key + ": the file still names an id the catalog gave up"
@@ -332,11 +343,17 @@ func (s *Store) SettleOwedStrips(ctx context.Context, filePID model.PID, keys []
 }
 
 func settleOwedStripsTx(ctx context.Context, tx *sql.Tx, fileID int64, keys []string) error {
+	return settleStripsTx(ctx, tx, fileID, keys, "strip <> ''")
+}
+
+// settleStripsTx settles the strips a file owes on keys that cond, over the strip column, holds
+// for: a row goes, but for one that owes an id a user set as well, which goes on owing that.
+func settleStripsTx(ctx context.Context, tx *sql.Tx, fileID int64, keys []string, cond string) error {
 	if len(keys) == 0 {
 		return nil
 	}
 	var albumSet, groupSet bool
-	err := tx.QueryRowContext(ctx, `SELECT `+userIDSetOn("album", "al")+`, `+userIDSetOn("release_group", "rg")+`
+	err := tx.QueryRowContext(ctx, `SELECT `+userIDSetOn("album", "al")+` AND COALESCE(al.mbid, '') <> '', COALESCE(`+userIDSetOn("release_group", "rg")+` AND COALESCE(rg.mbid, '') <> '', 0)
 		FROM item_file itf JOIN track t ON t.item_id = itf.item_id JOIN album al ON al.id = t.album_id
 		LEFT JOIN release_group rg ON rg.id = al.release_group_id
 		WHERE itf.file_id = ? LIMIT 1`, fileID).Scan(&albumSet, &groupSet)
@@ -345,10 +362,10 @@ func settleOwedStripsTx(ctx context.Context, tx *sql.Tx, fileID int64, keys []st
 	}
 	for _, key := range keys {
 		held := key == model.OwedAlbumMBID && albumSet || key == model.OwedReleaseGroupMBID && groupSet
-		q := `DELETE FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND strip <> ''`
+		q := `DELETE FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND ` + cond
 		args := []any{fileID, string(model.OriginEdit), string(model.DiagTagWriteOwed), key}
 		if held {
-			q = `UPDATE file_diagnostic SET strip = '', detail = ? WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND strip <> ''`
+			q = `UPDATE file_diagnostic SET strip = '', detail = ? WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND ` + cond
 			args = append([]any{owedDetail(key)}, args...)
 		}
 		if _, err := tx.ExecContext(ctx, q, args...); err != nil {

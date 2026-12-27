@@ -141,8 +141,15 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 			"fetched pictures) and queues the entity to be looked up again. An artist cleared " +
 			"with the lock on, the default, is asked again by name, and a match lands nothing on it, " +
 			"nor is a portrait fetched for it by name.\n\n" +
+			"While an album's mbid is locked, set or cleared, the songs on it stay there whatever " +
+			"release another program writes into their files. The files owe the id, and the same edit " +
+			"with --write-back and --force puts it back. `waxbin detach` lets one song go where its " +
+			"file says, and `scan --force --ignore-locks` takes the files' word for all of them. A " +
+			"locked release group's mbid keeps its albums in the group, not a song that another " +
+			"program gave the release of another album.\n\n" +
 			"Clearing an album's or release group's mbid with `--set mbid=` re-keys the chain, " +
-			"but the member files that name the id still name it, so a catalog-only clear lasts " +
+			"but the member files that name the id still name it. An album's clear made with the " +
+			"lock on, the default, holds the songs all the same; any other catalog-only clear lasts " +
 			"until a scan re-resolves them: their next retag, move, or content change, and not " +
 			"every scan. A file names the id its key was read from, and a column id once a write " +
 			"put it there; an id enrichment matched with its tag writes off, or one set without " +

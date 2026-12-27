@@ -290,7 +290,14 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 			}
 			metaChanged := !had || len(rederived) > 0 || named != nil
 			offsetChanged := !had || ex.startFrames != vt.StartFrames || ex.endFrames != vt.EndFrames
-			if !metaChanged && !offsetChanged {
+			resolve := metaChanged || in.ReResolve
+			if !resolve && !in.PreserveLocks {
+				// A locked release id holds the track to its album apart from its own fields.
+				if resolve, err = onLockedIDTx(ctx, tx, ex.itemID); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+			}
+			if !resolve && !offsetChanged {
 				// The rip read again at its path brings a missing track back.
 				revived, err := reviveItemTx(ctx, tx, ex.itemID, now)
 				if err != nil {
@@ -355,7 +362,8 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 			if _, err := settleRederivedTx(ctx, tx, itemID, rederived, prov, in.PreserveLocks, affected); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if err := resolveAndLinkEntities(ctx, tx, s.log, itemID, vt.Track, trackPlace{path: in.File.Path}, res.RelinkedFrom, fileID, held, false, affected); err != nil {
+			if _, err := resolveAndLinkEntities(ctx, tx, s.log, resolveIn{itemID: itemID, tr: vt.Track, place: trackPlace{path: in.File.Path},
+				priorPath: res.RelinkedFrom, fileID: fileID, held: held, ignoreLocks: !in.PreserveLocks}, affected); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			if err := affected.collect(ctx, tx, itemID); err != nil {
@@ -381,6 +389,26 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 
 			if err := appendChange(ctx, tx, "item", itemPID, opFor(created)); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
+
+		if named != nil {
+			path := in.File.Path
+			if res.RelinkedFrom != "" {
+				path = []byte(res.RelinkedFrom)
+			}
+			key, err := idAlbumKeyTx(ctx, tx, named.ids, path)
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			songs, err := queryInt64sTx(ctx, tx, "SELECT item_id FROM item_file WHERE file_id = ? AND role = 'primary' ORDER BY item_id", fileID)
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			for _, song := range songs {
+				if err := settleNamedFoldsTx(ctx, tx, song, key, "", affected); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
 			}
 		}
 

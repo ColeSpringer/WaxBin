@@ -2050,9 +2050,936 @@ func TestAMergedAlbumStaysOneInAnyOrder(t *testing.T) {
 					if got := scalarStr(t, m.st, "SELECT GROUP_CONCAT(pid, ' | ') FROM album"); got != string(m.album) {
 						t.Errorf("given %s, albums = %q, want the one", id, got)
 					}
+					in := "rg:alfa\x1fone  One"
+					if group != "" {
+						in = "mbid:" + group + " " + group + " One"
+					}
+					if got, want := releaseState(t, m.st), "mbid:"+id+" "+id+" One in "+in; got != want {
+						t.Errorf("given %s, the album is %q, want %q", id, got, want)
+					}
 				}
 				m.want(t, "all given the one release", func(*trackSpec) {})
 			})
 		}
 	}
+}
+
+// releaseState is each album's key, release id and title, with those of the group it is in, and the
+// release ids folded into one that none is keyed on or holds itself.
+func releaseState(t *testing.T, st *Store) string {
+	t.Helper()
+	return scalarStr(t, st, `SELECT GROUP_CONCAT(line, ', ') FROM (SELECT al.match_key || ' ' || COALESCE(al.mbid, '') || ' ' || al.title || ' in ' || rg.match_key || ' ' || COALESCE(rg.mbid, '') || ' ' || rg.title
+			AS line FROM album al JOIN release_group rg ON rg.id = al.release_group_id ORDER BY al.id)`) +
+		scalarStr(t, st, `SELECT COALESCE(GROUP_CONCAT(' and by a fold ' || f.key, ''), '') FROM entity_fold f JOIN album al ON al.pid = f.entity_pid
+			WHERE f.entity_type = 'album' AND f.key LIKE 'mbid:%' AND (f.key = al.match_key OR f.key = 'mbid:' || al.mbid)`)
+}
+
+// TestAMergedAlbumPartlyGivenAReleaseEndsTheSameInAnyOrder: another program gives a release id to
+// one of a merged album's own songs and to the song merged into it. Whichever is read first, the
+// two are the album of that release and the other song keeps the album it was on.
+func TestAMergedAlbumPartlyGivenAReleaseEndsTheSameInAnyOrder(t *testing.T) {
+	t.Parallel()
+	const x = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03"
+	for _, order := range [][]int{{0, 2}, {2, 0}} {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			t.Parallel()
+			m := newMergedAlbum(t, "no ids", func(*trackSpec) {})
+			for _, i := range order {
+				m.specs[i].mbRelease, m.specs[i].content = x, m.specs[i].content+"a"
+				putTrack(t, m.st, m.lib.ID, m.specs[i])
+			}
+			for _, when := range []string{"given the release", "read again"} {
+				release := albumPIDByItem(t, m.st, m.pids[0])
+				if got := scalarStr(t, m.st, "SELECT match_key FROM album WHERE pid = ?", string(release)); release == m.album || got != "mbid:"+x {
+					t.Errorf("%s: the album's own song is on %s, keyed %q, want the release's", when, release, got)
+				}
+				if a, b := albumPIDByItem(t, m.st, m.pids[1]), albumPIDByItem(t, m.st, m.pids[2]); a != m.album || b != release {
+					t.Errorf("%s: the song without an id is on %s and the merged one on %s, want %s and %s", when, a, b, m.album, release)
+				}
+				if n := scalarInt(t, m.st, "SELECT COUNT(*) FROM entity_fold WHERE key = ?", "mbid:"+x); n != 0 {
+					t.Errorf("%s: the release leads to the first album by a fold as well", when)
+				}
+				for _, i := range order {
+					m.specs[i].content += "b"
+					putTrack(t, m.st, m.lib.ID, m.specs[i])
+				}
+			}
+			assertVerifyClean(t, m.st)
+		})
+	}
+}
+
+// TestAMergedSongsReleaseLeadsToItsAlbum: the release id of a merged album is in every file, and
+// another program gives the album's own songs another. The album goes with them, and the song
+// merged into it stays, whose file names the first id still: that id leads to the album from then
+// on, for a new file that names it and for the song under any title.
+func TestAMergedSongsReleaseLeadsToItsAlbum(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const x, y = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f04"
+	m := newMergedAlbum(t, "no ids", func(*trackSpec) {})
+	if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": x}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	read := func(i int, change func(s *trackSpec)) {
+		t.Helper()
+		change(&m.specs[i])
+		m.specs[i].content += "a"
+		putTrack(t, m.st, m.lib.ID, m.specs[i])
+	}
+	for i := range m.specs {
+		read(i, func(s *trackSpec) { s.mbRelease = x })
+	}
+	for _, i := range []int{0, 1} {
+		read(i, func(s *trackSpec) { s.mbRelease = y })
+	}
+	if got := scalarStr(t, m.st, "SELECT mbid FROM album WHERE pid = ?", string(m.album)); got != y {
+		t.Fatalf("the album has the id %q, want %s", got, y)
+	}
+	late := xTrack("Delta", "Late", "9")
+	late.mbRelease = x
+	if got := albumPIDByItem(t, m.st, putTrack(t, m.st, m.lib.ID, late).ItemPID); got != m.album {
+		t.Errorf("a new file naming the first id is on %s, want %s", got, m.album)
+	}
+	read(2, func(s *trackSpec) { s.album = "Three" })
+	m.want(t, "the merged song retitled", func(*trackSpec) {})
+}
+
+// TestAnAlbumLeftUnderAFoldOfItsReleaseTakesIt: a catalog from before albums followed their files in
+// any order has an album whose every file names a release, which it knows by a fold alone. The
+// first file read again gives it the release, whichever that is, and it is the album it was.
+func TestAnAlbumLeftUnderAFoldOfItsReleaseTakesIt(t *testing.T) {
+	t.Parallel()
+	const x = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03"
+	for _, song := range []int{0, 1} {
+		t.Run(fmt.Sprint("song ", song+1), func(t *testing.T) {
+			t.Parallel()
+			m := newMergedAlbum(t, "no ids", func(*trackSpec) {})
+			for _, stmt := range []string{
+				"UPDATE file SET release_mbid = '" + x + "'",
+				"INSERT INTO entity_fold(entity_type, key, entity_pid, created_at, name) VALUES ('album', 'mbid:" + x + "', '" + string(m.album) + "', 1, 'One Bonus')",
+			} {
+				if _, err := m.st.wdb().ExecContext(context.Background(), stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range m.specs {
+				m.specs[i].mbRelease = x
+			}
+			m.specs[song].content += "a"
+			putTrack(t, m.st, m.lib.ID, m.specs[song])
+			if got := releaseState(t, m.st); got != "mbid:"+x+" "+x+" One in rg:alfa\x1fone  One" {
+				t.Errorf("the album is %q, want One known by the release", got)
+			}
+			m.want(t, "read again", func(*trackSpec) {})
+		})
+	}
+}
+
+// TestAMergedAlbumGivenAnotherIDByHandFollowsItsFiles: an album keyed on the release its files
+// brought was given another id by hand, which was written into them. Another program then gives
+// them all a third. The album has it, whether its own songs or the one merged into it are read first.
+func TestAMergedAlbumGivenAnotherIDByHandFollowsItsFiles(t *testing.T) {
+	t.Parallel()
+	const byHand, x = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f04", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03"
+	for _, order := range [][]int{{0, 1, 2}, {2, 0, 1}} {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			t.Parallel()
+			m := newMergedAlbum(t, "ids in its files", func(*trackSpec) {})
+			if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": byHand}, userAttr, model.LockUnchanged, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{byHand, x} {
+				for _, i := range order {
+					m.specs[i].mbRelease, m.specs[i].content = id, m.specs[i].content+"a"
+					putTrack(t, m.st, m.lib.ID, m.specs[i])
+				}
+			}
+			if got := releaseState(t, m.st); got != "mbid:"+x+" "+x+" One in rg:alfa\x1fone  One" {
+				t.Errorf("the album is %q, want One known by the release its files name", got)
+			}
+			if n := scalarInt(t, m.st, "SELECT COUNT(*) FROM entity_curation WHERE entity_type = 'album' AND field = 'mbid'"); n != 0 {
+				t.Errorf("%d rows say who gave the album the id it had", n)
+			}
+			m.want(t, "given a third id", func(*trackSpec) {})
+		})
+	}
+}
+
+// TestAReleaseASongWasTakenOffLeadsNowhere: an edit took a song off its release and gave it an album
+// of another title, and its file names the release until it is written. The release's other song is
+// given another by the program that tags them, and so are the other songs of the album. The first
+// release is not the album's: a file that comes naming it starts one.
+func TestAReleaseASongWasTakenOffLeadsNowhere(t *testing.T) {
+	t.Parallel()
+	const x, y, z = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f04", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f05"
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Alfa", "One", "2"), xTrack("Beta", "Gone", "3"), xTrack("Beta", "Gone", "4")}
+	specs[2].mbRelease, specs[3].mbRelease = x, x
+	var pids []model.PID
+	for _, s := range specs {
+		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+	}
+	album := albumPIDByItem(t, st, pids[0])
+	if err := st.EditItemFields(ctx, pids[3], map[string]string{"album": "Bonus"}, userAttr, model.LockOn, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.MergeEntity(ctx, model.MergeAlbum, album, albumPIDByItem(t, st, pids[3])); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{y, y, z} {
+		specs[i].mbRelease, specs[i].content = id, specs[i].content+"a"
+		putTrack(t, st, lib.ID, specs[i])
+	}
+	// The album's own songs come to one more release, once the first is nobody's.
+	for i := range 2 {
+		specs[i].mbRelease, specs[i].content = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f06", specs[i].content+"a"
+		putTrack(t, st, lib.ID, specs[i])
+	}
+	if got := scalarStr(t, st, "SELECT match_key FROM album WHERE pid = ?", string(album)); got != "mbid:6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f06" || albumPIDByItem(t, st, pids[3]) != album {
+		t.Fatalf("the album is keyed %q, or lost the song; the test's premise is gone", got)
+	}
+	late := xTrack("Beta", "Gone", "9")
+	late.mbRelease = x
+	if got := albumPIDByItem(t, st, putTrack(t, st, lib.ID, late).ItemPID); got == album {
+		t.Error("a file naming the release the song was taken off joined the album")
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestAnAlbumOfMergedSongsAloneTakesTheirRelease: the album's own song is in the trash, which leaves
+// those merged into it from other albums. Another program gives their files one release, with its
+// group's id or without. Whichever is read first, the album has the release and is the one it was.
+func TestAnAlbumOfMergedSongsAloneTakesTheirRelease(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const x, g = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0c"
+	for _, group := range []string{"", g} {
+		for _, order := range [][]int{{1}, {1, 2}, {2, 1}} {
+			t.Run(fmt.Sprintf("%v, group %q", order, group), func(t *testing.T) {
+				t.Parallel()
+				st, lib := entityFixture(t)
+				specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Beta", "Bonus", "2"), xTrack("Gamma", "Extra", "3")}[:len(order)+1]
+				var pids []model.PID
+				for _, s := range specs {
+					pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+				}
+				album := albumPIDByItem(t, st, pids[0])
+				for _, pid := range pids[1:] {
+					if _, err := st.MergeEntity(ctx, model.MergeAlbum, album, albumPIDByItem(t, st, pid)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				trashFile(t, st, model.PID(scalarStr(t, st, "SELECT pid FROM file WHERE display_path = ?", specs[0].path)))
+				for _, i := range order {
+					specs[i].mbRelease, specs[i].mbReleaseGroup, specs[i].content = x, group, specs[i].content+"a"
+					putTrack(t, st, lib.ID, specs[i])
+				}
+				want := "mbid:" + x + " " + x + " One in rg:alfa\x1fone  One"
+				if group != "" {
+					want = "mbid:" + x + " " + x + " One in mbid:" + g + " " + g + " One"
+				}
+				for _, when := range []string{"given the release", "read again"} {
+					for _, i := range order {
+						if got := albumPIDByItem(t, st, pids[i]); got != album {
+							t.Errorf("%s: song %d is on %s, want %s", when, i+1, got, album)
+						}
+					}
+					if got := releaseState(t, st); got != want {
+						t.Errorf("%s: the album is %q, want %q", when, got, want)
+					}
+					for _, i := range order {
+						specs[i].content += "b"
+						putTrack(t, st, lib.ID, specs[i])
+					}
+				}
+				assertVerifyClean(t, st)
+			})
+		}
+	}
+}
+
+// TestAnIdentifiedAlbumOfMergedSongsAloneTakesAnother: the song that brought an album its release id
+// is in the trash, and another program gives the files of those merged into it another release. The
+// album is known by that one and in the group it was, whichever is read first.
+func TestAnIdentifiedAlbumOfMergedSongsAloneTakesAnother(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const x, y = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f04"
+	for _, order := range [][]int{{1, 2}, {2, 1}} {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Beta", "Bonus", "2"), xTrack("Gamma", "Extra", "3")}
+			specs[0].mbRelease = x
+			var pids []model.PID
+			for _, s := range specs {
+				pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+			}
+			album := albumPIDByItem(t, st, pids[0])
+			for _, pid := range pids[1:] {
+				if _, err := st.MergeEntity(ctx, model.MergeAlbum, album, albumPIDByItem(t, st, pid)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			trashFile(t, st, model.PID(scalarStr(t, st, "SELECT pid FROM file WHERE display_path = ?", specs[0].path)))
+			for range 2 {
+				for _, i := range order {
+					specs[i].mbRelease, specs[i].content = y, specs[i].content+"a"
+					putTrack(t, st, lib.ID, specs[i])
+				}
+				for _, i := range order {
+					if got := albumPIDByItem(t, st, pids[i]); got != album {
+						t.Errorf("song %d is on %s, want %s", i+1, got, album)
+					}
+				}
+				if got, want := releaseState(t, st), "mbid:"+y+" "+y+" One in rg:alfa\x1fone  One"; got != want {
+					t.Errorf("the album is %q, want %q", got, want)
+				}
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestAMergedAlbumCorrectedByHandTakesARelease: a merged album is known by the release in its own
+// songs' files. That is corrected by hand and written to them, and then another program gives them
+// a third. The album goes with them each time, and the song merged into it stays on it.
+func TestAMergedAlbumCorrectedByHandTakesARelease(t *testing.T) {
+	t.Parallel()
+	const x, y = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f04"
+	for _, order := range [][]int{{0, 1}, {1, 0}} {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			t.Parallel()
+			m := newMergedAlbum(t, "ids in its files", func(*trackSpec) {})
+			if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": x}, userAttr, model.LockUnchanged, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{x, y, y} {
+				for _, i := range order {
+					m.specs[i].mbRelease, m.specs[i].content = id, m.specs[i].content+"a"
+					putTrack(t, m.st, m.lib.ID, m.specs[i])
+				}
+				wantOneAlbum(t, m.st, m.album, m.pids, 1, 2) // the merged song's group stays, empty
+				if got := scalarStr(t, m.st, "SELECT mbid FROM album"); got != id {
+					t.Errorf("the album has the id %q, want %q", got, id)
+				}
+			}
+			assertVerifyClean(t, m.st)
+		})
+	}
+}
+
+// TestAnAlbumRetitledBesideItsSiblingIsItsSongs: a release group with an id holds two albums of one
+// title, and their files name the group. A song of the first was organized into a folder of its
+// own, and the files of that album were retitled by hand since. One of them is given a release:
+// that song goes, and the album stays with the rest, and follows them when they are retitled.
+func TestAnAlbumRetitledBesideItsSiblingIsItsSongs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const x, g = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0c"
+	st, lib := entityFixture(t)
+	var specs []trackSpec
+	var pids []model.PID
+	for _, at := range []string{"A/1", "A/2", "A/3", "B/1"} {
+		s := xTrack("Alfa", "One", at)
+		s.path = "/lib/" + at + ".flac"
+		specs, pids = append(specs, s), append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+	}
+	group := model.PID(scalarStr(t, st, "SELECT pid FROM release_group"))
+	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": g},
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	read := func(change func(*trackSpec), songs ...int) {
+		t.Helper()
+		for _, i := range songs {
+			change(&specs[i])
+			specs[i].content += "a"
+			putTrack(t, st, lib.ID, specs[i])
+		}
+	}
+	read(func(s *trackSpec) { s.mbReleaseGroup = g }, 0, 1, 2, 3)
+	album := albumPIDByItem(t, st, pids[0])
+	organizeMove(t, st, specs[2].path, "/lib/C/3.flac")
+	specs[2].path = "/lib/C/3.flac"
+	read(func(s *trackSpec) { s.album = "Remaster" }, 0, 1, 2)
+	wantTitle := func(when, want string) {
+		t.Helper()
+		for _, i := range []int{1, 2} {
+			if got := albumPIDByItem(t, st, pids[i]); got != album {
+				t.Errorf("%s: song %d is on %s, want %s", when, i+1, got, album)
+			}
+		}
+		if got := scalarStr(t, st, "SELECT title FROM album WHERE pid = ?", string(album)); got != want {
+			t.Errorf("%s: the album is called %q, want %q", when, got, want)
+		}
+	}
+	wantTitle("retitled", "Remaster")
+	read(func(s *trackSpec) { s.album = "Second Remaster" }, 0, 1, 2)
+	wantTitle("retitled again", "Second Remaster")
+	read(func(s *trackSpec) { s.mbRelease = x }, 0)
+	wantTitle("one song given a release", "Second Remaster")
+	if got := scalarStr(t, st, "SELECT match_key FROM album WHERE pid = ?", string(albumPIDByItem(t, st, pids[0]))); got != "mbid:"+x {
+		t.Errorf("the song given a release is on the album keyed %q, want the release's", got)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestAnIDNoFileNamesLeadsNowhere: every file of a merged album goes from one release, or release
+// group, to another. Whichever is read first, the id they named before leads to no album from then
+// on, and a new file that names it starts its own.
+func TestAnIDNoFileNamesLeadsNowhere(t *testing.T) {
+	t.Parallel()
+	const x, y, g, h = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f04", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0c", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0d"
+	for _, tc := range []struct{ name, was, group string }{{"a release", x, ""}, {"a group", "", g}} {
+		for _, order := range [][]int{{0, 1, 2}, {2, 0, 1}} {
+			t.Run(fmt.Sprintf("%s, %v", tc.name, order), func(t *testing.T) {
+				t.Parallel()
+				m := newMergedAlbum(t, "no ids", func(*trackSpec) {})
+				if tc.was != "" {
+					if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": tc.was}, userAttr, model.LockUnchanged, false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				read := func(release, group string) {
+					t.Helper()
+					for _, i := range order {
+						m.specs[i].mbRelease, m.specs[i].mbReleaseGroup, m.specs[i].content = release, group, m.specs[i].content+"a"
+						putTrack(t, m.st, m.lib.ID, m.specs[i])
+					}
+				}
+				read(tc.was, tc.group)
+				read(y, h)
+				for i, pid := range m.pids {
+					if got := albumPIDByItem(t, m.st, pid); got != m.album {
+						t.Errorf("song %d is on %s, want %s", i+1, got, m.album)
+					}
+				}
+				if got := scalarStr(t, m.st, "SELECT COALESCE(GROUP_CONCAT(key), '') FROM entity_fold WHERE entity_type = 'album' AND key LIKE '%mbid:%'"); got != "" {
+					t.Errorf("the ids %q still lead to the album", got)
+				}
+				s := xTrack("Alfa", "One Bonus", "9")
+				s.mbRelease, s.mbReleaseGroup = tc.was, tc.group
+				if tc.was != "" {
+					if got := albumPIDByItem(t, m.st, putTrack(t, m.st, m.lib.ID, s).ItemPID); got == m.album {
+						t.Error("a new file naming the id is on the album")
+					}
+				}
+				assertVerifyClean(t, m.st)
+			})
+		}
+	}
+}
+
+// TestAMergeNamesTheFoldOfItsGroup: the files of an album name its release group, as a match writes
+// it, and the album is merged into another. The keys the merge names are all there is to forget,
+// though the files name the group no more by then: once they are, the songs go back when read.
+func TestAMergeNamesTheFoldOfItsGroup(t *testing.T) {
+	t.Parallel()
+	for _, named := range []bool{true, false} {
+		t.Run(fmt.Sprintf("named still %v", named), func(t *testing.T) {
+			t.Parallel()
+			testAMergeNamesTheFoldOfItsGroup(t, named)
+		})
+	}
+}
+
+func testAMergeNamesTheFoldOfItsGroup(t *testing.T, named bool) {
+	ctx := context.Background()
+	const g = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0c"
+	st, lib := entityFixture(t)
+	specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Alfa", "One", "2"), xTrack("Alfa", "Two", "3")}
+	var pids []model.PID
+	for _, s := range specs {
+		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+	}
+	group := model.PID(scalarStr(t, st, "SELECT pid FROM release_group WHERE title = 'One'"))
+	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": g},
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	read := func(songs ...int) {
+		t.Helper()
+		for _, i := range songs {
+			specs[i].content += "a"
+			putTrack(t, st, lib.ID, specs[i])
+		}
+	}
+	specs[0].mbReleaseGroup, specs[1].mbReleaseGroup = g, g
+	read(0, 1)
+	two := albumPIDByItem(t, st, pids[2])
+	rep, err := st.MergeEntity(ctx, model.MergeAlbum, two, albumPIDByItem(t, st, pids[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read(0, 1, 2)
+	wantOneAlbum(t, st, two, pids, 1, 2)
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_fold WHERE entity_type = 'album'"); n != len(rep.Folds) {
+		t.Errorf("the merge named %q, and there are %d folds", rep.Folds, n)
+	}
+	if !named {
+		specs[0].mbReleaseGroup, specs[1].mbReleaseGroup = "", ""
+		read(0, 1)
+	}
+	if err := st.UnfoldEntity(ctx, model.MergeAlbum, rep.Folds...); err != nil {
+		t.Fatal(err)
+	}
+	read(0, 1, 2)
+	if one := albumPIDByItem(t, st, pids[0]); one == two || albumPIDByItem(t, st, pids[1]) != one || albumPIDByItem(t, st, pids[2]) != two {
+		t.Errorf("the songs did not go back: %s", releaseState(t, st))
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestAReleaseGroupKeepsItsPIDUnderNewIDs: an album is given a release and its group by another
+// program, or a new title where a release keys it. Its release group is the one it was, whichever
+// song is read first, those merged into the album included.
+func TestAReleaseGroupKeepsItsPIDUnderNewIDs(t *testing.T) {
+	t.Parallel()
+	const x, g = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0c"
+	for how, change := range map[string]func(*trackSpec){
+		"given ids": func(s *trackSpec) { s.mbRelease, s.mbReleaseGroup = x, g },
+		"retitled":  func(s *trackSpec) { s.album = "Uno" },
+	} {
+		for _, order := range [][]int{{0, 1, 2, 3}, {2, 3, 0, 1}} {
+			t.Run(fmt.Sprintf("%s, %v", how, order), func(t *testing.T) {
+				t.Parallel()
+				st, lib := entityFixture(t)
+				specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Beta", "Bonus", "2"), xTrack("Beta", "Bonus", "3"), xTrack("Beta", "Bonus", "4")}
+				specs[0].mbRelease = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f01"
+				var pids []model.PID
+				for _, s := range specs {
+					pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+				}
+				album := albumPIDByItem(t, st, pids[0])
+				groupOf := func() string {
+					return scalarStr(t, st, "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(album))
+				}
+				group := groupOf()
+				if _, err := st.MergeEntity(context.Background(), model.MergeAlbum, album, albumPIDByItem(t, st, pids[1])); err != nil {
+					t.Fatal(err)
+				}
+				for _, i := range order {
+					if how == "given ids" || i == 0 {
+						change(&specs[i])
+						specs[i].content += "a"
+						putTrack(t, st, lib.ID, specs[i])
+					}
+				}
+				for i, pid := range pids {
+					if got := albumPIDByItem(t, st, pid); got != album {
+						t.Errorf("song %d is on %s, want %s", i+1, got, album)
+					}
+				}
+				if got := groupOf(); got != group {
+					t.Errorf("the album is in the group %s, want %s: %s", got, group, releaseState(t, st))
+				}
+				assertVerifyClean(t, st)
+			})
+		}
+	}
+}
+
+// TestAnOrganizedSongsGroupLeadsNowhereOnceUnnamed: the files of an album name its release group, and
+// one was organized into a folder of its own. All are given a release and no group. Whichever is
+// read first, the group's id leads to the album in no folder.
+func TestAnOrganizedSongsGroupLeadsNowhereOnceUnnamed(t *testing.T) {
+	t.Parallel()
+	const y, g = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f04", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0c"
+	for _, order := range [][]int{{0, 1, 2}, {2, 1, 0}} {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Alfa", "One", "2"), xTrack("Alfa", "One", "3")}
+			var pids []model.PID
+			for i := range specs {
+				specs[i].mbReleaseGroup = g
+				pids = append(pids, putTrack(t, st, lib.ID, specs[i]).ItemPID)
+			}
+			album := albumPIDByItem(t, st, pids[0])
+			organizeMove(t, st, specs[2].path, "/lib/Alfa/3.flac")
+			specs[2].path = "/lib/Alfa/3.flac"
+			for _, i := range order {
+				specs[i].mbRelease, specs[i].mbReleaseGroup, specs[i].content = y, "", specs[i].content+"a"
+				putTrack(t, st, lib.ID, specs[i])
+			}
+			for i, pid := range pids {
+				if got := albumPIDByItem(t, st, pid); got != album {
+					t.Errorf("song %d is on %s, want %s", i+1, got, album)
+				}
+			}
+			if got := scalarStr(t, st, "SELECT COALESCE(GROUP_CONCAT(key), '') FROM entity_fold WHERE entity_type = 'album' AND key LIKE '%mbid:%'"); got != "" {
+				t.Errorf("the ids %q still lead to the album", got)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestAWrittenFileNamesItsOldReleaseNoMore: an album went to another release with its own songs, and
+// the song merged into it named the first still. A write-back puts the album's id in that one's
+// file too. The first leads to no album from then on.
+func TestAWrittenFileNamesItsOldReleaseNoMore(t *testing.T) {
+	t.Parallel()
+	const x, y = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f04"
+	m := newMergedAlbum(t, "no ids", func(*trackSpec) {})
+	if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": x}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		id    string
+		songs []int
+	}{{x, []int{0, 1, 2}}, {y, []int{0, 1}}} {
+		for _, i := range step.songs {
+			m.specs[i].mbRelease, m.specs[i].content = step.id, m.specs[i].content+"a"
+			putTrack(t, m.st, m.lib.ID, m.specs[i])
+		}
+	}
+	leads := func() int { return scalarInt(t, m.st, "SELECT COUNT(*) FROM entity_fold WHERE key = ?", "mbid:"+x) }
+	if leads() != 1 {
+		t.Fatal("the release the merged song names does not lead to the album; the test's premise is gone")
+	}
+	writeReleaseIDs(t, m.st, memberFile(t, m.st, m.pids[2]), model.ReleaseIDs{Release: y})
+	if leads() != 0 {
+		t.Error("the release no file names leads to the album still")
+	}
+	wantOneAlbum(t, m.st, m.album, m.pids, 1, 2)
+	assertVerifyClean(t, m.st)
+}
+
+// TestAClearedIDIsNotFoldedBack: an album's release id is cleared and the files not written, so they
+// owe its strip. The song merged into it stops naming another release, and what that one led by goes.
+// The cleared id leads nowhere still.
+func TestAClearedIDIsNotFoldedBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const x, y = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f04"
+	m := newMergedAlbum(t, "no ids", func(*trackSpec) {})
+	edit := func(id string) {
+		t.Helper()
+		if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": id}, userAttr, model.LockUnchanged, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(id string, songs ...int) {
+		t.Helper()
+		for _, i := range songs {
+			m.specs[i].mbRelease, m.specs[i].content = id, m.specs[i].content+"a"
+			putTrack(t, m.st, m.lib.ID, m.specs[i])
+		}
+	}
+	edit(x)
+	read(x, 0, 1, 2)
+	read(y, 0, 1)
+	edit("")
+	if n := scalarInt(t, m.st, "SELECT COUNT(*) FROM entity_fold WHERE key = ? AND named = 1", "mbid:"+x); n != 1 {
+		t.Fatal("the release the merged song names does not lead to the album; the test's premise is gone")
+	}
+	read("", 2)
+	wantOneAlbum(t, m.st, m.album, m.pids, 1, 2)
+	if got := scalarStr(t, m.st, "SELECT COALESCE(GROUP_CONCAT(key), '') FROM entity_fold WHERE entity_type = 'album' AND key LIKE 'mbid:%'"); got != "" {
+		t.Errorf("the ids %q lead to the album, want none", got)
+	}
+	assertVerifyClean(t, m.st)
+}
+
+// TestATitleNoSongHasLeadsNowhere: an album spans two folders and is given another title twice, and
+// then one song of the second folder gets the first of those back. No other song has it, so that
+// one goes to an album of its own, whichever folder it is in.
+func TestATitleNoSongHasLeadsNowhere(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const x = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03"
+	for _, song := range []int{0, 2} {
+		t.Run(fmt.Sprintf("song %d", song+1), func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			var pids []model.PID
+			for _, at := range []string{"A/1", "A/2", "B/3", "B/4"} {
+				s := xTrack("Alfa", "One", at)
+				s.path, s.mbRelease = "/lib/"+at+".flac", x
+				pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+			}
+			album := albumPIDByItem(t, st, pids[0])
+			if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, pid := range pids {
+				writeReleaseIDs(t, st, memberFile(t, st, pid), model.ReleaseIDs{})
+			}
+			for _, title := range []string{"Two", "Three"} {
+				for _, pid := range pids {
+					if err := st.EditItemFields(ctx, pid, map[string]string{"album": title}, userAttr, model.LockUnchanged, false); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if got := scalarStr(t, st, "SELECT GROUP_CONCAT(DISTINCT al.title) FROM track t JOIN album al ON al.id = t.album_id"); got != "Three" {
+				t.Fatalf("the songs are on %q, want Three", got)
+			}
+			if err := st.EditItemFields(ctx, pids[song], map[string]string{"album": "Two"}, userAttr, model.LockUnchanged, false); err != nil {
+				t.Fatal(err)
+			}
+			if got := scalarStr(t, st, "SELECT al.title FROM track t JOIN album al ON al.id = t.album_id JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?", string(pids[song])); got != "Two" {
+				t.Errorf("the song given the album Two is on %q", got)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestARenameIntoAnAlbumFoldsTheIDsItBrings: an album whose files name a release is renamed onto the
+// names of another. The two are one, and the release leads there at once, not from the next read of
+// a file that names it.
+func TestARenameIntoAnAlbumFoldsTheIDsItBrings(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const x = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03"
+	st, lib := entityFixture(t)
+	one, two := xTrack("Alfa", "One", "1"), xTrack("Alfa", "Two", "2")
+	one.path, two.path = "/lib/A/1.flac", "/lib/A/2.flac"
+	pids := []model.PID{putTrack(t, st, lib.ID, one).ItemPID, putTrack(t, st, lib.ID, two).ItemPID}
+	from := albumPIDByItem(t, st, pids[1])
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, from, map[string]string{"mbid": x}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	two.mbRelease, two.content = x, "tagged"
+	putTrack(t, st, lib.ID, two)
+	if _, err := st.RenameEntity(ctx, model.MergeAlbum, from, map[string]string{"album": "One"}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	album := albumPIDByItem(t, st, pids[0])
+	wantOneAlbum(t, st, album, pids, 1, 1)
+	led := two
+	led.path, led.essence, led.content, led.title, led.album = "/lib/B/3.flac", "e3", "c3", "Song 3", "One"
+	if got := albumPIDByItem(t, st, putTrack(t, st, lib.ID, led).ItemPID); got != album {
+		t.Errorf("a new file naming the release is on %s, want %s", got, album)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestAnAlbumTakesItsGroupsFolderFromAFold: a song whose file names a matched release group was merged
+// into another album, and the group was retitled since. An album beside it in the folder, whose file
+// names no group, is given that title, and is the group's album there from then on. The merged song
+// goes to it at once, not when it is next read. One the id of a locked album holds stays.
+func TestAnAlbumTakesItsGroupsFolderFromAFold(t *testing.T) {
+	t.Parallel()
+	for _, locked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("locked %v", locked), func(t *testing.T) {
+			t.Parallel()
+			testAnAlbumTakesItsGroupsFolderFromAFold(t, locked)
+		})
+	}
+}
+
+func testAnAlbumTakesItsGroupsFolderFromAFold(t *testing.T, locked bool) {
+	ctx := context.Background()
+	const g = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0c"
+	st, lib := entityFixture(t)
+	specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Beta", "Old", "2"), xTrack("Beta", "New", "3"), xTrack("Beta", "Old", "4")}
+	for i, at := range []string{"A/1", "B/2", "B/3", "C/4"} {
+		specs[i].path = "/lib/" + at + ".flac"
+	}
+	var pids []model.PID
+	for _, s := range specs {
+		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+	}
+	group := model.PID(scalarStr(t, st, "SELECT pid FROM release_group WHERE title = 'Old'"))
+	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": g},
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	specs[1].mbReleaseGroup, specs[1].content = g, "matched"
+	putTrack(t, st, lib.ID, specs[1])
+	one := albumPIDByItem(t, st, pids[0])
+	if _, err := st.MergeEntity(ctx, model.MergeAlbum, one, albumPIDByItem(t, st, pids[1])); err != nil {
+		t.Fatal(err)
+	}
+	if locked {
+		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, one, map[string]string{"mbid": "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03"}, userAttr, model.LockOn, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range specs {
+		specs[i].preserveLocks = true
+	}
+	for _, i := range []int{3, 2} {
+		specs[i].album, specs[i].content = "Hits", "retitled"
+		putTrack(t, st, lib.ID, specs[i])
+	}
+	for _, when := range []string{"retitled", "read again"} {
+		if merged, beside := albumPIDByItem(t, st, pids[1]), albumPIDByItem(t, st, pids[2]); (merged == one) != locked || (merged == beside) == locked {
+			t.Errorf("%s: the merged song is on %s and the one beside it on %s (the first album is %s)", when, merged, beside, one)
+		}
+		for i := range specs {
+			specs[i].content += "b"
+			putTrack(t, st, lib.ID, specs[i])
+		}
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestARestoredSongKeepsTheReleaseItComesBackWith: a song goes to the trash, and its album is given
+// another release while it is there. It comes back naming the first, is on the album, and stays
+// there when it is read again.
+func TestARestoredSongKeepsTheReleaseItComesBackWith(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const x, y = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f04"
+	st, lib := entityFixture(t)
+	specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Alfa", "One", "2")}
+	var pids []model.PID
+	for i := range specs {
+		specs[i].mbRelease = x
+		pids = append(pids, putTrack(t, st, lib.ID, specs[i]).ItemPID)
+	}
+	album := albumPIDByItem(t, st, pids[0])
+	trashFile(t, st, memberFile(t, st, pids[1]))
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": y}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	specs[0].mbRelease, specs[0].content = y, "written"
+	putTrack(t, st, lib.ID, specs[0])
+	for _, when := range []string{"back", "read again"} {
+		specs[1].content += "a"
+		putTrack(t, st, lib.ID, specs[1])
+		for i, pid := range pids {
+			if got := albumPIDByItem(t, st, pid); got != album {
+				t.Errorf("%s: song %d is on %s, want %s", when, i+1, got, album)
+			}
+		}
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestAnOrganizedSongTakesItsNamesAlong: two songs of a merged album share a folder under titles of
+// their own, which folds keep there. One is organized into another folder. The title it had is no
+// word for the first folder any more, while that of the song still there is.
+func TestAnOrganizedSongTakesItsNamesAlong(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Beta", "Bonus", "2"), xTrack("Beta", "Bonus", "3")}
+	for i, at := range []string{"A/1", "B/2", "B/3"} {
+		specs[i].path = "/lib/" + at + ".flac"
+	}
+	var pids []model.PID
+	for _, s := range specs {
+		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+	}
+	album := albumPIDByItem(t, st, pids[0])
+	if _, err := st.MergeEntity(ctx, model.MergeAlbum, album, albumPIDByItem(t, st, pids[1])); err != nil {
+		t.Fatal(err)
+	}
+	for i, artist := range map[int]string{1: "Gamma", 2: "Delta"} {
+		specs[i].artist, specs[i].content = artist, "renamed"
+		putTrack(t, st, lib.ID, specs[i])
+	}
+	folds := func(artist, folder string) int {
+		return scalarInt(t, st, "SELECT COUNT(*) FROM entity_fold WHERE entity_type = 'album' AND key LIKE ? AND key LIKE ?", "al:rg:"+artist+"%", "%"+folder)
+	}
+	if folds("gamma", "lib b") != 1 || folds("delta", "lib b") != 1 {
+		t.Fatal("no fold keeps the merged songs under their new artists; the test's premise is gone")
+	}
+	organizeMove(t, st, specs[1].path, "/lib/C/2.flac")
+	if folds("gamma", "lib b") != 0 || folds("delta", "lib b") != 1 {
+		t.Errorf("folds of the first folder: %d of the song that went and %d of the one still there, want 0 and 1", folds("gamma", "lib b"), folds("delta", "lib b"))
+	}
+	for i, pid := range pids {
+		if got := albumPIDByItem(t, st, pid); got != album {
+			t.Errorf("song %d is on %s, want %s", i+1, got, album)
+		}
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestAnAlbumTakesTheTitleOfTheSongsThatComeToIt: the songs an album was keyed by are in the trash,
+// and one merged into it is all it has. New files come that name its release under another title.
+// The album is called that at once, not from the next time one of them is read.
+func TestAnAlbumTakesTheTitleOfTheSongsThatComeToIt(t *testing.T) {
+	t.Parallel()
+	m := newMergedAlbum(t, "ids in its files", func(*trackSpec) {})
+	m.trash(t, 0)
+	m.trash(t, 1)
+	come := xTrack("Alfa", "One Deluxe", "9")
+	come.mbRelease = m.specs[0].mbRelease
+	pid := putTrack(t, m.st, m.lib.ID, come).ItemPID
+	for _, when := range []string{"come", "read again"} {
+		if got := albumPIDByItem(t, m.st, pid); got != m.album {
+			t.Fatalf("%s: the new song is on %s, want %s", when, got, m.album)
+		}
+		if got := scalarStr(t, m.st, "SELECT title FROM album WHERE pid = ?", string(m.album)); got != "One Deluxe" {
+			t.Errorf("%s: the album is called %q, want One Deluxe", when, got)
+		}
+		come.content += "a"
+		putTrack(t, m.st, m.lib.ID, come)
+	}
+	assertVerifyClean(t, m.st)
+}
+
+// TestASongThatLeavesTakesItsFoldAlong: a song merged into an album was given another artist since,
+// and a fold of those names keeps it there. A write puts the id of another album's release group in
+// its file, and it goes to that album. The first one answers for its names no more.
+func TestASongThatLeavesTakesItsFoldAlong(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const g = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f0c"
+	st, lib := entityFixture(t)
+	specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Beta", "Bonus", "2"), xTrack("Zed", "Other", "3")}
+	specs[2].path = "/lib/Bonus/3.flac"
+	var pids []model.PID
+	for _, s := range specs {
+		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+	}
+	one, other := albumPIDByItem(t, st, pids[0]), albumPIDByItem(t, st, pids[2])
+	if _, err := st.MergeEntity(ctx, model.MergeAlbum, one, albumPIDByItem(t, st, pids[1])); err != nil {
+		t.Fatal(err)
+	}
+	specs[1].artist, specs[1].content = "Gamma", "retagged"
+	putTrack(t, st, lib.ID, specs[1])
+	folds := func() int {
+		return scalarInt(t, st, "SELECT COUNT(*) FROM entity_fold WHERE entity_type = 'album' AND key LIKE 'al:rg:gamma%'")
+	}
+	if got := albumPIDByItem(t, st, pids[1]); got != one || folds() != 1 {
+		t.Fatalf("the retagged song is on %s with %d folds of its names, want %s and one", got, folds(), one)
+	}
+	group := model.PID(scalarStr(t, st, "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(other)))
+	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": g}, userAttr, model.LockUnchanged, false); err != nil {
+		t.Fatal(err)
+	}
+	writeReleaseIDs(t, st, memberFile(t, st, pids[1]), model.ReleaseIDs{Group: g})
+	if got := albumPIDByItem(t, st, pids[1]); got != other {
+		t.Fatalf("the song is on %s, want the album of the group its file names, %s", got, other)
+	}
+	if n := folds(); n != 0 {
+		t.Errorf("the album it left has %d folds of its names still", n)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestAMergesFoldGivesWayToTheReleasesOwnAlbum: an album of one release had a song of another merged
+// into it, and answers to that release by the merge's fold. One of its own songs is given that
+// release. The two are the release's album, the other own song keeps the first, and the fold is gone.
+func TestAMergesFoldGivesWayToTheReleasesOwnAlbum(t *testing.T) {
+	t.Parallel()
+	m := newMergedAlbum(t, "ids in all", func(*trackSpec) {})
+	release := m.specs[2].mbRelease
+	folds := func() int {
+		return scalarInt(t, m.st, "SELECT COUNT(*) FROM entity_fold WHERE key = ?", "mbid:"+release)
+	}
+	if folds() != 1 {
+		t.Fatal("the merge left no fold of the release; the test's premise is gone")
+	}
+	m.specs[0].mbRelease, m.specs[0].content = release, "tagged"
+	putTrack(t, m.st, m.lib.ID, m.specs[0])
+	to := albumPIDByItem(t, m.st, m.pids[0])
+	if to == m.album || albumPIDByItem(t, m.st, m.pids[2]) != to || albumPIDByItem(t, m.st, m.pids[1]) != m.album {
+		t.Errorf("the songs are on %s", releaseState(t, m.st))
+	}
+	if n := folds(); n != 0 {
+		t.Errorf("the first album answers to the release by %d folds still", n)
+	}
+	assertVerifyClean(t, m.st)
 }

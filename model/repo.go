@@ -241,8 +241,9 @@ type PutScannedVirtualTracksInput struct {
 	// PreserveLocks keeps a user-locked field on a virtual track from being re-derived
 	// from the .cue on a forced rescan (see PutScannedTrackInput.PreserveLocks).
 	PreserveLocks bool
-	// DeferRollups, Job, DropAssigned and Withdraw are PutScannedTrackInput's.
+	// DeferRollups, ReResolve, Job, DropAssigned and Withdraw are PutScannedTrackInput's.
 	DeferRollups bool
+	ReResolve    bool
 	Job          PID
 	DropAssigned PID
 	Withdraw     bool

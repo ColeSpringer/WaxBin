@@ -30,6 +30,9 @@ func newDetachCmd(g *globals) *cobra.Command {
 			"that never named the id, such as one enrichment matched with its tag writes off, " +
 			"owes nothing. A member whose own tags and folder put it on an album that holds its " +
 			"id in its column alone is refused, since the detach would leave it where it is.\n\n" +
+			"A song that a locked mbid keeps on its album, while another program has written another " +
+			"release into its file, goes to the album that names. The file is right then, and nothing " +
+			"is stripped from it.\n\n" +
 			"A member a detach would leave where it is, its album and release group holding no " +
 			"id or its own tags keeping it on its album, while its file still names an id the " +
 			"catalog gave up has only that strip left: after a detach without --write-back, or " +

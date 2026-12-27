@@ -14,6 +14,29 @@ import (
 	"github.com/colespringer/waxbin/model"
 )
 
+// resolveIn is one track to resolve: its item, the values it has now, and where its file is.
+type resolveIn struct {
+	itemID int64
+	tr     model.Track
+	place  trackPlace
+	// priorPath and fileID are what the album re-key reconciliation corroborates a folder move
+	// with: the path this scan relinked the file from, empty when it was found where it already
+	// was, and the file's id for the organize journal. An edit has neither, and an organize the
+	// path alone.
+	priorPath string
+	fileID    int64
+	// held is how the track's album held it before a scan wrote the names it has now (heldTx) or
+	// an edit gave it them, the zero filing where the album has no fold and for any other caller.
+	held filing
+	// keepAlbum is an edit whose values leave the track's album key as it was: the track stays
+	// on the album it is on, whatever key that album holds, and the rest resolves as ever. A file
+	// that only moved is kept the same way (movedOnlyTx).
+	keepAlbum bool
+	// ignoreLocks is a scan told to take the files' word over a locked release id. A caller that is
+	// no scan has nothing a lock could hold (lockedReleaseIDs).
+	ignoreLocks bool
+}
+
 // resolveAndLinkEntities resolves the normalized entities a scanned track
 // implies (artist, album-artist, release_group, album, genres), links them onto
 // the track/item, and refreshes the item's FTS row. New entities are emitted to
@@ -25,33 +48,34 @@ import (
 // track's artist_id, so without a rollup row of its own db verify reads the missing
 // row as -1 against a recompute of 0 and reports permanent drift.
 //
-// priorPath and fileID are what the album re-key reconciliation corroborates a folder
-// move with: the path this scan relinked the file from, empty when it was found where it
-// already was, and the file's id for the organize journal. An edit path has neither, and
-// passes "" and 0, and an organize the path alone.
-//
-// held is how the track's album held it before a scan wrote the names it has now (heldTx) or
-// an edit gave it them, the zero filing where the album has no fold and for any other caller.
-//
-// keepAlbum is an edit whose values leave the track's album key as it was: the track stays
-// on the album it is on, whatever key that album holds, and the rest resolves as ever.
-func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, itemID int64, tr model.Track, place trackPlace, priorPath string, fileID int64, held filing, keepAlbum bool, affected *affectedRollups) error {
+// It reports whether a locked id kept the track where its file does not say it is.
+func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in resolveIn, affected *affectedRollups) (lockHeld bool, err error) {
+	itemID, tr, place, fileID, held := in.itemID, in.tr, in.place, in.fileID, in.held
 	// The album and artist the track sat on before this resolve, read while the FKs still
 	// point at them. upsertTrack never writes either, so this is exactly what the last
 	// resolve left, and a track row created moments ago reads NULL.
 	var priorAlbumID, priorArtistID sql.NullInt64
-	if err := tx.QueryRowContext(ctx,
-		"SELECT album_id, artist_id FROM track WHERE item_id=?", itemID).Scan(&priorAlbumID, &priorArtistID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+	var albumLock, groupLock lockedID
+	if err := tx.QueryRowContext(ctx, "SELECT t.album_id, t.artist_id, "+lockedIDCols+`
+		FROM track t LEFT JOIN album al ON al.id = t.album_id LEFT JOIN release_group rg ON rg.id = al.release_group_id WHERE t.item_id = ?`, itemID).
+		Scan(&priorAlbumID, &priorArtistID, &albumLock.id, &albumLock.locked, &groupLock.id, &groupLock.locked); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return lockHeld, err
+	}
+	if fileID != 0 && !in.ignoreLocks {
+		if tr, lockHeld, err = asLockedTx(ctx, tx, in.tr, albumLock, groupLock, place, in.priorPath, priorAlbumID.Int64); err != nil {
+			return lockHeld, err
+		}
 	}
 	artistID, err := resolveTrackArtists(ctx, tx, itemID, tr, affected)
 	if err != nil {
-		return err
+		return lockHeld, err
 	}
 	keys, err := albumChainKeys(ctx, tx, tr, place)
 	if err != nil {
-		return err
+		return lockHeld, err
 	}
+	// The release the file names, set aside for the one the album is locked to, or for none.
+	setAside := lockHeld && albumLock.locked && normMBID(in.tr.MBReleaseID) != "" && normMBID(in.tr.MBReleaseID) != tr.MBReleaseID
 	// The ids follow the same fallback the anchor made in albumChainKeys.
 	albumArtistIDs := tr.MBAlbumArtistIDs
 	if strings.TrimSpace(tr.AlbumArtist) == "" {
@@ -79,74 +103,107 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, itemID 
 	}
 	albumArtistID, err := resolveCredit(ctx, tx, itemID, model.RoleAlbumArtist, credited, creditedIDs, affected)
 	if err != nil {
-		return err
+		return lockHeld, err
 	}
 	if !stated && len(names) > 0 {
 		if albumArtistID, err = resolveArtist(ctx, tx, names[0], ids[0], affected); err != nil {
-			return err
+			return lockHeld, err
 		}
 	}
 
+	keepAlbum := priorAlbumID.Valid && (in.keepAlbum || setAside)
+	if setAside && tr.MBReleaseID == "" && keys.album != "" {
+		// Locked to none, the album is found by the names and folder of its songs, so it answers for
+		// what this one makes of them.
+		if _, err := staysFoldedTx(ctx, tx, itemID, identity.MatchKey(tr.Album), keys, tr.Album, place); err != nil {
+			return lockHeld, err
+		}
+	}
+	if !keepAlbum && in.priorPath != "" && fileID != 0 && priorAlbumID.Valid {
+		if keepAlbum, err = movedOnlyTx(ctx, tx, priorAlbumID.Int64, tr, in.priorPath); err != nil {
+			return lockHeld, err
+		}
+	}
+	// A song the album is keyed by, or whose file names the id it holds. The names of a song merged
+	// into an album keyed on a release id lead there by a fold too, which says it is none of those
+	// a release takes the album along with. A locked id is taken nowhere.
+	own := held.album != "" && (!held.folded || held.foldKey == "")
+	taking := takingAlbum{own: own && (held.foldKey == "" || !held.identified)}
+	if release := normMBID(tr.MBReleaseID); held.album != "" && fileID != 0 && (in.ignoreLocks || !albumLock.locked) {
+		if takes, err := takesReleaseTx(ctx, tx, priorAlbumID.Int64, release, taking.own, release != held.stated.Release); err != nil {
+			return lockHeld, err
+		} else if takes {
+			taking.id = priorAlbumID.Int64
+		}
+	}
 	var albumID int64
-	if keepAlbum && priorAlbumID.Valid {
-		albumID, err = priorAlbumID.Int64, groupFollowsArtistTx(ctx, tx, log, keys.group, albumArtistID, affected)
+	if keepAlbum {
+		albumID = priorAlbumID.Int64
+		// What a file says of a release that was set aside is no word on this album.
+		if err = groupFollowsArtistTx(ctx, tx, log, keys.group, albumArtistID, affected); err == nil && !setAside {
+			err = fillAlbumTx(ctx, tx, albumID, tr)
+		}
 	} else {
 		if held.foldKey != "" && keys.album != "" {
 			// The resolve below finds the album by the fold this leaves.
-			if _, err := staysFoldedTx(ctx, tx, itemID, held.title, keys.album, tr.Album, place); err != nil {
-				return err
+			if _, err := staysFoldedTx(ctx, tx, itemID, held.title, keys, tr.Album, place); err != nil {
+				return lockHeld, err
 			}
 		}
-		albumID, err = resolveAlbumChain(ctx, tx, log, tr, keys, albumArtistID, affected)
+		albumID, err = resolveAlbumChain(ctx, tx, log, tr, keys, albumArtistID, taking, affected)
 	}
 	if err != nil {
-		return err
+		return lockHeld, err
 	}
 
 	if _, err := tx.ExecContext(ctx,
 		"UPDATE track SET artist_id=?, album_artist_id=?, album_id=? WHERE item_id=?",
 		nullInt64(artistID), nullInt64(albumArtistID), nullInt64(albumID), itemID); err != nil {
-		return err
+		return lockHeld, err
 	}
 	// A folder move re-keys the album, so carry the drained row's identity and
 	// attachments onto the new one rather than leaving it to ghost (scanreconcile.go).
 	// The merge it may perform repoints this track's FK, so nothing below may hold on
 	// to albumID beyond telling that the resolve kept the prior album.
-	own := held.album != "" && !held.folded
-	if err := reconcileAlbumRekeyTx(ctx, tx, priorAlbumID.Int64, albumID, priorPath, fileID, own, affected); err != nil {
-		return err
+	if err := reconcileAlbumRekeyTx(ctx, tx, priorAlbumID.Int64, albumID, in.priorPath, fileID, own, in.ignoreLocks, affected); err != nil {
+		return lockHeld, err
+	}
+	if fileID != 0 && priorAlbumID.Valid && albumID != 0 && albumID != priorAlbumID.Int64 && strings.HasPrefix(keys.album, mbidKeyPrefix) {
+		if err := releaseTakenTx(ctx, tx, log, keys.album, priorAlbumID.Int64, fileID, in.ignoreLocks, affected); err != nil {
+			return lockHeld, err
+		}
 	}
 	// The carry above may have left the track on the row it was on, under the key it makes now.
 	stayed := albumID == priorAlbumID.Int64
 	if !stayed && fileID != 0 && priorAlbumID.Valid && albumID != 0 {
 		var now sql.NullInt64
 		if err := tx.QueryRowContext(ctx, "SELECT album_id FROM track WHERE item_id = ?", itemID).Scan(&now); err != nil {
-			return err
+			return lockHeld, err
 		}
 		stayed = now == priorAlbumID
 	}
 	titled := fileID != 0 && albumID != 0 && stayed && held.foldKey == ""
 	if titled {
 		if err := titleFollowsFilesTx(ctx, tx, log, priorAlbumID.Int64, tr, place, albumArtistID, affected); err != nil {
-			return err
+			return lockHeld, err
 		}
 	}
 	// The album no longer answers for the folder the last of its files left. One that a release
 	// id or a fold has kept a moved file on answers for the folder that went to.
-	if priorPath != "" && fileID != 0 {
-		m, err := albumMoveTx(ctx, tx, fileID, []byte(priorPath), place.path)
+	if in.priorPath != "" && fileID != 0 {
+		m, err := albumMoveTx(ctx, tx, fileID, []byte(in.priorPath), place.path)
 		if err != nil {
-			return err
+			return lockHeld, err
 		}
 		m.affected = affected
 		if albumID != 0 && albumID == priorAlbumID.Int64 && m.from != m.to && m.to != "" {
 			if err := m.followTx(ctx, tx, log, itemID); err != nil {
-				return err
+				return lockHeld, err
 			}
 		}
 		for _, id := range []int64{priorAlbumID.Int64, albumID} {
 			if err := m.leaveTx(ctx, tx, id); err != nil {
-				return err
+				return lockHeld, err
 			}
 		}
 	}
@@ -155,31 +212,180 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, itemID 
 	// are by now.
 	if !titled && priorAlbumID.Valid && (!stayed || fileID != 0) {
 		if err := titleFollowsRestTx(ctx, tx, log, priorAlbumID.Int64, affected); err != nil {
-			return err
+			return lockHeld, err
+		}
+	}
+	// An album a file came to, as one naming its release does, may have had no song left that
+	// states its title, and takes the one its songs do.
+	if fileID != 0 && !stayed {
+		var came sql.NullInt64
+		if err := tx.QueryRowContext(ctx, "SELECT album_id FROM track WHERE item_id = ?", itemID).Scan(&came); err != nil {
+			return lockHeld, err
+		}
+		if came.Valid {
+			if err := titleFollowsRestTx(ctx, tx, log, came.Int64, affected); err != nil {
+				return lockHeld, err
+			}
 		}
 	}
 	if err := dropLeftEntityOwedTx(ctx, tx, itemID, "album", priorAlbumID, albumID); err != nil {
-		return err
+		return lockHeld, err
 	}
 	if err := dropLeftEntityOwedTx(ctx, tx, itemID, "artist", priorArtistID, artistID); err != nil {
-		return err
+		return lockHeld, err
 	}
 	if err := settleArtistIDsOwedTx(ctx, tx, itemID); err != nil {
-		return err
+		return lockHeld, err
 	}
 	// A read says which ids the file carries; a move without one owes them outright.
 	if fileID != 0 {
-		if err := idsFollowTrackTx(ctx, tx, itemID, fileID, &tr, bothIDs); err != nil {
-			return err
+		if err := idsFollowTrackTx(ctx, tx, itemID, fileID, &in.tr, bothIDs); err != nil {
+			return lockHeld, err
 		}
 	} else if err := idsFollowMoveTx(ctx, tx, itemID, priorAlbumID); err != nil {
-		return err
+		return lockHeld, err
+	}
+
+	if err := folderTakenTx(ctx, tx, log, itemID, affected); err != nil {
+		return lockHeld, err
+	}
+	// The album a track left answers no more for what that track alone named.
+	if priorAlbumID.Valid && !stayed {
+		if err := dropNamedFoldsTx(ctx, tx, priorAlbumID.Int64, "", affected); err != nil {
+			return lockHeld, err
+		}
+	}
+	// A fold that kept the track under names it had goes with the last track that has them.
+	if held.foldKey != "" && held.foldKey != keys.album {
+		if err := settleNamedFoldsTx(ctx, tx, itemID, held.foldKey, keys.album, affected); err != nil {
+			return lockHeld, err
+		}
 	}
 
 	if err := syncItemGenres(ctx, tx, itemID, tr.Genres, tr.Genre); err != nil {
-		return err
+		return lockHeld, err
 	}
-	return syncSearchFTS(ctx, tx, itemID, tr)
+	return lockHeld, syncSearchFTS(ctx, tx, itemID, tr)
+}
+
+// lockedID is the MusicBrainz id an album or a release group holds, and whether it is locked.
+type lockedID struct {
+	id     string
+	locked bool
+}
+
+// lockedIDCols selects the lockedID of the album al and then of the release group rg.
+const lockedIDCols = `COALESCE(al.mbid, ''), COALESCE((SELECT locked FROM entity_curation WHERE entity_type = 'album' AND entity_id = al.id AND field = 'mbid'), 0),
+	COALESCE(rg.mbid, ''), COALESCE((SELECT locked FROM entity_curation WHERE entity_type = 'release_group' AND entity_id = rg.id AND field = 'mbid'), 0)`
+
+// lockedReleaseIDs is a track as the album it is on has it, and whether that is another than its
+// file has: where the album's release id is locked, the track is read as naming that one, or none
+// for one locked empty. So the songs of an album a person has said the id of stay on it through
+// whatever another program makes of their files, whichever of them is read first, and the files
+// owe the id. An edit, a detach and an unlock still move them. The group a file names beside a
+// release that is set aside is that release's, and goes with it unless it is the album's own.
+//
+// A release group's locked id is read the same way in a file that names no release, or one set
+// aside. One that stands says which album the track is on, and the group is that album's: a song
+// put on its right release leaves the locked group, and an album all of whose songs come to a
+// release keeps its group when it is carried there (carryAlbumTx).
+func lockedReleaseIDs(tr model.Track, album, group lockedID) (model.Track, bool) {
+	held := false
+	if id, named := normMBID(album.id), normMBID(tr.MBReleaseID); album.locked && id != named {
+		if named != "" && normMBID(tr.MBReleaseGroupID) != normMBID(group.id) {
+			tr.MBReleaseGroupID = ""
+		}
+		tr.MBReleaseID, held = id, true
+	}
+	if id := normMBID(group.id); group.locked && (held || tr.MBReleaseID == "") && id != normMBID(tr.MBReleaseGroupID) {
+		tr.MBReleaseGroupID, held = id, true
+	}
+	return tr, held
+}
+
+// asLockedTx is lockedReleaseIDs for a track at place on the album albumID, where it can tell. A
+// group has albums beside this one, so unlike a release id its own does not say which the track is
+// on: where the group's lock alone speaks, it does so only if the track then leads to the album. If
+// not the track goes by its file, as one moved to another album's folder and given that one's
+// names. One moved from movedFrom, where its names lead to the album, is still the album's unless
+// another answers to it where it is now. And a release that leads to an album locked to none, as a
+// merge leaves it, is no word against it.
+func asLockedTx(ctx context.Context, tx *sql.Tx, file model.Track, album, group lockedID, place trackPlace, movedFrom string, albumID int64) (model.Track, bool, error) {
+	tr, held := lockedReleaseIDs(file, album, group)
+	if named := normMBID(file.MBReleaseID); held && named != "" && tr.MBReleaseID == "" {
+		if led, err := albumByReleaseIDTx(ctx, tx, named); err != nil || led != nil && led.id == albumID {
+			return file, false, err
+		}
+	}
+	if !held || tr.MBReleaseID != "" || normMBID(file.MBReleaseID) != "" {
+		return tr, held, nil
+	}
+	leads := func(tr model.Track, place trackPlace) (int64, error) {
+		keys, err := albumChainKeys(ctx, tx, tr, place)
+		if err != nil || keys.album == "" {
+			return 0, err
+		}
+		led, _, err := albumLedTx(ctx, tx, quietLog, keys, 0, onGroup|onKey|onFold|onSpelling)
+		return led.id, err
+	}
+	led, err := leads(tr, place)
+	if err == nil && led == albumID {
+		return tr, true, nil
+	}
+	if err != nil || movedFrom == "" {
+		return file, false, err
+	}
+	names := file
+	names.MBReleaseGroupID = ""
+	if led, err = leads(names, trackPlace{path: []byte(movedFrom)}); err != nil || led != albumID {
+		return file, false, err
+	}
+	if led, err = leads(file, place); err != nil || led != 0 {
+		return file, false, err
+	}
+	return tr, true, nil
+}
+
+// takingAlbum is the album whose release a scanned track's file names by now (takesReleaseTx), 0 for
+// none. own says the track is one the album is keyed by, and not one merged into it.
+type takingAlbum struct {
+	id  int64
+	own bool
+}
+
+// takesReleaseTx reports whether the release a song of an album names is the album's to take. It is
+// where the song's file has come to name it since it was read last, and the album is keyed by the
+// song (own) or has it in every file by now, as one with no song left but those merged into it. And
+// it is where every file of an album with no id names it, as in a catalog from before albums
+// followed their files. A release that only some of them have named all along is there by what the
+// catalog did with it.
+func takesReleaseTx(ctx context.Context, tx *sql.Tx, albumID int64, release string, own, come bool) (bool, error) {
+	if release == "" || own && come {
+		return release != "", nil
+	}
+	var every bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM album WHERE id = ?1 AND (?3 OR COALESCE(mbid, '') = '' AND match_key NOT LIKE 'mbid:%'))
+		AND NOT EXISTS(SELECT 1 FROM track t JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id
+			WHERE t.album_id = ?1 AND f.release_mbid <> ?2)`, albumID, release, come).Scan(&every)
+	return every, err
+}
+
+// movedOnlyTx reports whether a file that a scan found again at another path says of its album,
+// which holds a release id, what it said at priorPath. The album follows it then (followTx). Its
+// files may not all name the id, and those that do lead to it wherever they are: were the others
+// keyed by the folder they went to, a folder moved by hand would leave two albums. One known by
+// its names and folder alone is another where another folder holds it.
+func movedOnlyTx(ctx context.Context, tx *sql.Tx, albumID int64, tr model.Track, priorPath string) (bool, error) {
+	ids, err := albumIDsTx(ctx, tx, albumID)
+	if err != nil || ids.album == "" {
+		return false, err
+	}
+	keys, err := albumChainKeys(ctx, tx, tr, trackPlace{path: []byte(priorPath)})
+	if err != nil || keys.album == "" {
+		return false, err
+	}
+	led, _, err := albumLedTx(ctx, tx, quietLog, keys, 0, onGroup|onKey|onFold|onSpelling|onID)
+	return led.id == albumID, err
 }
 
 // dropLeftEntityOwedTx drops the owed rows about an album's or a primary artist's own
@@ -360,11 +566,12 @@ func (was albumIDs) moved(is albumIDs) idSet {
 }
 
 // userIDSetOn is true when a user set the id the entity of type typ, whose row is aliased
-// alias, holds. A merge can leave a loser's row naming another id on a survivor whose
-// id came from its files, and that row says nothing of the survivor's id.
+// alias, holds, or locked it, whoever set it. A merge can leave a loser's row naming another id on
+// a survivor whose id came from its files, and that row says nothing of the survivor's id.
 func userIDSetOn(typ, alias string) string {
 	return `EXISTS (SELECT 1 FROM entity_curation ec WHERE ec.entity_type = '` + typ + `' AND ec.entity_id = ` + alias +
-		`.id AND ec.field = 'mbid' AND ec.source = 'user' AND ec.value = ` + alias + `.mbid COLLATE NOCASE)`
+		`.id AND ec.field = 'mbid' AND (ec.value = ` + alias + `.mbid COLLATE NOCASE AND (ec.source = 'user' OR ec.locked = 1)
+			OR ec.locked = 1 AND COALESCE(ec.value, '') = ''))`
 }
 
 // creditNames turns one credit into its artists paired positionally with the ids the
@@ -517,19 +724,26 @@ func filingTx(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track, pla
 			f.foldKey = f.album
 		}
 	}
-	// A scan goes by the release group a file names ahead of its names. A fold of the key that
-	// makes is one that holds the track, though its names make the album's own.
-	if f.foldKey == "" && f.groupID == "" && f.stated.Release == "" && f.stated.Group != "" {
+	// A scan goes by the release group a file names ahead of its names. Where a fold has that lead
+	// here, it holds the track, though the track's names make the album's own key. The group's album
+	// in the folder the track is in needs none, whatever the track is titled by now.
+	if f.foldKey == "" && f.stated.Release == "" && f.stated.Group != "" {
 		grouped := tr
 		grouped.MBReleaseGroupID = f.stated.Group
 		keys, err := albumChainKeys(ctx, tx, grouped, place)
 		if err != nil {
 			return f, err
 		}
-		if held, err := foldedIntoTx(ctx, tx, album, key, keys.album); err != nil {
+		led, how, err := albumLedTx(ctx, tx, quietLog, keys, 0, onGroup|onKey|onFold|onSpelling)
+		if err != nil {
 			return f, err
-		} else if held {
-			f.foldKey = keys.album
+		}
+		if led.id == album && how != ledKey && how != ledGroup {
+			if _, same, err := oneKeyTx(ctx, tx, []string{keys.album, key}); err != nil {
+				return f, err
+			} else if !same {
+				f.foldKey = keys.album
+			}
 		}
 	}
 	// A track that makes the album's key is its own, whatever else of it is folded, but for one
@@ -727,46 +941,48 @@ func libraryOfTx(ctx context.Context, tx *sql.Tx, path string) (id int64, root s
 // The keys carry the RAW anchor credit while albumArtistID is the entity its primary
 // resolved to. Keeping them separate is what let the album-artist credit split
 // without re-keying anything: only the name reaches ReleaseGroupKey.
-func resolveAlbumChain(ctx context.Context, tx *sql.Tx, log logger, tr model.Track, keys chainKeys, albumArtistID int64, affected *affectedRollups) (int64, error) {
+//
+// taking is the album the track is on where the release its file names is that album's to take. That
+// release is the album's now, or the song's alone, so a
+// fold does not lead it back, which a song merged into the album has left there or one read ahead
+// of this. It makes a row of its own, and the album follows its songs onto that
+// (reconcileAlbumRekeyTx), whichever of them was read first.
+func resolveAlbumChain(ctx context.Context, tx *sql.Tx, log logger, tr model.Track, keys chainKeys, albumArtistID int64, taking takingAlbum, affected *affectedRollups) (int64, error) {
 	if keys.group == "" || keys.album == "" {
 		return 0, nil
 	}
-	row, ok, err := albumRowTx(ctx, tx, "match_key = ?", keys.album)
+	al, how, err := albumLedTx(ctx, tx, log, keys, 0, onGroup|onKey|onFold|onSpelling|onID)
+	if err == nil && how == ledFold && al.id == taking.id && strings.HasPrefix(keys.album, mbidKeyPrefix) {
+		al, how, err = albumLedTx(ctx, tx, log, keys, 0, onID)
+	}
 	if err != nil {
 		return 0, err
 	}
-	if !ok {
-		// An album key a merge retired resolves to the album it folded into, under that
-		// album's own group, so the group the folded key names is not minted beside it.
-		folded, err := foldedEntityTx(ctx, tx, model.MergeAlbum, keys.album)
-		if err != nil {
-			return 0, err
-		}
-		if folded != 0 {
-			if row, _, err = albumRowTx(ctx, tx, "id = ?", folded); err != nil {
-				return 0, err
-			}
-			return row.id, row.fillTx(ctx, tx, tr)
-		}
-		// As at the group rung, a release id that no key holds is the album's whose row does.
-		adopted, err := adoptEntityByMBIDTx(ctx, tx, log, "album", keys.album)
-		if err != nil {
-			return 0, err
-		}
-		if adopted != 0 {
-			if row, ok, err = albumRowTx(ctx, tx, "id = ?", adopted); err != nil {
-				return 0, err
-			}
-		}
-	}
-	if ok {
+	switch how {
+	case ledFold, ledSpelling, ledGroup:
+		// The album is under its own group, so the one the folded key names is not minted
+		// beside it.
+		return al.id, fillAlbumTx(ctx, tx, al.id, tr)
+	case ledKey, ledID:
 		// The album stays in the group it has, so one that the track names is not minted.
 		if err := groupFollowsArtistTx(ctx, tx, log, keys.group, albumArtistID, affected); err != nil {
 			return 0, err
 		}
-		return row.id, row.fillTx(ctx, tx, tr)
+		return al.id, fillAlbumTx(ctx, tx, al.id, tr)
 	}
-	rgID, err := resolveReleaseGroup(ctx, tx, log, keys.group, tr.Album, albumArtistID, tr.MBReleaseGroupID, affected)
+	groupTitle := tr.Album
+	if taking.id != 0 && !taking.own {
+		// The names of a song merged into the album say nothing of the album's group.
+		var group sql.NullInt64
+		if err := tx.QueryRowContext(ctx, "SELECT rg.id, COALESCE(rg.title, al.title) FROM album al LEFT JOIN release_group rg ON rg.id = al.release_group_id WHERE al.id = ?", taking.id).
+			Scan(&group, &groupTitle); err != nil {
+			return 0, err
+		}
+		if group.Valid && normMBID(tr.MBReleaseGroupID) == "" {
+			return newAlbumTx(ctx, tx, keys.album, group.Int64, tr, affected)
+		}
+	}
+	rgID, err := resolveReleaseGroup(ctx, tx, log, keys.group, groupTitle, albumArtistID, tr.MBReleaseGroupID, affected)
 	if err != nil {
 		return 0, err
 	}
@@ -996,7 +1212,7 @@ func settleGroupArtistsTx(ctx context.Context, tx *sql.Tx, groups []int64, now i
 //
 // An existing row, found by its key, a fold or an adoption, takes any of
 // barcode/label/catalog_number/media/country it still lacks from tags that now supply
-// them (albumRow.fillTx): they are not part of identity.AlbumKey, so a late tag pass hits
+// them (fillAlbumTx): they are not part of identity.AlbumKey, so a late tag pass hits
 // the row already there. The mbid is not filled because it is part of the key. A new row
 // takes its first member's year, and from then on the year is its members'
 // (refreshAlbumYearsTx, run for every album a resolve touches).
@@ -1043,28 +1259,29 @@ func newAlbumTx(ctx context.Context, tx *sql.Tx, key string, releaseGroupID int6
 
 // albumRow is an album as the identifier fill reads it.
 type albumRow struct {
-	id                                    int64
 	pid                                   model.PID
 	barcode, label, catNo, media, country string
 }
 
-// albumRowTx reads the album where cond holds for arg, ok false when none does.
-func albumRowTx(ctx context.Context, tx *sql.Tx, cond string, arg any) (albumRow, bool, error) {
+func albumRowTx(ctx context.Context, tx *sql.Tx, id int64) (albumRow, error) {
 	var r albumRow
-	var pid string
-	err := tx.QueryRowContext(ctx, `SELECT id, pid, COALESCE(barcode,''), COALESCE(label,''),
-		COALESCE(catalog_number,''), COALESCE(media,''), COALESCE(country,'') FROM album WHERE `+cond, arg).
-		Scan(&r.id, &pid, &r.barcode, &r.label, &r.catNo, &r.media, &r.country)
-	if errors.Is(err, sql.ErrNoRows) {
-		return r, false, nil
-	}
-	r.pid = model.PID(pid)
-	return r, err == nil, err
+	err := tx.QueryRowContext(ctx, `SELECT pid, COALESCE(barcode,''), COALESCE(label,''),
+		COALESCE(catalog_number,''), COALESCE(media,''), COALESCE(country,'') FROM album WHERE id = ?`, id).
+		Scan(&r.pid, &r.barcode, &r.label, &r.catNo, &r.media, &r.country)
+	return r, err
 }
 
-// fillTx fills the identifiers the album lacks from what the file states.
-func (r albumRow) fillTx(ctx context.Context, tx *sql.Tx, tr model.Track) error {
-	return fillAlbumIdentifiersTx(ctx, tx, r.id, r.pid, tr, r.barcode, r.label, r.catNo, r.media, r.country)
+// fillAlbumTx fills the identifiers an album lacks from what the file states. A file that
+// states none reads nothing.
+func fillAlbumTx(ctx context.Context, tx *sql.Tx, id int64, tr model.Track) error {
+	if strings.TrimSpace(tr.Barcode+tr.Label+tr.CatalogNumber+tr.Media+tr.Country) == "" {
+		return nil
+	}
+	r, err := albumRowTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	return fillAlbumIdentifiersTx(ctx, tx, id, r.pid, tr, r.barcode, r.label, r.catNo, r.media, r.country)
 }
 
 // adoptEntityByMBIDTx looks a release group or album up by its mbid column when an
@@ -1152,7 +1369,7 @@ func fillEntityFieldTx(ctx context.Context, tx *sql.Tx, entityType model.MergeEn
 
 // fillAlbumIdentifiersTx tops up an existing album's release identifiers and the two
 // descriptive edition columns, emitting one delta if anything landed. The cur values come
-// from the lookup that found the album (albumRowTx), so the common no-op costs nothing extra.
+// from its caller's read of the row (fillAlbumTx), so the common no-op costs nothing extra.
 //
 // A column the release matcher can decide on also clears a stale no-match marker, since
 // a retag that adds a barcode must re-queue an album the weak edition tier failed on and

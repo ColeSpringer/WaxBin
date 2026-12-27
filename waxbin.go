@@ -2238,7 +2238,9 @@ func (l *Library) EntityFolds(ctx context.Context, entityType model.MergeEntity,
 // UnfoldEntity forgets folds, so the next scan of a file carrying one of the keys mints
 // its own entity again (a file whose bytes have not changed is not read for it; Unfold with
 // ReResolve reads the kept files at once), and an artist's fold takes the alias it was
-// read from with it. It is all or nothing: CodeNotFound names the keys no fold holds.
+// read from with it. A scan leaves the songs of an album whose id is locked where they are, so
+// those only the fold held there go at once. It is all or nothing: CodeNotFound names the keys
+// no fold holds.
 func (l *Library) UnfoldEntity(ctx context.Context, entityType model.MergeEntity, keys ...string) error {
 	return l.store.UnfoldEntity(ctx, entityType, keys...)
 }

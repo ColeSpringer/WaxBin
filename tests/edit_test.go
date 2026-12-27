@@ -1041,6 +1041,40 @@ func TestRescanReResolveRelinksUnchangedFiles(t *testing.T) {
 	}
 }
 
+// TestUnfoldWithReResolveReadsARip: the tracks of a rip are merged into another album by mistake.
+// An unfold that re-resolves takes them back out, though neither the rip nor its cue sheet changed.
+func TestUnfoldWithReResolveReadsARip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "rip", "rip.wav"), testaudio.EncodeWAV16(8000, make([]float32, 8000*6)))
+	writeFile(t, filepath.Join(root, "rip", "rip.cue"), []byte("PERFORMER \"Alpha\"\nTITLE \"Rip\"\nFILE \"rip.wav\" WAVE\n"+
+		"  TRACK 01 AUDIO\n    TITLE \"First\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Second\"\n    INDEX 01 00:03:00\n"))
+	writeCreditedSong(t, ctx, filepath.Join(root, "one", "song.mp3"), "Song", "One", 1, []string{"Alpha"}, nil)
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+	scanLib(t, ctx, lib)
+	album := func(title string) model.PID {
+		t.Helper()
+		v, err := lib.Get(ctx, itemPIDByTitle(t, ctx, lib, title))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.AlbumPID
+	}
+	one := album("Song")
+	reps, err := lib.MergeMany(ctx, model.MergeAlbum, one, []model.PID{album("First")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := lib.Unfold(ctx, model.MergeAlbum, reps[0].Folds, waxbin.UnfoldOptions{ReResolve: true})
+	if err != nil || len(rep.Reread) != 3 {
+		t.Fatalf("unfold = %+v (err %v), want the three tracks read again", rep, err)
+	}
+	if first, second := album("First"), album("Second"); first == one || first != second || album("Song") != one {
+		t.Errorf("the rip's tracks are on %s and %s, want an album of their own beside %s", first, second, one)
+	}
+}
+
 // TestUnfoldReResolveSkipsAnOfflineFileAndNamesIt: an item whose file is not on disk is not
 // read again, and the report names it.
 func TestUnfoldReResolveSkipsAnOfflineFileAndNamesIt(t *testing.T) {

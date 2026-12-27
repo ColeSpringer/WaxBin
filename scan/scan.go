@@ -1290,7 +1290,7 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 			LibraryID: lib.ID, File: file, Tracks: rip, CoverArt: cover, NoCover: noCover, TagsUnread: tagsUnread, AuxObservations: aux,
 			SidecarCover: sidecar,
 			Acquisition:  tags.Acquisition, Diagnostics: diags, PreserveLocks: sc.preserveLocks,
-			DeferRollups: sc.rollups != nil, Job: sc.job, DropAssigned: dropAssigned, Withdraw: sc.withdraw,
+			DeferRollups: sc.rollups != nil, ReResolve: sc.reResolve, Job: sc.job, DropAssigned: dropAssigned, Withdraw: sc.withdraw,
 		})
 	case isBook:
 		bin := bookInput(lib.ID, file, tags, essenceHash, cover, partPlace(&tags, root, path, lib.Mode == model.ModeManaged, sc.position))

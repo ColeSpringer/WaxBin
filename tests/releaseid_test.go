@@ -633,6 +633,32 @@ func TestMergedReleasesStayMerged(t *testing.T) {
 	}
 }
 
+// TestAMergedAlbumTaggedElsewhereHasItsRelease: another program gives every file of an album one
+// release id. The folder of the songs merged into the album is the first a scan reads. The album
+// is the one it was, and it has the id, so a match does not look for it by its names.
+func TestAMergedAlbumTaggedElsewhereHasItsRelease(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m := newSongs(t, ctx, taggedSong{folder: "one", artist: "Alfa", album: "One"}, taggedSong{folder: "one", artist: "Alfa", album: "One"},
+		taggedSong{folder: "bonus", artist: "Alfa", album: "One Bonus"})
+	if _, err := m.lib.Merge(ctx, model.MergeAlbum, m.album, m.on(t, 2)); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range m.paths {
+		tagFile(t, ctx, path, [][]string{{"MUSICBRAINZ_ALBUMID", releaseX}, {"MUSICBRAINZ_RELEASEGROUPID", releaseGroupX}})
+	}
+	scanLib(t, ctx, m.lib)
+	for _, when := range []string{"scanned", "read again"} {
+		if got := m.albums(t); got != "111" || m.on(t, 0) != m.album {
+			t.Errorf("%s: the songs are on albums %s, want 111, the one they were on", when, got)
+		}
+		if got := catalogScalar[string](t, ctx, m.db, "SELECT match_key || ' ' || COALESCE(mbid, '') || ' ' || title FROM album"); got != "mbid:"+releaseX+" "+releaseX+" One" {
+			t.Errorf("%s: the album is %q, want One known by its release", when, got)
+		}
+		m.reread(t)
+	}
+}
+
 // TestClearingAReleaseKeepsItsAlbum: only a release id holds an album's songs together, which
 // sit in two folders or are by several artists. The id was wrong and is cleared, and written.
 // The album stays whole, then and through another match and the next correction.
@@ -943,5 +969,46 @@ func TestACopyRetitledStaysInItsReleaseGroup(t *testing.T) {
 			t.Errorf("%s: the albums and groups are %q, want One+Uno in One", when, got)
 		}
 		m.reread(t)
+	}
+}
+
+// TestADetachedMergedSongStaysOff: an album is merged into another by the release, or the release
+// group, that its files name, and one of its songs is detached. That id is what leads the song back,
+// so the write-back takes it off the file, and without one it is owed. The song stays where it went.
+func TestADetachedMergedSongStaysOff(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, names := range []string{"release", "group"} {
+		for _, write := range []bool{true, false} {
+			t.Run(fmt.Sprintf("naming its %s, written %v", names, write), func(t *testing.T) {
+				t.Parallel()
+				bonus := taggedSong{folder: "two", artist: "Beta", album: "Bonus"}
+				key := model.OwedAlbumMBID
+				if names == "release" {
+					bonus.release = releaseY
+				} else {
+					bonus.group, key = releaseY, model.OwedReleaseGroupMBID
+				}
+				m := newSongs(t, ctx, taggedSong{folder: "one", artist: "Alfa", album: "One", release: releaseX}, bonus, bonus)
+				if _, err := m.lib.Merge(ctx, model.MergeAlbum, m.album, m.on(t, 1)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := m.lib.Detach(ctx, m.pids[1], waxbin.DetachOptions{WriteBack: write}); err != nil {
+					t.Fatal(err)
+				}
+				if got := owedOn(t, ctx, m.lib, m.pids[1]); slices.Contains(got, key) == write {
+					t.Errorf("the song's file owes %v, want its strip owed %v", got, !write)
+				}
+				for _, when := range []string{"detached", "read again"} {
+					if m.on(t, 1) == m.album || m.on(t, 2) != m.album {
+						t.Errorf("%s: the songs are on albums %s, want the second alone off the first's", when, m.albums(t))
+					}
+					if !write {
+						break // it is back with the next read of its file, as the detach says
+					}
+					m.reread(t)
+				}
+			})
+		}
 	}
 }

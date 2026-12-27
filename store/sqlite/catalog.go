@@ -609,17 +609,38 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 		// and emits no entity-side deltas.
 		entitiesResolved := created || res.FileCreated || res.ContentChanged || res.Relinked || res.MetadataChanged || rekinded ||
 			in.ReResolve
+		if !entitiesResolved && !in.PreserveLocks {
+			// A locked release id holds the track to its album apart from its own fields.
+			if entitiesResolved, err = onLockedIDTx(ctx, tx, itemID); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
+		lockHeld := false
 		if entitiesResolved {
 			// The entities the item leaves (on a retag) lose the track, so collect
 			// them before relinking, and the entities it joins after.
 			if err := affected.collect(ctx, tx, itemID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if err := resolveAndLinkEntities(ctx, tx, s.log, itemID, in.Track, trackPlace{path: in.File.Path}, res.RelinkedFrom, fileID, held, false, affected); err != nil {
+			if lockHeld, err = resolveAndLinkEntities(ctx, tx, s.log, resolveIn{itemID: itemID, tr: in.Track, place: trackPlace{path: in.File.Path},
+				priorPath: res.RelinkedFrom, fileID: fileID, held: held, ignoreLocks: !in.PreserveLocks}, affected); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			if err := affected.collect(ctx, tx, itemID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if named != nil {
+				key, err := idAlbumKeyTx(ctx, tx, named.ids, oldPath)
+				if err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+				names, err := idAlbumKeyTx(ctx, tx, model.ReleaseIDs{Release: normMBID(fileTrack.MBReleaseID), Group: normMBID(fileTrack.MBReleaseGroupID)}, in.File.Path)
+				if err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+				if err := settleNamedFoldsTx(ctx, tx, itemID, key, names, affected); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
 			}
 		} else if tagsChanged {
 			// A custom-tag change with unchanged audio bytes did not re-resolve entities
@@ -730,7 +751,7 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 			if err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if disowned || owes {
+			if disowned || lockHeld || owes {
 				if err := releaseStripsFollowTx(ctx, tx, itemID, model.Attribution{Source: model.SourceUser}); err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}

@@ -105,7 +105,9 @@ func newEntityUnfoldCmd(g *globals) *cobra.Command {
 		Long: "Forgets the given keys' folds (as `entity folds` prints them, quoted or not), " +
 			"all of them or none. The entity they folded into is untouched; the next scan of a " +
 			"file carrying one of the keys mints that key's own entity again, which an unchanged " +
-			"file never prompts. --re-resolve reads again, as a job, the files of the items a fold " +
+			"file never prompts. Songs that only the fold held on an album whose mbid is locked, " +
+			"which a scan would leave there, go at once. " +
+			"--re-resolve reads again, as a job, the files of the items a fold " +
 			"kept (an artist's or genre's whose own spelling folds to the key, every member of an " +
 			"album, release group or series), filing each under the name it states, and names the " +
 			"items it read and those whose file was offline, missing or unreadable.",
