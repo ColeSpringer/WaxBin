@@ -407,7 +407,7 @@ func (s *Store) EntityNames(ctx context.Context, kind read.EntityKind, pids []mo
 }
 
 // ArtistNames returns the name the catalog keeps for each artist it holds under the given
-// match keys (identity.MatchKey), a key a merge folded answering with its survivor's.
+// match keys (identity.NameKey), a key a merge folded answering with its survivor's.
 func (s *Store) ArtistNames(ctx context.Context, matchKeys []string) (map[string]string, error) {
 	return s.foldedNamesByKey(ctx, "store.ArtistNames", "artist", "name", matchKeys)
 }

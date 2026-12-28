@@ -224,7 +224,7 @@ func releaseTakenTx(ctx context.Context, tx *sql.Tx, log logger, key string, pri
 			WHERE p.item_id = t.item_id AND p.field = 'album' AND p.locked = 1)) ORDER BY t.item_id`,
 		[]any{prior, strings.TrimPrefix(key, mbidKeyPrefix), fold.id == prior},
 		func(song int64, title []byte) {
-			if fold.id == prior || identity.MatchKey(string(title)) == identity.MatchKey(row.title) {
+			if fold.id == prior || identity.TitleKey(string(title)) == identity.TitleKey(row.title) {
 				songs = append(songs, song)
 			}
 		}); err != nil || len(songs) == 0 {
@@ -320,22 +320,22 @@ func ownSongsGoneTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, ow
 	}
 	// One song of each folder, names and release ids answers for the rest.
 	songs, err := func() ([]int64, error) {
-		rows, err := tx.QueryContext(ctx, `SELECT t.item_id, t.album, t.artist, t.album_artist, f.release_mbid, f.release_group_mbid, f.path FROM track t `+liveMembers+`
+		rows, err := tx.QueryContext(ctx, `SELECT t.item_id, t.album, t.artist, t.album_artist, f.release_mbid, f.release_group_mbid, t.compilation, f.path FROM track t `+liveMembers+`
 			JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id WHERE t.album_id = ?`, prior.id)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 		var out []int64
-		seen := map[[6]string]bool{}
+		seen := map[[7]string]bool{}
 		for rows.Next() {
 			var id int64
-			var names [6]string
+			var names [7]string
 			var path []byte
-			if err := rows.Scan(&id, &names[0], &names[1], &names[2], &names[3], &names[4], &path); err != nil {
+			if err := rows.Scan(&id, &names[0], &names[1], &names[2], &names[3], &names[4], &names[5], &path); err != nil {
 				return nil, err
 			}
-			if names[5] = filepath.Dir(string(path)); !seen[names] {
+			if names[6] = filepath.Dir(string(path)); !seen[names] {
 				seen[names] = true
 				out = append(out, id)
 			}

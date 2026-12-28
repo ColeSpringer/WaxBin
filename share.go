@@ -197,12 +197,12 @@ func sameRecording(items []*model.ItemView) bool {
 		return len(items) > 0
 	}
 	first := items[0]
-	album := identity.MatchKey(first.Album)
+	album := identity.TitleKey(first.Album)
 	if first.Kind == model.KindBook || album == "" || first.TrackNo <= 0 {
 		return false
 	}
 	for i, v := range items {
-		if identity.MatchKey(v.Album) != album || v.DiscNo != first.DiscNo || v.TrackNo != first.TrackNo {
+		if identity.TitleKey(v.Album) != album || v.DiscNo != first.DiscNo || v.TrackNo != first.TrackNo {
 			return false
 		}
 		for _, w := range items[i+1:] {
@@ -385,41 +385,76 @@ func (l *Library) fingerprintCandidates(ctx context.Context, ref model.PortableR
 // so it is compared as text instead. When the ref's artist match key is empty the rung
 // returns early, since a query for an empty match key could never hit anything useful.
 func (l *Library) descriptiveCandidates(ctx context.Context, ref model.PortableRef, opts ResolveOptions) ([]*model.ItemView, error) {
-	artistKey := identity.MatchKey(ref.Artist)
-	if artistKey == "" {
+	if identity.NameKey(ref.Artist) == "" || ref.Kind == model.KindEpisode {
 		return nil, nil
 	}
-	titleKey, albumKey := identity.MatchKey(ref.Title), identity.MatchKey(ref.Album)
-	switch ref.Kind {
-	case model.KindBook:
-		seeds, err := l.store.ItemsByAuthorKey(ctx, artistKey)
+	find := func(key string) ([]*model.ItemView, error) { return l.store.ItemsByArtistKey(ctx, key) }
+	keep := func(seeds []*model.ItemView) []*model.ItemView { return descriptiveTracks(seeds, ref) }
+	albumKey, albumOf := identity.TitleKey(ref.Album), func(v *model.ItemView) string { return identity.TitleKey(v.Album) }
+	if ref.Kind == model.KindBook {
+		find = func(key string) ([]*model.ItemView, error) { return l.store.ItemsByAuthorKey(ctx, key) }
+		keep = func(seeds []*model.ItemView) []*model.ItemView { return descriptiveBooks(seeds, ref) }
+		albumKey, albumOf = identity.MatchKey(ref.Album), func(v *model.ItemView) string { return identity.MatchKey(v.Series) }
+	}
+	for i, name := range primaryArtists(ref.Artist) {
+		seeds, err := find(identity.NameKey(name))
 		if err != nil {
 			return nil, err
 		}
-		return albumTiebreak(opts.Accept.Admit(descriptiveBooks(seeds, titleKey)), albumKey, func(v *model.ItemView) string {
-			return identity.MatchKey(v.Series)
-		}), nil
-	case model.KindEpisode:
-		return nil, nil
-	default:
-		seeds, err := l.store.ItemsByArtistKey(ctx, artistKey)
-		if err != nil {
-			return nil, err
+		items := opts.Accept.Admit(keep(seeds))
+		// An item crediting the same people is the one meant, ahead of its artist's others. One
+		// found by the first of several names has to: the artist's own song of that title is not it.
+		same := slices.DeleteFunc(slices.Clone(items), func(v *model.ItemView) bool { return !samePeople(ref.Artist, v.Artist) })
+		if i > 0 || len(same) > 0 {
+			items = same
 		}
-		return albumTiebreak(opts.Accept.Admit(descriptiveTracks(seeds, ref, titleKey)), albumKey, func(v *model.ItemView) string {
-			return identity.MatchKey(v.Album)
-		}), nil
+		if items = albumTiebreak(items, albumKey, albumOf); len(items) > 0 {
+			return items, nil
+		}
 	}
+	return nil, nil
+}
+
+// primaryArtists reads who an item may be filed under by its credit: the whole text, the first name
+// it splits into, or the first of several stated one by one, which show joined with commas.
+func primaryArtists(credit string) []string {
+	out := []string{credit}
+	if names := identity.SplitPerformerCredit(credit); len(names) > 1 {
+		out = append(out, names[0])
+	}
+	if first, _, listed := strings.Cut(credit, ","); listed {
+		out = append(out, first)
+	}
+	return out
+}
+
+// samePeople reports whether two credits name the same people, whatever marks they join them with.
+func samePeople(a, b string) bool {
+	if identity.NameKey(a) == identity.NameKey(b) {
+		return true
+	}
+	for _, c := range [][2]string{{a, b}, {b, a}} {
+		if names := identity.SplitPerformerCredit(c[0]); len(names) > 1 && len(identity.NameSetOf(names).In(c[1])) == len(names) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameTitle compares two titles by what they file under, or as written where that is nothing.
+func sameTitle(a, b string) bool {
+	ka, kb := identity.TitleKey(a), identity.TitleKey(b)
+	return ka == kb && (ka != "" || a == b)
 }
 
 // descriptiveTracks keeps the seed rows whose title matches and, when both durations are
 // known, whose duration is within descriptiveDurationTolMS. The album only breaks ties
 // (albumTiebreak); it never filters. So one title survivor matches even when its album
 // differs, because a recording turns up under many album titles.
-func descriptiveTracks(seeds []*model.ItemView, ref model.PortableRef, titleKey string) []*model.ItemView {
+func descriptiveTracks(seeds []*model.ItemView, ref model.PortableRef) []*model.ItemView {
 	var survivors []*model.ItemView
 	for _, v := range seeds {
-		if identity.MatchKey(v.Title) != titleKey {
+		if !sameTitle(v.Title, ref.Title) {
 			continue
 		}
 		if v.DurationMS > 0 && ref.DurationMS > 0 &&
@@ -434,10 +469,10 @@ func descriptiveTracks(seeds []*model.ItemView, ref model.PortableRef, titleKey 
 // descriptiveBooks keeps the seed rows whose title matches (no duration gate: books are
 // long and multi-file); a tie breaks on the series, which a book ref carries in its Album
 // field.
-func descriptiveBooks(seeds []*model.ItemView, titleKey string) []*model.ItemView {
+func descriptiveBooks(seeds []*model.ItemView, ref model.PortableRef) []*model.ItemView {
 	var survivors []*model.ItemView
 	for _, v := range seeds {
-		if identity.MatchKey(v.Title) == titleKey {
+		if sameTitle(v.Title, ref.Title) {
 			survivors = append(survivors, v)
 		}
 	}

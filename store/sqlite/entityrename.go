@@ -62,8 +62,8 @@ var renameKeyFields = map[model.MergeEntity]map[string]bool{
 // history, is renamed with the rest (trackPlace).
 //
 // The anchor moves with an album_artist rename, and that is not a surprise to hide: a
-// blank album_artist anchors the release group on the first credited artist, which is
-// why artist is a keying field at all. So renaming album_artist on an album whose members
+// blank album_artist anchors the release group on the first credited artist, or on Various
+// Artists for a compilation, which is why artist is a keying field at all. So renaming album_artist on an album whose members
 // carry no album_artist of their own moves the group anchor underneath it, and the report
 // says so through MovedAlbums.
 func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID,
@@ -92,18 +92,18 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 				"cannot rename "+f+" to nothing: that un-groups every member rather than moving the entity")
 		}
 	}
-	// A name of nothing but punctuation ("???", "---") survives the check above and then
-	// folds to an empty match key, which is not a name this catalog can hold. The artist
+	// A name of dashes, separators or question marks alone survives the check above and then has no
+	// key (identity.NameKey), which is not a name this catalog can hold. The artist
 	// stage skips such a target, so the row stays put while the applies below still run:
 	// resolveArtist drops every name it cannot key, so the credits are deleted and not
 	// rebuilt. The member-key check catches this for an artist with field references, and
 	// reaches nothing for one held by credits alone.
 	name := strings.TrimSpace(fields["name"])
 	if entityType == model.MergeArtist {
-		if identity.MatchKey(name) == "" {
+		if identity.NameKey(name) == "" {
 			return nil, waxerr.New(waxerr.CodeInvalid, op,
 				"cannot rename to "+strconv.Quote(name)+
-					": it carries no letters or digits, so it folds to an empty key that groups nothing")
+					": dashes, separators and question marks alone are nobody's name")
 		}
 		if err := oneArtistName(name, "credit", identity.SplitPerformerCredit, op); err != nil {
 			return nil, err
@@ -148,7 +148,15 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 		if err != nil {
 			return err
 		}
-		if len(targets) == 0 && len(creditTargets) == 0 {
+		// The songs Various Artists has by the compilation flag alone spell the name nowhere, and go
+		// with the row.
+		flagged := false
+		if renamed != nil && len(targets) == 0 && len(creditTargets) == 0 {
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM track t WHERE t.album_artist_id = ? AND "+filedByFlag("t")+")", entityID).Scan(&flagged); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
+		if len(targets) == 0 && len(creditTargets) == 0 && !flagged {
 			return waxerr.New(waxerr.CodeInvalid, op,
 				"entity has no members to carry the rename; its identity comes from its members' tags")
 		}
@@ -323,7 +331,7 @@ func artistRenameTx(ctx context.Context, tx *sql.Tx, artistID int64, name string
 		return nil, err
 	}
 	var err error
-	if r.holder, err = artistByKey(ctx, tx, identity.MatchKey(name)); err != nil {
+	if r.holder, err = artistByKey(ctx, tx, identity.NameKey(name)); err != nil {
 		return nil, err
 	}
 	spellings, err := artistSpellings(ctx, tx, []string{key})
@@ -338,7 +346,7 @@ func artistRenameTx(ctx context.Context, tx *sql.Tx, artistID int64, name string
 }
 
 // is reports whether a name in a credit is the artist's, under any of its spellings.
-func (r *artistRename) is(name string) bool { return r.keys[identity.MatchKey(name)] }
+func (r *artistRename) is(name string) bool { return r.keys[identity.NameKey(name)] }
 
 // reindexTx rebuilds the search row of an item whose credits the rename left as they were:
 // the row names each credited artist, which now goes by another name.
@@ -364,10 +372,10 @@ func (r *artistRename) reindexTx(ctx context.Context, tx *sql.Tx, itemID int64, 
 // name already is settled: it stays an entry, since the pre-pass counts it and a write-back
 // still puts it in the file, and nothing of it is written to the catalog.
 //
-// A track whose album_artist column is empty is deliberately left out of the album_artist
-// set even when it points at this artist: the anchor falls back to the track artist when
-// the column is blank, so editing artist already moves it, and writing an album_artist
-// that was never there would change the album's key shape rather than its name.
+// A track that states no album artist is deliberately left out of the album_artist set even
+// when it points at this artist. It is filed under the first artist it credits, so editing
+// artist already moves it, or by the compilation flag under Various Artists, whose row takes it
+// along. Writing an album_artist that was never there would say more than the file does.
 func (r *artistRename) targetsTx(ctx context.Context, tx *sql.Tx, force bool, op string) ([]editEntry, []creditEntry, error) {
 	refs, err := contributorRefsTx(ctx, tx, r.id)
 	if err != nil {
@@ -390,7 +398,7 @@ func (r *artistRename) targetsTx(ctx context.Context, tx *sql.Tx, force bool, op
 	}
 	for _, ref := range []struct{ q, field string }{
 		{"SELECT item_id FROM track WHERE artist_id=?", "artist"},
-		{"SELECT item_id FROM track WHERE album_artist_id=? AND album_artist <> ''", "album_artist"},
+		{"SELECT t.item_id FROM track t WHERE t.album_artist_id = ? AND NOT " + statesNoAlbumArtist("t"), "album_artist"},
 	} {
 		ids, err := queryInt64sTx(ctx, tx, ref.q, r.id)
 		if err != nil {
@@ -742,7 +750,7 @@ func checkRenameLandedTx(ctx context.Context, tx *sql.Tx, entityType model.Merge
 	want := keys.rgKey
 	switch entityType {
 	case model.MergeArtist:
-		want = identity.MatchKey(fields["name"])
+		want = identity.NameKey(fields["name"])
 	case model.MergeAlbum:
 		want = keys.albumKeys[entityID]
 	}
@@ -789,7 +797,7 @@ func distinctAlbumTitleKeysTx(ctx context.Context, tx *sql.Tx, rgID int64) ([]st
 		if err := rows.Scan(&title); err != nil {
 			return nil, err
 		}
-		mk := identity.MatchKey(title)
+		mk := identity.TitleKey(title)
 		if mk == "" || seen[mk] {
 			continue
 		}

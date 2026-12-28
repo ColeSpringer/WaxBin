@@ -36,7 +36,7 @@ var bookEditFields = map[string]bool{
 // routes through the entity path alongside artist/album_artist/album. A year or a medium
 // keys no entity and re-resolves nothing (albumVoteFields).
 var editEntityFields = map[string]bool{
-	"artist": true, "album_artist": true, "album": true, "genre": true,
+	"artist": true, "album_artist": true, "album": true, "compilation": true, "genre": true,
 }
 
 // albumVoteFields are the track fields an album takes its year and its medium from, and the
@@ -45,10 +45,11 @@ var albumVoteFields = map[string]bool{"year": true, "media": true, "disc_no": tr
 
 // editKeyFields are the track fields that participate in the album-chain identity keys
 // (albumChainKeys), so editing any of them can move a member onto another entity chain
-// and makes the item a rename pre-pass participant. artist is present because a blank
-// album_artist anchors the release group on the first credited artist.
+// and makes the item a rename pre-pass participant. artist and compilation are present
+// because a track with a blank album_artist is filed under the first credited artist, or as a
+// compilation's under Various Artists (anchorCredit).
 var editKeyFields = map[string]bool{
-	"artist": true, "album_artist": true, "album": true,
+	"artist": true, "album_artist": true, "album": true, "compilation": true,
 }
 
 // bookKeyFields are the book fields whose edit can move the item onto another author
@@ -766,18 +767,18 @@ func refileTrackTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, fr
 // where the file says, as the next read of it would take it.
 func editKeepsAlbumTx(ctx context.Context, tx *sql.Tx, itemID int64, from filing, now *model.Track, place trackPlace) (bool, error) {
 	now.MBReleaseID, now.MBReleaseGroupID = "", ""
-	title := identity.MatchKey(now.Album)
+	title := identity.TitleKey(now.Album)
 	var al rekeyAlbum
 	err := tx.QueryRowContext(ctx, "SELECT al.id, al.title, al.match_key FROM track t JOIN album al ON al.id = t.album_id WHERE t.item_id = ?", itemID).Scan(&al.id, &al.title, &al.key)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	kept := title == from.title || title == identity.MatchKey(al.title)
+	kept := title == from.title || title == identity.TitleKey(al.title)
 	led, err := albumByIDsTx(ctx, tx, from.stated, place)
 	if err != nil {
 		return false, err
 	}
-	if led != nil && (led.id == al.id && kept || title != from.title && title == identity.MatchKey(led.title)) {
+	if led != nil && (led.id == al.id && kept || title != from.title && title == identity.TitleKey(led.title)) {
 		now.MBReleaseID, now.MBReleaseGroupID = from.stated.Release, from.stated.Group
 		return led.id == al.id, nil
 	}
@@ -973,9 +974,8 @@ func applyTrackEdit(tr *model.Track, field, value, op string) error {
 		// The credit is stored raw and left for resolution to split (creditNames
 		// splits a nil list), exactly as a scanned single-frame credit is: the
 		// contributor rows still follow through resolveAndLinkEntities, and the
-		// release-group anchor falls back to the raw string rather than the split
-		// primary, so a credit edit cannot move a grouping key the same value in a
-		// tag would not move. A list stated name by name is edited as the list it is
+		// album is filed under the artist the same value in a tag would file it
+		// under. A list stated name by name is edited as the list it is
 		// (identity.EditedCredit). A new name drops the sort spelling of the one it replaced.
 		if value != tr.Artist {
 			tr.ArtistSort = ""
@@ -1316,9 +1316,9 @@ func readTrackColumnsTx(ctx context.Context, q queryer, itemID int64) (model.Tra
 // statedList returns the artists an item credits in role, in credited order and spelled as
 // text, the credit's display, spells them, where splitting the text does not give them: a
 // curated credit, or one its file states name by name. It is nil for a list the text gives,
-// which was split from it: re-resolution has to split it again the way the scan did, so the
-// release-group anchor is the raw credit and an edit of another field (or the scan-lock
-// overlay on a forced rescan) cannot move the grouping key.
+// which was split from it: re-resolution has to split it again the way the scan did, so that
+// an edit of another field (or the scan-lock overlay on a forced rescan) cannot move the
+// grouping key.
 func statedList(ctx context.Context, q queryer, itemID int64, role model.ContributorRole, text string, split func(string) []string) ([]string, error) {
 	credited, err := roleCredit(ctx, q, itemID, role)
 	if err != nil {
@@ -1337,7 +1337,7 @@ func creditsNames(ctx context.Context, q queryer, credited creditState, names []
 	if foldedNamesEqual(credited.names, names) {
 		return true, nil
 	}
-	keys := matchKeys(names)
+	keys := artistKeys(names)
 	spellings, err := artistSpellings(ctx, q, keys)
 	if err != nil {
 		return false, err
@@ -1353,7 +1353,7 @@ func creditsNames(ctx context.Context, q queryer, credited creditState, names []
 			seen[s[0]], filed = true, append(filed, s[0])
 		}
 	}
-	return slices.Equal(matchKeys(credited.names), filed), nil
+	return slices.Equal(artistKeys(credited.names), filed), nil
 }
 
 // artistByKey returns the id of the artist a match key files under, the one holding it or
@@ -1364,24 +1364,24 @@ func artistByKey(ctx context.Context, q queryer, key string) (int64, error) {
 	return id, err
 }
 
-// foldedNamesEqual reports whether two name lists match element-wise through MatchKey.
+// foldedNamesEqual reports whether two lists of artists match element-wise through NameKey.
 func foldedNamesEqual(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if identity.MatchKey(a[i]) != identity.MatchKey(b[i]) {
+		if identity.NameKey(a[i]) != identity.NameKey(b[i]) {
 			return false
 		}
 	}
 	return true
 }
 
-// matchKeys folds each of names (identity.MatchKey).
-func matchKeys(names []string) []string {
+// artistKeys folds each of names, which are artists' (identity.NameKey).
+func artistKeys(names []string) []string {
 	keys := make([]string, len(names))
 	for i, n := range names {
-		keys[i] = identity.MatchKey(n)
+		keys[i] = identity.NameKey(n)
 	}
 	return keys
 }

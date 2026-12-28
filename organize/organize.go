@@ -330,23 +330,41 @@ func (o *Organizer) planItem(ctx context.Context, root string, p Profile, it *mo
 	return acts, nil
 }
 
-// albumFiledUnder is the album artist a track's folder is named by: the first of several
-// stated one by one, or of its own artists where it names no album artist, which is whom the
-// catalog files the album under. The songs of an album go to one folder whoever else each of
-// them credits.
+// albumFiledUnder is the album artist a track's folder is named by, whom the catalog files its
+// album under (identity.AlbumAnchor), so the songs of an album go to one folder whoever else
+// each of them credits. A compilation naming no album artist is the profile's to name.
 func (o *Organizer) albumFiledUnder(ctx context.Context, it *model.ItemView) (string, error) {
 	role, text := model.RoleAlbumArtist, it.AlbumArtist
-	if strings.TrimSpace(text) == "" && !it.Compilation {
+	if it.Kind != model.KindTrack {
+		return it.AlbumArtist, nil
+	}
+	unstated := identity.StatedAlbumArtist(text, nil) == ""
+	if unstated && it.Compilation {
+		return "", nil
+	}
+	var names []string
+	if unstated {
 		role, text = model.RoleArtist, it.Artist
+		names = identity.SplitPerformerCredit(text)
 	}
-	if it.Kind != model.KindTrack || !strings.Contains(text, ",") {
-		return it.AlbumArtist, nil // names stated one by one show a comma between them
+	// Names stated one by one show a comma between them, and a file can list one id for what
+	// reads as several.
+	if len(names) > 1 || strings.Contains(text, ",") {
+		listed, err := o.cat.CreditList(ctx, it.PID, role, text)
+		if err != nil {
+			return "", err
+		}
+		if len(listed) > 0 {
+			names = listed
+		}
 	}
-	names, err := o.cat.CreditList(ctx, it.PID, role, text)
-	if err != nil || len(names) == 0 {
-		return it.AlbumArtist, err
+	switch {
+	case len(names) > 0:
+		return names[0], nil
+	case unstated:
+		return "", nil
 	}
-	return names[0], nil
+	return text, nil
 }
 
 // itemMoves plans an item's move to its rendered path, or each part's for a book, the
@@ -417,7 +435,7 @@ func (o *Organizer) itemMoves(ctx context.Context, root, rel string, p Profile, 
 // spelled is the name the catalog keeps for the entity pid where raw is that name in
 // another spelling, else raw.
 func spelled(names map[model.PID]string, pid model.PID, raw string) string {
-	if name := names[pid]; pid != "" && name != "" && identity.MatchKey(name) == identity.MatchKey(raw) {
+	if name := names[pid]; pid != "" && name != "" && identity.NameKey(name) == identity.NameKey(raw) {
 		return name
 	}
 	return raw

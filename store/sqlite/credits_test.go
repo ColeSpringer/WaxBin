@@ -125,9 +125,9 @@ func TestSetItemCreditsDedupAndCount(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 
-	// "Bob"/"bob" fold to one artist (match key), and "" / "!!!" resolve to nothing.
+	// "Bob"/"bob" fold to one artist (match key), and "" / "-" resolve to nothing.
 	stored, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer,
-		[]string{"Bob", "bob", "", "!!!"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false)
+		[]string{"Bob", "bob", "", "-"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false)
 	if err != nil {
 		t.Fatalf("set: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestSetItemCreditsDedupAndCount(t *testing.T) {
 	}
 
 	// An all-unresolvable set clears the role and reports 0 stored (not a false "set").
-	stored, _, err = st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"!!!"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true, false)
+	stored, _, err = st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"-"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true, false)
 	if err != nil {
 		t.Fatalf("clear: %v", err)
 	}

@@ -39,6 +39,141 @@ func TestMatchKey(t *testing.T) {
 	}
 }
 
+func TestNameKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"Mike + The Mechanics":          "mike the mechanics",
+		"Mike & The Mechanics":          "mike the mechanics",
+		"Beyonc\u00e9":                  "beyonce",
+		"(What's the Story) The Verve?": "what s the story the verve",
+		"[Untitled]":                    "untitled",
+		"+44":                           "44",
+
+		"!!!":               "!!!",
+		"! ! !":             "!!!",
+		"!!! (Chk Chk Chk)": "chk chk chk",
+		"+/-":               "+/-",
+		"\u00a5$":           "\u00a5$",
+		"\u00f7":            "\u00f7",
+		"\u2764\ufe0f":      "\u2764",
+		"( )":               "()",
+		"()":                "()",
+		":(":                ":(",
+		":)":                ":)",
+
+		"":          "",
+		"  ":        "",
+		"-":         "",
+		"--":        "",
+		"\u2013":    "",
+		"_":         "",
+		" - / - ":   "",
+		"...":       "",
+		"- (Queen)": "queen",
+
+		// A tag saved in a character set its letters are not in.
+		"?":            "",
+		"????":         "",
+		"???? & ????":  "",
+		"?? (????)":    "",
+		"\ufffd\ufffd": "",
+	} {
+		if got := NameKey(in); got != want {
+			t.Errorf("NameKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A title is a name, but for one of dashes alone, which is Ed Sheeran's fifth album.
+func TestTitleKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"OK Computer":        "ok computer",
+		"\u00f7":             "\u00f7",
+		"\u00d7 (Deluxe)":    "\u00d7 deluxe",
+		"( )":                "()",
+		"-":                  "-",
+		"\u2010":             "-",
+		"\u2212":             "-",
+		"- (Deluxe)":         "- deluxe",
+		"+ [Deluxe Edition]": "+ deluxe edition",
+		"\u00f7 (2017)":      "\u00f7 2017",
+		"( ) (Remastered)":   "() remastered",
+		"(Deluxe)":           "deluxe",
+		"[Untitled]":         "untitled",
+		":)":                 ":)",
+		"?":                  "?",
+		// How the title is read.
+		"\u2605 (Blackstar)": "blackstar",
+		"\u00f7 (Divide)":    "divide",
+		// What fills an empty field, and letters saved in a character set without them.
+		"--":         "",
+		"_":          "",
+		"...":        "",
+		"????? ????": "",
+		"":           "",
+		" ":          "",
+	} {
+		if got := TitleKey(in); got != want {
+			t.Errorf("TitleKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+	artist := NameKey("Ed Sheeran")
+	keys := map[string]string{}
+	for _, title := range []string{"+", "\u00d7", "\u00f7", "=", "-", "+ (Deluxe)", "\u00d7 (Deluxe)", "\u00f7 (Deluxe)", "- (Deluxe)"} {
+		k := ReleaseGroupKey("", artist, title)
+		if other, taken := keys[k]; k == "" || taken {
+			t.Errorf("%q and %q have one release group key, %q", title, other, k)
+		}
+		keys[k] = title
+		if got := KeyTitle(AlbumKey("", k, 0, "/music/x")); got != TitleKey(title) {
+			t.Errorf("KeyTitle of the album %q = %q, want %q", title, got, TitleKey(title))
+		}
+	}
+}
+
+func TestPerformerNames(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		raw         string
+		stated, ids []string
+		want        []string
+	}{
+		{"split", "A feat. B", nil, nil, []string{"A", "B"}},
+		{"an id each", "A feat. B", nil, []string{"1", "2"}, []string{"A", "B"}},
+		{"one id for the whole", " A feat. B ", nil, []string{"1"}, []string{"A feat. B"}},
+		{"a blank id", "A feat. B", nil, []string{" "}, []string{"A", "B"}},
+		{"stated", "A feat. B, C", []string{"A feat. B", "C"}, []string{"1"}, []string{"A feat. B", "C"}},
+		{"nobody", "-", nil, nil, nil},
+	} {
+		if got := PerformerNames(c.raw, c.stated, c.ids); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: PerformerNames = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestAlbumAnchor(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		albumArtist string
+		stated      []string
+		compilation bool
+		performers  []string
+		want        string
+	}{
+		{"the first performer", "", nil, false, []string{"A", "B"}, "A"},
+		{"a stated album artist", "A feat. B", nil, false, []string{"C"}, "A feat. B"},
+		{"a filler for one", "-", nil, false, []string{"C"}, "C"},
+		{"a filler on a compilation", "-", nil, true, []string{"C"}, VariousArtists},
+		{"the first of several stated", "A, B", []string{"A", "B"}, false, []string{"C"}, "A"},
+		{"a compilation", " ", nil, true, []string{"A"}, VariousArtists},
+		{"a compilation with an album artist", "A", nil, true, []string{"B"}, "A"},
+		{"nobody", "", nil, false, nil, ""},
+	} {
+		if got := AlbumAnchor(c.albumArtist, c.stated, c.compilation, c.performers); got != c.want {
+			t.Errorf("%s: AlbumAnchor = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestMatchKeyFoldsToSameKey(t *testing.T) {
 	// Different display casings/punctuation must collapse to one dedup key.
 	for _, v := range []string{"Hip-Hop", "Hip Hop", "hip  hop", "HIP/HOP"} {
@@ -113,6 +248,28 @@ func TestSplitPerformerCredit(t *testing.T) {
 		{"with", "Tom Petty with the Heartbreakers", []string{"Tom Petty with the Heartbreakers"}},
 		{"bare x", "Skrillex x Diplo", []string{"Skrillex x Diplo"}},
 		{"marker inside a word", "Ftera Vsevolod", []string{"Ftera Vsevolod"}},
+
+		{"guest in brackets", "Santana (feat. Rob Thomas)", []string{"Santana", "Rob Thomas"}},
+		{"square brackets", "Santana [ft. Rob Thomas]", []string{"Santana", "Rob Thomas"}},
+		{"brackets without a space", "Santana (feat.Rob Thomas)", []string{"Santana", "Rob Thomas"}},
+		{"fullwidth brackets", "Santana\uff08feat. Rob Thomas\uff09", []string{"Santana", "Rob Thomas"}},
+		{"several guests in brackets", "Santana (feat. Rob Thomas; Dave Matthews)", []string{"Santana", "Rob Thomas", "Dave Matthews"}},
+		{"a guest's own brackets", "Santana (feat. Seal (UK))", []string{"Santana", "Seal (UK)"}},
+		{"brackets of a guest named bare", "Santana feat. Seal (UK)", []string{"Santana", "Seal (UK)"}},
+		{"brackets cut off", "Santana (feat. Rob Thomas", []string{"Santana", "Rob Thomas"}},
+		{"another after the brackets", "Santana (feat. Rob Thomas) & Seal", []string{"Santana", "Rob Thomas", "Seal"}},
+		{"another by a word", "Santana (feat. Rob Thomas) and Seal", []string{"Santana", "Rob Thomas", "Seal"}},
+		{"another by an x", "Santana (feat. Rob Thomas) x Seal", []string{"Santana", "Rob Thomas", "Seal"}},
+		{"a word that begins alike", "Santana (feat. Rob Thomas), Andy", []string{"Santana", "Rob Thomas", "Andy"}},
+		{"brackets behind a guest's", "Santana (feat. Rob Thomas) [Seal Remix] (Live)", []string{"Santana", "Rob Thomas"}},
+		{"a guest behind those", "Santana (feat. Rob Thomas) [Remix] (feat. Seal)", []string{"Santana", "Rob Thomas", "Seal"}},
+		{"brackets that name nobody new", "Nirvana (UK)", []string{"Nirvana (UK)"}},
+		{"a word in brackets", "Fit (Featherweight)", []string{"Fit (Featherweight)"}},
+
+		{"symbols", "!!!", []string{"!!!"}},
+		{"symbols with a guest", "!!! feat. Mates of State", []string{"!!!", "Mates of State"}},
+		{"a dash", "-", nil},
+		{"a dash for a guest", "Queen; -", []string{"Queen"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -336,7 +493,11 @@ func TestPerformerCreditSpans(t *testing.T) {
 		{"  ", nil},
 		{"Alpha", []CreditSpan{{"Alpha", 0, 5}}},
 		{" Alpha feat. Beta ", []CreditSpan{{"Alpha", 1, 6}, {"Beta", 13, 17}}},
-		{"Alpha;Beta ; ???; Gamma", []CreditSpan{{"Alpha", 0, 5}, {"Beta", 6, 10}, {"Gamma", 18, 23}}},
+		{"Alpha;Beta ; -; Gamma", []CreditSpan{{"Alpha", 0, 5}, {"Beta", 6, 10}, {"Gamma", 16, 21}}},
+		{"Alpha; !!!", []CreditSpan{{"Alpha", 0, 5}, {"!!!", 7, 10}}},
+		{"Alpha; ????", []CreditSpan{{"Alpha", 0, 5}}},
+		{"Alpha (feat. Beta)", []CreditSpan{{"Alpha", 0, 5}, {"Beta", 13, 17}}},
+		{"Alpha [ ft Beta (UK) ] & Gamma", []CreditSpan{{"Alpha", 0, 5}, {"Beta (UK)", 11, 20}, {"Gamma", 25, 30}}},
 		{"AC/DC FT Beyoncé vs. ac/dc", []CreditSpan{{"AC/DC", 0, 5}, {"Beyoncé", 9, 17}, {"ac/dc", 22, 27}}},
 		{"; feat. Alpha", []CreditSpan{{"feat. Alpha", 2, 13}}},
 	} {
@@ -346,7 +507,7 @@ func TestPerformerCreditSpans(t *testing.T) {
 	}
 	// Every join of names by every separator reads back as the splitter's own expression
 	// divides it.
-	names := []string{"Alpha", "AC/DC", "Beyoncé", "日本語", "Vsevolod", "Ftera", "alpha", "!!!", "feat", "A & B", "Earth, Wind & Fire", ""}
+	names := []string{"Alpha", "AC/DC", "Beyoncé", "日本語", "Vsevolod", "Ftera", "alpha", "!!!", "feat", "A & B", "Earth, Wind & Fire", "-", ""}
 	seps := []string{" feat. ", " FT ", " featuring ", " vs. ", ";", " ; ", " / ", "  feat  ", " & ", ", ", "/"}
 	for _, a := range names {
 		for _, b := range names {
@@ -356,11 +517,11 @@ func TestPerformerCreditSpans(t *testing.T) {
 					var want, unique []string
 					for _, part := range performerSplitRe.Split(credit, -1) {
 						name := strings.TrimSpace(part)
-						if MatchKey(name) == "" {
+						if NameKey(name) == "" {
 							continue
 						}
 						want = append(want, name)
-						if !slices.ContainsFunc(unique, func(u string) bool { return MatchKey(u) == MatchKey(name) }) {
+						if !slices.ContainsFunc(unique, func(u string) bool { return NameKey(u) == NameKey(name) }) {
 							unique = append(unique, name)
 						}
 					}
@@ -387,7 +548,7 @@ func TestCreditNameSpans(t *testing.T) {
 	is := func(names ...string) map[string]bool {
 		keys := map[string]bool{}
 		for _, n := range names {
-			keys[MatchKey(n)] = true
+			keys[NameKey(n)] = true
 		}
 		return keys
 	}
@@ -407,6 +568,13 @@ func TestCreditNameSpans(t *testing.T) {
 		{"Malcolm X & Beta", is("Malcolm X"), []string{"Malcolm X"}},
 		{"Alphaville + Beta", is("Alpha"), nil},
 		{"!!!, Beta", is("Beta"), []string{"Beta"}},
+		{"Beta & !!!", is("!!!"), []string{"!!!"}},
+		{"Alpha (feat. Beta)", is("Alpha", "Beta"), []string{"Alpha", "Beta"}},
+		{"Alpha (feat. Beta)", is("Alpha feat. Beta"), []string{"Alpha (feat. Beta)"}},
+		{"Gamma, Alpha (feat. Beta (UK)) & Delta", is("Alpha feat. Beta UK"), []string{"Alpha (feat. Beta (UK))"}},
+		{"Alpha (feat. Beta [ft. Gamma])", is("Alpha feat. Beta ft. Gamma"), []string{"Alpha (feat. Beta [ft. Gamma])"}},
+		{"Alpha (feat. Beta [ft. Gamma])", is("Beta ft. Gamma"), []string{"Beta [ft. Gamma]"}},
+		{"Alpha (feat. Beta & Gamma)", is("Beta & Gamma"), []string{"Beta & Gamma"}},
 		{"", is("Alpha"), nil},
 	} {
 		var got []string
@@ -444,6 +612,9 @@ func TestCreditNameSpansOfALongCredit(t *testing.T) {
 // them, under any of the keys each goes by, and not where it names anybody else, too few of
 // them, or them in another order.
 func TestSpelledCredit(t *testing.T) {
+	if got, want := SpelledCredit("!!!, Mates of State", [][]string{{"!!!"}, {"mates of state"}}), []string{"!!!", "Mates of State"}; !slices.Equal(got, want) {
+		t.Errorf("SpelledCredit of a name of symbols = %q, want %q", got, want)
+	}
 	artists := [][]string{{"alpha", "the alpha"}, {"tyler the creator"}, {"beta"}}
 	for display, want := range map[string][]string{
 		"Alpha, Tyler, The Creator, Beta":            {"Alpha", "Tyler, The Creator", "Beta"},
@@ -538,6 +709,8 @@ func TestNameSetIn(t *testing.T) {
 		{"Tyler, The Creator & Beta", []string{"Tyler, The Creator", "Beta"}, []string{"Tyler, The Creator", "Beta"}},
 		{"Earth, Wind & Fire", []string{"Earth, Wind & Fire", "Earth"}, []string{"Earth, Wind & Fire"}},
 		{"Florence and the Machine", []string{"Florence and the Machine"}, []string{"Florence and the Machine"}},
+		{"!!! & Beta", []string{"!!!", "Beta"}, []string{"!!!", "Beta"}},
+		{"Alpha (feat. Beta & Gamma)", []string{"Alpha", "Beta", "Gamma"}, []string{"Alpha", "Beta", "Gamma"}},
 		{"Alpha & Delta", []string{"Alpha", "Beta"}, nil},
 		{"Gamma", []string{"Alpha"}, nil},
 		{"", []string{"Alpha"}, nil},
@@ -587,5 +760,17 @@ func TestCreditIDs(t *testing.T) {
 		if got := CreditIDs(c.text, c.names, c.each, c.ids); !maps.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// A tag can be as long as whoever wrote it likes, and brackets nest as deep.
+func TestBracketsAreReadOnce(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("(feat. ", 200_000)
+	if got := SplitPerformerCredit("Alpha " + long + "Beta"); !slices.Equal(got, []string{"Alpha", "Beta"}) {
+		t.Errorf("split into %d names", len(got))
+	}
+	if got := NameKey(strings.Repeat("(", 500_000) + strings.Repeat(")", 500_000)); len(got) != 1_000_000 {
+		t.Errorf("a key of %d bytes", len(got))
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -61,6 +62,127 @@ func isWordRune(r rune) bool {
 	default:
 		return false
 	}
+}
+
+// VariousArtists is who a compilation naming no album artist is filed under.
+const VariousArtists = "Various Artists"
+
+// NameKey is the key an artist's name files under. It is the name's MatchKey, or for a name of
+// symbols alone ("!!!", "+/-"), which that folds to nothing, those symbols. One of dashes and other
+// separators is nobody's, since taggers fill an empty artist with one, and so is one with a
+// question mark: "????" is what is left of any name saved in a character set without its letters.
+func NameKey(name string) string {
+	if key := MatchKey(name); key != "" {
+		return key
+	}
+	symbols := symbolsOf(name)
+	if strings.Trim(symbols, separators) == "" || strings.ContainsAny(symbols, "?\ufffd") {
+		return ""
+	}
+	return symbols
+}
+
+// TitleKey is NameKey for the title of an album or a release group. A dash is a title, as Ed
+// Sheeran's "-" is (AlbumTitle says when), and so is one question mark. Symbols stand beside the
+// words of an edition, so "+ (Deluxe)" and "= (Deluxe)" are two titles.
+func TitleKey(title string) string {
+	outside, held := cutBrackets(title)
+	if !namesEdition(held) || MatchKey(outside) != "" {
+		if key := MatchKey(title); key != "" {
+			return key
+		}
+		outside, held = title, ""
+	}
+	symbols := symbolsOf(outside)
+	if symbols != "-" && strings.Trim(symbols, separators+"?\ufffd") == "" && symbols != "?" {
+		symbols = ""
+	}
+	return strings.TrimSpace(symbols + " " + held)
+}
+
+// AlbumTitle is the title of a track's album, "" for none. A lone dash is one only on a track that
+// states an album artist (StatedAlbumArtist), as a store's files do: it is also what fills the
+// field of a radio rip.
+func AlbumTitle(title, albumArtist string) string {
+	if albumArtist == "" && TitleKey(title) == "-" {
+		return ""
+	}
+	return title
+}
+
+// separators are the marks that name nothing on their own. Every sort of dash is read as "-".
+const separators = "-_.,;:/\\|\u00b7\u2022\u2026"
+
+// symbolsOf is a name of symbols as its keys hold it.
+func symbolsOf(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r), unicode.IsMark(r), unicode.IsControl(r), unicode.Is(unicode.Cf, r):
+			return -1
+		case unicode.Is(unicode.Dash, r):
+			return '-'
+		}
+		return r
+	}, norm.NFC.String(strings.ToLower(s)))
+}
+
+// editionWords are what the brackets behind a title say of an edition of it.
+var editionWords = map[string]bool{
+	"deluxe": true, "edition": true, "version": true, "remaster": true, "remastered": true, "remixes": true,
+	"expanded": true, "extended": true, "bonus": true, "anniversary": true, "special": true, "limited": true,
+	"collector": true, "collectors": true, "complete": true, "explicit": true, "clean": true, "live": true,
+	"acoustic": true, "instrumental": true, "instrumentals": true, "tour": true, "ep": true, "single": true,
+}
+
+// namesEdition reports whether key, of a title's brackets, is about an edition: a word for one, or
+// a year.
+func namesEdition(key string) bool {
+	for w := range strings.FieldsSeq(key) {
+		if _, err := strconv.Atoi(w); err == nil || editionWords[w] {
+			return true
+		}
+	}
+	return false
+}
+
+// cutBrackets takes the brackets that hold a letter or a digit out of s, and returns what is
+// left and the match key of what they held.
+func cutBrackets(s string) (outside, held string) {
+	closes := bracketPairs(s)
+	var out, in strings.Builder
+	end, read := 0, 0
+	for i := range s {
+		at, ok := closes[i]
+		if i < read || !ok {
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(s[at:])
+		read = at + size
+		if inside := s[i:read]; MatchKey(inside) != "" {
+			out.WriteString(s[end:i])
+			in.WriteString(inside)
+			end = read
+		}
+	}
+	out.WriteString(s[end:])
+	return out.String(), MatchKey(in.String())
+}
+
+// bracketPairs maps where each bracket of s opens to where it closes. One never closed is a
+// symbol like any other, and is left out.
+func bracketPairs(s string) map[int]int {
+	pairs := map[int]int{}
+	var open []int
+	for i, r := range s {
+		switch {
+		case unicode.Is(unicode.Ps, r):
+			open = append(open, i)
+		case unicode.Is(unicode.Pe, r) && len(open) > 0:
+			pairs[open[len(open)-1]] = i
+			open = open[:len(open)-1]
+		}
+	}
+	return pairs
 }
 
 // genreSplit are the in-tag genre separators. A multi-genre tag like
@@ -136,11 +258,11 @@ func EditedCredit(text string, names []string, split func(string) []string) []st
 	}
 	held := make(map[string]bool, len(names))
 	for _, n := range names {
-		held[MatchKey(n)] = true
+		held[NameKey(n)] = true
 	}
 	var out []string
 	from, stood := 0, false
-	for _, sp := range divideCredit(text, creditCommaRe).names(held) {
+	for _, sp := range divideCredit(text, listMarks).names(held) {
 		out = append(out, split(strings.Trim(text[from:sp.Start], creditJoin))...)
 		out = append(out, sp.Name)
 		from, stood = sp.End, true
@@ -166,7 +288,7 @@ func SpelledCredit(display string, artists [][]string) []string {
 			who[k] = i
 		}
 	}
-	c, sizes := divideCredit(display, creditCommaRe), wordCounts(maps.Keys(who))
+	c, sizes := divideCredit(display, listMarks), wordCounts(maps.Keys(who))
 	var out []string
 	due := 0 // how many of the artists were named so far
 	for i := 0; i < len(c.parts); {
@@ -199,11 +321,92 @@ func CreditDisplay(raw string) (names []string, display string) {
 // performerSplitRe are the separators between artists in a MUSIC credit: a featuring
 // marker ("feat", "feat.", "ft", "ft.", "featuring", "vs", "vs.") standing as its own
 // word so a name containing the letters survives ("Ftera", "Vsevolod"), a semicolon,
-// or a slash with whitespace on both sides.
+// or a slash with whitespace on both sides. A featuring marker can open brackets too
+// (guestOpenRe).
 var performerSplitRe = regexp.MustCompile(`(?i)(?:\s+(?:feat|ft|featuring|vs)\.?\s+|\s*;\s*|\s+/\s+)`)
 
+// guestOpenRe opens the brackets of a guest, "A (feat. B)", and guestCloseRe closes them, with
+// the mark or word before a name that follows. Both are marks between people and no part of a name.
+var (
+	guestOpenRe  = regexp.MustCompile(`(?i)\s*\p{Ps}\s*(?:feat|ft|featuring|vs)(?:\.\s*|\s+)`)
+	guestCloseRe = regexp.MustCompile(`^\p{Pe}\s*(?:[,;/&+]\s*|(?:(?i:and|with)|x)\s+)?`)
+)
+
+// guest is the brackets around a guest: the mark that opens them, and where the bracket that
+// closes them stands and ends and where a name after it can begin, all 0 for brackets never closed.
+type guest struct {
+	mark            []int
+	shut, end, next int
+}
+
+// guestsIn returns the brackets around the guests of s, in the order they open.
+func guestsIn(s string) []guest {
+	marks := guestOpenRe.FindAllStringIndex(s, -1)
+	if marks == nil {
+		return nil
+	}
+	closes := bracketPairs(s)
+	out := make([]guest, len(marks))
+	opens := make(map[int]int, len(marks)) // the guest each bracket opens for
+	for i, m := range marks {
+		out[i].mark = m
+		opens[m[0]+strings.IndexFunc(s[m[0]:], func(r rune) bool { return unicode.Is(unicode.Ps, r) })] = i
+	}
+	for open, i := range opens {
+		if at, ok := closes[open]; ok {
+			_, size := utf8.DecodeRuneInString(s[at:])
+			out[i].shut, out[i].end = at, at+size
+			out[i].next = at + guestCloseRe.FindStringIndex(s[at:])[1]
+			// Other brackets behind the guest's, "[Remix]", name nobody.
+			for {
+				shut, ok := closes[out[i].next]
+				if _, another := opens[out[i].next]; another || !ok {
+					break
+				}
+				_, size := utf8.DecodeRuneInString(s[shut:])
+				out[i].next = shut + size
+				out[i].next += len(s[out[i].next:]) - len(strings.TrimLeftFunc(s[out[i].next:], unicode.IsSpace))
+			}
+		}
+	}
+	return out
+}
+
+// creditMarks finds the marks a credit is divided at: those of re, and with guests the brackets
+// around a guest.
+type creditMarks struct {
+	re     *regexp.Regexp
+	guests bool
+}
+
+var (
+	performerMarks = creditMarks{performerSplitRe, true}
+	displayMarks   = creditMarks{creditMarkRe, true}
+	listMarks      = creditMarks{creditCommaRe, false}
+)
+
+// in returns where the marks of s stand, by where they begin. Two can overlap.
+func (c creditMarks) in(s string) [][]int {
+	marks := c.re.FindAllStringIndex(s, -1)
+	if !c.guests {
+		return marks
+	}
+	guests := guestsIn(s)
+	if guests == nil {
+		return marks
+	}
+	for _, g := range guests {
+		marks = append(marks, g.mark)
+		if g.end > 0 {
+			marks = append(marks, []int{g.shut, g.next})
+		}
+	}
+	slices.SortStableFunc(marks, func(a, b []int) int { return a[0] - b[0] })
+	return marks
+}
+
 // SplitPerformerCredit splits a music artist credit into the individual artists it
-// names, de-duplicated by MatchKey keeping the first-seen casing, since these go
+// names, de-duplicated by NameKey keeping the first-seen casing, since these go
 // straight into item_contributor with a gapless position per artist.
 //
 // It deliberately does NOT reuse SplitCredits, which books use. That splitter breaks
@@ -220,7 +423,7 @@ func SplitPerformerCredit(s string) []string {
 	var out []string
 	seen := make(map[string]bool, 4)
 	for _, sp := range PerformerCreditSpans(s) {
-		mk := MatchKey(sp.Name)
+		mk := NameKey(sp.Name)
 		if seen[mk] {
 			continue
 		}
@@ -228,6 +431,48 @@ func SplitPerformerCredit(s string) []string {
 		out = append(out, sp.Name)
 	}
 	return out
+}
+
+// PerformerNames is the artists a music credit names: those stated one by one, else what
+// SplitPerformerCredit makes of its text, else the whole text where that is several names and the
+// file lists one id for them, which overrules the split ("Earth, Wind & Fire").
+func PerformerNames(raw string, stated, ids []string) []string {
+	if len(stated) > 0 {
+		return stated
+	}
+	names := SplitPerformerCredit(raw)
+	if len(names) > 1 && len(ids) == 1 && strings.TrimSpace(ids[0]) != "" {
+		return []string{strings.TrimSpace(raw)}
+	}
+	return names
+}
+
+// StatedAlbumArtist is the album artist a file states: the text as it stands, one that names a
+// guest included, or the first where a list of them is. It is "" where that names nobody (NameKey),
+// as the dash does that fills an empty field.
+func StatedAlbumArtist(albumArtist string, stated []string) string {
+	if len(stated) > 0 {
+		albumArtist = stated[0]
+	}
+	if NameKey(albumArtist) == "" {
+		return ""
+	}
+	return albumArtist
+}
+
+// AlbumAnchor is the artist a track's album is filed under: the one it states (StatedAlbumArtist).
+// A track stating none is filed under the first of its performers (PerformerNames), so that a guest
+// on one song does not part it from the rest, and a compilation's under VariousArtists.
+func AlbumAnchor(albumArtist string, stated []string, compilation bool, performers []string) string {
+	switch name := StatedAlbumArtist(albumArtist, stated); {
+	case name != "":
+		return name
+	case compilation:
+		return VariousArtists
+	case len(performers) > 0:
+		return performers[0]
+	}
+	return ""
 }
 
 // CreditSpan is one name of a credit and the bytes of the text it stands on.
@@ -240,8 +485,8 @@ type CreditSpan struct {
 // credit with where each stands, a repeated name every time, so one name can be replaced
 // and the rest of the text left as written.
 func PerformerCreditSpans(s string) []CreditSpan {
-	out := spansBetween(performerSplitRe, s)
-	return slices.DeleteFunc(out, func(sp CreditSpan) bool { return MatchKey(sp.Name) == "" })
+	out := spansBetween(performerMarks, s)
+	return slices.DeleteFunc(out, func(sp CreditSpan) bool { return NameKey(sp.Name) == "" })
 }
 
 // creditMarkRe are the marks and words a display puts between the people it credits. They
@@ -252,7 +497,7 @@ var creditMarkRe = regexp.MustCompile(`(?i)\s*[,;/&+]\s*|\s+(?:feat|ft|featuring
 // CreditNameSpans returns the places in a credit's display where a name folding to one of
 // keys stands whole, from one mark between people to another.
 func CreditNameSpans(display string, keys map[string]bool) []CreditSpan {
-	return divideCredit(display, creditMarkRe).names(keys)
+	return divideCredit(display, displayMarks).names(keys)
 }
 
 // NameSet is a list of names to find in the text of credits.
@@ -261,20 +506,20 @@ type NameSet struct {
 	sizes []int
 }
 
-// NameSetOf is the set of names, by their match keys.
+// NameSetOf is the set of names, by their keys (NameKey).
 func NameSetOf(names []string) NameSet {
 	keys := make(map[string]bool, len(names))
 	for _, n := range names {
-		keys[MatchKey(n)] = true
+		keys[NameKey(n)] = true
 	}
 	return NameSet{keys, wordCounts(maps.Keys(keys))}
 }
 
 // In returns the people of a credit's text as it spells them, where it names some of the set and
-// nobody else, and nil otherwise. It knows them by their match keys, so any mark may stand
+// nobody else, and nil otherwise. It knows them by their keys, so any mark may stand
 // between two of them, a comma or "&" included.
 func (s NameSet) In(text string) []string {
-	c := divideCredit(text, creditMarkRe)
+	c := divideCredit(text, displayMarks)
 	var out []string
 	for i := 0; i < len(c.parts); {
 		end := c.name(i, s.sizes, func(key string) bool { return s.keys[key] })
@@ -291,7 +536,7 @@ func (s NameSet) In(text string) []string {
 // makes two of "Simon & Garfunkel", so it is only for a caller who knows how many there are.
 func CreditParts(text string) []string {
 	var out []string
-	for _, sp := range spansBetween(creditMarkRe, text) {
+	for _, sp := range spansBetween(displayMarks, text) {
 		out = append(out, sp.Name)
 	}
 	return out
@@ -316,7 +561,7 @@ func CreditIDs(text string, names, each, ids []string) map[string]string {
 	out := map[string]string{}
 	for i, name := range CreditPeople(text, names, each, len(ids)) {
 		if ids[i] != "" {
-			out[MatchKey(name)] = ids[i]
+			out[NameKey(name)] = ids[i]
 		}
 	}
 	return out
@@ -330,20 +575,31 @@ var creditCommaRe = regexp.MustCompile(`\s*,\s*`)
 // key. A name can hold a mark itself ("Tyler, The Creator") and be longer than most credits,
 // so names are looked for by their words, over as many parts as those take.
 type dividedCredit struct {
-	text  string
-	parts []CreditSpan
-	words []string // every word of the text, its marks' own included
-	from  []int    // where the words of each part begin and end
-	to    []int
+	text    string
+	parts   []CreditSpan
+	symbols []string // the key of each part whose name is symbols, which no words make
+	words   []string // every word of the text, its marks' own included
+	from    []int    // where the words of each part begin and end
+	to      []int
+	guests  []guest // the brackets around guests that close, in the order they do
 }
 
-func divideCredit(text string, mark *regexp.Regexp) *dividedCredit {
-	c := &dividedCredit{text: text, parts: spansBetween(mark, text)}
+func divideCredit(text string, marks creditMarks) *dividedCredit {
+	c := &dividedCredit{text: text, parts: spansBetween(marks, text)}
+	if marks.guests {
+		c.guests = slices.DeleteFunc(guestsIn(text), func(g guest) bool { return g.end == 0 })
+		slices.SortFunc(c.guests, func(a, b guest) int { return a.shut - b.shut })
+	}
 	end := 0
 	for _, p := range c.parts {
 		c.words = append(c.words, strings.Fields(MatchKey(text[end:p.Start]))...)
 		c.from = append(c.from, len(c.words))
-		c.words = append(c.words, strings.Fields(MatchKey(p.Name))...)
+		words, key := MatchKey(p.Name), NameKey(p.Name)
+		if key == words {
+			key = ""
+		}
+		c.symbols = append(c.symbols, key)
+		c.words = append(c.words, strings.Fields(words)...)
 		c.to = append(c.to, len(c.words))
 		end = p.End
 	}
@@ -353,6 +609,9 @@ func divideCredit(text string, mark *regexp.Regexp) *dividedCredit {
 // name returns the end of the longest name beginning at part i, or i for none. A name is a
 // match key is accepts, of a number of words among sizes, which run from the greatest down.
 func (c *dividedCredit) name(i int, sizes []int, is func(key string) bool) int {
+	if key := c.symbols[i]; key != "" && is(key) {
+		return i + 1
+	}
 	from := c.from[i]
 	if from == c.to[i] {
 		return i
@@ -365,9 +624,17 @@ func (c *dividedCredit) name(i int, sizes []int, is func(key string) bool) int {
 	return i
 }
 
-// span is the parts from i up to end as one.
+// span is the parts from i up to end as one, with the bracket that closes behind them where they
+// hold the one that opens.
 func (c *dividedCredit) span(i, end int) CreditSpan {
 	from, to := c.parts[i].Start, c.parts[end-1].End
+	at, _ := slices.BinarySearchFunc(c.guests, to, func(g guest, to int) int { return g.shut - to })
+	for _, g := range c.guests[at:] {
+		if g.mark[0] < from || strings.TrimSpace(c.text[to:g.shut]) != "" {
+			break
+		}
+		to = g.end
+	}
 	return CreditSpan{c.text[from:to], from, to}
 }
 
@@ -395,11 +662,15 @@ func wordCounts(keys iter.Seq[string]) []int {
 	return counts
 }
 
-// spansBetween returns the stretches of s between the matches of re, trimmed of space.
-func spansBetween(re *regexp.Regexp, s string) []CreditSpan {
+// spansBetween returns the stretches of s between its marks, trimmed of space.
+func spansBetween(marks creditMarks, s string) []CreditSpan {
 	var out []CreditSpan
 	start := 0
-	for _, m := range append(re.FindAllStringIndex(s, -1), []int{len(s), len(s)}) {
+	for _, m := range append(marks.in(s), []int{len(s), len(s)}) {
+		if m[0] < start {
+			start = max(start, m[1])
+			continue
+		}
 		part := s[start:m[0]]
 		from := start + len(part) - len(strings.TrimLeftFunc(part, unicode.IsSpace))
 		if part = strings.TrimSpace(part); part != "" {
@@ -418,17 +689,17 @@ func ArtistKey(mbid, name string) string {
 	if m := strings.TrimSpace(mbid); m != "" {
 		return "mbid:" + strings.ToLower(m)
 	}
-	return "name:" + MatchKey(name)
+	return "name:" + NameKey(name)
 }
 
 // ReleaseGroupKey is the entity-identity key for a release group: MBID when
-// known, else (primary-artist match key, normalized title). Returns "" when
+// known, else (primary-artist NameKey, the title's TitleKey). Returns "" when
 // there is no title to key on (a non-album single is not grouped).
 func ReleaseGroupKey(mbid, artistMatchKey, title string) string {
 	if m := strings.TrimSpace(mbid); m != "" {
 		return "mbid:" + strings.ToLower(m)
 	}
-	t := MatchKey(title)
+	t := TitleKey(title)
 	if t == "" {
 		return ""
 	}

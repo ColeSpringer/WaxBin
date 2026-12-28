@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
 )
@@ -43,14 +44,14 @@ func (p Profile) Clone() Profile {
 // compilation tagged with none stays together rather than scattering across its
 // performers.
 func (p Profile) compilationArtist(albumArtist string) string {
-	return cmp.Or(p.Compilations(), strings.TrimSpace(albumArtist), variousArtists)
+	return cmp.Or(p.Compilations(), strings.TrimSpace(albumArtist), identity.VariousArtists)
 }
 
 // Compilations is the album artist the profile files a compilation under, empty for its
 // own.
 func (p Profile) Compilations() string {
 	if p.CompilationFolder == nil {
-		return variousArtists
+		return identity.VariousArtists
 	}
 	return strings.TrimSpace(*p.CompilationFolder)
 }

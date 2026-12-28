@@ -12,11 +12,11 @@ import (
 // empties and the canonical display name (which is already the artist row's name).
 // Duplicates are removed by normalized match key.
 func artistAliasNames(a *mbArtist) []string {
-	seen := map[string]bool{identity.MatchKey(a.Name): true}
+	seen := map[string]bool{identity.NameKey(a.Name): true}
 	var out []string
 	for _, al := range a.Aliases {
 		name := strings.TrimSpace(al.Name)
-		mk := identity.MatchKey(name)
+		mk := identity.NameKey(name)
 		if name == "" || mk == "" || seen[mk] {
 			continue
 		}

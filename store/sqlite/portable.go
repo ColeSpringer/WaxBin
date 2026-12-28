@@ -99,7 +99,7 @@ const artistByKeySQL = `COALESCE((SELECT id FROM artist WHERE match_key = ?1),
 
 // ItemsByArtistKey returns the track items whose artist entity has the given match key,
 // the seed set for the track descriptive rung. The artist entity is joinable and its
-// match_key is portable (identity.MatchKey of the name); the caller filters the seed by
+// match_key is portable (identity.NameKey of the name); the caller filters the seed by
 // title/duration in Go. album.match_key embeds a local folder path, so albums are
 // NOT joinable and are compared as denormalized text by the caller instead.
 func (s *Store) ItemsByArtistKey(ctx context.Context, artistMatchKey string) ([]*model.ItemView, error) {
@@ -140,7 +140,7 @@ func (s *Store) ItemsByBookIdent(ctx context.Context, mbid, asin, isbn string) (
 
 // ItemsByAuthorKey returns the book items whose author entity has the given match key,
 // the seed set for the book descriptive rung. Book authors are artist entities keyed by
-// identity.MatchKey(name), mirroring ItemsByArtistKey for tracks.
+// identity.NameKey(name), mirroring ItemsByArtistKey for tracks.
 func (s *Store) ItemsByAuthorKey(ctx context.Context, authorMatchKey string) ([]*model.ItemView, error) {
 	const op = "store.ItemsByAuthorKey"
 	if authorMatchKey == "" {

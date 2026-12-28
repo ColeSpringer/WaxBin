@@ -352,7 +352,7 @@ func staysFoldedTx(ctx context.Context, tx *sql.Tx, itemID int64, had string, k 
 		Scan(&al.id, &al.pid, &al.key, &al.title); err != nil {
 		return false, err
 	}
-	if t := identity.MatchKey(title); key == "" || t != had && t != identity.MatchKey(al.title) {
+	if t := identity.TitleKey(title); key == "" || t != had && t != identity.TitleKey(al.title) {
 		return false, nil
 	}
 	// A release id leads to the album that holds it as well as to one keyed on it.
@@ -407,8 +407,10 @@ func titleFollowsFilesTx(ctx context.Context, tx *sql.Tx, log logger, albumID in
 	if err != nil {
 		return err
 	}
-	folds = matchKeys(folds)
-	if i := slices.IndexFunc(titles, func(s string) bool { return !slices.Contains(folds, identity.MatchKey(s)) }); i >= 0 {
+	for i := range folds {
+		folds[i] = identity.TitleKey(folds[i])
+	}
+	if i := slices.IndexFunc(titles, func(s string) bool { return !slices.Contains(folds, identity.TitleKey(s)) }); i >= 0 {
 		tr.Album = titles[i]
 	}
 	named, err := namedChainKeys(ctx, tx, tr, place)
@@ -526,8 +528,8 @@ func groupFollowsTitleTx(ctx context.Context, tx *sql.Tx, log logger, al *rekeyA
 		return err
 	}
 	to := group.key
-	if t := identity.KeyTitle(to); t != "" && identity.MatchKey(tr.Album) != "" {
-		to = strings.TrimSuffix(to, t) + identity.MatchKey(tr.Album)
+	if t := identity.KeyTitle(to); t != "" && identity.TitleKey(tr.Album) != "" {
+		to = strings.TrimSuffix(to, t) + identity.TitleKey(tr.Album)
 		if holder, err := keyHolderTx(ctx, tx, model.MergeReleaseGroup, to, group.id); err != nil {
 			return err
 		} else if holder != "" {

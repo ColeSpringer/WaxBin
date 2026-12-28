@@ -407,8 +407,8 @@ func trackFieldSilent(col string, tr model.Track, derived []string) bool {
 // the album title and the credit the album is filed under (anchorCredit), in any spelling of
 // its artists.
 func sameAlbumTagsTx(ctx context.Context, tx *sql.Tx, tr, cur model.Track) (bool, error) {
-	title, artist, was := identity.MatchKey(tr.Album), identity.MatchKey(anchorCredit(tr)), identity.MatchKey(anchorCredit(cur))
-	if title != identity.MatchKey(cur.Album) {
+	title, artist, was := identity.TitleKey(tr.Album), identity.NameKey(anchorCredit(tr)), identity.NameKey(anchorCredit(cur))
+	if title != identity.TitleKey(cur.Album) {
 		return false, nil
 	}
 	if artist == was || title == "" {

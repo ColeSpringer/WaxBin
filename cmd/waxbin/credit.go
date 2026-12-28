@@ -35,7 +35,8 @@ func newCreditCmd(g *globals) *cobra.Command {
 			"clears the role). A credit records user provenance and, by default, locks the " +
 			"credit.<role> field; an artist, album_artist, composer, author or narrator credit shares " +
 			"that lock with the field it fills. A track's album goes where its album_artist credit says, " +
-			"or its artist credit when it names no album artist. --write-back also mirrors the credit " +
+			"or the first of its artist credit when it names no album artist (Various Artists for a " +
+			"compilation). --write-back also mirrors the credit " +
 			"into the file's on-disk tag (a track's music role, or a book's author/narrator across its " +
 			"parts). The MusicBrainz ids a file lists beside its artist or album artist go with the people " +
 			"credited: what a credit to others takes off comes back once the same people are credited again.\n\n" +

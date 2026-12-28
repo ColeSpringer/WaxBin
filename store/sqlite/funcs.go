@@ -27,7 +27,7 @@ func init() {
 
 func wbSoleCredit(_ *msqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 	credit, key := sqlText(args[0]), sqlText(args[1])
-	if len(identity.SplitPerformerCredit(credit)) == 1 || identity.MatchKey(credit) == key {
+	if len(identity.SplitPerformerCredit(credit)) == 1 || identity.NameKey(credit) == key {
 		return int64(1), nil
 	}
 	return int64(0), nil

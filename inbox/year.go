@@ -10,6 +10,7 @@ import (
 	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/organize"
+	"github.com/colespringer/waxbin/scan"
 )
 
 // alignAlbums renders each staged track the way the catalog will file it once it has
@@ -47,10 +48,10 @@ func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged,
 	views := make(map[*staged]*model.ItemView, len(tracks))
 	for _, f := range tracks {
 		view := acquiredItemView(f.tags, f.Src, f.Kind)
-		if name := spelling[identity.MatchKey(view.AlbumArtist)]; name != "" {
+		if name := spelling[identity.NameKey(view.AlbumArtist)]; name != "" {
 			view.AlbumArtist = name
 		}
-		if name := spelling[identity.MatchKey(view.Artist)]; name != "" {
+		if name := spelling[identity.NameKey(view.Artist)]; name != "" {
 			view.Artist = name
 		}
 		views[f] = view
@@ -101,7 +102,7 @@ func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged,
 		if title := titles[dest[f]]; title != "" {
 			view.Album = title
 		}
-		if view.Year == f.tags.Year && view.Album == f.tags.Album && view.AlbumArtist == f.tags.AlbumArtist && view.Artist == f.tags.Artist {
+		if view.Year == f.tags.Year && view.Album == f.tags.Album && view.AlbumArtist == scan.AlbumFiledUnder(f.tags) && view.Artist == scan.TrackArtist(f.tags) {
 			continue
 		}
 		rel, err := organize.RenderRelPath(f.prof, view)
@@ -132,7 +133,7 @@ func (s *Service) planUnits(ctx context.Context, files []*staged) {
 		case f.Code == HoldUnreadable:
 			f.Unit = anyUnit
 		case f.Kind == model.KindTrack:
-			if album := identity.MatchKey(f.tags.Album); album != "" {
+			if album := identity.TitleKey(albumTitle(f.tags)); album != "" {
 				f.Unit = "album\x00" + album
 			} else if id := strings.TrimSpace(f.tags.MBReleaseID); id != "" {
 				f.Unit = "album\x00mbid:" + strings.ToLower(id)
@@ -182,7 +183,7 @@ func (s *Service) spellings(ctx context.Context, files []*staged) (map[string]st
 		}
 	}
 	for _, name := range names {
-		if k := identity.MatchKey(name); k != "" {
+		if k := identity.NameKey(name); k != "" {
 			keys = append(keys, k)
 		}
 	}
@@ -195,7 +196,7 @@ func (s *Service) spellings(ctx context.Context, files []*staged) (map[string]st
 	}
 	spelling := map[string]string{}
 	for _, name := range names {
-		if k := identity.MatchKey(name); k != "" && spelling[k] == "" {
+		if k := identity.NameKey(name); k != "" && spelling[k] == "" {
 			spelling[k] = cmp.Or(known[k], strings.TrimSpace(name))
 		}
 	}
@@ -205,7 +206,7 @@ func (s *Service) spellings(ctx context.Context, files []*staged) (map[string]st
 // spellAuthor gives a book's view the spelling its author takes, reporting whether that
 // changed it.
 func spellAuthor(v *model.ItemView, spelling map[string]string) bool {
-	name := spelling[identity.MatchKey(v.Artist)]
+	name := spelling[identity.NameKey(v.Artist)]
 	if name == "" || name == v.Artist {
 		return false
 	}
@@ -213,15 +214,12 @@ func spellAuthor(v *model.ItemView, spelling map[string]string) bool {
 	return true
 }
 
-// releaseGroupKey is the release group the scan will key a staged track's album under:
-// its album artist, else its first stated artist, and its album title.
+// releaseGroupKey is the release group the scan will key a staged track's album under.
 func releaseGroupKey(tags model.Tags) string {
-	anchor := tags.AlbumArtist
-	if strings.TrimSpace(anchor) == "" {
-		anchor = tags.Artist
-		if len(tags.Artists) > 0 {
-			anchor = tags.Artists[0]
-		}
-	}
-	return identity.ReleaseGroupKey(tags.MBReleaseGroupID, identity.MatchKey(anchor), tags.Album)
+	return identity.ReleaseGroupKey(tags.MBReleaseGroupID, identity.NameKey(scan.AlbumAnchor(tags)), albumTitle(tags))
+}
+
+// albumTitle is the title a staged track's album goes by (identity.AlbumTitle).
+func albumTitle(tags model.Tags) string {
+	return identity.AlbumTitle(tags.Album, identity.StatedAlbumArtist(tags.AlbumArtist, tags.AlbumArtists))
 }

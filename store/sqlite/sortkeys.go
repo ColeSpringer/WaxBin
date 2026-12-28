@@ -39,7 +39,7 @@ type sortKey struct {
 // What's Going On). An artist and a series index it off their match key; an album and a
 // show, whose match keys are not their titles', store it (title_joined_key).
 func joinedKey(name string) string {
-	return strings.ReplaceAll(identity.MatchKey(name), " ", "")
+	return strings.ReplaceAll(identity.TitleKey(name), " ", "")
 }
 
 // sortKeyTable is a table whose generated keys a row rewrites in one statement. as is its

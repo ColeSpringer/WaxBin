@@ -228,7 +228,7 @@ func (s *Store) keepWrittenTx(ctx context.Context, tx *sql.Tx, song int64, ids m
 	}
 	had := ""
 	if folded {
-		had = identity.MatchKey(tr.Album)
+		had = identity.TitleKey(tr.Album)
 	}
 	if stays, err := staysFoldedTx(ctx, tx, song, had, keys, tr.Album, place); err != nil || stays || ids.Release != "" {
 		return err
@@ -372,24 +372,24 @@ func identifiedAlbumNamedTx(ctx context.Context, tx *sql.Tx, key string) (*rekey
 	}
 	type song struct{ item, album int64 }
 	songs, err := func() ([]song, error) {
-		rows, err := tx.QueryContext(ctx, `SELECT t.item_id, al.id, t.album, t.artist, t.album_artist, f.path FROM album al
+		rows, err := tx.QueryContext(ctx, `SELECT t.item_id, al.id, t.album, t.artist, t.album_artist, t.compilation, f.path FROM album al
 			JOIN track t ON t.album_id = al.id JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id
-			WHERE al.title_joined_key = ? AND al.match_key LIKE 'mbid:%' ORDER BY al.id, t.item_id`, joinedKey(title))
+			WHERE al.title_joined_key = ? AND al.match_key LIKE 'mbid:%' ORDER BY al.id, t.item_id`, strings.ReplaceAll(title, " ", ""))
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 		var out []song
-		seen := map[[5]string]bool{}
+		seen := map[[6]string]bool{}
 		for rows.Next() {
 			var s song
-			var names [5]string
+			var names [6]string
 			var path []byte
-			if err := rows.Scan(&s.item, &s.album, &names[0], &names[1], &names[2], &path); err != nil {
+			if err := rows.Scan(&s.item, &s.album, &names[0], &names[1], &names[2], &names[5], &path); err != nil {
 				return nil, err
 			}
 			names[3], names[4] = filepath.Dir(string(path)), strconv.FormatInt(s.album, 10)
-			if !seen[names] && identity.MatchKey(names[0]) == title {
+			if !seen[names] && identity.TitleKey(names[0]) == title {
 				seen[names] = true
 				out = append(out, s)
 			}
@@ -440,8 +440,8 @@ func onLockedIDTx(ctx context.Context, tx *sql.Tx, itemID int64) (bool, error) {
 // that title nor the track. The edit that gave the title took the track off that release, and
 // the file has not been written since. It reports whether it did.
 func disownReleaseIDsTx(ctx context.Context, tx *sql.Tx, prior *scanPrior, file model.Track, tr *model.Track, place trackPlace, preserveLocks bool) (bool, error) {
-	title := identity.MatchKey(tr.Album)
-	if prior == nil || releaseIDsOf(*tr) == (model.ReleaseIDs{}) || !prior.rows["album"].holds(preserveLocks) || title == identity.MatchKey(file.Album) {
+	title := identity.TitleKey(tr.Album)
+	if prior == nil || releaseIDsOf(*tr) == (model.ReleaseIDs{}) || !prior.rows["album"].holds(preserveLocks) || title == identity.TitleKey(file.Album) {
 		return false, nil
 	}
 	ids := releaseIDsOf(*tr)
@@ -453,7 +453,7 @@ func disownReleaseIDsTx(ctx context.Context, tx *sql.Tx, prior *scanPrior, file 
 	if err := tx.QueryRowContext(ctx, "SELECT album_id FROM track WHERE item_id = ?", prior.itemID).Scan(&album); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	if led != nil && (led.id == album.Int64 || title == identity.MatchKey(led.title)) {
+	if led != nil && (led.id == album.Int64 || title == identity.TitleKey(led.title)) {
 		return false, nil
 	}
 	tr.MBReleaseID, tr.MBReleaseGroupID = "", ""

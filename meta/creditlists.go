@@ -104,14 +104,14 @@ func (s statedCredit) people() []string {
 // isOf reports whether a credit is one of artists, or of the people text names, in that order.
 func (s statedCredit) isOf(artists []model.CreditArtist, text string) bool {
 	if len(artists) > 0 && slices.EqualFunc(s.Names, artists, func(name string, a model.CreditArtist) bool {
-		key := identity.MatchKey(name)
-		return key == identity.MatchKey(a.Name) || slices.Contains(a.Keys, key)
+		key := identity.NameKey(name)
+		return key == identity.NameKey(a.Name) || slices.Contains(a.Keys, key)
 	}) {
 		return true
 	}
 	people := s.people()
 	return people != nil && slices.EqualFunc(identity.NameSetOf(people).In(text), people, func(a, b string) bool {
-		return identity.MatchKey(a) == identity.MatchKey(b)
+		return identity.NameKey(a) == identity.NameKey(b)
 	})
 }
 
@@ -156,7 +156,7 @@ func (c Credited) read(was, beside statedCredit) *creditReader {
 		r.from = append(r.from, &source{statedCredit: s, ids: s.paired()})
 	}
 	for _, a := range c.Artists {
-		for _, key := range append([]string{identity.MatchKey(a.Name)}, a.Keys...) {
+		for _, key := range append([]string{identity.NameKey(a.Name)}, a.Keys...) {
 			if _, taken := r.artists[key]; !taken {
 				r.artists[key] = a
 			}
@@ -170,7 +170,7 @@ func (c Credited) read(was, beside statedCredit) *creditReader {
 
 // artist is who the catalog says name is.
 func (r *creditReader) artist(name string) (model.CreditArtist, error) {
-	key := identity.MatchKey(name)
+	key := identity.NameKey(name)
 	a, known := r.artists[key]
 	if known {
 		return a, nil
@@ -189,7 +189,7 @@ func (r *creditReader) artist(name string) (model.CreditArtist, error) {
 // beside is the id a source has beside one of an artist's names, "" for none and for one the
 // catalog gave up.
 func (r *creditReader) beside(s *source, a model.CreditArtist) string {
-	if id := s.ids[identity.MatchKey(a.Name)]; id != "" && !r.gone[strings.ToLower(id)] {
+	if id := s.ids[identity.NameKey(a.Name)]; id != "" && !r.gone[strings.ToLower(id)] {
 		return id
 	}
 	for _, key := range a.Keys {
@@ -312,7 +312,7 @@ func (r *creditReader) relist(w *model.CreditWrite) error {
 	names, text := r.was.people(), oneText(r.was.values)
 	// The whole text can be the artist, whoever else the file takes it for.
 	edited := r.Artists[0]
-	whole := text != "" && (identity.MatchKey(text) == identity.MatchKey(edited.Name) || slices.Contains(edited.Keys, identity.MatchKey(text)))
+	whole := text != "" && (identity.NameKey(text) == identity.NameKey(edited.Name) || slices.Contains(edited.Keys, identity.NameKey(text)))
 	switch {
 	case whole:
 		names = []string{text}

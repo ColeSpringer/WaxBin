@@ -191,10 +191,10 @@ func (m *musicBrainz) lookupArtist(ctx context.Context, force bool, mbid string)
 
 // searchArtist finds an artist by name. It returns (nil, nil) when no hit that still
 // exists clears the score threshold and matches the normalized name, so a weak search never
-// mis-resolves; a name that normalizes to empty (symbol-only) is not searched, so
-// it cannot match another empty-normalizing name's MBID.
+// mis-resolves; a name with no key (identity.NameKey) is not searched, so it cannot
+// match another such name's MBID.
 func (m *musicBrainz) searchArtist(ctx context.Context, force bool, name string) (*mbArtist, error) {
-	want := identity.MatchKey(name)
+	want := identity.NameKey(name)
 	if want == "" {
 		return nil, nil
 	}
@@ -206,7 +206,7 @@ func (m *musicBrainz) searchArtist(ctx context.Context, force bool, name string)
 	}
 	for i := range res.Artists {
 		a := &res.Artists[i]
-		if a.Score < minMatchScore || identity.MatchKey(a.Name) != want {
+		if a.Score < minMatchScore || identity.NameKey(a.Name) != want {
 			continue
 		}
 		// The index runs behind the database, so a hit can be an artist removed since.
@@ -232,11 +232,11 @@ func (m *musicBrainz) lookupReleaseGroup(ctx context.Context, force bool, mbid s
 // hit's artist credit matches by normalized name, so a common title like "Greatest
 // Hits" can never adopt a different artist's MBID.
 func (m *musicBrainz) searchReleaseGroup(ctx context.Context, force bool, title, artist string) (*mbReleaseGroup, error) {
-	wantTitle := identity.MatchKey(title)
+	wantTitle := identity.TitleKey(title)
 	if wantTitle == "" {
 		return nil, nil
 	}
-	wantArtist := identity.MatchKey(artist)
+	wantArtist := identity.NameKey(artist)
 	q := `releasegroup:"` + escapeLucene(title) + `"`
 	if strings.TrimSpace(artist) != "" {
 		q += ` AND artist:"` + escapeLucene(artist) + `"`
@@ -248,10 +248,10 @@ func (m *musicBrainz) searchReleaseGroup(ctx context.Context, force bool, title,
 	}
 	for i := range res.ReleaseGroups {
 		rg := &res.ReleaseGroups[i]
-		if rg.Score < minMatchScore || identity.MatchKey(rg.Title) != wantTitle {
+		if rg.Score < minMatchScore || identity.TitleKey(rg.Title) != wantTitle {
 			continue
 		}
-		if wantArtist != "" && identity.MatchKey(releaseGroupArtistName(rg)) != wantArtist {
+		if wantArtist != "" && identity.NameKey(releaseGroupArtistName(rg)) != wantArtist {
 			continue // title matches but the artist does not: not this release group
 		}
 		// Passed over where the group is gone, as in searchArtist.

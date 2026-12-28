@@ -1687,6 +1687,7 @@ func carvedTracks(essenceHash string, tags model.Tags, sheet *meta.CueSheet, win
 			Track: model.Track{
 				Artist: firstNonEmpty(ct.Performer, albumArtist), Album: album, AlbumArtist: albumArtist,
 				TrackNo: ct.Number, TrackTotal: sheet.TrackTotal, Year: year, Genre: genre,
+				Compilation: tags.Compilation,
 			},
 			StartFrames: w.StartFrames,
 			EndFrames:   w.EndFrames,
@@ -1853,14 +1854,21 @@ func trackFromTags(tags model.Tags) model.Track {
 // alone, so a repeated ARTIST is joined whole, as the catalog joins a credit set by name.
 func TrackArtist(tags model.Tags) string { return shownCredit(tags.Artists, tags.Artist) }
 
-// AlbumFiledUnder is the album artist a track's folder is named by, as organize names it: the
-// first of several, or of its own artists where the file names no album artist and is no
-// compilation's. It is empty where the track's artist stands in for it whole.
+// AlbumAnchor is the artist the store will file the album of a file with tags under
+// (identity.AlbumAnchor).
+func AlbumAnchor(tags model.Tags) string {
+	return identity.AlbumAnchor(tags.AlbumArtist, statedCredit(tags.AlbumArtists), tags.Compilation,
+		identity.PerformerNames(tags.Artist, statedCredit(tags.Artists), tags.MBArtistIDs))
+}
+
+// AlbumFiledUnder is the album artist a track's folder is named by, as organize names it: who
+// its album is filed under, and nobody for a compilation naming no album artist, whose folder
+// is the layout profile's to name.
 func AlbumFiledUnder(tags model.Tags) string {
-	if tags.AlbumArtist == "" && !tags.Compilation && statedCredit(tags.Artists) != nil {
-		return tags.Artists[0]
+	if tags.Compilation && identity.StatedAlbumArtist(tags.AlbumArtist, statedCredit(tags.AlbumArtists)) == "" {
+		return ""
 	}
-	return tags.AlbumArtist
+	return AlbumAnchor(tags)
 }
 
 func shownCredit(values []string, first string) string {

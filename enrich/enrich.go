@@ -1480,7 +1480,7 @@ func (s *Service) enrichArtist(ctx context.Context, st *runState, t model.Enrich
 		enr.MBID = a.ID
 		// Store the sort-name as an alias only when it differs from the display name
 		// (e.g. "Beatles, The" for "The Beatles"); an identical sort-name adds nothing.
-		if identity.MatchKey(a.SortName) != identity.MatchKey(a.Name) {
+		if identity.NameKey(a.SortName) != identity.NameKey(a.Name) {
 			enr.SortName = a.SortName
 		}
 		enr.Aliases = artistAliasNames(a)
@@ -1495,8 +1495,7 @@ func (s *Service) enrichArtist(ctx context.Context, st *runState, t model.Enrich
 // resolveArtist looks up an artist by MBID, or searches by name when it has none, and
 // reports whether the answer came from the search. A CodeNotFound on an MBID lookup (a
 // stale/wrong id) degrades to a name search, and so does an id that is none, which a scan
-// stores as the tag has it (searchArtist itself returns no match for an empty/symbol-only
-// name).
+// stores as the tag has it (searchArtist itself returns no match for a name with no key).
 func (s *Service) resolveArtist(ctx context.Context, st *runState, t model.EnrichTarget) (*mbArtist, bool, error) {
 	if model.IsMBID(t.MBID) {
 		a, err := st.mb.lookupArtist(ctx, st.forced(), t.MBID)

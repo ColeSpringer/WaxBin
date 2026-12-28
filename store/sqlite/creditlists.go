@@ -70,7 +70,7 @@ func creditArtist(ctx context.Context, q queryer, name string) (model.CreditArti
 	var id int64
 	var key string
 	err := q.QueryRowContext(ctx, "SELECT a.id, a.match_key, COALESCE(a.mbid, ''), "+idHeldByHand("artist", "a")+
-		" FROM artist a WHERE a.id = "+artistByKeySQL, identity.MatchKey(name)).Scan(&id, &key, &a.MBID, &a.Given)
+		" FROM artist a WHERE a.id = "+artistByKeySQL, identity.NameKey(name)).Scan(&id, &key, &a.MBID, &a.Given)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, nil
 	}
@@ -86,7 +86,7 @@ func creditArtist(ctx context.Context, q queryer, name string) (model.CreditArti
 	if err != nil {
 		return a, err
 	}
-	for _, k := range matchKeys(kept) {
+	for _, k := range artistKeys(kept) {
 		if k == "" || slices.Contains(a.Keys, k) {
 			continue
 		}
@@ -310,10 +310,10 @@ func says(is, taken model.CreditLists) bool {
 		return true
 	}
 	each := map[string]bool{}
-	for _, k := range matchKeys(is.Each) {
+	for _, k := range artistKeys(is.Each) {
 		each[k] = true
 	}
-	if slices.ContainsFunc(matchKeys(taken.Each), func(k string) bool { return !each[k] }) {
+	if slices.ContainsFunc(artistKeys(taken.Each), func(k string) bool { return !each[k] }) {
 		return false
 	}
 	paired := func(l model.CreditLists) map[string]string {
@@ -362,7 +362,7 @@ func fillCreditIDsTx(ctx context.Context, tx *sql.Tx, fileID int64, w model.Cred
 		if slices.Contains(gone, normMBID(w.Is.IDs[i])) {
 			continue
 		}
-		id, err := artistByKey(ctx, tx, identity.MatchKey(name))
+		id, err := artistByKey(ctx, tx, identity.NameKey(name))
 		if err != nil {
 			return err
 		}
@@ -449,7 +449,7 @@ func artistIDPIDsTx(ctx context.Context, tx *sql.Tx, artistID int64, gone string
 			return nil, err
 		}
 		if slices.ContainsFunc(names, func(name string) bool {
-			return slices.ContainsFunc(identity.CreditParts(name), func(part string) bool { return slices.Contains(artist.Keys, identity.MatchKey(part)) })
+			return slices.ContainsFunc(identity.CreditParts(name), func(part string) bool { return slices.Contains(artist.Keys, identity.NameKey(part)) })
 		}) {
 			items = append(items, item)
 		}
@@ -579,7 +579,7 @@ const (
 func readCopyTagsTx(ctx context.Context, tx *sql.Tx, names, ids []string) (copyTags, error) {
 	for _, name := range names {
 		var id string
-		err := tx.QueryRowContext(ctx, "SELECT a.mbid FROM artist a JOIN "+editedIDJoin+" WHERE a.id = "+artistByKeySQL, identity.MatchKey(name)).Scan(&id)
+		err := tx.QueryRowContext(ctx, "SELECT a.mbid FROM artist a JOIN "+editedIDJoin+" WHERE a.id = "+artistByKeySQL, identity.NameKey(name)).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -718,7 +718,7 @@ func forgetTakenIDTx(ctx context.Context, tx *sql.Tx, artist, gone string) error
 			}
 			ids, left := slices.Clone(t.lists.IDs), false
 			for i, id := range ids {
-				if strings.EqualFold(id, gone) && (len(people) != len(ids) || slices.Contains(a.Keys, identity.MatchKey(people[i]))) {
+				if strings.EqualFold(id, gone) && (len(people) != len(ids) || slices.Contains(a.Keys, identity.NameKey(people[i]))) {
 					ids[i] = ""
 				}
 				left = left || ids[i] != ""

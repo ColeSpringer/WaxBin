@@ -210,16 +210,17 @@ func TestSearchFindsWhatPeopleType(t *testing.T) {
 
 // TestSearchSymbolOnlyQueryFindsBySortKey: a query with no word in it looks the text up
 // by sort key among item titles, album titles and track artists, under the same
-// narrowing. An album gets such a title only when an MBID keys it (a title with no
-// letter keys no album otherwise), and no artist entity ever gets such a name, so a
-// band named "!!!" is found through its tracks.
+// narrowing.
 func TestSearchSymbolOnlyQueryFindsBySortKey(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	ctx := context.Background()
 	putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1",
-		title: "Perfect", artist: "Ed Sheeran", album: "÷", albumArt: "Ed Sheeran",
-		mbReleaseGroup: "e0000000-0000-4000-8000-000000000001", mbRelease: "e0000000-0000-4000-8000-000000000002"})
+		title: "Perfect", artist: "Ed Sheeran", album: "÷", albumArt: "Ed Sheeran"})
+	putTrack(t, st, lib.ID, trackSpec{path: "/lib/8.flac", essence: "e8", content: "c8",
+		title: "Barcelona", artist: "Ed Sheeran", album: "÷ (Deluxe)", albumArt: "Ed Sheeran"})
+	putTrack(t, st, lib.ID, trackSpec{path: "/lib/9.flac", essence: "e9", content: "c9",
+		title: "Sunburn", artist: "Ed Sheeran", album: "+ (Deluxe)", albumArt: "Ed Sheeran"})
 	dollar := putTrack(t, st, lib.ID, trackSpec{path: "/lib/2.flac", essence: "e2", content: "c2",
 		title: "$", artist: "Someone", album: "Money"})
 	band := putTrack(t, st, lib.ID, trackSpec{path: "/lib/3.flac", essence: "e3", content: "c3",
@@ -252,6 +253,44 @@ func TestSearchSymbolOnlyQueryFindsBySortKey(t *testing.T) {
 	}
 	if !slices.ContainsFunc(found.Tracks, func(h read.SearchHit) bool { return h.PID == band.ItemPID }) {
 		t.Errorf("search !!! = %+v, want the band's track", found.Tracks)
+	}
+	if len(found.Artists) == 0 || found.Artists[0].Title != "!!!" || !found.Artists[0].Exact {
+		t.Errorf("artists = %+v, want !!! first, exact", found.Artists)
+	}
+	// One album of two that read alike but for their symbols is the one asked for.
+	found, err = st.Search(ctx, "÷ (deluxe)", read.SearchOptions{})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	for _, h := range found.Albums {
+		if h.Exact != (h.Title == "÷ (Deluxe)") {
+			t.Errorf("search ÷ (deluxe) marks %q exact: %v", h.Title, h.Exact)
+		}
+	}
+	if len(found.Albums) != 2 || found.Albums[0].Title != "÷ (Deluxe)" {
+		t.Errorf("albums = %+v, want ÷ (Deluxe) first", found.Albums)
+	}
+
+	// Typed without its symbols, or with another dash, a name is still the one asked for.
+	putTrack(t, st, lib.ID, trackSpec{path: "/lib/10.flac", essence: "e10", content: "c10",
+		title: "Lazarus", artist: "David Bowie", album: "\u2605 (Blackstar)", albumArt: "David Bowie"})
+	putTrack(t, st, lib.ID, trackSpec{path: "/lib/11.flac", essence: "e11", content: "c11",
+		title: "Boat", artist: "Ed Sheeran", album: "\u2010", albumArt: "Ed Sheeran"})
+	for q, want := range map[string][]string{"blackstar": {"\u2605 (Blackstar)"}, "-": {"\u2010"}, "÷ deluxe": {"+ (Deluxe)", "÷ (Deluxe)"}} {
+		found, err := st.Search(ctx, q, read.SearchOptions{})
+		if err != nil {
+			t.Fatalf("search: %v", err)
+		}
+		var exact []string
+		for _, h := range found.Albums {
+			if h.Exact {
+				exact = append(exact, h.Title)
+			}
+		}
+		slices.Sort(exact)
+		if !slices.Equal(exact, want) {
+			t.Errorf("search %q marks %q exact, want %q", q, exact, want)
+		}
 	}
 
 	found, err = st.Search(ctx, "÷", read.SearchOptions{})
@@ -1502,6 +1541,21 @@ func TestSearchAlbumsRankOnTheirOwnTitles(t *testing.T) {
 	}
 	if len(res.Albums) == 0 || res.Albums[0].Title != "Love" || res.Albums[0].Subtitle != "The Beatles" {
 		t.Errorf("capped albums = %+v, want Love by The Beatles first", res.Albums)
+	}
+	// So are a title and an artist with symbols before the words that say how they are read.
+	putTrack(t, st, lib.ID, trackSpec{path: "/lib/2.flac", essence: "e2", content: "c2",
+		title: "Lazarus", artist: "\u2020\u2020\u2020 (Crosses)", album: "\u2605 (Blackstar)"})
+	putTrack(t, st, lib.ID, trackSpec{path: "/lib/3.flac", essence: "e3", content: "c3",
+		title: "Blackstar Crosses", artist: "Somebody", album: "Else"})
+	for _, q := range []string{"blackstar", "crosses"} {
+		res, err := st.Search(ctx, q, read.SearchOptions{MaxCandidates: 1})
+		if err != nil {
+			t.Fatalf("search: %v", err)
+		}
+		if q == "blackstar" && (len(res.Albums) == 0 || res.Albums[0].Title != "\u2605 (Blackstar)" || !res.Albums[0].Exact) ||
+			q == "crosses" && (len(res.Artists) == 0 || res.Artists[0].Title != "\u2020\u2020\u2020 (Crosses)" || !res.Artists[0].Exact) {
+			t.Errorf("capped search %q = %+v and %+v", q, res.Albums, res.Artists)
+		}
 	}
 }
 

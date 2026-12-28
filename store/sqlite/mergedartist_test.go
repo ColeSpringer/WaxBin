@@ -405,9 +405,11 @@ func TestAlbumLookupsReadEitherSpelling(t *testing.T) {
 	ctx := context.Background()
 	st, lib, pids := mergedArtist(t)
 	album := albumPIDByItem(t, st, pids[0])
-	duets := albumPIDByItem(t, st, putTrack(t, st, lib.ID, xTrack("The X feat. Y", "Duets", "1")).ItemPID)
+	joint := xTrack("The X feat. Y", "Duets", "1")
+	joint.albumArt = joint.artist
+	duets := albumPIDByItem(t, st, putTrack(t, st, lib.ID, joint).ItemPID)
 	key := func(artist, title string) string {
-		return identity.AlbumKey("", identity.ReleaseGroupKey("", identity.MatchKey(artist), title), 0, "/lib/"+title)
+		return identity.AlbumKey("", identity.ReleaseGroupKey("", identity.NameKey(artist), title), 0, "/lib/"+title)
 	}
 	keys := []string{key("The X", "One"), key("X", "One"), key("The X", "Two"), key("Nobody", "One"), key("X feat. Y", "Duets")}
 	got, err := st.AlbumPIDs(ctx, keys)

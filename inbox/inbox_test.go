@@ -891,6 +891,33 @@ func TestAnAlbumHoldsAsOneUnitHoweverItsTracksAreTagged(t *testing.T) {
 	}
 }
 
+// TestAFillerAlbumIsNoUnit: a dash fills the album of radio rips that have nothing to do with each
+// other, so a refused one holds none of the rest.
+func TestAFillerAlbumIsNoUnit(t *testing.T) {
+	t.Parallel()
+	staging := t.TempDir()
+	for i, artist := range []string{"Abba", "Blur"} {
+		stage(t, filepath.Join(staging, artist+".mp3"), testaudio.MP3Spec{Title: "Song", Artist: artist, Album: "-", Audio: testaudio.AudioWithSeed(byte(i + 1))})
+	}
+	req := importRequest(t, staging)
+	req.HoldUnits = true
+	req.Hold = func(path string) string {
+		if filepath.Base(path) == "Abba.mp3" {
+			return "read-only"
+		}
+		return ""
+	}
+	plan, err := inbox.New(emptyStore{}, nil, nil, nil).Plan(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range plan.Actions {
+		if filepath.Base(a.Src) == "Blur.mp3" && a.Outcome != inbox.OutcomeImport {
+			t.Errorf("Blur.mp3: %s [%s], want it imported", a.Outcome, a.Code)
+		}
+	}
+}
+
 // bookStore is a catalog holding one book, whatever its key, with one part.
 type bookStore struct {
 	emptyStore

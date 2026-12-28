@@ -82,7 +82,7 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in reso
 	setAside := lockHeld && albumLock.locked && normMBID(in.tr.MBReleaseID) != "" && normMBID(in.tr.MBReleaseID) != tr.MBReleaseID
 	// The ids follow the same fallback the anchor made in albumChainKeys.
 	albumArtistIDs := tr.MBAlbumArtistIDs
-	if strings.TrimSpace(tr.AlbumArtist) == "" {
+	if !statesAlbumArtist(tr) {
 		albumArtistIDs = tr.MBArtistIDs
 	}
 	// Files routinely tag MUSICBRAINZ_ARTISTID and omit the album-artist one. When the
@@ -91,16 +91,15 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in reso
 	// Only when neither states a list of its own: there the string is not the whole
 	// credit, and lending the ids would stamp an artist the arity rule just refused.
 	if len(albumArtistIDs) == 0 && len(tr.Artists) == 0 && len(tr.AlbumArtists) == 0 &&
-		identity.MatchKey(keys.anchor) == identity.MatchKey(tr.Artist) {
+		identity.NameKey(keys.anchor) == identity.NameKey(tr.Artist) {
 		albumArtistIDs = tr.MBArtistIDs
 	}
-	// Each artist of the credit, not an entity named for the whole string, so "Jay-Z feat.
-	// Alicia Keys" resolves to both and Jay-Z, its primary, is the album's. Only the
-	// entities change: resolveAlbumChain still keys on the raw string, so every release
-	// group and album keeps the match_key it already has. A track naming no album artist
-	// credits its album to nobody and still files it, under its own first artist.
+	// Each artist of the credit, not an entity named for the whole string, so an album artist of
+	// "Jay-Z feat. Alicia Keys" resolves to both and Jay-Z, its primary, is the album's, though
+	// the album is keyed on the credit as it stands. A track naming no album artist credits its
+	// album to nobody and still files it, under the artist it is keyed on.
 	names, ids := albumCredit(tr, albumArtistIDs)
-	stated := strings.TrimSpace(tr.AlbumArtist) != ""
+	stated := statesAlbumArtist(tr)
 	credited, creditedIDs := names, ids
 	if !stated {
 		credited, creditedIDs = nil, nil
@@ -119,7 +118,7 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in reso
 	if setAside && tr.MBReleaseID == "" && keys.album != "" {
 		// Locked to none, the album is found by the names and folder of its songs, so it answers for
 		// what this one makes of them.
-		if _, err := staysFoldedTx(ctx, tx, itemID, identity.MatchKey(tr.Album), keys, tr.Album, place); err != nil {
+		if _, err := staysFoldedTx(ctx, tx, itemID, identity.TitleKey(tr.Album), keys, tr.Album, place); err != nil {
 			return lockHeld, err
 		}
 	}
@@ -595,28 +594,45 @@ func userIDSetOn(typ, alias string) string {
 			OR ec.locked = 1 AND COALESCE(ec.value, '') = ''))`
 }
 
-// creditNames turns one credit into its artists paired positionally with the ids the
-// file listed, as equal-length slices. A stated list is verbatim; otherwise the credit
-// is split, and a split of several names against exactly one id is the file overruling
-// the guess ("Earth, Wind & Fire"), so it collapses back to the artist it names.
+// creditNames turns one credit into its artists (identity.PerformerNames) paired
+// positionally with the ids the file listed, as equal-length slices.
 func creditNames(raw string, stated, ids []string) ([]string, []string) {
-	if len(stated) > 0 {
-		return stated, model.CreditMBIDs(stated, ids)
-	}
-	names := identity.SplitPerformerCredit(raw)
-	if len(names) > 1 && len(ids) == 1 && strings.TrimSpace(ids[0]) != "" {
-		return []string{strings.TrimSpace(raw)}, []string{strings.TrimSpace(ids[0])}
-	}
+	names := identity.PerformerNames(raw, stated, ids)
 	return names, model.CreditMBIDs(names, ids)
 }
 
 // albumCredit is the artists a track's album is credited to, paired with the ids beside them:
-// those its album artist names, else its performing credit as the anchor reads it.
+// those its album artist names, else the one artist it is filed under (anchorCredit).
 func albumCredit(tr model.Track, ids []string) ([]string, []string) {
-	if strings.TrimSpace(tr.AlbumArtist) != "" {
+	if statesAlbumArtist(tr) {
 		return creditNames(tr.AlbumArtist, tr.AlbumArtists, ids)
 	}
-	return creditNames(anchorCredit(tr), nil, ids)
+	if ofVariousArtists(tr) {
+		return []string{identity.VariousArtists}, []string{""}
+	}
+	names, ids := creditNames(tr.Artist, tr.Artists, ids)
+	return names[:min(1, len(names))], ids[:min(1, len(ids))]
+}
+
+// ofVariousArtists reports whether a track is a compilation's that names no album artist, which
+// is filed under Various Artists though its tags do not say so.
+func ofVariousArtists(tr model.Track) bool {
+	return tr.Compilation && !statesAlbumArtist(tr)
+}
+
+// statesAlbumArtist reports whether a track's album artist names anybody.
+func statesAlbumArtist(tr model.Track) bool {
+	return identity.StatedAlbumArtist(tr.AlbumArtist, tr.AlbumArtists) != ""
+}
+
+// statesNoAlbumArtist is true of a track, aliased t, that states no album artist, and filedByFlag of
+// one the compilation flag files under Various Artists (ofVariousArtists).
+func statesNoAlbumArtist(t string) string {
+	return `NOT EXISTS (SELECT 1 FROM item_contributor sac WHERE sac.item_id = ` + t + `.item_id AND sac.role = 'album_artist')`
+}
+
+func filedByFlag(t string) string {
+	return `(` + t + `.compilation = 1 AND ` + statesNoAlbumArtist(t) + `)`
 }
 
 // resolveTrackArtists resolves a track's performing credit (resolveCredit) and returns the
@@ -713,7 +729,7 @@ type filing struct {
 
 // filingTx reads how a track at place, with the values of tr, is filed on its album.
 func filingTx(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track, place trackPlace) (filing, error) {
-	f := filing{releaseID: tr.MBReleaseID, groupID: tr.MBReleaseGroupID, title: identity.MatchKey(tr.Album)}
+	f := filing{releaseID: tr.MBReleaseID, groupID: tr.MBReleaseGroupID, title: identity.TitleKey(tr.Album)}
 	var err error
 	if f.stated, err = place.statedTx(ctx, tx, itemID); err != nil {
 		return f, err
@@ -823,21 +839,10 @@ type trackPlace struct {
 // known reports whether the place names a folder at all.
 func (p trackPlace) known() bool { return len(p.path) > 0 || p.folder != "" }
 
-// anchorCredit is the credit a track's release group is anchored on: its album artist, else
-// its artist when it carries no explicit album artist (the common single-artist case).
-//
-// Of a stated list it is the FIRST name, not the joined display. This string reaches
-// ReleaseGroupKey, so a track stating one artist more than its album's others files with
-// them, and a file that repeats its frame keeps the key that first value always gave it.
+// anchorCredit is the artist a track's release group is anchored on (identity.AlbumAnchor).
 func anchorCredit(tr model.Track) string {
-	credit, stated := tr.AlbumArtist, tr.AlbumArtists
-	if strings.TrimSpace(credit) == "" {
-		credit, stated = tr.Artist, tr.Artists
-	}
-	if len(stated) > 0 {
-		return stated[0]
-	}
-	return credit
+	return identity.AlbumAnchor(tr.AlbumArtist, tr.AlbumArtists, tr.Compilation,
+		identity.PerformerNames(tr.Artist, tr.Artists, tr.MBArtistIDs))
 }
 
 // albumChainKeys derives the identity of the album chain a track implies: the
@@ -852,7 +857,7 @@ func anchorCredit(tr model.Track) string {
 // from it either way.
 func albumChainKeys(ctx context.Context, tx *sql.Tx, tr model.Track, place trackPlace) (chainKeys, error) {
 	anchor := anchorCredit(tr)
-	artistMatchKey := identity.MatchKey(anchor)
+	artistMatchKey := identity.NameKey(anchor)
 	if artistMatchKey == "" && tr.MBReleaseGroupID == "" {
 		// No artist and no MBID (fully untagged): do not group. A title-only
 		// release group would collide unrelated untagged albums (e.g. two
@@ -860,7 +865,8 @@ func albumChainKeys(ctx context.Context, tx *sql.Tx, tr model.Track, place track
 		// artist or MBID is known.
 		return chainKeys{anchor: anchor}, nil
 	}
-	rgKey := identity.ReleaseGroupKey(tr.MBReleaseGroupID, artistMatchKey, tr.Album)
+	rgKey := identity.ReleaseGroupKey(tr.MBReleaseGroupID, artistMatchKey,
+		identity.AlbumTitle(tr.Album, identity.StatedAlbumArtist(tr.AlbumArtist, tr.AlbumArtists)))
 	if rgKey == "" {
 		return chainKeys{anchor: anchor}, nil // non-album single: not grouped
 	}
@@ -959,9 +965,8 @@ func libraryOfTx(ctx context.Context, tx *sql.Tx, path string) (id int64, root s
 // MusicBrainz ids, when present, key the group/release directly (MBID-first), so two
 // heuristic guesses for one release unify on the same id.
 //
-// The keys carry the RAW anchor credit while albumArtistID is the entity its primary
-// resolved to. Keeping them separate is what let the album-artist credit split
-// without re-keying anything: only the name reaches ReleaseGroupKey.
+// The keys carry the anchor as the file states it, which for an album artist is the whole
+// credit, while albumArtistID is the entity its primary resolved to.
 //
 // taking is the album the track is on where the release its file names is that album's to take. That
 // release is the album's now, or the song's alone, so a
@@ -1035,7 +1040,7 @@ func resolveArtist(ctx context.Context, tx *sql.Tx, name, mbid string, affected 
 	if name == "" {
 		return 0, nil
 	}
-	mk := identity.MatchKey(name)
+	mk := identity.NameKey(name)
 	if mk == "" {
 		return 0, nil
 	}

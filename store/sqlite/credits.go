@@ -454,7 +454,7 @@ func creditStateTx(ctx context.Context, tx *sql.Tx, e creditEntry) (creditState,
 		if err != nil {
 			return st, err
 		}
-		st.files = e.role == model.RoleAlbumArtist || strings.TrimSpace(tr.AlbumArtist) == ""
+		st.files = e.role == model.RoleAlbumArtist || !statesAlbumArtist(tr)
 		if st.filed, err = filingTx(ctx, tx, e.itemID, tr, place); err != nil {
 			return st, err
 		}
@@ -710,7 +710,7 @@ func spellCredit(ctx context.Context, q queryer, text string, st creditState) ([
 	if text == identity.JoinCredits(st.names) {
 		return st.names, nil
 	}
-	keys := matchKeys(st.names)
+	keys := artistKeys(st.names)
 	spellings, err := artistSpellings(ctx, q, keys)
 	if err != nil {
 		return nil, err

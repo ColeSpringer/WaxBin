@@ -569,8 +569,8 @@ func rekeyVirtualTracksTx(ctx context.Context, tx *sql.Tx, fileID int64, prior, 
 }
 
 // VirtualTracksForPath returns the virtual tracks the file at path backs, in start
-// order and with their stored identity keys, the fields a sheet states and the spellings
-// beside them, or none when it backs no rip. A copy of a rip backs its tracks as an
+// order and with their stored identity keys, the fields a sheet states, the compilation flag and
+// the spellings beside them, or none when it backs no rip. A copy of a rip backs its tracks as an
 // alternate, over windows of its own, and they count too. A scan that cannot read the
 // file's sheet re-puts these tracks instead of collapsing the rip to one whole-file track.
 func (s *Store) VirtualTracksForPath(ctx context.Context, path []byte) ([]model.VirtualTrack, error) {
@@ -578,7 +578,7 @@ func (s *Store) VirtualTracksForPath(ctx context.Context, path []byte) ([]model.
 	rows, err := s.rdb().QueryContext(ctx, `SELECT COALESCE(pi.identity_key,''), pi.title, pi.title_sort,
 			COALESCE(t.artist,''), COALESCE(t.artist_sort,''), COALESCE(t.album,''), COALESCE(t.album_sort,''),
 			COALESCE(t.album_artist,''), COALESCE(t.album_artist_sort,''), COALESCE(t.genre,''), COALESCE(t.track_no,0),
-			COALESCE(t.track_total,0), COALESCE(t.year,0), itf.start_frames, COALESCE(itf.end_frames,0)
+			COALESCE(t.track_total,0), COALESCE(t.year,0), COALESCE(t.compilation,0), itf.start_frames, COALESCE(itf.end_frames,0)
 		FROM file f
 		JOIN item_file itf ON itf.file_id = f.id AND itf.role IN ('primary', 'alternate') AND itf.start_frames IS NOT NULL
 		JOIN playable_item pi ON pi.id = itf.item_id
@@ -595,7 +595,7 @@ func (s *Store) VirtualTracksForPath(ctx context.Context, path []byte) ([]model.
 		var vt model.VirtualTrack
 		if err := rows.Scan(&vt.Item.IdentityKey, &vt.Item.Title, &vt.Item.TitleSort, &vt.Track.Artist, &vt.Track.ArtistSort,
 			&vt.Track.Album, &vt.Track.AlbumSort, &vt.Track.AlbumArtist, &vt.Track.AlbumArtistSort, &vt.Track.Genre,
-			&vt.Track.TrackNo, &vt.Track.TrackTotal, &vt.Track.Year, &vt.StartFrames, &vt.EndFrames); err != nil {
+			&vt.Track.TrackNo, &vt.Track.TrackTotal, &vt.Track.Year, &vt.Track.Compilation, &vt.StartFrames, &vt.EndFrames); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if !seen[vt.Item.IdentityKey] {

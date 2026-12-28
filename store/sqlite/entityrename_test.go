@@ -710,8 +710,8 @@ func TestRenameArtistMovesASharedRole(t *testing.T) {
 	assertVerifyClean(t, st)
 }
 
-// TestRenameArtistRefusesAKeylessName: a name of nothing but punctuation passes the
-// empty check and then folds to an empty match key. The artist stage skips such a target
+// TestRenameArtistRefusesAKeylessName: a name of dashes alone passes the empty check and
+// then has no key. The artist stage skips such a target
 // while the applies still run, and resolveArtist drops every name it cannot key, so the
 // credits would be deleted and not rebuilt with the rename reporting success. An artist
 // held by credits alone has no member for the member-key check to catch this on.
@@ -730,7 +730,7 @@ func TestRenameArtistRefusesAKeylessName(t *testing.T) {
 	}
 	artistPID := entityPID(t, st, "artist", "Alpha")
 	_, err := st.RenameEntity(ctx, model.MergeArtist, artistPID,
-		map[string]string{"name": "???"}, model.Attribution{}, model.LockUnchanged.By(nil), false)
+		map[string]string{"name": "---"}, model.Attribution{}, model.LockUnchanged.By(nil), false)
 	if !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("rename to a keyless name = %v, want CodeInvalid", err)
 	}

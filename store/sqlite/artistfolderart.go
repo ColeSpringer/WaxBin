@@ -43,7 +43,8 @@ func (s *Store) ArtistFolderOwner(ctx context.Context, libraryID int64, root, fo
 	}
 	lo := []byte(folder + string(filepath.Separator))
 	scope := []any{libraryID, lo, prefixUpperBound(lo)}
-	rows, err := s.rdb().QueryContext(ctx, `SELECT f.path, pi.kind, COALESCE(t.album_artist_id, 0), itf.role = 'alternate'`+folderItems+`
+	rows, err := s.rdb().QueryContext(ctx, `SELECT f.path, pi.kind, COALESCE(t.album_artist_id, 0),
+			CASE WHEN `+filedByFlag("t")+` THEN COALESCE(t.artist_id, 0) ELSE 0 END, itf.role = 'alternate'`+folderItems+`
 		LEFT JOIN track t ON t.item_id = pi.id`+folderItemsWhere, scope...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -52,14 +53,18 @@ func (s *Store) ArtistFolderOwner(ctx context.Context, libraryID int64, root, fo
 	out := &model.ArtistFolder{Above: true, Empty: true}
 	own := false // something under it is its item's own file rather than a copy
 	artists := map[int64]bool{}
-	last := "" // the folder of the song before, whose songs come together
+	filed := map[int64]bool{} // Various Artists, for songs it has by the compilation flag, which are their own artist's here
+	last := ""                // the folder of the song before, whose songs come together
 	for rows.Next() {
 		var path sql.RawBytes
 		var kind string
-		var artist int64
+		var artist, performer int64
 		var alternate bool
-		if err := rows.Scan(&path, &kind, &artist, &alternate); err != nil {
+		if err := rows.Scan(&path, &kind, &artist, &performer, &alternate); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if performer != 0 {
+			filed[artist], artist = true, performer
 		}
 		out.Empty, own = false, own || !alternate
 		artists[artist] = true
@@ -77,7 +82,7 @@ func (s *Store) ArtistFolderOwner(ctx context.Context, libraryID int64, root, fo
 	if out.Copies = !own; out.Empty {
 		return out, nil
 	}
-	if named != 0 && artists[named] {
+	if named != 0 && (artists[named] || filed[named]) {
 		out.ArtistID, out.Named = named, true
 		return out, nil
 	}
@@ -152,6 +157,9 @@ func saysArtist(folder, name string) bool {
 		w := slices.DeleteFunc(strings.Fields(identity.MatchKey(s)), func(w string) bool {
 			return w == "the" || w == "a" || w == "an" || w == "and"
 		})
+		if key := identity.NameKey(s); len(w) == 0 && key != "" {
+			w = []string{key} // "!!!", "The The"
+		}
 		slices.Sort(w)
 		return w
 	}
@@ -159,10 +167,12 @@ func saysArtist(folder, name string) bool {
 	return len(want) > 0 && (slices.Equal(words(folder), want) || slices.Equal(words(bracketedEnd.ReplaceAllString(folder, "")), want))
 }
 
-// ArtistFolders lists the folders of a library holding present tracks of an artist's albums.
+// ArtistFolders lists the folders of a library holding present tracks of an artist's albums, those
+// the compilation flag files under Various Artists among them.
 func (s *Store) ArtistFolders(ctx context.Context, libraryID, artistID int64) ([]string, error) {
 	const op = "store.ArtistFolders"
 	paths, err := queryColumnTx[string](ctx, s.rdb(), `SELECT f.path FROM (SELECT item_id FROM track WHERE album_artist_id = ?1
+			UNION SELECT t.item_id FROM track t WHERE t.artist_id = ?1 AND `+filedByFlag("t")+`
 			UNION SELECT item_id FROM item_contributor WHERE artist_id = ?1 AND role = 'album_artist') t
 		JOIN playable_item pi ON pi.id = t.item_id AND pi.state = 'present'
 		JOIN item_file itf ON itf.item_id = pi.id JOIN file f ON f.id = itf.file_id AND +f.library_id = ?2`, artistID, libraryID)
@@ -179,7 +189,7 @@ func (s *Store) ArtistFolders(ctx context.Context, libraryID, artistID int64) ([
 // artistNamed finds the artist a name files under, by its match key or a fold of it, 0 for
 // none.
 func (s *Store) artistNamed(ctx context.Context, name string) (int64, error) {
-	key := identity.MatchKey(name)
+	key := identity.NameKey(name)
 	if key == "" {
 		return 0, nil
 	}

@@ -19,7 +19,6 @@ const (
 	unknownTitle   = "Untitled"
 	unknownGenre   = "Unknown Genre"
 	unknownPodcast = "Unknown Podcast"
-	variousArtists = "Various Artists"
 )
 
 // unknownBuckets maps a required string field to its placeholder. A name absent

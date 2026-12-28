@@ -136,7 +136,7 @@ func (s *Store) albumNameDupSets(ctx context.Context) ([]model.DuplicateSet, err
 			return nil, waxerr.Wrap(waxerr.CodeIO, "store.audit", err)
 		}
 		a.member.PID = model.PID(pid)
-		title := identity.MatchKey(a.member.Name)
+		title := identity.TitleKey(a.member.Name)
 		if artistKey == "" || title == "" {
 			continue
 		}
@@ -251,15 +251,15 @@ func (s *Store) scanDupSets(ctx context.Context, q string, et model.MergeEntity,
 // album_id (its tracks split by folder or inconsistent tags), over live members only
 // (liveMembers).
 func (s *Store) SplitAlbums(ctx context.Context) ([]model.SplitAlbum, error) {
-	const q = `SELECT LOWER(t.album_artist) || char(31) || LOWER(t.album),
+	q := `SELECT LOWER(t.album_artist) || char(31) || LOWER(t.album),
 			t.album_artist, t.album, al.pid, al.title, COUNT(*)
 		FROM track t
 		JOIN album al ON al.id = t.album_id
 		` + liveMembers + `
-		WHERE t.album <> '' AND t.album_artist <> '' AND t.album_id IS NOT NULL
+		WHERE t.album <> '' AND NOT ` + statesNoAlbumArtist("t") + ` AND t.album_id IS NOT NULL
 		  AND LOWER(t.album_artist) || char(31) || LOWER(t.album) IN (
 			SELECT LOWER(t.album_artist) || char(31) || LOWER(t.album) FROM track t ` + liveMembers + `
-			WHERE t.album <> '' AND t.album_artist <> '' AND t.album_id IS NOT NULL
+			WHERE t.album <> '' AND NOT ` + statesNoAlbumArtist("t") + ` AND t.album_id IS NOT NULL
 			GROUP BY 1 HAVING COUNT(DISTINCT t.album_id) > 1)
 		GROUP BY 1, al.id
 		ORDER BY 1, COUNT(*) DESC, al.pid`
@@ -288,20 +288,27 @@ func (s *Store) SplitAlbums(ctx context.Context) ([]model.SplitAlbum, error) {
 }
 
 // InconsistentAlbums finds album entities whose member tracks disagree on
-// metadata that is not part of the album identity key: the compilation flag, the
-// disc total and the year, and track numbers two members claim on one disc.
-// Album-artist is part of album identity, so tracks that disagree on it land in
-// separate album rows, which SplitAlbums reports as a split album. A mixed compilation
-// flag, disc total or year within one album is a real tagging inconsistency worth
+// metadata that is not part of the album identity key: the disc total and the year, and
+// track numbers two members claim on one disc. The compilation flag is part of it where the
+// tracks state no album artist, so one set on some of an album makes two of it, one of them
+// under Various Artists; both are reported, by their title and folder. Album-artist is part
+// of album identity too, so tracks that disagree on it land in separate album rows, which
+// SplitAlbums reports as a split album. A mixed compilation flag, disc total or year within one album is a real tagging inconsistency worth
 // surfacing, a year only where most members share one (members that each carry their own
 // year are a compilation tagged with original years, which is deliberate); the album shows
 // its members' year meanwhile (model.AlbumYear). Repeated track numbers are most often
 // two same-titled releases sharing a folder, which the album key cannot tell apart once
 // the year keys nothing. Only live members are read (liveMembers).
 func (s *Store) InconsistentAlbums(ctx context.Context) ([]model.AlbumIssue, error) {
-	const q = `SELECT pid, title, comps, discs, years, repeats FROM (
+	// What an album key says after its artist is the title and the folder.
+	q := `WITH unstated AS (
+			SELECT al.id, substr(al.match_key, instr(al.match_key, char(31))) AS place, MIN(t.compilation) AS least, MAX(t.compilation) AS most
+			FROM album al JOIN track t ON t.album_id = al.id ` + liveMembers + `
+			WHERE al.match_key LIKE 'al:rg:%' AND ` + statesNoAlbumArtist("t") + ` GROUP BY al.id),
+		parted AS (SELECT id FROM unstated WHERE place IN (SELECT place FROM unstated GROUP BY place HAVING MIN(least) < MAX(most)))
+		SELECT pid, title, comps, discs, years, repeats FROM (
 		SELECT al.pid, al.title, al.sort_key,
-			COUNT(DISTINCT t.compilation) AS comps,
+			MAX(COUNT(DISTINCT t.compilation), 2 * (al.id IN (SELECT id FROM parted))) AS comps,
 			COUNT(DISTINCT NULLIF(t.disc_total,0)) AS discs,
 			CASE WHEN (SELECT MAX(n) > 1 AND 2 * MAX(n) >= SUM(n) FROM (
 					SELECT COUNT(*) AS n FROM track t ` + liveMembers + `

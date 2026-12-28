@@ -86,9 +86,9 @@ type SearchHit struct {
 	// whichever book found it. Empty for an artist, an author and a narrator.
 	Subtitle string
 	Score    float64 // bm25; lower is a better match
-	// Exact marks an entity hit whose own name is the query: the same match key, the
-	// same key once spaces are dropped ("jayz" is Jay-Z), or for a query of symbols
-	// alone the same sort key.
+	// Exact marks an entity hit whose own name is the query: the same key once spaces are
+	// dropped ("jayz" is Jay-Z, "!!!" is the band), or the same words for a query of words
+	// alone, whatever symbols the name has beside them.
 	Exact bool
 	// ArtHash is the content hash of the front cover the hit resolves to, read under
 	// ArtRef as EntityInfo.ArtHash is read for a card: the cover's version, for its URL.

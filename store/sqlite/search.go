@@ -619,14 +619,16 @@ func rankByTier(hits []read.SearchHit, q nameKeys, limit int) []read.SearchHit {
 }
 
 // nameKeys is a name or a query as the tiers compare it: its match key with kana
-// folded and compatibility forms read plainly, that key with its spaces dropped, and
-// its sort key, which is all a query of symbols alone has (so a name needs one only
+// folded and compatibility forms read plainly, that key with its spaces dropped (words),
+// its joined key (joinedKey) read the same way, which holds the symbols of a name of them,
+// and its sort key, which a query of symbols alone is looked up by (so a name needs one only
 // then).
-type nameKeys struct{ key, joined, sort string }
+type nameKeys struct{ key, words, joined, sort string }
 
 func newNameKeys(s string, withSort bool) nameKeys {
-	k := foldKana(identity.MatchKey(norm.NFKC.String(s)))
-	nk := nameKeys{key: k, joined: strings.ReplaceAll(k, " ", "")}
+	plain := norm.NFKC.String(s)
+	k := foldKana(identity.MatchKey(plain))
+	nk := nameKeys{key: k, words: strings.ReplaceAll(k, " ", ""), joined: foldKana(joinedKey(plain))}
 	if withSort {
 		nk.sort = model.SortKey(s)
 	}
@@ -634,16 +636,17 @@ func newNameKeys(s string, withSort bool) nameKeys {
 }
 
 // searchTier ranks an entity's own name against the query: 0 the name is the query
-// (equal match keys, or equal once their spaces are dropped, so "jayz" is Jay-Z), 1
+// (equal joined keys, so "jayz" is Jay-Z, or equal words for a query of words alone, so
+// "blackstar" is "★ (Blackstar)"), 1
 // the query begins a word of the name, 2 every query word is in the name, 3 the rest.
 func searchTier(name, q nameKeys) int {
 	switch {
 	case q.key == "":
-		if name.sort == q.sort {
+		if name.sort == q.sort || q.joined != "" && name.joined == q.joined {
 			return 0
 		}
 		return 3
-	case name.key == q.key || name.joined == q.joined:
+	case name.joined == q.joined, q.words == q.joined && name.words == q.words:
 		return 0
 	case strings.Contains(" "+name.key, " "+q.key):
 		return 1
@@ -659,10 +662,9 @@ func searchTier(name, q nameKeys) int {
 // searchItemsBySortKey answers a query of symbols alone ("$", "÷", "!!!"), which
 // tokenizes to nothing, by looking its sort key up among item titles (their title_key,
 // since a title spelling moves the item's sort_key) and track artists,
-// under the same narrowing. An artist named without a letter or digit has no entity of
-// its own, so a track's artist display is read for it, whole or as one name of a
-// comma-joined list, as well as its sort, which an artist sort tag can spell otherwise
-// ("Chk Chk Chk" for "!!!"). Newest first, it reads one item past its cap as the ranked
+// under the same narrowing. A track's artist display is read as well, whole or as one name
+// of a comma-joined list, since an artist sort tag can spell its sort otherwise ("Chk Chk
+// Chk" for "!!!"). Newest first, it reads one item past its cap as the ranked
 // search does, so a full result sets Truncated, and a smaller candidate cap is the cap.
 func (s *Store) searchItemsBySortKey(ctx context.Context, key string, limit, maxCandidates int, sc searchScope, g *searchGroups) error {
 	narrow, narrowArgs := searchNarrow(sc)
@@ -693,9 +695,7 @@ func itemsBySortKeyQ(narrow string, fetch int) string {
 // searchEntitiesByName adds the entities whose own name is the query to the gathered
 // groups, under the same narrowing, each by its nameLookup. A person is looked up once
 // for each group: Artists keeps one a track credits, Authors and Narrators one a book
-// credits in that role. A query of symbols alone looks up no person, since such a name
-// has no match key and never becomes an artist, and the others by their sort keys alone.
-// Every lookup is an equality on an indexed column.
+// credits in that role. Every lookup is an equality on an indexed column.
 func (s *Store) searchEntitiesByName(ctx context.Context, query string, limit int, sc searchScope, g *searchGroups) error {
 	narrow, narrowArgs := searchNarrow(sc)
 	lookup := func(e *entityHits, q string, args ...[]any) error {
@@ -766,7 +766,7 @@ func joinedLookupKeys(query string) []string {
 // nameLookup is how one kind of entity is found by its own name: by its joined key
 // (joinedKey), which reads past how inner punctuation was typed, so that "jayz" is Jay-Z
 // and "whats going on" is What's Going On, and by its name's sort key, which reads past
-// a leading article and is all a name of symbols alone has. The name keys are compared,
+// a leading article. The name keys are compared,
 // not the sort keys a curated sort or a spelling moves; a series and a show take
 // neither, so their sort keys are their names'.
 type nameLookup struct{ from, pid, name, joined, key string }

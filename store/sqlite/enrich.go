@@ -257,6 +257,12 @@ func (s *Store) ArtistsNeedingEnrichment(ctx context.Context, opts model.EnrichQ
 	return out, rows.Err()
 }
 
+// searchArtistName is the artist the release group rg, whose own is joined as ar, is looked up by. For a
+// group Various Artists has by the compilation flag alone that is whoever all of its songs are by:
+// iTunes flags one artist's best-of, and any compilation of its title would answer to the other.
+var searchArtistName = `COALESCE((SELECT CASE WHEN COUNT(DISTINCT st.artist_id) = 1 AND COUNT(st.artist_id) = COUNT(*) AND MIN(` + filedByFlag("st") + `) = 1 THEN MAX(sa.name) END
+	FROM album sal JOIN track st ON st.album_id = sal.id LEFT JOIN artist sa ON sa.id = st.artist_id WHERE sal.release_group_id = rg.id), ar.name, '')`
+
 // ReleaseGroupsNeedingEnrichment returns the next keyset page of release groups to
 // enrich, each with its primary-artist name. When includeRepFile is set it also
 // resolves a representative member file (path + duration) for the AcoustID fallback;
@@ -289,7 +295,7 @@ func (s *Store) ReleaseGroupsNeedingEnrichment(ctx context.Context, opts model.E
 		LEFT JOIN file f ON f.id = pf.file_id`
 		repCols = "COALESCE(f.pid, ''), COALESCE(f.path, X''), COALESCE(" + itemEffectiveDurationExpr + ", 0)"
 	}
-	stmt, args := w.page(`rg.id, rg.pid, rg.title, COALESCE(rg.mbid,''), COALESCE(ar.name,''), `+repCols+`,
+	stmt, args := w.page(`rg.id, rg.pid, rg.title, COALESCE(rg.mbid,''), `+searchArtistName+`, `+repCols+`,
 		EXISTS(SELECT 1 FROM entity_curation ec WHERE ec.entity_type = 'release_group'
 		       AND ec.entity_id = rg.id AND ec.field = 'art' AND ec.locked = 1),
 		`+groupEnrichmentFrontHash("rg.id")+`,
@@ -378,7 +384,7 @@ func (s *Store) AlbumsNeedingReleaseMatch(ctx context.Context, opts model.Enrich
 		return nil, err
 	}
 	stmt, args := w.page(`al.id, al.pid, al.title, rg.mbid, COALESCE(al.barcode,''), COALESCE(al.catalog_number,''),
-			COALESCE(al.media,''), COALESCE(al.country,''), COALESCE(ar.name,'')`,
+			COALESCE(al.media,''), COALESCE(al.country,''), `+searchArtistName+``,
 		` LEFT JOIN artist ar ON ar.id = rg.primary_artist_id`, nil, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
 	if err != nil {
@@ -1022,7 +1028,7 @@ func (s *Store) AlbumsNeedingArt(ctx context.Context, opts model.EnrichQueueOpti
 		return nil, err
 	}
 	front, aux := albumArtHalves(slots)
-	stmt, args := w.page(`al.id, al.pid, al.title, COALESCE(ar.name,''), COALESCE(al.mbid,''),
+	stmt, args := w.page(`al.id, al.pid, al.title, `+searchArtistName+`, COALESCE(al.mbid,''),
 			COALESCE(al.barcode,''), COALESCE(al.catalog_number,''),
 			`+front.state(opts)+`, `+aux.state(opts)+`,
 			COALESCE(rg.mbid, ''),
@@ -1394,7 +1400,7 @@ func (s *Store) ReleaseGroupsNeedingArt(ctx context.Context, opts model.EnrichQu
 		return nil, err
 	}
 	front, aux := groupArtHalves(slots)
-	stmt, args := w.page(`rg.id, rg.pid, rg.title, COALESCE(rg.mbid,''), COALESCE(ar.name,''),
+	stmt, args := w.page(`rg.id, rg.pid, rg.title, COALESCE(rg.mbid,''), `+searchArtistName+`,
 			`+front.state(opts)+`, `+aux.state(opts), `
 		LEFT JOIN artist ar ON ar.id = rg.primary_artist_id`, nil, afterID, limit)
 	rows, err := s.rdb().QueryContext(ctx, stmt, args...)
@@ -2888,7 +2894,7 @@ func (s *Store) AlbumsNeedingFields(ctx context.Context, opts model.EnrichQueueO
 	if err != nil {
 		return nil, err
 	}
-	stmt, args := w.page(`al.id, al.pid, al.title, COALESCE(ar.name,''), COALESCE(al.mbid,''),
+	stmt, args := w.page(`al.id, al.pid, al.title, `+searchArtistName+`, COALESCE(al.mbid,''),
 			COALESCE(al.barcode,''), COALESCE(al.catalog_number,'')`, `
 		LEFT JOIN release_group rg ON rg.id = al.release_group_id
 		LEFT JOIN artist ar ON ar.id = rg.primary_artist_id`, nil, afterID, limit)

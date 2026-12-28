@@ -451,8 +451,8 @@ func idRefusals(credits []model.CreditWrite, artist model.CreditArtist, in map[s
 		return nil
 	}
 	named := func(name string) bool {
-		key := identity.MatchKey(name)
-		return key == identity.MatchKey(artist.Name) || slices.Contains(artist.Keys, key)
+		key := identity.NameKey(name)
+		return key == identity.NameKey(artist.Name) || slices.Contains(artist.Keys, key)
 	}
 	var out []keyRefusal
 	for _, c := range credits {

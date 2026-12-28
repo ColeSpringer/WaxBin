@@ -418,7 +418,7 @@ func settleClearedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, song
 		if err != nil {
 			return err
 		}
-		if k.album == "" || identity.MatchKey(tr.Album) != identity.MatchKey(title) {
+		if k.album == "" || identity.TitleKey(tr.Album) != identity.TitleKey(title) {
 			continue
 		}
 		if led, _, err := albumLedTx(ctx, tx, quietLog, k, 0, onGroup|onKey|onFold|onSpelling|onID); err != nil {
@@ -510,7 +510,7 @@ func (s foldSong) makesTx(ctx context.Context, tx *sql.Tx, key string) (bool, er
 			return err == nil, err
 		}
 	}
-	if keyNamesID(key) || identity.KeyTitle(key) != identity.MatchKey(s.title) {
+	if keyNamesID(key) || identity.KeyTitle(key) != identity.TitleKey(s.title) {
 		return false, nil
 	}
 	_, _, k, err := s.keysTx(ctx, tx, model.ReleaseIDs{})
@@ -1074,7 +1074,7 @@ func dropFoldAliasTx(ctx context.Context, tx *sql.Tx, key string) error {
 			rows.Close()
 			return err
 		}
-		if identity.MatchKey(name) == key {
+		if identity.NameKey(name) == key {
 			drop = append(drop, id)
 		}
 	}

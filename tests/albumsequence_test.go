@@ -42,6 +42,7 @@ type seqFile struct {
 	AlbumArtist    string
 	AlbumArtists   []string
 	Album          string
+	Compilation    bool
 	Release, Group string
 }
 
@@ -108,7 +109,7 @@ func startSequence(t *testing.T, profile string, lock bool, files []seqFile) *se
 	for i, f := range files {
 		path := filepath.Join(r.root, f.Folder, f.Title+".mp3")
 		writeFile(t, path, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: f.Title, Artist: f.Artists[0], AlbumArtist: f.AlbumArtist,
-			Album: f.Album, Track: i + 1, Audio: testaudio.AudioWithSeed(byte(i + 1))}))
+			Album: f.Album, Track: i + 1, Compilation: f.Compilation, Audio: testaudio.AudioWithSeed(byte(i + 1))}))
 		var edits []meta.TagEdit
 		if len(f.Artists) > 1 {
 			edits = append(edits, meta.TagEdit{Key: "ARTIST", Values: f.Artists})
@@ -162,10 +163,12 @@ func releaseTags(release, group string) []meta.TagEdit {
 	return []meta.TagEdit{{Key: "MUSICBRAINZ_ALBUMID", Values: one(release)}, {Key: "MUSICBRAINZ_RELEASEGROUPID", Values: one(group)}}
 }
 
-// seqSong is a song as the catalog has it. path is empty for one in the trash.
+// seqSong is a song as the catalog has it. path is empty for one in the trash. filedUnder is the
+// artist its album is filed under.
 type seqSong struct {
 	title, path                string
 	artist, album, albumArtist string
+	filedUnder                 string
 	albumPID, albumTitle       string
 	groupPID                   string
 }
@@ -174,10 +177,10 @@ func readSongs(t *testing.T, db string) []seqSong {
 	t.Helper()
 	var out []seqSong
 	catalogRows(t, db, `SELECT pi.title, COALESCE((SELECT f.path FROM item_file jf JOIN file f ON f.id = jf.file_id WHERE jf.item_id = pi.id AND jf.role = 'primary'), ''),
-			t.artist, t.album, t.album_artist, COALESCE(al.pid, ''), COALESCE(al.title, ''), COALESCE(rg.pid, '')
+			t.artist, t.album, t.album_artist, COALESCE((SELECT name FROM artist WHERE id = t.album_artist_id), ''), COALESCE(al.pid, ''), COALESCE(al.title, ''), COALESCE(rg.pid, '')
 		FROM track t JOIN playable_item pi ON pi.id = t.item_id LEFT JOIN album al ON al.id = t.album_id
 		LEFT JOIN release_group rg ON rg.id = al.release_group_id ORDER BY pi.title`, func(v []string) {
-		out = append(out, seqSong{v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]})
+		out = append(out, seqSong{v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]})
 	})
 	return out
 }
@@ -416,7 +419,7 @@ func mixedCredits(songs []seqSong) map[string]bool {
 	for _, s := range songs {
 		c := s.albumArtist
 		if c == "" {
-			c = s.artist
+			c = s.filedUnder
 		}
 		if was, ok := credit[s.albumPID]; ok && was != c {
 			mixed[s.albumPID] = true
@@ -775,6 +778,7 @@ type seqMix struct {
 	tagger bool // another program writes ids
 	undo   bool // songs detached, and the folds of an album forgotten
 	lock   bool // every edit locks
+	flags  bool // the compilation flag set and taken off, and album artists emptied
 }
 
 var seqMixes = []seqMix{
@@ -790,6 +794,7 @@ var seqMixes = []seqMix{
 	{name: "locks", ids: true, merge: true, hand: true, mbids: true, tagger: true, lock: true},
 	{name: "undo", ids: true, groups: true, merge: true, hand: true, mbids: true, tagger: true, undo: true},
 	{name: "undolocks", ids: true, merge: true, hand: true, mbids: true, tagger: true, undo: true, lock: true},
+	{name: "flags", ids: true, hand: true, mbids: true, flags: true},
 }
 
 // picks draws choices from bytes, one a choice. A folder of files and a step each draw from bytes
@@ -851,6 +856,7 @@ func nextFiles(p *picks, mix seqMix) []seqFile {
 	var out []seqFile
 	var base, albumArtist, album string
 	var albumArtists []string
+	var compilation bool
 	for a := range 3 {
 		p := p.take(folderBytes)
 		if twin := p.n(3) > 0; !mix.twins || a == 0 || !twin {
@@ -862,7 +868,7 @@ func nextFiles(p *picks, mix seqMix) []seqFile {
 				albumArtists = []string{base, p.other(seqArtists, base)}
 				albumArtist = base
 			}
-			album = p.of(seqAlbums[:3])
+			album, compilation = p.of(seqAlbums[:3]), false
 		}
 		named, release := 0, ""
 		if mix.ids {
@@ -894,6 +900,25 @@ func nextFiles(p *picks, mix seqMix) []seqFile {
 			}
 			out = append(out, f)
 		}
+		// A guest in brackets, a title of symbols and a compilation that names no album artist,
+		// drawn last so that the folders and songs above stay what a seed has always made them.
+		here := out[len(out)-1:]
+		if p.n(4) == 0 {
+			one := here[0].Artists[0]
+			if name, _, joint := strings.Cut(one, " feat. "); joint {
+				one = name
+			}
+			here[0].Artists = []string{one + " (feat. " + p.other(seqArtists, one) + ")"}
+		}
+		if p.n(5) == 0 {
+			album = "\u00f7"
+		}
+		compilation = compilation || albumArtist == "" && p.n(4) == 0
+		for i := range out {
+			if out[i].Folder == here[0].Folder {
+				out[i].Album, out[i].Compilation = album, compilation
+			}
+		}
 	}
 	return out
 }
@@ -920,6 +945,8 @@ func nextStep(t *testing.T, p *picks, mix seqMix, first bool, db string) (st seq
 		kinds = []string{"merge album"}
 	case mix.undo && p.n(4) == 0:
 		kinds = []string{"detach", "unfold"}
+	case mix.flags && p.n(2) == 0:
+		kinds = []string{"flag", "flag album", "no album artist", "guest in brackets"}
 	case mix.tagger && tag:
 		kinds = []string{"tag"}
 	case mix.mbids && ids:
@@ -944,6 +971,17 @@ func nextStep(t *testing.T, p *picks, mix seqMix, first bool, db string) (st seq
 			v += join + p.other(seqArtists, v)
 		}
 		return seqStep{Kind: "edit", Songs: one, Field: field, Value: v}, true
+	case "flag", "flag album":
+		st = seqStep{Kind: "edit", Songs: one, Field: "compilation", Value: p.of([]string{"true", "true", "false"})}
+		if kind == "flag album" {
+			st.Songs = of(onAlbum)
+		}
+		return st, true
+	case "no album artist":
+		return seqStep{Kind: "edit", Songs: of(onAlbum), Field: "album_artist"}, true
+	case "guest in brackets":
+		v := p.of(seqArtists)
+		return seqStep{Kind: "edit", Songs: one, Field: "artist", Value: v + " (feat. " + p.other(seqArtists, v) + ")"}, true
 	case "resend":
 		return seqStep{Kind: "resend", Songs: one}, true
 	case "edit album":
@@ -1107,6 +1145,10 @@ func literal[T seqFile | seqStep](list []T) string {
 		var fields []string
 		field := func(name string, v any) {
 			switch v := v.(type) {
+			case bool:
+				if v {
+					fields = append(fields, name+": true")
+				}
 			case string:
 				if v != "" {
 					fields = append(fields, fmt.Sprintf("%s: %q", name, v))
@@ -1125,6 +1167,7 @@ func literal[T seqFile | seqStep](list []T) string {
 			field("AlbumArtist", v.AlbumArtist)
 			field("AlbumArtists", v.AlbumArtists)
 			field("Album", v.Album)
+			field("Compilation", v.Compilation)
 			field("Release", v.Release)
 			field("Group", v.Group)
 		case seqStep:

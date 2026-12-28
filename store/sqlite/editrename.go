@@ -75,6 +75,7 @@ type renameMember struct {
 	creditPrimary                             string      // first of creditNames ("" for a cleared credit)
 	anchorPrimary                             string      // primary of the overlaid anchor credit
 	preAnchorPrimary                          string      // primary of the anchor before the overlay
+	various                                   bool        // either of those is Various Artists by the compilation flag
 }
 
 // movesChain reports whether an edit gives any of an album's keying members other chain
@@ -233,6 +234,7 @@ func buildRenameMember(ctx context.Context, tx *sql.Tx, e editEntry, op string) 
 	if m.was, err = filingTx(ctx, tx, e.itemID, cur, place); err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
+	m.various = ofVariousArtists(cur)
 	if pres, _ := albumCredit(cur, nil); len(pres) > 0 {
 		m.preAnchorPrimary = pres[0]
 	}
@@ -262,11 +264,12 @@ func buildRenameMember(ctx context.Context, tx *sql.Tx, e editEntry, op string) 
 	if len(m.creditNames) > 0 {
 		m.creditPrimary = m.creditNames[0]
 	}
+	m.various = m.various || ofVariousArtists(m.tr)
 	anchors, _ := albumCredit(m.tr, nil)
 	if len(anchors) > 0 {
 		m.anchorPrimary = anchors[0]
 	}
-	if strings.TrimSpace(m.tr.AlbumArtist) != "" {
+	if statesAlbumArtist(m.tr) {
 		m.albumNames = anchors
 	}
 	return m, nil
@@ -440,7 +443,7 @@ func renameEntitiesForEditsTx(ctx context.Context, tx *sql.Tx, log logger, entri
 		}
 		creditMembers = append(creditMembers, m)
 	}
-	if len(members) == 0 && len(books) == 0 && len(creditMembers) == 0 {
+	if len(members) == 0 && len(books) == 0 && len(creditMembers) == 0 && artist == nil {
 		return nil
 	}
 
@@ -830,7 +833,9 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 		// whole-set edit of another keying field (an album retitle) would rename the
 		// surviving entity back to the column value through the vacuously-passing
 		// coverage checks.
-		if m.curAlbumArtistID != 0 && m.anchorPrimary != m.preAnchorPrimary {
+		// Nor does one fire for the compilation flag, which says whose album a track is on and
+		// nothing about the artist it was filed under.
+		if m.curAlbumArtistID != 0 && m.anchorPrimary != m.preAnchorPrimary && !m.various {
 			addPair(m.curAlbumArtistID, m.anchorPrimary)
 		}
 	}
@@ -885,7 +890,7 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 		editArtistTarget: editArtistTarget, editArtistNames: editArtistNames,
 		anchorTarget: anchorTarget, albumNames: albumNames,
 		bookAuthorTarget: bookAuthorTarget, bookAuthorNames: bookAuthorNames,
-		creditTarget: creditTarget,
+		creditTarget: creditTarget, whole: asked != nil,
 	}
 	ids := make([]int64, 0, len(targets))
 	for id := range targets {
@@ -894,7 +899,7 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 	slices.Sort(ids)
 	for _, id := range ids {
 		n := targets[id]
-		if blocked[id] || identity.MatchKey(n) == "" {
+		if blocked[id] || identity.NameKey(n) == "" {
 			continue
 		}
 		r, err := artistOf(id)
@@ -928,6 +933,7 @@ type artistRenameScope struct {
 	bookAuthorTarget map[int64]string       // book item -> overlaid author primary
 	bookAuthorNames  map[int64][]string     // book item -> every name the overlaid author credit holds
 	creditTarget     map[itemRoleKey]string // (item, contributor role) -> the name the pair moves it to
+	whole            bool                   // the artist is renamed, and not some of its items credited to another
 }
 
 // artistRenameCoveredTx runs the all-references-move checks for one artist rename
@@ -938,24 +944,24 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 	// genuine key move requires no member folding a name back onto it, on either the
 	// track or the book side. A same-key respelling deliberately keeps every
 	// reference.
-	if identity.MatchKey(n) != curKey {
+	if identity.NameKey(n) != curKey {
 		for _, m := range sc.members {
 			for _, nm := range slices.Concat(m.creditNames, m.albumNames) {
-				if identity.MatchKey(nm) == curKey {
+				if identity.NameKey(nm) == curKey {
 					return false, nil
 				}
 			}
 		}
 		for _, m := range sc.books {
 			for _, nm := range m.overlaidCredits() {
-				if identity.MatchKey(nm) == curKey {
+				if identity.NameKey(nm) == curKey {
 					return false, nil
 				}
 			}
 		}
 		for _, m := range sc.credits {
 			for _, nm := range m.names {
-				if identity.MatchKey(nm) == curKey {
+				if identity.NameKey(nm) == curKey {
 					return false, nil
 				}
 			}
@@ -972,8 +978,10 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 		}
 	}
 	// Every anchor reference is a participant whose overlaid anchor primary is n
-	// (an unedited album_artist naming the old spelling blocks here).
-	anchorRefs, err := queryInt64sTx(ctx, tx, "SELECT item_id FROM track WHERE album_artist_id=?", id)
+	// (an unedited album_artist naming the old spelling blocks here). A compilation's track that
+	// states no album artist spells the name nowhere, so a rename of the artist has nothing to
+	// write there, and the artist takes it along.
+	anchorRefs, err := queryInt64sTx(ctx, tx, "SELECT t.item_id FROM track t WHERE t.album_artist_id = ? AND NOT (? AND "+filedByFlag("t")+")", id, sc.whole)
 	if err != nil {
 		return false, err
 	}
@@ -1079,11 +1087,11 @@ func contributorRefsTx(ctx context.Context, tx *sql.Tx, artistID int64) ([]contr
 // hand curation stay. One of the artist's own names, by a merge or a rename that locked,
 // credits nobody else, so an edit to it is the artist's own rename.
 // Only the key-move branch deletes the artist's unmatched enrichment marker, the same rule
-// as the RG step: artist resolution text-searches by name, and MatchKey folds exactly what
+// as the RG step: artist resolution text-searches by name, and NameKey folds exactly what
 // that search is insensitive to, so a same-key respelling is by construction not new
 // evidence and must not re-queue a rate-limited lookup.
 func renameArtistTx(ctx context.Context, tx *sql.Tx, id int64, curName, curKey, pid, n string, basis mergeBasis, affected *affectedRollups, op string) error {
-	newKey := identity.MatchKey(n)
+	newKey := identity.NameKey(n)
 	if newKey == curKey {
 		if n == curName {
 			return nil
@@ -1627,7 +1635,7 @@ func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 // another way. A merge leaves members reading the loser's name, and sent back as it stands
 // that is no name for the survivor.
 func takesDisplay(cur, sent string, changed bool, basis mergeBasis) bool {
-	return changed || basis != mergeByItems || identity.MatchKey(sent) == identity.MatchKey(cur)
+	return changed || basis != mergeByItems || identity.TitleKey(sent) == identity.TitleKey(cur)
 }
 
 // changesField reports whether an edit gives any member of a group another value for field.

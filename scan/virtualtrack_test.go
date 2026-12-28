@@ -1025,3 +1025,27 @@ func TestScanCueAddedThenRemovedConverts(t *testing.T) {
 	}
 	assertScanConsistent(t, st)
 }
+
+// TestAFlaggedRipIsOneAlbum: an image flagged as a compilation whose sheet names a performer for
+// each track and none for the disc is one album under Various Artists, as its songs in files of
+// their own are, and stays that while the sheet cannot be read.
+func TestAFlaggedRipIsOneAlbum(t *testing.T) {
+	t.Parallel()
+	st, lib, sc, _, root := fastPathFixture(t)
+	cuePath := filepath.Join(root, "album.cue")
+	writeMP3Raw(t, filepath.Join(root, "album.mp3"), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Album: "Hits", Compilation: true, Audio: testaudio.AudioWithSeed(38)}))
+	sheet := func(at string) string {
+		return "TITLE \"Hits\"\nFILE \"album.mp3\" MP3\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    PERFORMER \"Abba\"\n    INDEX 01 00:00:00\n" +
+			"  TRACK 02 AUDIO\n    TITLE \"Two\"\n    PERFORMER \"Blur\"\n    INDEX 01 " + at + "\n"
+	}
+	for i, at := range []string{"00:00:10", "00:0x:10"} {
+		writeCue(t, cuePath, sheet(at))
+		future := time.Now().Add(time.Duration(i) * time.Hour)
+		_ = os.Chtimes(cuePath, future, future)
+		scanAll(t, sc, lib, false)
+		items := itemsByTrack(t, st)
+		if len(items) != 2 || items[0].AlbumPID == "" || items[0].AlbumPID != items[1].AlbumPID || !items[0].Compilation || !items[1].Compilation {
+			t.Fatalf("read %d: tracks = %+v, want two flagged ones on one album", i, items)
+		}
+	}
+}
