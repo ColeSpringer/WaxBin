@@ -1,12 +1,14 @@
 // Package testcatalog hands tests an empty migrated catalog. The schema is built once per
 // test binary and copied, since building it through a race-built SQLite costs about a
-// quarter of a second of CPU per catalog.
+// quarter of a second of CPU per catalog. It also turns off SQLite's syncs of the catalog
+// file, though not of the thumbnail file beside it, in every test binary that links it.
 package testcatalog
 
 import (
 	"context"
 	"database/sql"
 	"errors"
+	"flag"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,7 +16,25 @@ import (
 	"testing"
 
 	"github.com/colespringer/waxbin/store/sqlite"
+	msqlite "modernc.org/sqlite"
 )
+
+// A sync only matters if the machine loses power, and no test covers that; a process that
+// dies leaves the same files either way. Each one is a disk flush on Windows, slow enough
+// there to take most of the store's test time. The hook runs after the pragmas in a DSN, so
+// it overrides the store's NORMAL, and before the thumbnail file is attached, so that file
+// still syncs, as does laying out a fresh catalog. A benchmark run keeps every sync, since
+// the shipped store pays for them. An error is left for the test's own first statement to
+// meet, since some tests open files that are no database.
+func init() {
+	msqlite.RegisterConnectionHook(func(conn msqlite.ExecQuerierContext, _ string) error {
+		if bench := flag.Lookup("test.bench"); bench != nil && bench.Value.String() != "" {
+			return nil
+		}
+		_, _ = conn.ExecContext(context.Background(), "PRAGMA synchronous = OFF", nil)
+		return nil
+	})
+}
 
 // seed holds the bytes of a migrated catalog that no open has used yet: a first open
 // leaves its default user and that user's change row behind, and a copy of those would

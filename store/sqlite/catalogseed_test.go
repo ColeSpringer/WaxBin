@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -170,3 +171,20 @@ func TestSeededCatalogMatchesAFreshOne(t *testing.T) {
 }
 
 const defaultUserQ = "SELECT pid FROM user WHERE is_default = 1"
+
+// TestCatalogsHereSkipDiskSyncs: internal/testcatalog turns off SQLite's syncs of the
+// catalog file, though not of the thumbnail file, for a test binary that links it, which this
+// one does through the sqlite_test files. Without that every catalog here costs several disk
+// flushes, a large part of the package's time on Windows.
+func TestCatalogsHereSkipDiskSyncs(t *testing.T) {
+	t.Parallel()
+	if bench := flag.Lookup("test.bench"); bench.Value.String() != "" {
+		t.Skip("a benchmark run keeps the syncs")
+	}
+	st, _ := entityFixture(t)
+	for _, db := range []*sql.DB{st.wdb(), st.rdb()} {
+		if v := dbInt(t, db, "PRAGMA main.synchronous"); v != 0 {
+			t.Errorf("main.synchronous = %d, want 0 (OFF)", v)
+		}
+	}
+}

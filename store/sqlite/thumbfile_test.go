@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -317,6 +318,25 @@ func TestThumbFileWritesAtNormalSync(t *testing.T) {
 		if v := dbInt(t, db, "PRAGMA thumbs.synchronous"); v != 1 {
 			t.Errorf("thumbs.synchronous = %d, want 1 (NORMAL)", v)
 		}
+	}
+}
+
+// TestTheCatalogWritesAtNormalSync opens the write connection's DSN through a driver of its
+// own: the registered one carries internal/testcatalog's hook, which turns the catalog's
+// syncs off. Without the pragma SQLite syncs at FULL, on every commit.
+func TestTheCatalogWritesAtNormalSync(t *testing.T) {
+	t.Parallel()
+	conn, err := new(msqlite.Driver).Open(rwDSN(OpenOptions{Path: filepath.Join(t.TempDir(), "c.db")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	v, err := queryInt(context.Background(), conn.(driver.QueryerContext), "PRAGMA main.synchronous")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v != 1 {
+		t.Errorf("main.synchronous = %d, want 1 (NORMAL)", v)
 	}
 }
 
