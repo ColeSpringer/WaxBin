@@ -185,8 +185,13 @@ func (s *Store) EditItemFields(ctx context.Context, itemPID model.PID, edits map
 //
 // owe records each value an entry changed as owed to the item's files
 // (model.DiagTagWriteOwed). The edit surfaces set it; the album fields walk does not,
-// since enrichment tracks what it owes the files on its own (enrich_settled_at).
+// since enrichment tracks what it owes the files on its own (EnrichmentWriteback).
 func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []editEntry, attr model.Attribution, lock model.LockWrite, owe bool, op string) ([]model.PID, error) {
+	for i := range entries {
+		if err := dropUnchangedFactsTx(ctx, tx, &entries[i], lock); err != nil {
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+	}
 	var before []map[string]string
 	if owe {
 		var err error
@@ -897,6 +902,9 @@ func editBookFieldsTx(ctx context.Context, tx *sql.Tx, itemID int64, fields []st
 		// genres, and rebuilds the book FTS row from the title updated above. Collecting
 		// genres before and after keeps the genre rollup current; the caller finalizes.
 		if err := affected.collect(ctx, tx, itemID); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if err := dropBookFactsTx(ctx, tx, itemID, &b, fields, nil, 0); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := upsertBook(ctx, tx, itemID, b, affected); err != nil {

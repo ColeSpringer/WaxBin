@@ -88,13 +88,17 @@ func phaseWalk(p model.EnrichPhase, opts model.EnrichQueueOptions, ids []int64, 
 			return `EXISTS (SELECT 1 FROM album al JOIN track t ON t.album_id = al.id ` + liveMembers + `
 		WHERE al.release_group_id = rg.id AND ` + notNamed(c, "t.item_id") + `)`, c.Args
 		}
-	case model.EnrichPhaseAlbumRelease, model.EnrichPhaseAlbumArt, model.EnrichPhaseAlbumFields:
+	case model.EnrichPhaseAlbumRelease, model.EnrichPhaseAlbumFacts, model.EnrichPhaseAlbumArt, model.EnrichPhaseAlbumFields:
 		switch p {
 		case model.EnrichPhaseAlbumRelease:
 			w = enrichWalk{from: "album al JOIN release_group rg ON rg.id = al.release_group_id", id: "al.id",
 				where: enrichBacksFilter(enrichAlbumBacksItems, ids) + ` AND (al.mbid IS NULL OR al.mbid = '') AND rg.mbid IS NOT NULL AND rg.mbid <> ''
 		  AND ` + albumMatchEvidencePredicate("al") + `
 		  AND ` + notEnriched(model.EnrichAlbumType, "al.id", opts)}
+		case model.EnrichPhaseAlbumFacts:
+			w = enrichWalk{from: "album al", id: "al.id",
+				where: enrichBacksFilter(enrichAlbumBacksItems, ids) + ` AND COALESCE(al.mbid, '') <> ''
+		  AND (` + albumLacksAValue + `) AND ` + notEnriched(enrichEntityAlbumFacts, "al.id", opts)}
 		case model.EnrichPhaseAlbumArt:
 			w = enrichWalk{from: "album al", id: "al.id",
 				where: enrichBacksFilter(enrichAlbumBacksItems, ids) + ` AND ` + albumArtNeededPredicate(slots, opts)}
@@ -152,7 +156,7 @@ func scopeIDs(scope *model.EnrichScope, p model.EnrichPhase) []int64 {
 		return scope.ArtistIDs
 	case model.EnrichPhaseReleaseGroup, model.EnrichPhaseGroupArt:
 		return scope.ReleaseGroupIDs
-	case model.EnrichPhaseAlbumRelease, model.EnrichPhaseAlbumArt, model.EnrichPhaseAlbumFields:
+	case model.EnrichPhaseAlbumRelease, model.EnrichPhaseAlbumFacts, model.EnrichPhaseAlbumArt, model.EnrichPhaseAlbumFields:
 		return scope.AlbumIDs
 	case model.EnrichPhaseBook:
 		return scope.BookItemIDs

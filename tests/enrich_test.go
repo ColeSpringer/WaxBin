@@ -1570,7 +1570,7 @@ func TestEnrichmentPhasesFacade(t *testing.T) {
 		t.Errorf("contact-less phases = %q, want artist-art", got)
 	}
 	spine := open(t, waxbin.Options{Enrichment: enrichTestConfig("http://127.0.0.1:1")})
-	if got := keys(spine.EnrichmentPhases()); got != "artist,release-group,album-release,book" {
+	if got := keys(spine.EnrichmentPhases()); got != "artist,release-group,album-release,album-facts,book" {
 		t.Errorf("identity-only phases = %q, want the identity phases in run order", got)
 	}
 }

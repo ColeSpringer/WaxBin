@@ -1720,8 +1720,8 @@ func (e *watchEngine) SyncSources(ctx context.Context) error {
 // (mutually exclusive) scope the pass to one item's or entity's enrichable targets: a
 // track to its artist, album artist, release group, and lyrics; a book to its
 // contributors and identifier fill; an entity to artist, release_group, or album (an
-// album resolves to itself for the release match, the fields walk and the art backfill,
-// and to its parent release group). A scoped run implies Force.
+// album resolves to itself for the release match, the release's facts, the fields walk and
+// the art backfill, and to its parent release group). A scoped run implies Force.
 type EnrichOptions struct {
 	Force bool // re-enrich already-enriched entities
 	Limit int  // cap on entities processed (0 = all needing enrichment)
@@ -2208,7 +2208,8 @@ func (l *Library) YearInReview(ctx context.Context, userPID model.PID, year, top
 // genre links, contributor credits) are re-pointed, the survivor's MBID and enrichment
 // marker are unioned when it lacks one, an album's label, barcode, catalog number, medium
 // and country come along where the survivor has none or the loser's was set by hand and the
-// survivor's was not, rollups are recomputed, and the loser is deleted. The survivor keeps
+// survivor's was not, less what enrichment found by an id the survivor does not come to hold,
+// rollups are recomputed, and the loser is deleted. The survivor keeps
 // its PID, and the loser's key folds into it, as does the MusicBrainz id of an album or a
 // release group, so a file still spelled the loser's way, or naming that id, resolves to the
 // survivor (MergeReport.Folds, EntityFolds), and an album filed under either artist's
@@ -2648,7 +2649,7 @@ func (l *Library) writeBackItem(ctx context.Context, op string, itemPID model.PI
 // fileWrite is what a write-back's per-file write did: res is the rewrite that went in, nil
 // when none did; refused names each key the file would not take, with why; settles, when
 // not nil, are the owed fields the file pays in place of the call's; strips are the owed
-// release ids whose strip the write carried (stripOwedIDs).
+// keys whose strip the write carried (stripOwed).
 type fileWrite struct {
 	res     *meta.WriteResult
 	refused []keyRefusal
@@ -3111,12 +3112,17 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 	if len(files) == 0 {
 		return wbErr.noFiles()
 	}
-	// Another album takes the ids of the release the file was on along with the old title.
-	var ids []string
+	// Another album takes along with the old title the ids of the release the file was on, and what
+	// enrichment wrote by them. So does another release id of a book's.
+	var strips []string
+	reanchor := bookIdentityEdited(edits)
 	if _, ok := edits["album"]; ok && item.Kind == model.KindTrack {
-		ids = releaseIDsOwed
+		strips = slices.Concat(releaseIDsOwed, foundValuesOwed)
+	} else if _, ok := edits["mbid"]; ok && item.Kind == model.KindBook {
+		strips = model.BookReleaseFields()
+		reanchor = reanchor || l.stripsOwed(ctx, files, nil, "asin", "isbn") > 0
 	}
-	cut := l.stripOwedIDs(ctx, op, files, ids, tagEdits, credited, refusals, settles, wbErr)
+	cut := l.stripOwed(ctx, op, files, strips, tagEdits, credited, refusals, settles, wbErr)
 	ctx = context.WithoutCancel(ctx) // what follows from the files written is due after a cancel too
 
 	// A book's title and author are its identity anchor, so writing them to disk would
@@ -3124,7 +3130,7 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 	// credit writes the same ALBUMARTIST. Re-anchor to the file's post-write value instead:
 	// it reads the file's actual state, so a partial write-back failure is safe and a part
 	// still holding the old value is a no-op.
-	if item.Kind == model.KindBook && bookIdentityEdited(edits) {
+	if item.Kind == model.KindBook && reanchor {
 		l.reanchorBookIdentity(ctx, itemPID, files[0].FilePID)
 	}
 	// A track's recording id is its key, so one that landed in its primary file moves the
@@ -3249,6 +3255,17 @@ func (l *Library) reanchorBookIdentity(ctx context.Context, itemPID, filePID mod
 	// name no book title (no ALBUM) keeps the key it has too: the scan keeps such a file in
 	// the book it backs rather than keying it on its own title or file name.
 	meta.PromoteBookFields(&fm.Tags)
+	// An identifier the file is to give up says nothing of the book, as the scan reads it.
+	for field, value := range map[string]*string{"asin": &fm.Tags.ASIN, "isbn": &fm.Tags.ISBN} {
+		strips, err := l.store.OwedStrips(ctx, field, []model.PID{filePID})
+		if err != nil {
+			l.log.Warn("book re-anchor strips", "item", itemPID, "err", err)
+			return
+		}
+		if slices.ContainsFunc(strips[filePID].IDs, func(v string) bool { return strings.EqualFold(v, *value) }) {
+			*value = ""
+		}
+	}
 	newKey := scan.BookIdentityKey(fm.Tags)
 	if newKey == "" || (strings.TrimSpace(fm.Tags.Album) == "" && strings.HasPrefix(newKey, "book:")) {
 		return

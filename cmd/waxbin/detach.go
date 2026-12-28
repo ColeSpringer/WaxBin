@@ -60,17 +60,20 @@ func newDetachCmd(g *globals) *cobra.Command {
 			if warning != "" {
 				fmt.Fprintln(errOut(cmd), warning)
 			}
+			if rep.ValuesOwed > 0 {
+				fmt.Fprintln(errOut(cmd), detachValuesWarning(rep))
+			}
 			if g.jsonOut {
 				return printJSON(cmd, detachView{
 					ItemPID: string(rep.ItemPID), OldAlbumPID: string(rep.OldAlbumPID),
 					NewAlbumPID: string(rep.NewAlbumPID), NewReleaseGroupPID: string(rep.NewReleaseGroupPID),
-					StripsOwed: rep.StripsOwed,
+					StripsOwed: rep.StripsOwed, ValuesOwed: rep.ValuesOwed,
 				})
 			}
 			if rep.OldAlbumPID == "" {
 				// The member was off the id already, so only its file's strip was left.
-				if warning == "" {
-					fmt.Fprintf(out(cmd), "stripped the release ids %s's file still named; it stays on album %s (release group %s)\n",
+				if warning == "" && rep.ValuesOwed == 0 {
+					fmt.Fprintf(out(cmd), "stripped what %s's file still said of a release it is off; it stays on album %s (release group %s)\n",
 						rep.ItemPID, rep.NewAlbumPID, rep.NewReleaseGroupPID)
 				} else {
 					fmt.Fprintf(out(cmd), "%s stays on album %s (release group %s)\n", rep.ItemPID, rep.NewAlbumPID, rep.NewReleaseGroupPID)
@@ -143,6 +146,13 @@ func detachDurabilityWarning(writeBack bool, rep *model.DetachReport) string {
 		"next retag, move, or content change links the member to it again"
 }
 
+// detachValuesWarning is the caveat for a detached member whose files still hold what enrichment
+// wrote in them of the release.
+func detachValuesWarning(rep *model.DetachReport) string {
+	return fmt.Sprintf("warning: %d file(s) still hold what enrichment wrote in them of the release. "+
+		"The catalog passes it over. Detach it again with --write-back to take them off.", rep.ValuesOwed)
+}
+
 // detachView is the JSON shape for a detach: the album left and the chain landed on. A
 // detach that only paid an owed strip left no album.
 type detachView struct {
@@ -151,4 +161,5 @@ type detachView struct {
 	NewAlbumPID        string `json:"newAlbumPid,omitempty"`
 	NewReleaseGroupPID string `json:"newReleaseGroupPid,omitempty"`
 	StripsOwed         int    `json:"stripsOwed,omitempty"`
+	ValuesOwed         int    `json:"valuesOwed,omitempty"`
 }

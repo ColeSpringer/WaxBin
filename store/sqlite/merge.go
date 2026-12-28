@@ -280,6 +280,9 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 		if err := deleteAlbumFieldsMarkerTx(ctx, tx, lid); err != nil {
 			return nil, err
 		}
+		if err := clearEntityMarkerTx(ctx, tx, enrichEntityAlbumFacts, lid); err != nil {
+			return nil, err
+		}
 		if err := deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, lid); err != nil {
 			return nil, err
 		}
@@ -493,8 +496,8 @@ func (f *mergeFollowers) owe(ctx context.Context, tx *sql.Tx, et model.MergeEnti
 }
 
 // oweValuesTx owes the files of the survivor's own tracks the values the merge brought it, as
-// the edit that set each owed the members it found. A label enrichment filled is written by
-// its own pass, which takes the files up again, and no other value it found is written.
+// the edit that set each owed the members it found. A value of an album's enrichment filled is
+// owed by its own pass to every file it has not settled for it, and nothing else it found is written.
 func (f *mergeFollowers) oweValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity) error {
 	if len(f.values) == 0 {
 		return nil
@@ -515,9 +518,7 @@ func (f *mergeFollowers) oweValuesTx(ctx context.Context, tx *sql.Tx, et model.M
 		var err error
 		switch {
 		case !model.EntityFieldWritable(et, v.field):
-		case v.field == "label" && v.attr.Source == model.SourceEnrichment && !v.locked:
-			_, err = tx.ExecContext(ctx, `UPDATE file SET enrich_settled_at = 0
-				WHERE id IN `+inArray+` AND enrich_settled_at >= ?`, idArray(files), v.at)
+		case et == model.MergeAlbum && slices.Contains(writtenValueFields, v.field) && v.attr.Source == model.SourceEnrichment && !v.locked:
 		case v.found && !v.locked:
 		case fromFiles(et, v.field):
 			// The settle has the primaries owe it that say another.
@@ -839,7 +840,8 @@ type mergedValues struct {
 // brings to an album (mergeByItems) are the album's, which keeps every value it has, whoever
 // holds theirs. An artist merged by its items brings no id at all.
 //
-// An id the survivor gives up takes along what the pass found under it.
+// What the pass found by an id goes along with it, off the side that gives it up and with the
+// loser's where that is not the one the survivor comes to hold.
 func settleMergedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table string, sid, lid int64, basis mergeBasis) (mergedValues, error) {
 	var out mergedValues
 	columns := mergedColumns[et]
@@ -870,8 +872,42 @@ func settleMergedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity,
 		return err
 	}
 	var newEvidence bool
-	for i, mine := range own {
-		theirs, f := lost[i], mine.field
+	var id string // the survivor's, once its field is settled
+	for i := range own {
+		if i == 1 && (et == model.MergeAlbum || et == model.MergeReleaseGroup) {
+			// What the pass found by an id goes where the id goes, and nowhere without it.
+			user := model.Attribution{Source: model.SourceUser}
+			if left := lost[0].value; left != "" && !strings.EqualFold(left, id) {
+				if err := dropFoundTx(ctx, tx, et, lid, id, user); err != nil {
+					return out, err
+				}
+				if err := clearEnrichmentArtTx(ctx, tx, model.ArtEntity(et), lid); err != nil {
+					return out, err
+				}
+			} else if left == "" {
+				if err := dropRefusedTx(ctx, tx, et, lid, id); err != nil {
+					return out, err
+				}
+			}
+			if out.gone != "" {
+				err = dropFoundTx(ctx, tx, et, sid, id, user)
+			} else if out.gained {
+				err = dropRefusedTx(ctx, tx, et, sid, id)
+			}
+			if err != nil {
+				return out, err
+			}
+			if lost, err = sideValuesTx(ctx, tx, et, table, lid, columns); err != nil {
+				return out, err
+			}
+			if own, err = sideValuesTx(ctx, tx, et, table, sid, columns); err != nil {
+				return out, err
+			}
+		}
+		mine, theirs, f := own[i], lost[i], own[i].field
+		if i == 0 {
+			id = mine.value
+		}
 		if mine.held() || f == "mbid" && et == model.MergeArtist && basis == mergeByItems {
 			continue
 		}
@@ -908,6 +944,7 @@ func settleMergedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity,
 		}
 		switch {
 		case f == "mbid" && !strings.EqualFold(mine.value, theirs.value):
+			id = theirs.value
 			out.gained, out.gone, out.by = mine.value == "", mine.value, theirs.attr
 		case et == model.MergeAlbum && f != "mbid" || fromFiles(et, f):
 			if theirs.has && (mine.has || mine.value != theirs.value) {
@@ -924,7 +961,7 @@ func settleMergedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity,
 			WHERE entity_type = ?1 AND entity_id = ?2 AND field = 'mbid'`, table, lid); err != nil {
 			return out, err
 		}
-		if err := entityIDMovedTx(ctx, tx, et, sid); err != nil {
+		if err := entityIDMovedTx(ctx, tx, et, sid, id, out.by); err != nil {
 			return out, err
 		}
 		if et == model.MergeAlbum {
@@ -944,6 +981,18 @@ func settleMergedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity,
 		}
 	}
 	return out, nil
+}
+
+// dropRefusedTx takes back what a pass found of a release group it matched to another id than now, the
+// one a merge leaves it, and could not give that, since another group holds it.
+func dropRefusedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64, now string) error {
+	var refused bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM entity_enrichment WHERE entity_type = ? AND entity_id = ? AND matched = 1
+		AND COALESCE(mbid, '') COLLATE NOCASE NOT IN ('', ?))`, model.EnrichReleaseGroupType, id, now).Scan(&refused)
+	if err != nil || !refused || et != model.MergeReleaseGroup || now == "" {
+		return err
+	}
+	return entityIDMovedTx(ctx, tx, et, id, now, model.Attribution{Source: model.SourceUser})
 }
 
 // sideValuesTx reads an entity's values of columns, and last its sort override, each with its

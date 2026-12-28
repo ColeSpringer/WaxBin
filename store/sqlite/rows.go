@@ -444,13 +444,15 @@ func insertFileRow(ctx context.Context, tx *sql.Tx, libraryID int64, pid model.P
 	if err != nil {
 		return 0, err
 	}
-	// The audio is cataloged again, so what its removed library left of it is done.
-	if f.EssenceHash != "" {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM removed_file WHERE essence_hash = ?", f.EssenceHash); err != nil {
-			return 0, err
-		}
+	id, err := r.LastInsertId()
+	if err != nil || f.EssenceHash == "" {
+		return id, err
 	}
-	return r.LastInsertId()
+	// The audio is cataloged again, so what its removed library left of it is done.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM removed_file WHERE essence_hash = ?", f.EssenceHash); err != nil {
+		return 0, err
+	}
+	return id, valuesBackTx(ctx, tx, id, f.EssenceHash)
 }
 
 // updateFileRow refreshes a file's mutable columns (including path, so it serves
@@ -501,8 +503,15 @@ const (
 )
 
 // bookAdoptKey is the descriptive evidence an ASIN adoption corroborates against: the
-// author and title the arriving file states. Zero for a track, which never adopts.
-type bookAdoptKey struct{ author, title string }
+// author and title the arriving file states. Zero for a track, which never adopts. The rest is
+// where the file is and its number, placed when it states one (adoptBookItemGivenIdentTx).
+type bookAdoptKey struct {
+	author, title string
+	path          []byte
+	libraryID     int64
+	position      int
+	placed        bool
+}
 
 // adoptBookItemByIdentTx resolves the book item already holding the strong identifier a
 // key is built on, returning 0 when none does. It is the item-scoped twin of
@@ -531,7 +540,10 @@ func adoptBookItemByIdentTx(ctx context.Context, tx *sql.Tx, log logger, identit
 		column, ident, label = "b.isbn_key", strings.TrimPrefix(identityKey, bookISBNKeyPrefix), "isbn"
 	}
 	if ident == "" {
-		return adoptBookItemByEditionTx(ctx, tx, identityKey)
+		if id, err := adoptBookItemByEditionTx(ctx, tx, identityKey); err != nil || id != 0 {
+			return id, err
+		}
+		return adoptBookItemGivenIdentTx(ctx, tx, identityKey, k)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT b.item_id, b.author, pi.title
 		FROM book b JOIN playable_item pi ON pi.id = b.item_id
@@ -612,6 +624,60 @@ func adoptBookItemByEditionTx(ctx context.Context, tx *sql.Tx, identityKey strin
 	}
 	if identity.MatchKey(edition) != identityKey[i+1:] {
 		return 0, nil
+	}
+	return id, nil
+}
+
+// adoptBookItemGivenIdentTx is the other way round: a part that states no identifier, for a book of
+// its author, title and edition that is keyed by an ASIN or an ISBN the catalog was given and a tag
+// write put in the parts there were, as the enrichment pass does. One the book's own files stated
+// makes it another edition than one of none. A part new to the book has to be in its folder with a
+// number none there has, or it is of another recording.
+func adoptBookItemGivenIdentTx(ctx context.Context, tx *sql.Tx, identityKey string, k bookAdoptKey) (int64, error) {
+	i := strings.LastIndexByte(identityKey, bookKeySep)
+	if !strings.HasPrefix(identityKey, bookKeyPrefix) || i < 0 {
+		return 0, nil
+	}
+	var id int64
+	err := queryEach(ctx, tx, `SELECT b.item_id, b.author, pi.title, COALESCE(b.edition, '') FROM playable_item pi JOIN book b ON b.item_id = pi.id
+		JOIN field_provenance fp ON fp.item_id = pi.id AND fp.field = CASE substr(pi.identity_key, 1, 5) WHEN 'asin:' THEN 'asin' ELSE 'isbn' END AND fp.source <> 'tag'
+		WHERE pi.kind = 'book' AND (pi.identity_key >= 'asin:' AND pi.identity_key < 'asin;' OR pi.identity_key >= 'isbn:' AND pi.identity_key < 'isbn;')
+		ORDER BY b.item_id`, nil, func(scan func(...any) error) error {
+		var held int64
+		var author, title, edition string
+		if err := scan(&held, &author, &title, &edition); err != nil {
+			return err
+		}
+		if id == 0 && identity.MatchKey(author) == identity.MatchKey(k.author) && identity.MatchKey(title) == identity.MatchKey(k.title) && identity.MatchKey(edition) == identityKey[i+1:] {
+			id = held
+		}
+		return nil
+	})
+	if err != nil || id == 0 {
+		return 0, err
+	}
+	var root []byte
+	if err := tx.QueryRowContext(ctx, "SELECT root FROM library WHERE id = ?", k.libraryID).Scan(&root); err != nil {
+		return 0, err
+	}
+	holds, beside, taken := false, false, false
+	err = queryEach(ctx, tx, `SELECT f.path, jf.position FROM item_file jf JOIN file f ON f.id = jf.file_id
+		WHERE jf.item_id = ? AND jf.role IN ('primary', 'part')`, []any{id}, func(scan func(...any) error) error {
+		var path []byte
+		var position int
+		if err := scan(&path, &position); err != nil {
+			return err
+		}
+		if string(path) == string(k.path) {
+			holds = true
+			return nil
+		}
+		beside = beside || pathx.SamePath(identity.AlbumFolder(string(root), string(path)), identity.AlbumFolder(string(root), string(k.path)))
+		taken = taken || !k.placed || position == k.position
+		return nil
+	})
+	if err != nil || !holds && (!beside || taken) {
+		return 0, err
 	}
 	return id, nil
 }

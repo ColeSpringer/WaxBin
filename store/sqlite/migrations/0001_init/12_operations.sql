@@ -120,6 +120,19 @@ CREATE TABLE removed_file (
 ) WITHOUT ROWID;
 CREATE INDEX removed_file_item ON removed_file(item_id);
 
+-- The rows of file_release_value naming a release that a file had when its row went (a trash,
+-- a removed library), by its audio, so a file that comes back is known by what was written in
+-- it. A file of the audio cataloged again takes them.
+CREATE TABLE gone_release_value (
+  essence_hash TEXT    NOT NULL,
+  field        TEXT    NOT NULL,
+  value        TEXT    NOT NULL,
+  release_mbid TEXT    NOT NULL,
+  item_id      INTEGER NOT NULL REFERENCES playable_item(id) ON DELETE CASCADE,
+  PRIMARY KEY (essence_hash, field)
+) WITHOUT ROWID;
+CREATE INDEX gone_release_value_item ON gone_release_value(item_id);
+
 -- A trash move written before the file is moved, holding everything its trash row needs,
 -- so an open after a crash between the move and the catalog write can finish or drop it.
 CREATE TABLE trash_pending (
@@ -210,7 +223,7 @@ CREATE TABLE file_diagnostic (
   -- Who set the value an owed tag write carries (an attribution's source and provider).
   source   TEXT    NOT NULL DEFAULT '',
   provider TEXT    NOT NULL DEFAULT '',
-  -- What paying an owed id takes off the file's tag: the ids a clear took back,
+  -- What paying an owed id or value takes off the file's tag: what the catalog gave up,
   -- one per line, or '*' for every value. Empty on every other row.
   strip    TEXT    NOT NULL DEFAULT '',
   PRIMARY KEY (file_id, origin, code, tag_key)

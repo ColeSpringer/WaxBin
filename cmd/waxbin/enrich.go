@@ -49,6 +49,10 @@ func newEnrichCmd(g *globals) *cobra.Command {
 			"Giving an artist a front cover changes what unrelated tracks show: art resolves " +
 			"track, then album, then release group, then artist, so a track whose album has no " +
 			"cover starts rendering the artist's photo as its own.\n\n" +
+			"An album that holds a release mbid, whoever gave it, takes from that release the label, " +
+			"catalog number, barcode, country and medium it has none of, every label and number the " +
+			"release lists and a medium only where all of its discs have it. They go again when the " +
+			"mbid is changed or cleared.\n\n" +
 			"An album carrying a release mbid, a barcode or a catalog number is asked about " +
 			"its own cover, so the picture is that pressing's rather than one edition of the " +
 			"group standing in for all of them. That half runs on a stock install, since the " +
@@ -73,11 +77,11 @@ func newEnrichCmd(g *globals) *cobra.Command {
 			"cannot be reached for, is reported as unanswered and left as it was: one that was " +
 			"never looked up is asked about first by the next pass, and one that --force, " +
 			"--force-phase, --item or --entity asks about again has to be forced again. After " +
-			"three of them in a row the artist, release-group, album-release and book phases " +
+			"three of them in a row the artist, release-group, album-release, album-facts and book phases " +
 			"stall and the rest of the run goes on, offline too.\n\n" +
 			"--item or --entity (mutually exclusive) scope the pass to one item's or entity's " +
 			"targets: a track's artist, album artist, release group, album (its release " +
-			"match, fields and art) and lyrics, a book's contributors and identifiers, or " +
+			"match, its release's facts, fields and art) and lyrics, a book's contributors and identifiers, or " +
 			"the named artist/release_group/album (an album resolves to itself and to its " +
 			"release group). A scoped run implies --force.\n\n" +
 			"--force-phase re-asks one phase alone, marker or none: registering a provider " +
@@ -181,7 +185,7 @@ func newEnrichCmd(g *globals) *cobra.Command {
 	cmd.Flags().BoolVar(&writeTags, "write-tags", false,
 		"write what enrichment filled back into the files on disk, the album and release-group ids it matched "+
 			"included: an id goes on every member file of the album or none, and one the edition tier guessed stays "+
-			"in the catalog (an unlimited run catches up on earlier passes)")
+			"in the catalog with what it brought, as an album's medium does (an unlimited run catches up on earlier passes)")
 	cmd.Flags().BoolVar(&force, "force", false, "re-enrich entities already looked up")
 	cmd.Flags().IntVar(&limit, "limit", 0, "cap the number of entities processed (0 = all)")
 	cmd.Flags().StringVar(&item, "item", "", "scope the pass to one item's targets (item pid; implies --force)")
@@ -224,6 +228,9 @@ func renderEnrichResult(cmd *cobra.Command, g *globals, res *waxbin.EnrichResult
 	fmt.Fprintf(w, "artists:        %d enriched (%d matched)\n", r.ArtistsEnriched, r.ArtistsMatched)
 	fmt.Fprintf(w, "release groups: %d enriched (%d matched)\n", r.ReleaseGroupsEnriched, r.ReleaseGroupsMatched)
 	fmt.Fprintf(w, "album releases: %d searched (%d matched)\n", r.AlbumsSearched, r.AlbumsMatched)
+	if r.AlbumFactsEnriched > 0 {
+		fmt.Fprintf(w, "album facts:    %d looked up (%d matched)\n", r.AlbumFactsEnriched, r.AlbumFactsMatched)
+	}
 	fmt.Fprintf(w, "books:          %d enriched (%d matched)\n", r.BooksEnriched, r.BooksMatched)
 	fmt.Fprintf(w, "lyrics:         %d looked up (%d matched)\n", r.LyricsEnriched, r.LyricsMatched)
 	// The art backfills and the fields walks run only when some provider in the pass

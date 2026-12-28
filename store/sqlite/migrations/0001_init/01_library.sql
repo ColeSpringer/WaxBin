@@ -53,9 +53,10 @@ CREATE TABLE file (
   analysis_version INTEGER,
   measured_essence TEXT,
   diag_version INTEGER NOT NULL DEFAULT 0,
-  -- The newest enrichment value (a field_provenance or entity_curation updated_at)
-  -- the enrichment tag write-back has settled for this file, by landing it or by
-  -- recording why it cannot land. A newer value is owed a write.
+  -- The newest enrichment value of its item (a field_provenance updated_at) the
+  -- enrichment tag write-back has settled for this file, by landing it or by recording
+  -- why it cannot land. A newer value is owed a write. Its album's are settled one by
+  -- one (file_release_value).
   enrich_settled_at INTEGER NOT NULL DEFAULT 0,
   -- The same for the album id and the release-group id enrichment matched, one stamp
   -- each, because each is held from every member file while one of them cannot take it:
@@ -114,6 +115,20 @@ CREATE INDEX file_audio_relpath ON file(rel_path) WHERE kind = 'audio';
 -- settles their items again.
 CREATE INDEX file_front_hash ON file(front_hash) WHERE front_hash <> '';
 CREATE INDEX file_front_stand_in ON file(front_stand_in) WHERE front_stand_in <> '';
+
+-- The values of its album (field album.label, album.barcode, album.catalog_number or
+-- album.country) the enrichment tag write-back has settled for a file, and those of its
+-- book (asin, isbn, publisher) it put there. An album's value that is not here is owed a
+-- write. release_mbid is the MusicBrainz release a value came of where the write is what
+-- put it in the file, which gives it up once the album or the book is another release's.
+-- It is '' for a value the file had, one no release brought, and one that could not land.
+CREATE TABLE file_release_value (
+  file_id      INTEGER NOT NULL REFERENCES file(id) ON DELETE CASCADE,
+  field        TEXT    NOT NULL,
+  value        TEXT    NOT NULL,
+  release_mbid TEXT    NOT NULL DEFAULT '',
+  PRIMARY KEY (file_id, field)
+) WITHOUT ROWID;
 
 -- What a tag write took off a file beside its artist or album artist credit, the last write's
 -- the newest row: the people the credit named, the MusicBrainz ids listed for them ('' for one

@@ -160,7 +160,7 @@ func TestBookEnrichmentSkipsInvalidIdentifier(t *testing.T) {
 	ctx := context.Background()
 	res := putBook(t, st, lib.ID, bookSpec{
 		path: "/lib/b/book.m4b", essence: "be1", content: "bc1",
-		title: "Memoir", author: "Jane Author", durationMS: 100,
+		title: "Memoir", author: "Jane Author", mbid: "mb-1", durationMS: 100,
 	})
 	var itemID int64
 	if err := st.rdb().QueryRowContext(ctx,

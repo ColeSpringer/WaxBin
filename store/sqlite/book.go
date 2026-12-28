@@ -47,9 +47,8 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 
 		// One resolution of the book key serves the relink, the overlay and the item write,
 		// so an ambiguous identifier is looked up and logged once.
-		key, err := resolveItemTx(ctx, tx, s.log, model.KindBook, in.Item.IdentityKey,
-			bookAdoptKey{author: in.Book.Author, title: in.Item.Title})
-		if err != nil {
+		var key *resolvedItem
+		if in.Item.IdentityKey, key, err = partKeyTx(ctx, tx, s.log, in); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		// An assignment holds the identity of the book that stands under its key, never of an
@@ -114,6 +113,9 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 			fileBook.ASIN, fileBook.ISBN, fileBook.Edition, fileBook.MBID = st.ASIN, st.ISBN, st.Edition, st.MBID
 		}
 
+		if err := settlePartValuesTx(ctx, tx, key.id, fileID, &in.Book, res.FileCreated, res.ContentChanged); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 		// Overlay locked book fields, and the fills the part says nothing about, onto the
 		// scanned values before any writer runs (overlayStoredBookTx).
 		var heldPlace *model.AssignedPlace
@@ -388,6 +390,9 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 		// included, the way a track's put does.
 		var rederived []string
 		if ownsMeta && !created {
+			if err := dropBookFactsTx(ctx, tx, itemID, &in.Book, nil, &fileBook, fileID); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 			if rederived, err = rederivedBookTx(ctx, tx, itemID, in.Book, in.PreserveLocks, prior); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -605,6 +610,9 @@ func upsertBook(ctx context.Context, tx *sql.Tx, itemID int64, b model.Book, aff
 		b.SeriesSeq, model.SortKey(b.SeriesSeq), nullInt(b.Year), b.Publisher, b.ASIN, b.ISBN,
 		identity.ISBNKey(b.ISBN), b.Edition, nullBool(b.Abridged), b.Description, b.Genre,
 		nullStr(b.MBID), nullInt(b.TrackTotal)); err != nil {
+		return err
+	}
+	if err := settleBookStripsTx(ctx, tx, itemID); err != nil {
 		return err
 	}
 	if err := settleArtistIDsOwedTx(ctx, tx, itemID); err != nil {

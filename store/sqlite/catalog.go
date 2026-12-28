@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -622,8 +623,17 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 			if err := affected.collect(ctx, tx, itemID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
+			anew := slices.DeleteFunc(slices.Clone(rederived), func(f string) bool { return !slices.Contains(albumValueFields, f) })
+			if over, err := rewrittenTx(ctx, tx, fileID, anew, fileTrack, named); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			} else if over {
+				if err := ownValuesTx(ctx, tx, fileID, albumValueKeys); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+			}
 			if lockHeld, err = resolveAndLinkEntities(ctx, tx, s.log, resolveIn{itemID: itemID, tr: in.Track, place: trackPlace{path: in.File.Path},
-				priorPath: res.RelinkedFrom, fileID: fileID, held: held, ignoreLocks: !in.PreserveLocks}, affected); err != nil {
+				priorPath: res.RelinkedFrom, fileID: fileID, held: held, ignoreLocks: !in.PreserveLocks,
+				retagged: len(anew) > 0, back: res.FileCreated}, affected); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			if err := affected.collect(ctx, tx, itemID); err != nil {

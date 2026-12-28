@@ -238,7 +238,7 @@ func (m *mutator) EditEntity(ctx context.Context, entityType model.MergeEntity, 
 		}
 		rep := &model.EntityEditReport{
 			MergedInto: model.PID(res.MergedInto), Merges: mergesFromWire(res.Merges), MovedAlbums: toPIDs(res.MovedAlbums),
-			StripsOwed: res.StripsOwed, Written: res.Written,
+			StripsOwed: res.StripsOwed, ValuesOwed: res.ValuesOwed, Written: res.Written,
 		}
 		return rep, writeBackErr(entityPID, edits, res.WriteBackFailures)
 	}
@@ -272,7 +272,7 @@ func (m *mutator) Detach(ctx context.Context, itemPID model.PID, opts waxbin.Det
 		rep := &model.DetachReport{
 			ItemPID: itemPID, OldAlbumPID: model.PID(res.OldAlbumPID),
 			NewAlbumPID: model.PID(res.NewAlbumPID), NewReleaseGroupPID: model.PID(res.NewReleaseGroupPID),
-			StripsOwed: res.StripsOwed,
+			StripsOwed: res.StripsOwed, ValuesOwed: res.ValuesOwed,
 		}
 		return rep, writeBackErr(itemPID, nil, res.WriteBackFailures)
 	}

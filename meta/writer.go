@@ -41,6 +41,8 @@ type TagEdit struct {
 	// surrounding space as identifiers are written: the file keeps any other value the key
 	// holds, and one naming none of them is left as it was. Apply honors it.
 	Drop []string
+	// Fill writes Values only where the key holds nothing once Drop is off it.
+	Fill bool
 	// Book marks an edit of a book's field, which a scan reads by the audiobook conventions.
 	// A file naming the same authors or narrators (identity.SplitCredits) keeps its own marks
 	// between them, and one saying "(Unabridged)" after its title goes on saying it.
@@ -403,6 +405,8 @@ type WriteResult struct {
 	// Credits is what the write did to the lists beside each credit it was given (Credited),
 	// and for one that changed nothing what the file lists there.
 	Credits []model.CreditWrite
+	// Set is set by Apply: the keys it gave a value they did not hold.
+	Set []string
 }
 
 // unrepresentedCodes are the WaxLabel warning codes that mean the write was lossy:
@@ -595,8 +599,9 @@ func (w *Writer) Apply(ctx context.Context, path string, edits []TagEdit, opts .
 		return &WriteResult{Changed: false}, nil
 	}
 	var credits []model.CreditWrite
+	var keys []string
 	var yearWas int
-	record := applyEdits(edits, o, &credits)
+	record := applyEdits(edits, o, &credits, &keys)
 	res, err := writeTags(ctx, "meta.Writer.Apply", path, func(doc *waxlabel.Document, ed *waxlabel.Editor) error {
 		yearWas = readEdition(doc).Year
 		return record(doc, ed)
@@ -604,7 +609,7 @@ func (w *Writer) Apply(ctx context.Context, path string, edits []TagEdit, opts .
 	if err != nil {
 		return nil, err
 	}
-	res.Credits = credits
+	res.Credits, res.Set = credits, keys
 	release, edition := slices.ContainsFunc(edits, namesRelease), slices.ContainsFunc(edits, namesEdition)
 	if !res.Changed || !release && !edition {
 		return res, nil
@@ -667,7 +672,7 @@ func (w *Writer) Check(ctx context.Context, path string, edits []TagEdit) (lost 
 	if err := Replaceable(path); err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	_, warnings, err := prepareTags(ctx, op, path, applyEdits(edits, applyOptions{}, nil), nil)
+	_, warnings, err := prepareTags(ctx, op, path, applyEdits(edits, applyOptions{}, nil, nil), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -688,9 +693,9 @@ func FormRefused(err error) bool {
 		errors.Is(err, wlerr.ErrChainedStream) || errors.Is(err, wlerr.ErrUnalignedStream)
 }
 
-// applyEdits records Apply's edits on a parsed file, and in credits, when it is set, what they
-// do to the lists beside its credits.
-func applyEdits(edits []TagEdit, o applyOptions, credits *[]model.CreditWrite) tagEditor {
+// applyEdits records Apply's edits on a parsed file, and where they are set, in credits what they
+// do to the lists beside its credits and in keys the ones they give another value.
+func applyEdits(edits []TagEdit, o applyOptions, credits *[]model.CreditWrite, keys *[]string) tagEditor {
 	return func(doc *waxlabel.Document, ed *waxlabel.Editor) error {
 		// What the edits leave a tag holding, for the ones that change it.
 		left := map[tag.Key][]string{}
@@ -708,7 +713,15 @@ func applyEdits(edits []TagEdit, o applyOptions, credits *[]model.CreditWrite) t
 			}
 			k := waxlabel.ResolveAlias(tag.Key(e.Key))
 			held, _ := doc.Get(k)
+			if e.Fill {
+				if kept, _ := without(k, e, held); len(trimAll(kept)) > 0 {
+					e.Values = nil
+				} else {
+					e.Drop = nil
+				}
+			}
 			switch {
+			case e.Fill && len(e.Values) == 0 && len(e.Drop) == 0:
 			case len(e.people) > 0 && slices.Equal(creditedIn(k, held), e.people):
 			case !e.Book && editionList(k) && len(e.Values) > 0:
 				if model.JoinEditionValues(held) != model.JoinEditionValues(e.Values) {
@@ -722,13 +735,9 @@ func applyEdits(edits []TagEdit, o applyOptions, credits *[]model.CreditWrite) t
 			case len(e.Values) > 0:
 				set(k, e.Values...)
 			case len(e.Drop) > 0:
-				kept := slices.DeleteFunc(slices.Clone(held), func(v string) bool {
-					return slices.ContainsFunc(e.Drop, func(d string) bool {
-						return strings.EqualFold(strings.TrimSpace(v), strings.TrimSpace(d))
-					})
-				})
+				kept, dropped := without(k, e, held)
 				switch {
-				case len(kept) == len(held):
+				case !dropped:
 				case len(kept) == 0:
 					clear(k)
 				default:
@@ -736,6 +745,9 @@ func applyEdits(edits []TagEdit, o applyOptions, credits *[]model.CreditWrite) t
 				}
 			default:
 				clear(k)
+			}
+			if keys != nil && len(left[k]) > 0 {
+				*keys = append(*keys, e.Key)
 			}
 		}
 		for _, e := range edits {
@@ -761,6 +773,21 @@ func applyEdits(edits []TagEdit, o applyOptions, credits *[]model.CreditWrite) t
 		}
 		return nil
 	}
+}
+
+// without is the values a tag holds less those an edit drops, and whether it held one. A list
+// a scan reads the values of apart is dropped from the same way, however many tags hold it.
+func without(k tag.Key, e TagEdit, held []string) (kept []string, dropped bool) {
+	values := slices.Clone(held)
+	if editionList(k) && !e.Book {
+		values = model.EditionValues(model.JoinEditionValues(held))
+	}
+	kept = slices.DeleteFunc(slices.Clone(values), func(v string) bool {
+		return slices.ContainsFunc(e.Drop, func(d string) bool {
+			return strings.EqualFold(strings.TrimSpace(v), strings.TrimSpace(d))
+		})
+	})
+	return kept, len(kept) != len(values)
 }
 
 // readsAs reports whether a scan of a file holding held under k reads the one value an edit

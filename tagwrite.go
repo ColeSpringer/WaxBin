@@ -239,29 +239,30 @@ func r128Gain(rgDB float64) int {
 
 // writeEnrichmentTags mirrors what enrichment filled into the backing files: every item
 // field with an on-disk tag key (a track's genre, bpm, isrc, composer and year, a book's
-// asin, isbn, publisher, genre, year and narrator) plus an album's label and the album and
-// release-group ids it matched, fanned across the members. An id the edition tier decided
-// is not written, and an id goes on every member file or none (enrichedIDJoins in the
-// store). Off by default, and it runs at the end of an enrich pass. It shares
-// writeReplayGainTags' shape (disk I/O outside any transaction, an optimistic file-state
+// asin, isbn, publisher, genre, year and narrator) plus an album's label, barcode, catalog
+// number and country and the album and release-group ids it matched, fanned across the members.
+// An id the edition tier decided is not written, nor what it brought, and an id goes on every
+// member file or none (enrichedIDJoins in the store). Off by default, and it runs at the end of
+// an enrich pass. It shares writeReplayGainTags' shape (disk I/O outside any transaction, an optimistic file-state
 // update that a concurrent scan or move makes a no-op, per-file counts and diagnostics),
 // so read that first.
 //
 // What it writes is what is owed: every file whose enrichment values are newer than the
-// file's settle stamp (see enrichedTagSelect), or the scope's share of them for a scoped
-// run. A landed write settles the file at the newest value it carried, and so does a
-// value that can never land (a file WaxLabel refuses to write, a shared file), which is
-// diagnosed as lost or refused and counted as unrepresented rather than chased again. A
+// file's settle stamp (see enrichedTagSelect) or whose album has one the file was not settled
+// for, or the scope's share of them for a scoped run. A landed write settles the file for what
+// it carried, and so does a value that can never land (a file WaxLabel refuses to write, a
+// shared file), which is diagnosed as lost or refused and counted as unrepresented rather than
+// chased again. A
 // failed write settles nothing and records the writer's drift row, so a read-only mount
 // or a transient error costs one pass rather than the value, and a canceled pass or one
 // run with write-tags off leaves its files owed for the next pass that writes.
 //
-// An album's label rides the item rows, so a file carrying both an enriched field and
-// an enriched album label is opened once rather than twice. The members still owed the
-// label that the item walk does not open (a file with no enriched field of its own, or a
+// An album's values ride the item rows, so a file carrying both an enriched field and
+// an enriched value of its album's is opened once rather than twice. The members still owed
+// one that the item walk does not open (a file with no enriched field of its own, or a
 // virtual track's, which the item select drops) are written afterwards on their own. A
 // file several items share is refused wherever it is met, by the item walk when it
-// carries an enriched field of its own and by the label pass otherwise, so it is counted
+// carries an enriched field of its own and by the album pass otherwise, so it is counted
 // and settled once either way.
 //
 // Why it exists rather than the catalog simply keeping the values: the scanner rebuilds
@@ -282,7 +283,7 @@ func (l *Library) writeEnrichmentTags(ctx context.Context, scope *model.EnrichSc
 	if err != nil {
 		return enrichWriteCounts{}, err
 	}
-	// The members still owed an album's label or ids, fetched first so the item walk can
+	// The members still owed an album's values or ids, fetched first so the item walk can
 	// strike the ones it opens anyway; what is left is written on its own.
 	albums, err := l.store.EnrichedAlbumFiles(ctx, scope)
 	if err != nil {
@@ -364,7 +365,7 @@ func (l *Library) writeEnrichmentRows(ctx context.Context, rows []model.Enriched
 			return c, ctx.Err()
 		}
 		// The library may have been flagged read-only since the select. Nothing is
-		// written or settled, so the file and its label stay owed for the first pass
+		// written or settled, so the file and its album's values stay owed for the first pass
 		// after the flag clears.
 		if ro, err := l.store.LibraryReadOnly(ctx, r.LibraryID); err != nil {
 			return c, err
@@ -392,24 +393,20 @@ func (l *Library) writeEnrichmentRows(ctx context.Context, rows []model.Enriched
 				book, primary = r.ItemPID, r.FilePID
 			}
 		}
-		// The album's label and ids ride the row, so the one rewrite carries them and the
+		// The album's values and ids ride the row, so the one rewrite carries them and the
 		// file is struck from the leftovers. Only a track is ever an album member, so a
 		// book row carries none.
-		settleAt := r.Newest
-		if r.Label != "" {
-			settleAt = max(settleAt, r.LabelUpdatedAt)
-		}
 		r = owedRow(r)
 		albumID, groupID, stamps := held.keep(r.FilePID, r.AlbumMBID, r.ReleaseGroupMBID, r.AlbumMBIDAt, r.ReleaseGroupMBIDAt)
 		delete(leftover, r.FilePID)
-		if r.Newest <= r.SettledAt && r.Label == "" && albumID == "" && groupID == "" {
+		if r.Newest <= r.SettledAt && len(r.AlbumValues) == 0 && albumID == "" && groupID == "" {
 			// Only an id the pass holds brought the file, so nothing is written or settled.
 			continue
 		}
-		owe := albumOwed(r.Label, albumID, groupID)
+		owe := albumOwed(r.AlbumValues, albumID, groupID)
 		if r.Shared {
 			// Its tags belong to every item that shares it, so no per-item rewrite is
-			// safe. Refuse it the way the label pass and the edit write-back do, and
+			// safe. Refuse it the way the album pass and the edit write-back do, and
 			// settle it so the refusal is not repeated every pass. The settle runs per
 			// row, so the stamp lands on the newest value any of the sharing items
 			// carried rather than on whichever row came first.
@@ -418,7 +415,7 @@ func (l *Library) writeEnrichmentRows(ctx context.Context, rows []model.Enriched
 				c.unrepresented++
 				l.noteEnrichmentDrift(ctx, r.FilePID, string(r.Path), sharedFileRefusal)
 			}
-			l.settleEnrichmentWrite(ctx, r.FilePID, string(r.Path), settleAt, idStamps{})
+			l.settleEnrichmentWrite(ctx, r.FilePID, string(r.Path), r.Newest, idStamps{}, owe.settled(nil, nil)...)
 			if r.Kind == model.KindBook && r.IsPrimary {
 				abandoned[r.ItemPID] = model.FileDiagnostic{
 					Code: model.DiagTagWriteLost, Severity: model.SeverityWarn,
@@ -427,7 +424,7 @@ func (l *Library) writeEnrichmentRows(ctx context.Context, rows []model.Enriched
 			}
 			continue
 		}
-		failure, err := l.writeEnrichmentFile(ctx, w, r, owe, settleAt, stamps, held.refused[r.FilePID], &c)
+		failure, err := l.writeEnrichmentFile(ctx, w, r, owe, stamps, held.refused[r.FilePID], &c)
 		if err != nil {
 			return c, err
 		}
@@ -460,21 +457,12 @@ type idHold struct {
 }
 
 // owedRow is the row with only what the file still owes of its own: every field when
-// one is newer than the file's stamp, none when none is, and the label when it is newer.
+// one is newer than the file's stamp, none when none is.
 func owedRow(r model.EnrichedTagRow) model.EnrichedTagRow {
 	if r.Newest <= r.SettledAt {
 		r.Fields = nil
 	}
-	r.Label = owedLabel(r.Label, r.LabelUpdatedAt, r.SettledAt)
 	return r
-}
-
-// owedLabel is the label when it was written after the file's stamp, else empty.
-func owedLabel(label string, at, settledAt int64) string {
-	if at <= settledAt {
-		return ""
-	}
-	return label
 }
 
 // keep takes the held ids off a file's write: it returns the album's and the group's ids
@@ -529,14 +517,13 @@ func (l *Library) holdEnrichmentIDs(ctx context.Context, w *meta.Writer, rows []
 	for _, r := range rows {
 		if !r.Shared {
 			r = owedRow(r)
-			note(r.FilePID, r.LibraryID, r.Path, append(enrichmentEdits(r), albumOwed(r.Label, r.AlbumMBID, r.ReleaseGroupMBID).edits...),
+			note(r.FilePID, r.LibraryID, r.Path, append(enrichmentEdits(r), albumOwed(r.AlbumValues, r.AlbumMBID, r.ReleaseGroupMBID).edits...),
 				r.AlbumMBID, r.ReleaseGroupMBID)
 		}
 	}
 	for _, f := range albums {
 		if !f.Shared {
-			label := owedLabel(f.Label, f.LabelUpdatedAt, f.SettledAt)
-			note(f.FilePID, f.LibraryID, f.Path, albumOwed(label, f.AlbumMBID, f.ReleaseGroupMBID).edits, f.AlbumMBID, f.ReleaseGroupMBID)
+			note(f.FilePID, f.LibraryID, f.Path, albumOwed(f.Values, f.AlbumMBID, f.ReleaseGroupMBID).edits, f.AlbumMBID, f.ReleaseGroupMBID)
 		}
 	}
 	for _, f := range owed {
@@ -618,26 +605,67 @@ func heldForGood(err error, lost []string) bool {
 type idStamps struct{ album, group int64 }
 
 // albumEdits are the album values a member file's write carries beside its own: the tag
-// edits and the owed keys they pay.
+// edits, the owed keys they pay, and the values.
 type albumEdits struct {
-	edits []meta.TagEdit
-	owed  []string
+	edits  []meta.TagEdit
+	owed   []string
+	values []model.EnrichedValue
 }
 
-// albumOwed builds the edits for an album's label and its and its group's ids, each
+// settled is what a write settles the file for of the values: set are the keys it gave a value
+// they did not hold, and lost those it could not store as given.
+func (a albumEdits) settled(set, lost []string) []model.SettledValue {
+	var out []model.SettledValue
+	for _, v := range a.values {
+		s := model.SettledValue{Key: model.AlbumValueOwed(v.Field), Value: v.Value}
+		if slices.ContainsFunc(entityTagEditsForFields(model.MergeAlbum, map[string]string{v.Field: v.Value}), func(e meta.TagEdit) bool { return landed(e.Key, set, lost) }) {
+			s.Release = v.Release
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// landed reports whether a write gave the tag key a value it did not hold and the file stored it.
+func landed(key string, set, lost []string) bool {
+	return slices.Contains(set, key) && !slices.ContainsFunc(lost, func(k string) bool { return strings.EqualFold(k, key) })
+}
+
+// settledFields is settled for the values a release brought the row's book.
+func settledFields(r model.EnrichedTagRow, set, lost []string) []model.SettledValue {
+	var out []model.SettledValue
+	for _, f := range r.ReleaseFields {
+		value := r.Fields[f]
+		keys, _ := meta.BookFieldTagKeys(f)
+		if value != "" && slices.ContainsFunc(keys, func(k string) bool { return landed(k, set, lost) }) {
+			out = append(out, model.SettledValue{Key: f, Value: value, Release: r.ReleaseMBID})
+		}
+	}
+	return out
+}
+
+// albumOwed builds the edits for an album's values and its and its group's ids, an id
 // skipped when empty.
-func albumOwed(label, albumID, groupID string) albumEdits {
-	var out albumEdits
-	for _, v := range []struct {
+func albumOwed(values []model.EnrichedValue, albumID, groupID string) albumEdits {
+	out := albumEdits{values: values}
+	for _, v := range values {
+		for _, e := range entityTagEditsForFields(model.MergeAlbum, map[string]string{v.Field: v.Value}) {
+			if v.Found {
+				e.Fill, e.Drop = true, v.Strip
+			}
+			out.edits = append(out.edits, e)
+		}
+		out.owed = append(out.owed, model.AlbumValueOwed(v.Field))
+	}
+	for _, id := range []struct {
 		value, key, owed string
 	}{
-		{label, albumLabelTagKey, albumLabelOwedKey},
 		{albumID, albumIDTagKey, model.OwedAlbumMBID},
 		{groupID, groupIDTagKey, model.OwedReleaseGroupMBID},
 	} {
-		if v.value != "" {
-			out.edits = append(out.edits, meta.TagEdit{Key: v.key, Values: model.EditionValues(v.value)})
-			out.owed = append(out.owed, v.owed)
+		if id.value != "" {
+			out.edits = append(out.edits, meta.TagEdit{Key: id.key, Values: []string{id.value}})
+			out.owed = append(out.owed, id.owed)
 		}
 	}
 	return out
@@ -698,12 +726,11 @@ func lostBookIdentity(kind model.Kind, warnings []model.TagWriteWarning) bool {
 	return false
 }
 
-// The on-disk keys an album's label and its and its group's ids are written under, from
-// the same map the entity edit write-back reads.
+// The on-disk keys an album's and its group's ids are written under, from the same map the
+// entity edit write-back reads.
 var (
-	albumLabelTagKey = entityTagKey(model.MergeAlbum, "label")
-	albumIDTagKey    = entityTagKey(model.MergeAlbum, "mbid")
-	groupIDTagKey    = entityTagKey(model.MergeReleaseGroup, "mbid")
+	albumIDTagKey = entityTagKey(model.MergeAlbum, "mbid")
+	groupIDTagKey = entityTagKey(model.MergeReleaseGroup, "mbid")
 )
 
 func entityTagKey(et model.MergeEntity, field string) string {
@@ -714,9 +741,6 @@ func entityTagKey(et model.MergeEntity, field string) string {
 	return key
 }
 
-// albumLabelOwedKey is the key an album label's owed row is recorded under.
-const albumLabelOwedKey = string(model.MergeAlbum) + ".label"
-
 // writeEnrichmentFile applies one row's tag edits, plus any extra edits the caller folded
 // in for this same file, and records the outcome in c: the diagnostics, the write count,
 // the settle stamp, and the optimistic file-state update. A write that did not land comes
@@ -726,11 +750,11 @@ const albumLabelOwedKey = string(model.MergeAlbum) + ".label"
 // A clean write, or a row with nothing to write, comes back nil. A cancellation is
 // returned rather than recorded, since it says nothing about the file.
 //
-// settleAt is the newest enrichment value the edits carry, which is what the file is
+// r.Newest is the newest enrichment value the row's edits carry, which is what the file is
 // settled at once they land or are found unable to, and ids the same for the album and
 // group ids. album is how an album's values reach a member file without a second full
 // rewrite of that file.
-func (l *Library) writeEnrichmentFile(ctx context.Context, w *meta.Writer, r model.EnrichedTagRow, album albumEdits, settleAt int64, ids idStamps, refused error, c *enrichWriteCounts) (*model.FileDiagnostic, error) {
+func (l *Library) writeEnrichmentFile(ctx context.Context, w *meta.Writer, r model.EnrichedTagRow, album albumEdits, ids idStamps, refused error, c *enrichWriteCounts) (*model.FileDiagnostic, error) {
 	path := string(r.Path)
 	edits := append(enrichmentEdits(r), album.edits...)
 	if len(edits) == 0 {
@@ -739,7 +763,7 @@ func (l *Library) writeEnrichmentFile(ctx context.Context, w *meta.Writer, r mod
 		if err := l.store.PutFileDiagnostics(ctx, r.FilePID, model.OriginEnrichment, nil); err != nil {
 			l.log.Warn("enrichment diagnostics", "path", path, "err", err)
 		}
-		l.settleEnrichmentWrite(ctx, r.FilePID, path, settleAt, ids)
+		l.settleEnrichmentWrite(ctx, r.FilePID, path, r.Newest, ids)
 		return nil, nil
 	}
 	res, err := (*meta.WriteResult)(nil), refused
@@ -772,7 +796,7 @@ func (l *Library) writeEnrichmentFile(ctx context.Context, w *meta.Writer, r mod
 		// The file's other values settle as lost, but never its ids, which go on every
 		// member or none: one that stays owed holds them from the rest at the next pass.
 		if d.Code == model.DiagTagWriteLost {
-			l.noteEnrichmentLoss(ctx, r.FilePID, path, d, settleAt, idStamps{})
+			l.noteEnrichmentLoss(ctx, r.FilePID, path, d, r.Newest, idStamps{}, album.settled(nil, nil)...)
 		} else {
 			l.noteEnrichmentDrift(ctx, r.FilePID, path, d.Detail)
 		}
@@ -785,21 +809,21 @@ func (l *Library) writeEnrichmentFile(ctx context.Context, w *meta.Writer, r mod
 		l.log.Warn("enrichment owed settle", "path", path, "err", err)
 	}
 	var diags []model.FileDiagnostic
-	lost := false
+	var lost []string
 	for _, wn := range res.Warnings {
 		if wn.Code == meta.PostWriteWarningCode {
 			l.log.Warn("enrichment tag post-write", "path", path, "warning", wn.Message)
 		}
 		if wn.Unrepresented {
 			l.log.Warn("enrichment tag unrepresented", "path", path, "key", wn.Key, "warning", wn.Message)
-			lost = true
+			lost = append(lost, wn.Key)
 			diags = append(diags, model.FileDiagnostic{
 				Code: model.DiagTagWriteLost, Severity: model.SeverityWarn,
 				TagKey: wn.Key, Detail: wn.Message,
 			})
 		}
 	}
-	if lost {
+	if len(lost) > 0 {
 		c.unrepresented++
 	}
 	// Always called, even with nothing to record: the write landed, so the drift row a
@@ -807,7 +831,7 @@ func (l *Library) writeEnrichmentFile(ctx context.Context, w *meta.Writer, r mod
 	if err := l.store.PutFileDiagnostics(ctx, r.FilePID, model.OriginEnrichment, meta.MergeKeylessDiagnostics(diags)); err != nil {
 		l.log.Warn("enrichment diagnostics", "path", path, "err", err)
 	}
-	l.settleEnrichmentWrite(ctx, r.FilePID, path, settleAt, ids)
+	l.settleEnrichmentWrite(ctx, r.FilePID, path, r.Newest, ids, append(album.settled(res.Set, lost), settledFields(r, res.Set, lost)...)...)
 	// The bytes landed, so the settle and the state update below are earned, but a book
 	// identifier the container could not represent is still a failure to the caller: asin,
 	// isbn and edition feed identity.BookKey, so parts written with one the primary lacks
@@ -866,28 +890,28 @@ func (l *Library) noteTagWriteRefused(ctx context.Context, filePID model.PID, pa
 // noteEnrichmentLoss records a value that can never land, replacing the writer's set,
 // and settles the file: nothing about it is worth retrying, and a file left owed would
 // have the next pass write a book's parts without their primary.
-func (l *Library) noteEnrichmentLoss(ctx context.Context, filePID model.PID, path string, d model.FileDiagnostic, settleAt int64, ids idStamps) {
+func (l *Library) noteEnrichmentLoss(ctx context.Context, filePID model.PID, path string, d model.FileDiagnostic, settleAt int64, ids idStamps, values ...model.SettledValue) {
 	if err := l.store.PutFileDiagnostics(ctx, filePID, model.OriginEnrichment, []model.FileDiagnostic{d}); err != nil {
 		l.log.Warn("enrichment diagnostics", "path", path, "err", err)
 	}
-	l.settleEnrichmentWrite(ctx, filePID, path, settleAt, ids)
+	l.settleEnrichmentWrite(ctx, filePID, path, settleAt, ids, values...)
 }
 
-// settleEnrichmentWrite stamps the file as settled up to settleAt, and its ids up to
-// ids. A failure to stamp only costs a reopen on the next pass, so it is logged rather
+// settleEnrichmentWrite stamps the file as settled up to settleAt, its ids up to ids, and
+// for values. A failure to stamp only costs a reopen on the next pass, so it is logged rather
 // than surfaced.
-func (l *Library) settleEnrichmentWrite(ctx context.Context, filePID model.PID, path string, settleAt int64, ids idStamps) {
-	if err := l.store.SettleEnrichmentWrite(ctx, filePID, settleAt, ids.album, ids.group); err != nil {
+func (l *Library) settleEnrichmentWrite(ctx context.Context, filePID model.PID, path string, settleAt int64, ids idStamps, values ...model.SettledValue) {
+	if err := l.store.SettleEnrichmentWrite(ctx, filePID, settleAt, ids.album, ids.group, values...); err != nil {
 		l.log.Warn("enrichment settle", "path", path, "err", err)
 	}
 }
 
-// writeEnrichmentAlbumFiles writes an album's label and ids still owed to files the item
+// writeEnrichmentAlbumFiles writes an album's values and ids still owed to files the item
 // walk did not open: a member with no enriched field of its own, or a virtual track's
 // file, which the item select drops.
 //
 // A shared or virtual file is refused rather than opened: its tags belong to every item
-// that shares it, so the label is recorded as unsynced drift, counted as unrepresented,
+// that shares it, so the write is recorded as unsynced drift, counted as unrepresented,
 // and settled so the refusal is not repeated every pass. Such a file holds its album's
 // ids from every member, so it is never owed one. The rest go through
 // writeEnrichmentFile as a row with no fields of its own.
@@ -911,20 +935,19 @@ func (l *Library) writeEnrichmentAlbumFiles(ctx context.Context, w *meta.Writer,
 		if f.Shared {
 			c.unrepresented++
 			l.noteEnrichmentDrift(ctx, pid, path, sharedFileRefusal)
-			l.settleEnrichmentWrite(ctx, pid, path, f.LabelUpdatedAt, idStamps{})
+			l.settleEnrichmentWrite(ctx, pid, path, 0, idStamps{}, albumOwed(f.Values, "", "").settled(nil, nil)...)
 			continue
 		}
 		row := model.EnrichedTagRow{
 			FilePID: pid, Kind: model.KindTrack, Path: f.Path,
-			Size: f.Size, MTimeNS: f.MTimeNS, Newest: f.LabelUpdatedAt,
+			Size: f.Size, MTimeNS: f.MTimeNS,
 		}
-		label := owedLabel(f.Label, f.LabelUpdatedAt, f.SettledAt)
 		albumID, groupID, stamps := held.keep(pid, f.AlbumMBID, f.ReleaseGroupMBID, f.AlbumMBIDAt, f.ReleaseGroupMBIDAt)
-		if label == "" && albumID == "" && groupID == "" {
+		if len(f.Values) == 0 && albumID == "" && groupID == "" {
 			continue
 		}
-		owe := albumOwed(label, albumID, groupID)
-		if _, err := l.writeEnrichmentFile(ctx, w, row, owe, f.LabelUpdatedAt, stamps, held.refused[pid], c); err != nil {
+		owe := albumOwed(f.Values, albumID, groupID)
+		if _, err := l.writeEnrichmentFile(ctx, w, row, owe, stamps, held.refused[pid], c); err != nil {
 			return err
 		}
 	}
@@ -933,7 +956,7 @@ func (l *Library) writeEnrichmentAlbumFiles(ctx context.Context, w *meta.Writer,
 
 // enrichWriteCounts tallies one enrichment write-back pass. unrepresented counts files
 // whose value could not land and will not be retried: a lossy write, a file WaxLabel
-// refuses to write, or a shared file refused for the label. failed counts files a later
+// refuses to write, or a shared file refused for its album's values. failed counts files a later
 // pass retries. skipped counts parts left unwritten because their book's primary part
 // could not be written.
 type enrichWriteCounts struct {

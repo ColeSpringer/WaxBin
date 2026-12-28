@@ -112,8 +112,9 @@ type Config struct {
 	// for external players. Never writes a locked-format's audio (essence-verified).
 	WriteReplayGainTags bool `json:"write_replaygain_tags,omitempty"`
 	// WriteEnrichmentTags, when true, makes the enrich pass write what enrichment filled
-	// back into files on disk: every filled field with a tag key, and an album's label and
-	// the album and release-group ids it matched across its members. Off by default, like
+	// back into files on disk: every filled field with a tag key, and across an album's
+	// members its label, barcode, catalog number and country and the album and release-group
+	// ids it matched. Off by default, like
 	// its ReplayGain sibling. Unlike that one it is not only a mirror: the scanner
 	// rebuilds these columns from tags, so a value that never reaches the file is cleared
 	// by the next content-changed rescan. An unlimited, unscoped pass writes every value

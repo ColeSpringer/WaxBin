@@ -3,6 +3,7 @@ package waxbin
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -33,7 +34,9 @@ type EntityEditOptions struct {
 	// track its year by it, so an original date written there moves that year too. Clearing an
 	// mbid strips that one id from the
 	// files, which is what makes the clear survive the next scan that re-resolves them, and
-	// with it any id an earlier clear left owed on them.
+	// with it any id an earlier clear left owed on them. Clearing or changing an album's takes off
+	// them too what enrichment wrote there by the one it had: a label, a barcode, a catalog number
+	// or a country. A file that states another of its own keeps it.
 	//
 	// An artist's id goes into every file that names the artist as its artist or album
 	// artist, a guest included, in the list the file keeps beside that credit
@@ -100,11 +103,14 @@ func (o EntityEditOptions) Attribution() model.Attribution {
 // the returned report names so a caller does not go on talking about a pid that is gone;
 // only such a merging clear is refused alongside another field, with CodeConflict naming
 // the survivor to edit instead, since the merge deletes the row those other values were
-// written to. The report's Merges names every entity the clear merged into another, each
+// written to. An album's mbid sent without a lock beside other fields, as the release matcher
+// guessed it, is no edit of the id either: one sent alone or locked is what confirms the guess.
+// The report's Merges names every entity the clear merged into another, each
 // with the one it went into: the entity itself when it merged into its twin, and every
 // album the re-key carried onto a key another album held. Moving an artist's or a release
 // group's id, a clear or a correction, takes back what enrichment matched on the old one
-// and queues the entity to be decided again under the id it holds; an artist cleared with
+// and queues the entity to be decided again under the id it holds, as moving an album's takes
+// back its values and cover found by the old one; an artist cleared with
 // the lock on is still asked by name, and that match lands nothing on it, nor is a portrait
 // fetched for it by name.
 //
@@ -135,6 +141,10 @@ func (l *Library) EditEntity(ctx context.Context, entityType model.MergeEntity, 
 		return nil, err
 	}
 	var wbErr error
+	if rep.IDKept {
+		edits = maps.Clone(edits)
+		delete(edits, "mbid")
+	}
 	if opts.WriteBack {
 		if entityType == model.MergeArtist {
 			wbErr = l.writeBackArtist(ctx, entityPID, edits, rep)
@@ -142,14 +152,21 @@ func (l *Library) EditEntity(ctx context.Context, entityType model.MergeEntity, 
 			wbErr = l.writeBackEntity(ctx, entityType, entityPID, edits, rep)
 		}
 	}
-	if key, clears := entityClearKey(entityType, edits); clears {
+	key, clears := entityClearKey(entityType, edits)
+	_, editsID := edits["mbid"]
+	if clears || editsID && entityType == model.MergeAlbum {
 		of := rep.MemberPIDs
 		if entityType == model.MergeArtist {
 			of = rep.CreditedPIDs
 		}
 		ctx := context.WithoutCancel(ctx) // a canceled write-back leaves strips to report
 		files, err := l.store.MemberFiles(ctx, of)
-		rep.StripsOwed = l.stripsOwed(ctx, files, err, key)
+		if clears {
+			rep.StripsOwed = l.stripsOwed(ctx, files, err, key)
+		}
+		if entityType == model.MergeAlbum {
+			rep.ValuesOwed = l.stripsOwed(ctx, files, err, foundValuesOwed...)
+		}
 	}
 	return rep, wbErr
 }
@@ -183,7 +200,7 @@ func (l *Library) stripsOwed(ctx context.Context, files []model.ItemFileRef, err
 
 // entityOwedKeys names the owed keys an entity write-back pays on the member files it
 // writes (model.DiagTagWriteOwed): "<entity>.<field>" for each edited field it fans out.
-// What a clear strips is paid apart (stripOwedIDs).
+// What a clear strips is paid apart (stripOwed).
 func entityOwedKeys(entityType model.MergeEntity, edits map[string]string) []string {
 	var out []string
 	for field, v := range edits {
@@ -251,18 +268,16 @@ func (l *Library) writeBackEntity(ctx context.Context, entityType model.MergeEnt
 			}
 		}
 	}
-	var cut error
-	switch {
-	case clears:
-		// A file strips what its owed row holds: the ids this clear took back that it can
-		// name, and an earlier clear's.
-		cut = l.stripOwedIDs(ctx, "waxbin.EditEntity", files, []string{idKey}, tagEdits, nil, nil, owed, wbErr)
-	case len(tagEdits) > 0:
-		cut = l.writeBackFiles(ctx, "waxbin.EditEntity", model.OriginEdit, files, wbErr, nil, owed,
-			wholeFile(func(w *meta.Writer, path string) (*meta.WriteResult, error) {
-				return w.Apply(ctx, path, tagEdits)
-			}))
+	// A file strips what its owed rows hold: the ids this clear took back that it can name, and
+	// what enrichment wrote in it by the id an album had before, an earlier edit's among them.
+	var strips []string
+	if clears {
+		strips = append(strips, idKey)
 	}
+	if _, editsID := edits["mbid"]; editsID && entityType == model.MergeAlbum {
+		strips = append(strips, foundValuesOwed...)
+	}
+	cut := l.stripOwed(ctx, "waxbin.EditEntity", files, strips, tagEdits, nil, nil, owed, wbErr)
 	ctx = context.WithoutCancel(ctx) // what follows from the files written is due after a cancel too
 	// A file that took the id names it, which a later clear reads from enrichment's stamp
 	// when the id is enrichment's.
@@ -482,21 +497,39 @@ func entityClearKey(entityType model.MergeEntity, edits map[string]string) (stri
 	return "", false
 }
 
-// releaseIDTags are the tags the owed release ids name on disk.
-var releaseIDTags = map[string]string{
-	model.OwedAlbumMBID:        "MUSICBRAINZ_ALBUMID",
-	model.OwedReleaseGroupMBID: "MUSICBRAINZ_RELEASEGROUPID",
+// foundValuesOwed are the owed keys of the album values enrichment finds by the album's id and
+// writes in the files.
+var foundValuesOwed = []string{model.AlbumValueOwed("label"), model.AlbumValueOwed("barcode"),
+	model.AlbumValueOwed("catalog_number"), model.AlbumValueOwed("country")}
+
+// stripTags are the tags on disk an owed key whose row can carry a strip names.
+func stripTags(key string) []meta.TagEdit {
+	switch key {
+	case model.OwedAlbumMBID:
+		return []meta.TagEdit{{Key: albumIDTagKey}}
+	case model.OwedReleaseGroupMBID:
+		return []meta.TagEdit{{Key: groupIDTagKey}}
+	}
+	if field, ok := strings.CutPrefix(key, "album."); ok {
+		return []meta.TagEdit{{Key: entityTagKey(model.MergeAlbum, field)}}
+	}
+	var out []meta.TagEdit
+	keys, _ := meta.BookFieldTagKeys(key)
+	for _, k := range keys {
+		out = append(out, meta.TagEdit{Key: k, Book: true})
+	}
+	return out
 }
 
-// stripOwedIDs writes what files owe of the release ids keys names, with the value edits
-// riding along, and pays it once a write lands. Each file takes off, per key, what its
-// owed row records, which a clear or a detach notes only where the file can name the id, and the
-// lists beside its credits go with credited (applyCredited).
-// A strip of every value clears the tag, and ids come off by value (meta.TagEdit.Drop), so
-// a file naming an id nobody took back, such as one a merge brought in, keeps it. Files
-// taking the same edits are written in one pass, and a file with nothing to write is left
-// out.
-func (l *Library) stripOwedIDs(ctx context.Context, op string, files []model.ItemFileRef, keys []string,
+// stripOwed writes what files owe the strip of under keys, with the value edits riding along,
+// and pays it once a write lands. Each file takes off, per key, what its owed row records, which
+// is noted only where the file can hold it, and the lists beside its credits go with credited
+// (applyCredited). A strip of every value clears the tag, and any other comes off by value
+// (meta.TagEdit.Drop), so a file naming an id nobody took back, such as one a merge brought in,
+// keeps it. A tag the value edits set is replaced whole, unless they give it the value the file is
+// to give up, as a form sent back whole does: the catalog took that value from the edit. Files taking the same edits are written
+// in one pass, and a file with nothing to write is left out.
+func (l *Library) stripOwed(ctx context.Context, op string, files []model.ItemFileRef, keys []string,
 	values []meta.TagEdit, credited []meta.Credited, refusals, settles []string, wbErr *WriteBackError) error {
 	pids := make([]model.PID, len(files))
 	for i, ref := range files {
@@ -530,11 +563,21 @@ func (l *Library) stripOwedIDs(ctx context.Context, op string, files []model.Ite
 			if strip.Empty() {
 				continue
 			}
-			e := meta.TagEdit{Key: releaseIDTags[key]}
-			if !strip.All {
-				e.Drop = strip.IDs
+			for _, e := range stripTags(key) {
+				if i := slices.IndexFunc(edits, func(v meta.TagEdit) bool { return v.Key == e.Key }); i >= 0 {
+					if strip.All || len(edits[i].Values) == 0 || slices.ContainsFunc(edits[i].Values, func(v string) bool {
+						return !slices.ContainsFunc(strip.IDs, func(s string) bool { return strings.EqualFold(s, v) })
+					}) {
+						continue
+					}
+					edits = slices.Delete(edits, i, i+1)
+				}
+				if !strip.All {
+					e.Drop = strip.IDs
+				}
+				edits = append(edits, e)
 			}
-			edits, strips = append(edits, e), append(strips, key)
+			strips = append(strips, key)
 			fmt.Fprintf(&sig, "%s=%t%q;", key, strip.All, strip.IDs)
 		}
 		if len(edits) == 0 {
@@ -563,7 +606,7 @@ func (l *Library) stripOwedIDs(ctx context.Context, op string, files []model.Ite
 // entityTagEditsForFields maps a committed entity edit to the on-disk tags that fan out
 // across the member files. A field with no fanned tag is skipped: a type stays DB-only, and
 // an artist's id goes beside the artist's credits (writeBackArtist). A cleared id is skipped
-// too, since what a clear takes off the files is stripOwedIDs' business, not a value fan.
+// too, since what a clear takes off the files is stripOwed's business, not a value fan.
 // Values are trimmed and identifier-normalized the way the store normalized them before
 // commit (barcode and country both dispatch through NormalizeIdentifierField), so the fanned
 // tag always carries the stored form, a label or catalog number as a value each. A value empty

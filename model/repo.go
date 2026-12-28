@@ -555,20 +555,21 @@ type EnrichedTagRow struct {
 	IsPrimary bool // the part a book re-anchor should read back from
 	// Shared reports a file several items back, or one carrying an offset window. Its
 	// tags belong to every item that shares it, so the write-back refuses it the way the
-	// album-label pass and the edit write-back do.
+	// album pass and the edit write-back do.
 	Shared bool
 	// Newest is the unix ns of the newest enrichment value on the item, which is what
 	// a settled write records against the file. Fields may be empty when a rescan
 	// cleared the values the provenance rows still name; the file is settled either way.
 	Newest int64
-	// Label is the track's album label when enrichment wrote it, with the unix ns of
-	// that write, so the one rewrite carries it; both are zero for a book or an album
-	// with no enrichment label.
-	Label          string
-	LabelUpdatedAt int64
-	// SettledAt is the file's own stamp: a value of the item's or the label newer than it
-	// is owed, and one not newer is on the file already or was settled as lost.
+	// AlbumValues are the values enrichment wrote on the track's album that the file is owed,
+	// so the one rewrite carries them; there are none for a book.
+	AlbumValues []EnrichedValue
+	// SettledAt is the file's own stamp: a value of the item's newer than it is owed, and one
+	// not newer is on the file already or was settled as lost.
 	SettledAt int64
+	// ReleaseMBID is the MusicBrainz release that brought a book the ReleaseFields among Fields.
+	ReleaseMBID   string
+	ReleaseFields []string
 	// AlbumMBID and ReleaseGroupMBID are the ids enrichment matched for the track's
 	// album and its group, each empty unless owed: written by a provider other than the
 	// edition tier, still the entity's id, newer than the file's stamp for it, and one
@@ -981,12 +982,27 @@ type JobStore interface {
 	ReclaimOrphans(ctx context.Context, ts int64) (int, error)
 }
 
+// EnrichedValue is one edition value enrichment wrote on an album (label, barcode,
+// catalog_number or country) that a file is owed. Found says a lookup filled it, so a value the
+// file has of its own stands, once Strip, what the file is to give up, is off it; one a host set
+// goes over it. Release is the MusicBrainz release it came of, "" for none.
+type EnrichedValue struct {
+	Field, Value string
+	Found        bool
+	Release      string
+	Strip        []string
+}
+
+// SettledValue is a value of its album's or its book's that a tag write settled for a file, by
+// the key it is owed under (AlbumValueOwed, or the book's field). Release is the release it came
+// of where the write put it in the file, "" where the file had it or could not take it.
+type SettledValue struct{ Key, Value, Release string }
+
 // EnrichedAlbumFile is one member file still owed what enrichment wrote on its album or
-// release group: the album's label, with when enrichment wrote it, and the album's and
-// the group's MusicBrainz ids, each empty when not owed, with the stamps a write carrying
-// them settles (as on EnrichedTagRow). These live on the entity rows rather than on any
-// item, so they have no field_provenance row of their own to ride the per-item write-back
-// select on.
+// release group: the album's values, and the album's and the group's MusicBrainz ids, each
+// empty when not owed, with the stamps a write carrying them settles (as on EnrichedTagRow).
+// These live on the entity rows rather than on any item, so they have no field_provenance row
+// of their own to ride the per-item write-back select on.
 type EnrichedAlbumFile struct {
 	FilePID   PID
 	LibraryID int64 // the file's library, which the write loop re-checks for read-only
@@ -997,9 +1013,7 @@ type EnrichedAlbumFile struct {
 	// write-back refuses rather than rewrites for one of them.
 	Shared bool
 
-	Label              string
-	LabelUpdatedAt     int64 // unix ns the label's curation row was written
-	SettledAt          int64 // the file's stamp, which a newer label is owed past
+	Values             []EnrichedValue
 	AlbumMBID          string
 	AlbumMBIDAt        int64
 	ReleaseGroupMBID   string

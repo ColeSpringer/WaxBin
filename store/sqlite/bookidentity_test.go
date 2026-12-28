@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -376,5 +377,70 @@ func TestVerifyCatchesISBNKeyDrift(t *testing.T) {
 	}
 	if rep.BookISBNKeyDrift != 1 || rep.Consistent() {
 		t.Errorf("report = %+v, want one isbn-key drift and an inconsistent verdict", rep)
+	}
+}
+
+// TestAPartWithoutTheIdentifierABookWasGivenJoinsIt: the pass found an audiobook's ASIN and wrote it
+// into the parts there were, which keys the book by it. One added later states none and is a part of
+// it all the same. A book whose own files state the ASIN is another edition than one that has none.
+func TestAPartWithoutTheIdentifierABookWasGivenJoinsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	part := func(n int, asin, edition string) bookSpec {
+		s := strconv.Itoa(n)
+		return bookSpec{path: "/lib/Dune/" + s + ".m4b", essence: "dune-" + s, content: "dune-" + s + asin, title: "Dune", author: "Frank Herbert", asin: asin, edition: edition, position: n, preserveLocks: true}
+	}
+	for _, c := range []struct {
+		name    string
+		by      string // who gave the ASIN, "" for the files
+		edition string // the later part's
+		books   int
+		as      func(*bookSpec)
+	}{
+		{"found by the pass", "enrichment", "", 1, nil},
+		{"given by a person", "user", "", 1, nil},
+		{"the files' own", "", "", 2, nil},
+		{"another edition", "enrichment", "Abridged", 2, nil},
+		{"on a disc of its own", "enrichment", "", 1, func(s *bookSpec) { s.path = "/lib/Dune/CD2/1.m4b" }},
+		{"another recording in its own folder", "enrichment", "", 2, func(s *bookSpec) { s.path = "/lib/Dune (Simon Vance)/2.m4b" }},
+		{"another recording beside it", "enrichment", "", 2, func(s *bookSpec) { s.position = 1 }},
+		{"a part it had in another folder", "enrichment", "", 1, func(s *bookSpec) { s.path = "/lib/Dune (part two)/2.m4b" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			tagged := "B002V1OF70"
+			if c.by != "" {
+				tagged = ""
+			}
+			later := part(2, "", c.edition)
+			if c.as != nil {
+				c.as(&later)
+			}
+			book := putBook(t, st, lib.ID, part(1, tagged, ""))
+			if strings.HasPrefix(c.name, "a part it had") {
+				putBook(t, st, lib.ID, later)
+			}
+			switch c.by {
+			case "enrichment":
+				if err := st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: int64(scalarInt(t, st, "SELECT item_id FROM book")), PID: book.ItemPID, Matched: true, ASIN: "B002V1OF70"}); err != nil {
+					t.Fatal(err)
+				}
+			case "user":
+				if err := st.EditItemField(ctx, book.ItemPID, "asin", "B002V1OF70", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := st.RekeyBook(ctx, book.ItemPID, "asin:b002v1of70"); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				putBook(t, st, lib.ID, later)
+				if n := scalarInt(t, st, "SELECT COUNT(*) FROM book"); n != c.books {
+					t.Errorf("%d books, want %d", n, c.books)
+				}
+			}
+			assertVerifyClean(t, st)
+		})
 	}
 }

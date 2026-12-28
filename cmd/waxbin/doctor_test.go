@@ -40,7 +40,7 @@ func TestDoctorPrintsEnrichmentPhases(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("doctor output has no enabled enrichment line:\n%s", out)
 	}
-	line := "\n                phases: artist, release-group, album-release, group-art, album-art, book, lyrics\n"
+	line := "\n                phases: artist, release-group, album-release, album-facts, group-art, album-art, book, lyrics\n"
 	if !strings.Contains(out[i:], line) {
 		t.Errorf("doctor output lacks the phase line %q under enrichment:\n%s", strings.TrimSpace(line), out)
 	}

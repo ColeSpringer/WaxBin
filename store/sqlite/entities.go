@@ -34,6 +34,11 @@ type resolveIn struct {
 	// ignoreLocks is a scan told to take the files' word over a locked release id. A caller that is
 	// no scan has nothing a lock could hold (lockedReleaseIDs).
 	ignoreLocks bool
+	// retagged is a scan whose file states another label, barcode, catalog number, country or medium
+	// than it did: a tagger wrote the set, and what it left as it was is the file's own too.
+	retagged bool
+	// back is a scan of a file that has a row only from it, which may be one the catalog had before.
+	back bool
 }
 
 // resolveAndLinkEntities resolves the normalized entities a scanned track
@@ -157,6 +162,19 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in reso
 		nullInt64(artistID), nullInt64(albumArtistID), nullInt64(albumID), itemID); err != nil {
 		return lockHeld, err
 	}
+	// What the pass wrote in the file by the id of the album it leaves is none of the other's. An
+	// album that goes along with its songs has the values still, and then nothing is owed.
+	moved := priorAlbumID.Valid && priorAlbumID.Int64 != albumID
+	if in.retagged && moved {
+		err = ownValuesTx(ctx, tx, fileID, albumValueKeys)
+	} else if in.back {
+		err = oweItemStripsTx(ctx, tx, itemID, fileID)
+	} else if moved {
+		err = oweItemStripsTx(ctx, tx, itemID, 0)
+	}
+	if err != nil {
+		return lockHeld, err
+	}
 	// A folder move re-keys the album, so carry the drained row's identity and
 	// attachments onto the new one rather than leaving it to ghost (scanreconcile.go).
 	// The merge it may perform repoints this track's FK, so nothing below may hold on
@@ -236,6 +254,9 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in reso
 	// A read says which ids the file carries; a move without one owes them outright.
 	if fileID != 0 {
 		if err := idsFollowTrackTx(ctx, tx, itemID, fileID, &in.tr, bothIDs); err != nil {
+			return lockHeld, err
+		}
+		if err := reopenLostValuesTx(ctx, tx, itemID, fileID); err != nil {
 			return lockHeld, err
 		}
 	} else if err := idsFollowMoveTx(ctx, tx, itemID, priorAlbumID); err != nil {
@@ -388,10 +409,11 @@ func movedOnlyTx(ctx context.Context, tx *sql.Tx, albumID int64, tr model.Track,
 // values ("album.label", "artist.sort") from an item's files once the item sits on another
 // one and the one it left still stands: those files owe it nothing more. An entity merged
 // into the new one is the same identity carried over, so its rows stay, and so do the
-// release ids, which are what still ties a file to the album it left, and the artist ids, which
-// go by everybody the item credits (settleArtistIDsOwedTx). resolved is the id
-// the resolve linked, so an item it left where it was costs nothing to check; a re-key
-// reconcile can still repoint the album after it, which the probe reads.
+// release ids, which are what still ties a file to the album it left, the values the file is
+// to give up, and the artist ids, which go by everybody the item credits
+// (settleArtistIDsOwedTx). resolved is the id the resolve linked, so an item it left where it
+// was costs nothing to check; a re-key reconcile can still repoint the album after it, which
+// the probe reads.
 func dropLeftEntityOwedTx(ctx context.Context, tx *sql.Tx, itemID int64, entity string, prior sql.NullInt64, resolved int64) error {
 	if !prior.Valid || prior.Int64 == resolved {
 		return nil
@@ -404,7 +426,7 @@ func dropLeftEntityOwedTx(ctx context.Context, tx *sql.Tx, itemID int64, entity 
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM file_diagnostic
 		WHERE file_id IN (SELECT file_id FROM item_file WHERE item_id = ?) AND origin = ? AND code = ?
-		AND substr(tag_key, 1, ?) = ? AND tag_key NOT IN (?, ?, ?)`,
+		AND substr(tag_key, 1, ?) = ? AND tag_key NOT IN (?, ?, ?) AND strip = ''`,
 		itemID, string(model.OriginEdit), string(model.DiagTagWriteOwed), len(entity)+1, entity+".",
 		model.OwedAlbumMBID, model.OwedReleaseGroupMBID, model.OwedArtistMBID)
 	if err != nil || entity != string(model.MergeAlbum) {

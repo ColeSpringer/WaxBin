@@ -2,6 +2,7 @@ package waxbin
 
 import (
 	"context"
+	"slices"
 
 	"github.com/colespringer/waxbin/model"
 )
@@ -36,8 +37,9 @@ type DetachOptions struct {
 // With opts.WriteBack the member's files also lose the MUSICBRAINZ_ALBUMID tag, and the
 // MUSICBRAINZ_RELEASEGROUPID tag when the member left its release group too, each on a
 // file naming an id of what it left, which is what makes the detach survive a rescan. A
-// file naming none owes nothing, and the report's StripsOwed counts those still owing one
-// once the call is done. Write-back runs after the catalog change committed, so a file
+// file naming none owes nothing. What enrichment wrote in the files by the id of the album
+// goes with it. The report's StripsOwed and ValuesOwed count the files still owing one and the
+// other once the call is done. Write-back runs after the catalog change committed, so a file
 // that cannot be written is reported through a *WriteBackError while the detach itself
 // stands.
 //
@@ -61,6 +63,7 @@ func (l *Library) Detach(ctx context.Context, itemPID model.PID, opts DetachOpti
 	ctx = context.WithoutCancel(ctx) // a canceled write-back leaves strips to report
 	files, err := l.store.ItemFiles(ctx, itemPID)
 	rep.StripsOwed = l.stripsOwed(ctx, files, err, releaseIDsOwed...)
+	rep.ValuesOwed = l.stripsOwed(ctx, files, err, foundValuesOwed...)
 	return rep, wbErr
 }
 
@@ -69,8 +72,9 @@ func (l *Library) Detach(ctx context.Context, itemPID model.PID, opts DetachOpti
 var releaseIDsOwed = []string{model.OwedAlbumMBID, model.OwedReleaseGroupMBID}
 
 // writeBackDetach takes off a detached member's files the release ids their owed rows
-// name: each tag whole that the detach left and the file names, and what an earlier strip
-// still owes, which is all a call that only finished one has.
+// name: each tag whole that the detach left and the file names, what enrichment wrote in the
+// file by the album's, and what an earlier strip still owes, which is all a call that only
+// finished one has.
 func (l *Library) writeBackDetach(ctx context.Context, rep *model.DetachReport) error {
 	files, err := l.store.ItemFiles(ctx, rep.ItemPID)
 	if err != nil {
@@ -80,7 +84,7 @@ func (l *Library) writeBackDetach(ctx context.Context, rep *model.DetachReport) 
 	if len(files) == 0 {
 		return wbErr.noFiles()
 	}
-	if err := l.stripOwedIDs(ctx, "waxbin.Detach", files, releaseIDsOwed, nil, nil, nil, nil, wbErr); err != nil {
+	if err := l.stripOwed(ctx, "waxbin.Detach", files, slices.Concat(releaseIDsOwed, foundValuesOwed), nil, nil, nil, nil, wbErr); err != nil {
 		return err
 	}
 	return wbErr.result()

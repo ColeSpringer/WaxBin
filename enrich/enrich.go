@@ -70,6 +70,10 @@ type Store interface {
 	// matchable evidence (a release identifier, or a medium or country) but no release
 	// MBID, under a release group that has one.
 	AlbumsNeedingReleaseMatch(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, ids []int64) ([]model.EnrichTarget, error)
+	// AlbumsNeedingFacts returns the next keyset page of albums that hold a release MBID and
+	// lack one of the values their release says: label, barcode, catalog number, country or
+	// medium.
+	AlbumsNeedingFacts(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, ids []int64) ([]model.EnrichTarget, error)
 	// ReleaseGroupsNeedingArt returns the next keyset page of release groups the
 	// group-art backfill should ask about: they carry a title, no whole-entity art lock,
 	// and an empty slot slots names as askable. An MBID rides along when the catalog has
@@ -144,6 +148,10 @@ type Store interface {
 	// as owed so the album is asked again. It writes no art: the album-art phase keys on the
 	// stored identifiers instead.
 	ApplyAlbumReleaseMatch(ctx context.Context, in model.AlbumReleaseMatch) error
+	// ApplyAlbumFacts fills an album's empty, unlocked edition values from the release its id
+	// names and records the marker of the lookup, a miss included. An album that has come to
+	// hold another id since the lookup asked takes neither.
+	ApplyAlbumFacts(ctx context.Context, in model.AlbumFacts) error
 	ApplyBookEnrichment(ctx context.Context, in model.BookEnrichment) error
 	// ApplyLyricsEnrichment attaches a track's resolved lyrics, only when it has none
 	// (fill-when-empty), and records the per-recording enrichment marker, settled by
@@ -553,10 +561,14 @@ type Result struct {
 	ReleaseGroupsMatched  int
 	AlbumsSearched        int
 	AlbumsMatched         int
-	BooksEnriched         int
-	BooksMatched          int
-	LyricsEnriched        int
-	LyricsMatched         int
+	// AlbumFactsEnriched and AlbumFactsMatched count the identified albums whose release was
+	// looked up for the values they lack, and those MusicBrainz knows the release of.
+	AlbumFactsEnriched int
+	AlbumFactsMatched  int
+	BooksEnriched      int
+	BooksMatched       int
+	LyricsEnriched     int
+	LyricsMatched      int
 	// GroupArtEnriched and GroupArtMatched count release groups the group-art backfill
 	// phase walked, and the ones some provider answered for: entities, like every other
 	// Enriched/Matched pair here. The images land in ArtFetched and AuxArtFetched with
@@ -603,7 +615,7 @@ type Result struct {
 	// until it is forced again. They are in no phase's figures and count against --limit.
 	Unanswered int
 	// Stalled names the phases whose sweep ended early because every provider serving
-	// them had dropped out of the pass, MusicBrainz for its own four. Their remaining targets
+	// them had dropped out of the pass, MusicBrainz for its own five. Their remaining targets
 	// were not walked and keep whatever marker they had, as a --limit cutoff leaves them.
 	Stalled []model.EnrichPhase
 
@@ -627,7 +639,7 @@ type Result struct {
 	// with nothing to write. Unrepresented counts files whose value cannot land and is
 	// not retried: a lossy write (a key the format could not store, or content the
 	// rewrite dropped), a file the tag library refuses to write, or a shared file
-	// refused for an album label. Failed counts files the next pass that writes tags
+	// refused for its album's values. Failed counts files the next pass that writes tags
 	// retries. Skipped counts parts left unwritten because their book's primary part
 	// could not be written.
 	TagsWritten       int
@@ -655,7 +667,7 @@ type Result struct {
 // Every phase that can run must appear, since this is both the --limit tally and the
 // heartbeat's numerator against CountEntitiesNeedingEnrichment.
 func (r *Result) total() int {
-	return r.Unanswered + r.ArtistsEnriched + r.ReleaseGroupsEnriched + r.AlbumsSearched +
+	return r.Unanswered + r.ArtistsEnriched + r.ReleaseGroupsEnriched + r.AlbumsSearched + r.AlbumFactsEnriched +
 		r.GroupArtEnriched + r.ArtistArtEnriched + r.AlbumArtEnriched + r.BooksEnriched +
 		r.LyricsEnriched + r.TrackFieldsEnriched + r.BookFieldsEnriched + r.AlbumFieldsEnriched
 }
@@ -914,6 +926,20 @@ func (s *Service) phases(st *runState, res *Result, scope *model.EnrichScope) []
 			},
 		})
 	}
+	// An identified album's release says the rest of its edition. After the match, so an id that
+	// landed a moment ago is asked by in the same pass, and ahead of the art and fields phases,
+	// whose providers can go by the barcode it brings.
+	if identityRuns(albumIDs) {
+		phases = append(phases, phase{
+			key: model.EnrichPhaseAlbumFacts, spine: true, enriched: &res.AlbumFactsEnriched, matched: &res.AlbumFactsMatched, reach: &res.Reach.AlbumIDs,
+			fetch: func(ctx context.Context, q model.EnrichQueueOptions, after int64, lim int) ([]model.EnrichTarget, error) {
+				return s.store.AlbumsNeedingFacts(ctx, q, after, lim, albumIDs)
+			},
+			enrich: func(ctx context.Context, t model.EnrichTarget) (outcome, error) {
+				return s.enrichAlbumFacts(ctx, st, t)
+			},
+		})
+	}
 	// The group-art backfill: release groups whose front or auxiliary slots are empty. It
 	// is the one asker for a vacant group front (the release-group pass only refreshes a
 	// held one) and for the auxiliary roles, and each half keeps its own marker, so a cover
@@ -1141,7 +1167,7 @@ func checkPhasesBuilt(built, want []model.EnrichPhase, op string) error {
 // refusal a phase-scoped force gives when it names one this install skips.
 func phaseRequirement(p model.EnrichPhase) string {
 	switch p {
-	case model.EnrichPhaseArtist, model.EnrichPhaseReleaseGroup, model.EnrichPhaseBook:
+	case model.EnrichPhaseArtist, model.EnrichPhaseReleaseGroup, model.EnrichPhaseAlbumFacts, model.EnrichPhaseBook:
 		return "it needs a MusicBrainz contact"
 	case model.EnrichPhaseAlbumRelease:
 		return "it needs a MusicBrainz contact and enrichment.match_releases"
@@ -2015,12 +2041,34 @@ func (s *Service) matchAlbumRelease(ctx context.Context, st *runState, t model.E
 	return albumMatch{MBID: mbid, Reason: reason, Edition: edition}, nil
 }
 
+// enrichAlbumFacts looks up the release an album is identified as and applies what it says of the
+// edition, whoever gave the album the id. An id that is no MBID, or names no release, is a miss,
+// which correcting it re-opens.
+func (s *Service) enrichAlbumFacts(ctx context.Context, st *runState, t model.EnrichTarget) (outcome, error) {
+	in := model.AlbumFacts{AlbumID: t.ID, PID: t.PID, MBID: t.MBID}
+	if model.IsMBID(t.MBID) {
+		r, err := st.mb.lookupRelease(ctx, st.forced(), t.MBID)
+		if err != nil && !waxerr.Is(err, waxerr.CodeNotFound) {
+			return outcome{}, err
+		}
+		if r != nil && r.ID != "" {
+			in.Matched = true
+			in.Labels, in.CatalogNumbers = r.labels()
+			in.Barcode, in.Country, in.Media = r.Barcode, r.Country, r.medium()
+		}
+	}
+	if err := s.store.ApplyAlbumFacts(ctx, in); err != nil {
+		return outcome{}, err
+	}
+	return outcome{matched: in.Matched}, nil
+}
+
 // enrichBook resolves an audiobook against a MusicBrainz release and applies its
 // external identifiers and publisher. It matches only by an explicit release MBID,
 // since audiobook text search throws too many false positives; one that is no MBID is a miss,
 // which correcting it re-opens. Returns whether a provider matched.
 func (s *Service) enrichBook(ctx context.Context, st *runState, t model.EnrichTarget) (outcome, error) {
-	enr := model.BookEnrichment{BookItemID: t.ID, PID: t.PID}
+	enr := model.BookEnrichment{BookItemID: t.ID, PID: t.PID, MBID: t.MBID}
 	if model.IsMBID(t.MBID) {
 		r, err := st.mb.lookupRelease(ctx, st.forced(), t.MBID)
 		if err != nil && !waxerr.Is(err, waxerr.CodeNotFound) {
@@ -2028,11 +2076,10 @@ func (s *Service) enrichBook(ctx context.Context, st *runState, t model.EnrichTa
 		}
 		if r != nil {
 			enr.Matched = true
-			enr.MBID = r.ID
 			enr.ASIN = r.ASIN
 			enr.ISBN = r.Barcode
-			if len(r.LabelInfo) > 0 {
-				enr.Publisher = r.LabelInfo[0].Label.Name
+			if names, _ := r.labels(); len(names) > 0 {
+				enr.Publisher = names[0]
 			}
 		}
 	}

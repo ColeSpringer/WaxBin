@@ -257,6 +257,9 @@ func deleteOrphanEntity(ctx context.Context, tx *sql.Tx, k orphanKind, o orphanR
 		if err := deleteAlbumFieldsMarkerTx(ctx, tx, o.id); err != nil {
 			return err
 		}
+		if err := clearEntityMarkerTx(ctx, tx, enrichEntityAlbumFacts, o.id); err != nil {
+			return err
+		}
 		if err := deleteArtBackfillMarkerTx(ctx, tx, model.ArtAlbum, o.id); err != nil {
 			return err
 		}

@@ -143,8 +143,13 @@ const (
 	OwedArtistMBID       = "artist.mbid"
 )
 
+// AlbumValueOwed is the owed key of one of an album's values. A value the enrichment pass found by
+// a release id and wrote into the file is owed a strip once the album loses the id, or the track
+// the album: an edit of the album's mbid, a detach or an album-title edit with write-back pays it.
+func AlbumValueOwed(field string) string { return "album." + field }
+
 // OwedStrip is what paying an owed id takes off a file's tag: every value it holds (All, a
-// detach's), or the ids a clear took back.
+// detach's), or the ones the catalog gave up, a clear's ids or what the pass found by one.
 type OwedStrip struct {
 	All bool
 	IDs []string

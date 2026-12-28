@@ -11,6 +11,7 @@ import (
 
 	"github.com/colespringer/waxbin/internal/testaudio"
 	"github.com/colespringer/waxbin/model"
+	waxlabel "github.com/colespringer/waxlabel"
 	"github.com/colespringer/waxlabel/tag"
 )
 
@@ -257,6 +258,47 @@ func TestAYearFromTheOriginalDateIsNotStated(t *testing.T) {
 		derived, d := DisplayFallbacks(&tags, filepath.Dir(path), path, false)
 		if got := slices.Contains(derived, "year"); got != c.want || d != nil {
 			t.Errorf("%s: year among the fields not stated: %v (diagnostic %v), want %v and none", name, got, d, c.want)
+		}
+	}
+}
+
+// TestAFillAndADropReadAListAsAScanDoes: a tagger can save two labels as one text, which holds the
+// two all the same.
+func TestAFillAndADropReadAListAsAScanDoes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, ext := range []string{".mp3", ".flac", ".m4a"} {
+		for _, c := range []struct {
+			has  []string
+			edit TagEdit
+			want []string
+			set  bool
+		}{
+			{[]string{"Harvest; Capitol"}, TagEdit{Drop: []string{"Harvest", "Capitol"}}, nil, false},
+			{[]string{"Harvest; EMI"}, TagEdit{Drop: []string{"harvest"}}, []string{"EMI"}, true},
+			{[]string{"Harvest; EMI"}, TagEdit{Drop: []string{"Capitol"}}, []string{"Harvest; EMI"}, false},
+			{nil, TagEdit{Values: []string{"Capitol"}, Fill: true}, []string{"Capitol"}, true},
+			{[]string{"Own"}, TagEdit{Values: []string{"Capitol"}, Fill: true}, []string{"Own"}, false},
+			{[]string{"Harvest"}, TagEdit{Values: []string{"Capitol"}, Fill: true, Drop: []string{"Harvest"}}, []string{"Capitol"}, true},
+			{[]string{"Harvest", "Own"}, TagEdit{Values: []string{"Capitol"}, Fill: true, Drop: []string{"Harvest"}}, []string{"Own"}, true},
+		} {
+			var tags []TagEdit
+			if c.has != nil {
+				tags = []TagEdit{{Key: "LABEL", Values: c.has}}
+			}
+			path := editionFile(t, ext, tags)
+			c.edit.Key = "LABEL"
+			res, err := NewWriter().Apply(ctx, path, []TagEdit{c.edit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := waxlabel.ParseFile(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := doc.Get(tag.Label); !slices.Equal(got, c.want) || slices.Contains(res.Set, "LABEL") != c.set {
+				t.Errorf("%s: %q after %+v is %q with %q set, want %q and set %v", ext, c.has, c.edit, got, res.Set, c.want, c.set)
+			}
 		}
 	}
 }

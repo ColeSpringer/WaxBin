@@ -216,6 +216,9 @@ func (b *detachBatch) detachTx(ctx context.Context, tx *sql.Tx, fileID int64) (*
 	if d.itemPID, d.itemKind, err = journalItemTx(ctx, tx, d.id); err != nil {
 		return nil, err
 	}
+	if err := valuesGoneTx(ctx, tx, d.id, d.itemPID); err != nil {
+		return nil, err
+	}
 	if b.reason == model.ArchiveRootRemoved && d.itemPID != "" && d.essence.String != "" {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO removed_file(essence_hash, item_id, item_kind)
 			SELECT ?, id, kind FROM playable_item WHERE pid = ?

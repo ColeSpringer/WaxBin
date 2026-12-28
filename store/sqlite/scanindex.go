@@ -576,13 +576,14 @@ func (s *Store) UpdateFileStateIfUnchanged(ctx context.Context, in model.FileSta
 			if err := tx.QueryRowContext(ctx, "SELECT id FROM file WHERE pid = ?", string(in.FilePID)).Scan(&fileID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if in.ReleaseIDs != nil {
-				if err := s.writtenReleaseIDsTx(ctx, tx, fileID, *in.ReleaseIDs); err != nil {
+			// The edition ahead of the ids, which settle the album by what its tracks say.
+			if in.Edition != nil {
+				if err := writtenEditionTx(ctx, tx, fileID, *in.Edition); err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 			}
-			if in.Edition != nil {
-				if err := writtenEditionTx(ctx, tx, fileID, *in.Edition); err != nil {
+			if in.ReleaseIDs != nil {
+				if err := s.writtenReleaseIDsTx(ctx, tx, fileID, *in.ReleaseIDs); err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 			}

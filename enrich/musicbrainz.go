@@ -300,14 +300,40 @@ func (m *musicBrainz) searchReleaseByIdentifier(ctx context.Context, force bool,
 	return res.Releases, nil
 }
 
-// lookupRelease fetches a release by MBID with label info (for audiobook publisher).
+// lookupRelease fetches a release by MBID with its labels and its media.
 func (m *musicBrainz) lookupRelease(ctx context.Context, force bool, mbid string) (*mbRelease, error) {
 	var r mbRelease
-	if err := m.get(ctx, force, "mb:release:"+mbid,
-		"/release/"+url.PathEscape(mbid)+"?inc=labels&fmt=json", &r); err != nil {
+	if err := m.get(ctx, force, "mb:release-edition:"+mbid,
+		"/release/"+url.PathEscape(mbid)+"?inc=labels+media&fmt=json", &r); err != nil {
 		return nil, err
 	}
 	return &r, nil
+}
+
+// labels lists a release's labels and its catalog numbers. MusicBrainz says a release came out on
+// no label, or without a number, by one named so, which is none.
+func (r *mbRelease) labels() (names, numbers []string) {
+	for _, li := range r.LabelInfo {
+		if n := strings.TrimSpace(li.Label.Name); n != "" && !strings.EqualFold(n, "[no label]") {
+			names = append(names, n)
+		}
+		if n := strings.TrimSpace(li.CatalogNumber); n != "" && !strings.EqualFold(n, "[none]") {
+			numbers = append(numbers, n)
+		}
+	}
+	return names, numbers
+}
+
+// medium is the format every disc of a release has, "" where they differ or one has none.
+func (r *mbRelease) medium() string {
+	format := ""
+	for i, m := range r.Media {
+		if m.Format == "" || i > 0 && m.Format != format {
+			return ""
+		}
+		format = m.Format
+	}
+	return format
 }
 
 // search is get for a query. A query that finds nothing is answered with an empty list, so a

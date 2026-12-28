@@ -22,7 +22,7 @@ const (
 // Marker labels the store writes into entity_enrichment.provider where a provider's
 // name would go: EnrichProviderNone for a lookup no provider answered, and
 // EnrichProviderMBEdition for an album release the edition tier decided rather than a
-// printed identifier.
+// printed identifier. The curation rows of that id and of what it brought the album name it too.
 const (
 	EnrichProviderNone      = "none"
 	EnrichProviderMBEdition = "musicbrainz:edition"
@@ -79,6 +79,7 @@ const (
 	EnrichPhaseArtist       EnrichPhase = "artist"
 	EnrichPhaseReleaseGroup EnrichPhase = "release-group"
 	EnrichPhaseAlbumRelease EnrichPhase = "album-release"
+	EnrichPhaseAlbumFacts   EnrichPhase = "album-facts"
 	EnrichPhaseGroupArt     EnrichPhase = "group-art"
 	EnrichPhaseArtistArt    EnrichPhase = "artist-art"
 	EnrichPhaseAlbumArt     EnrichPhase = "album-art"
@@ -95,6 +96,7 @@ func EnrichPhases() []EnrichPhase {
 		EnrichPhaseArtist,
 		EnrichPhaseReleaseGroup,
 		EnrichPhaseAlbumRelease,
+		EnrichPhaseAlbumFacts,
 		EnrichPhaseGroupArt,
 		EnrichPhaseArtistArt,
 		EnrichPhaseAlbumArt,
@@ -112,7 +114,7 @@ func EnrichPhases() []EnrichPhase {
 func (p EnrichPhase) Valid() bool {
 	switch p {
 	case EnrichPhaseArtist, EnrichPhaseReleaseGroup, EnrichPhaseAlbumRelease,
-		EnrichPhaseGroupArt, EnrichPhaseArtistArt, EnrichPhaseAlbumArt,
+		EnrichPhaseAlbumFacts, EnrichPhaseGroupArt, EnrichPhaseArtistArt, EnrichPhaseAlbumArt,
 		EnrichPhaseBook, EnrichPhaseLyrics, EnrichPhaseTrackFields,
 		EnrichPhaseBookFields, EnrichPhaseAlbumFields:
 		return true
@@ -177,7 +179,7 @@ type EnrichScope struct {
 type EnrichTarget struct {
 	// Type is the entity type or the pass marker this target belongs to: artist,
 	// release_group, album, or book for the identity phases, and lyrics, group_art,
-	// artist_art, album_art, fields, or fields_album for the passes that borrow the
+	// artist_art, album_art, release_facts, fields, or fields_album for the passes that borrow the
 	// marker table for their own granularity.
 	Type       string
 	ID         int64
@@ -433,6 +435,22 @@ type AlbumReleaseMatch struct {
 	Incomplete bool
 }
 
+// AlbumFacts is what the release an album is identified as says of its edition. MBID is the id the
+// lookup asked by: an album that holds another by the time it is applied takes nothing. Each value
+// fills the album's only where it has none and no lock holds it, credited to MusicBrainz, or to
+// EnrichProviderMBEdition where that tier guessed the id. Labels and CatalogNumbers are every one
+// the release lists, and Media is the format all of its discs have, "" where they differ.
+// Matched=false records a completed lookup that found no such release.
+type AlbumFacts struct {
+	AlbumID int64
+	PID     PID
+	MBID    string
+	Matched bool
+
+	Labels, CatalogNumbers  []string
+	Barcode, Country, Media string
+}
+
 // AlbumArtBackfill is the art one album-art backfill pass gathered, the album twin of
 // ArtistArtBackfill. It is keyed on the album's printed identifiers rather than on a
 // name, because the releases of one group share a title and the wrong edition's picture
@@ -477,7 +495,8 @@ func (s ArtSlots) Any() bool { return s.Front || s.Aux }
 
 // BookEnrichment is the resolved data for one audiobook: external identifiers and
 // the publisher, filled only when the corresponding field is currently empty so a
-// tagged value is never overwritten.
+// tagged value is never overwritten. MBID is the release id the lookup asked by: a book that
+// holds another by the time it is applied takes nothing.
 type BookEnrichment struct {
 	BookItemID int64
 	PID        PID
@@ -487,6 +506,10 @@ type BookEnrichment struct {
 	ISBN       string
 	Publisher  string
 }
+
+// BookReleaseFields are the fields of a book its release id fills (BookEnrichment). They go with
+// the id once the book is given another.
+func BookReleaseFields() []string { return []string{"asin", "isbn", "publisher"} }
 
 // ItemFieldsEnrichment is the scalar fields a provider supplied for one item, track or
 // book. Fields carries the metadata vocabulary keyed the way an edit does; the store

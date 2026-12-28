@@ -460,6 +460,13 @@ func carryAlbumTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, igno
 			return err
 		}
 	}
+	// The id its songs' files name comes first, so what was found by it on the other row comes along
+	// and what was found by the one it had does not.
+	if restated {
+		if err := restateIDTx(ctx, tx, model.MergeAlbum, prior.id, named, ignoreLocks); err != nil {
+			return err
+		}
+	}
 	if _, err := mergeEntityTx(ctx, tx, model.MergeAlbum, "album",
 		model.PID(prior.pid), model.PID(dest.pid), mergeByEntity); err != nil {
 		return err
@@ -484,11 +491,6 @@ func carryAlbumTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, igno
 	}
 	if err := rejoinFoldersTx(ctx, tx, model.PID(prior.pid), prior.key, dest.key); err != nil {
 		return err
-	}
-	if restated {
-		if err := restateIDTx(ctx, tx, model.MergeAlbum, prior.id, named, ignoreLocks); err != nil {
-			return err
-		}
 	}
 	// No delta here: mergeEntityTx already wrote the survivor's OpUpdate, and a consumer
 	// refetches after the transaction commits, so it reads the rewritten key. The group the row was
@@ -666,6 +668,11 @@ func foldDrainedReleaseGroupTx(ctx context.Context, tx *sql.Tx, prior, dest *rek
 		}
 		return nil
 	}
+	if restated {
+		if err := restateIDTx(ctx, tx, model.MergeReleaseGroup, priorGroup.id, named, ignoreLocks); err != nil {
+			return err
+		}
+	}
 	// The merge repoints the carried album back onto the old group and frees the fresh
 	// row's unique match_key, which the rewrite below then takes.
 	if _, err := mergeEntityTx(ctx, tx, model.MergeReleaseGroup, "release_group",
@@ -693,11 +700,6 @@ func foldDrainedReleaseGroupTx(ctx context.Context, tx *sql.Tx, prior, dest *rek
 	}
 	if err := dropFoldTx(ctx, tx, model.MergeReleaseGroup, destGroup.key); err != nil {
 		return err
-	}
-	if restated {
-		if err := restateIDTx(ctx, tx, model.MergeReleaseGroup, priorGroup.id, named, ignoreLocks); err != nil {
-			return err
-		}
 	}
 	return refreshEntitySortKeyTx(ctx, tx, model.MergeReleaseGroup, priorGroup.id)
 }

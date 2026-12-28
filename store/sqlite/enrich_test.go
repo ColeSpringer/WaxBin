@@ -226,7 +226,7 @@ func TestEntityEnrichmentClearedOnItemDelete(t *testing.T) {
 			Kind: model.KindBook, State: model.StatePresent, Title: "A Book",
 			IdentityKey: "book:a book",
 		},
-		Book: model.Book{Authors: []string{"An Author"}},
+		Book: model.Book{Authors: []string{"An Author"}, MBID: "rel-x"},
 	}
 	res, err := st.PutScannedBook(ctx, bookIn)
 	if err != nil {
@@ -1739,10 +1739,10 @@ func TestRescanRetiringEnrichmentClearsMootDrift(t *testing.T) {
 	}
 	// The file states its own composer, and bpm when given one, which a rescan takes
 	// over the fills.
-	rescan := func(t *testing.T, content string, bpm int) {
+	rescan := func(t *testing.T, content, label string, bpm int) {
 		t.Helper()
 		in := seedEnrichTrackInput(lib.ID)
-		in.File.ContentHash = content
+		in.File.ContentHash, in.Track.Label = content, label
 		in.Track.Composer, in.Track.ComposerSort, in.Track.BPM = "Nick Mason", model.SortKey("Nick Mason"), bpm
 		if _, err := st.PutScannedTrack(ctx, in); err != nil {
 			t.Fatalf("rescan: %v", err)
@@ -1766,19 +1766,18 @@ func TestRescanRetiringEnrichmentClearsMootDrift(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("label: %v", err)
 	}
-	rescan(t, "c-a2", 0)
+	rescan(t, "c-a2", "", 0)
 	if n := drift(t); n != 1 {
 		t.Fatalf("drift rows = %d, want the row kept while the label is due", n)
 	}
 
-	labelAt := int64(scalarQueryInt(t, db, "SELECT updated_at FROM entity_curation WHERE field = 'label'"))
-	if err := st.SettleEnrichmentWrite(ctx, filePID, labelAt, 0, 0); err != nil {
+	if err := st.SettleEnrichmentWrite(ctx, filePID, 0, 0, 0, model.SettledValue{Key: "album.label", Value: "Harvest"}); err != nil {
 		t.Fatalf("settle: %v", err)
 	}
-	// The file holds a composer now, so the next fill is the bpm it still lacks until the
+	// The file holds the label and a composer now, so the next fill is the bpm it still lacks until the
 	// rescan finds the file's own.
 	failedFill(t, "bpm", "128")
-	rescan(t, "c-a3", 98)
+	rescan(t, "c-a3", "Harvest", 98)
 	if n := drift(t); n != 0 {
 		t.Fatalf("drift rows = %d, want none once the file owes nothing", n)
 	}
@@ -1888,8 +1887,8 @@ func TestEnrichedAlbumFiles(t *testing.T) {
 		if !ok {
 			t.Fatalf("file %s missing from the plan", pid)
 		}
-		if r.Label != "Harvest" || r.LabelUpdatedAt == 0 || r.AlbumMBID != "" || r.ReleaseGroupMBID != "" {
-			t.Errorf("file %s planned as %+v, want the album's label with its write time", pid, r)
+		if labelIn(r.Values) != "Harvest" || r.AlbumMBID != "" || r.ReleaseGroupMBID != "" {
+			t.Errorf("file %s planned as %+v, want the album's label", pid, r)
 		}
 		if len(r.Path) == 0 || r.Size == 0 || r.MTimeNS == 0 {
 			t.Errorf("file %s planned without its on-disk state: %+v", pid, r)
@@ -1898,17 +1897,16 @@ func TestEnrichedAlbumFiles(t *testing.T) {
 			t.Errorf("file %s shared = %v, want only the rip flagged", pid, r.Shared)
 		}
 	}
-	labelAt := got[files["a"]].LabelUpdatedAt
 
-	// Settling a file at the label's time takes it out of the plan.
-	if err := st.SettleEnrichmentWrite(ctx, files["a"], labelAt, 0, 0); err != nil {
+	// Settling a file for the label takes it out of the plan.
+	if err := st.SettleEnrichmentWrite(ctx, files["a"], 0, 0, 0, settledFor(got[files["a"]].Values)...); err != nil {
 		t.Fatalf("settle: %v", err)
 	}
-	if err := st.SettleEnrichmentWrite(ctx, ripPID, labelAt, 0, 0); err != nil {
+	if err := st.SettleEnrichmentWrite(ctx, ripPID, 0, 0, 0, settledFor(got[ripPID].Values)...); err != nil {
 		t.Fatalf("settle rip: %v", err)
 	}
 	got = plan(t, nil)
-	if len(got) != 1 || got[files["b"]].Label != "Harvest" {
+	if len(got) != 1 || labelIn(got[files["b"]].Values) != "Harvest" {
 		t.Fatalf("planned files after settling = %v, want b.mp3 alone", got)
 	}
 
@@ -1930,7 +1928,7 @@ func TestEnrichedAlbumFiles(t *testing.T) {
 	}
 
 	// A member with enrichment fields of its own is the item select's to write: the
-	// label rides that row, so one rewrite carries both.
+	// label rides that row while it is owed it, so one rewrite carries both.
 	pidA := model.PID(scalarQueryStr(t, db, "SELECT pid FROM playable_item WHERE title = 'Track a'"))
 	if err := st.ApplyItemFields(ctx, model.ItemFieldsEnrichment{
 		ItemID: itemRowID(t, db, pidA), PID: pidA, Matched: true, Provider: "discogs",
@@ -1942,8 +1940,8 @@ func TestEnrichedAlbumFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnrichmentWriteback: %v", err)
 	}
-	if len(rows) != 1 || rows[0].FilePID != files["a"] || rows[0].Label != "Harvest" || rows[0].LabelUpdatedAt != labelAt {
-		t.Fatalf("item rows = %+v, want a.mp3 owed its bpm with the album label riding along", rows)
+	if len(rows) != 1 || rows[0].FilePID != files["a"] || len(rows[0].AlbumValues) != 0 {
+		t.Fatalf("item rows = %+v, want a.mp3 owed its bpm and not the label it has", rows)
 	}
 	if rows[0].Fields["bpm"] != "120" {
 		t.Errorf("a.mp3 fields = %v, want the bpm", rows[0].Fields)
@@ -1971,9 +1969,28 @@ func TestEnrichedAlbumFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnrichmentWriteback after the edit: %v", err)
 	}
-	if len(rows) != 1 || rows[0].Label != "" || rows[0].LabelUpdatedAt != 0 {
+	if len(rows) != 1 || len(rows[0].AlbumValues) != 0 {
 		t.Errorf("item rows after the edit = %+v, want a.mp3 with no label riding along", rows)
 	}
+}
+
+// labelIn is the label among an album's values.
+func labelIn(values []model.EnrichedValue) string {
+	for _, v := range values {
+		if v.Field == "label" {
+			return v.Value
+		}
+	}
+	return ""
+}
+
+// settledFor is what a write that puts all of an album's values in a file settles.
+func settledFor(values []model.EnrichedValue) []model.SettledValue {
+	out := make([]model.SettledValue, len(values))
+	for i, v := range values {
+		out[i] = model.SettledValue{Key: model.AlbumValueOwed(v.Field), Value: v.Value, Release: v.Release}
+	}
+	return out
 }
 
 // TestEnrichmentWritebackFollowsALabelAMergeMoved: a merge takes the label enrichment gave
@@ -2035,7 +2052,7 @@ func TestEnrichmentWritebackFollowsALabelAMergeMoved(t *testing.T) {
 			t.Fatalf("writeback: %v", err)
 		}
 		for _, r := range rows {
-			if err := st.SettleEnrichmentWrite(ctx, r.FilePID, max(r.Newest, r.LabelUpdatedAt), 0, 0); err != nil {
+			if err := st.SettleEnrichmentWrite(ctx, r.FilePID, r.Newest, 0, 0, settledFor(r.AlbumValues)...); err != nil {
 				t.Fatalf("settle %s: %v", r.FilePID, err)
 			}
 		}
@@ -2050,7 +2067,7 @@ func TestEnrichmentWritebackFollowsALabelAMergeMoved(t *testing.T) {
 	}
 	// The loser's file was written with it and is settled; the survivor's own never was.
 	rows := settle()
-	if len(rows) != 1 || rows[0].ItemPID != itemOf["Meddle"] || rows[0].Label != "Harvest" {
+	if len(rows) != 1 || rows[0].ItemPID != itemOf["Meddle"] || labelIn(rows[0].AlbumValues) != "Harvest" {
 		t.Errorf("files due after the merge = %+v, want the survivor's own with the label", rows)
 	}
 	if again := settle(); len(again) != 0 {

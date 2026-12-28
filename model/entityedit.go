@@ -136,9 +136,12 @@ func ReleaseGroupTypeOf(primary string, secondary []string) string {
 // StripsOwed is how many of those files still owe the strip of the id an mbid clear takes back,
 // this clear's or an earlier one's, once the call is done, write-back included. A file naming
 // none of the ids never owes one, and neither does a file several items share or a cue rip's: a
-// rip's tracks take no id from it. Written is how many files the write-back rewrote, each once;
-// one that held every value already is not. Library.EditEntity fills both, StripsOwed for a
-// clear alone.
+// rip's tracks take no id from it. ValuesOwed is how many still hold a value enrichment wrote in
+// them by a release id the album no longer has, after an edit of an album's mbid. Such a value
+// has no say in the album, and the same edit with write-back takes it off, as the next tag write
+// puts another in its place where the release the album has now says one. Written is how many
+// files the write-back rewrote, each once; one that held every value already is not.
+// Library.EditEntity fills all three, StripsOwed for a clear alone.
 type EntityEditReport struct {
 	MergedInto   PID
 	Merges       []EntityMerge
@@ -147,7 +150,11 @@ type EntityEditReport struct {
 	CreditedPIDs []PID
 	ClearedIDs   []string
 	StripsOwed   int
+	ValuesOwed   int
 	Written      int
+	// IDKept says the edit left alone an mbid it was given: the guessed one an album has, sent
+	// without a lock beside other fields.
+	IDKept bool
 }
 
 // EntityRenamable reports whether an entity type can be renamed, which means it has
@@ -231,13 +238,16 @@ type EntityRenameReport struct {
 // StripsOwed is how many of the member's files still owe the strip of a release id once
 // the call is done, write-back included: a file naming an id of the album or release group
 // it left, or one an earlier clear's strip is owed on. A file naming none owes nothing, so
-// the detach stands across a rescan without a write-back. Library.Detach fills it.
+// the detach stands across a rescan without a write-back. ValuesOwed is how many still hold a
+// value enrichment wrote in them by the id of an album the member is off
+// (EntityEditReport.ValuesOwed). Library.Detach fills both.
 type DetachReport struct {
 	ItemPID            PID
 	OldAlbumPID        PID
 	NewAlbumPID        PID
 	NewReleaseGroupPID PID
 	StripsOwed         int
+	ValuesOwed         int
 }
 
 // EntityCuration is one entity_curation row: an entity field's source and the provider

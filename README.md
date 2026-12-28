@@ -44,7 +44,7 @@ exit codes (`waxbin exit-codes`).
 | **Deletion / repair** | `trash`, `rm [--permanent] [--file] [--reason]` (a file's sidecars go with it, a folder it empties is removed and the dry run names it, a trash move a crash cuts off is finished at the next open, and an archived item records what archived it), `mark-missing [--force]`, `merge`, `entity unfold [--re-resolve]` (reads again the files a fold kept), `audit`, `diagnostics`, `upgrade` |
 | **Portability** | `backup` (incl. `--redact-secrets`; written owner-only and published whole by a rename), `restore`, `export`, `manifest`, `rebuild` |
 | **Playlists / podcasts** | `playlist` (incl. `remove --index`, `set-owner`, `set-description`), `smartplaylist`, `podcast` (incl. `podcast refresh-cover`), `opml` |
-| **Enrichment** | `enrich` (MusicBrainz + Cover Art Archive, which need a contact; optional AcoustID; incl. `--item`/`--entity`/`--phase`/`--force-phase`/`--exclude-rule` (or `enrichment.exclude`); per-release album art; misses re-asked after `enrichment.retry_misses_after_days`; a failed lookup stays queued for the next pass; an injected provider can also fill role-tagged and artist art, and its passes run without a contact) |
+| **Enrichment** | `enrich` (MusicBrainz + Cover Art Archive, which need a contact; optional AcoustID; incl. `--item`/`--entity`/`--phase`/`--force-phase`/`--exclude-rule` (or `enrichment.exclude`); per-release album art; an album's label, numbers, country and medium from the release its id names; misses re-asked after `enrichment.retry_misses_after_days`; a failed lookup stays queued for the next pass; an injected provider can also fill role-tagged and artist art, and its passes run without a contact) |
 | **Maintenance** | `db verify [--fix]`, `db vacuum [--integrity] [--journal-days N]`, `db thumbs [--older-than/--max-bytes]`, `db enrich-cache [--older-than/--max-bytes]`, `db migrate`, `db reset --yes`, `user`, `state` |
 
 ### Watching for changes
@@ -163,7 +163,8 @@ never alters the encoded audio):
 - `waxbin enrich --write-tags` (or `write_enrichment_tags` in config) writes what the
   pass filled into files: every field with a tag key the scanner reads back (a track's
   `GENRE`/`BPM`/`ISRC`/`COMPOSER`/`DATE`, a book's `ASIN`/`ISBN`/`PUBLISHER`/`GENRE`/
-  `DATE`/narrator) plus an album's `LABEL` across its members, and the album and
+  `DATE`/narrator) plus an album's `LABEL`/`BARCODE`/`CATALOGNUMBER`/`RELEASECOUNTRY`
+  across its members, and the album and
   release-group ids it matched, each on every member file or none. Without it those values
   live only in the catalog, where a rescan keeps them until the file states its own,
   and other players never see them. An unlimited pass writes every value not yet on its file, so the

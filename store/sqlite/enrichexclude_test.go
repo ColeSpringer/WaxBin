@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -132,6 +133,19 @@ func exclusionQueues(st *sqlite.Store) []exclusionQueue {
 		{model.EnrichPhaseAlbumFields, func(q model.EnrichQueueOptions, after int64, lim int) ([]model.EnrichTarget, error) {
 			return st.AlbumsNeedingFields(ctx, q, after, lim, nil)
 		}},
+		{model.EnrichPhaseAlbumFacts, func(q model.EnrichQueueOptions, after int64, lim int) ([]model.EnrichTarget, error) {
+			return st.AlbumsNeedingFacts(ctx, q, after, lim, nil)
+		}},
+	}
+}
+
+// identifyAlbum gives an album a release id, which takes it out of the release match's walk and
+// into that of its release's facts.
+func identifyAlbum(t *testing.T, st *sqlite.Store, db *sql.DB, title, mbid string) {
+	t.Helper()
+	if err := st.ApplyAlbumReleaseMatch(context.Background(), model.AlbumReleaseMatch{AlbumID: albumIDByTitle(t, db, title),
+		PID: model.PID(scalarQueryStr(t, db, "SELECT pid FROM album WHERE title = ?", title)), Matched: true, MBID: mbid}); err != nil {
+		t.Fatalf("identify %s: %v", title, err)
 	}
 }
 
@@ -167,7 +181,7 @@ func targetNames(ts []model.EnrichTarget) []string {
 // download shares with an official track, and the artist they share, are walked.
 func TestAnExclusionLeavesOutWhatOnlyExcludedItemsHold(t *testing.T) {
 	t.Parallel()
-	st, _, lib := openStoreAt(t)
+	st, dbPath, lib := openStoreAt(t)
 	seedExclusionCatalog(t, st, lib.ID)
 
 	// The name each phase walks for what an excluded item alone holds, and for what is
@@ -180,6 +194,7 @@ func TestAnExclusionLeavesOutWhatOnlyExcludedItemsHold(t *testing.T) {
 		model.EnrichPhaseAlbumRelease: {[]string{"Song - Single"}, []string{"Shared Album"}},
 		model.EnrichPhaseAlbumArt:     {[]string{"Song - Single"}, []string{"Shared Album"}},
 		model.EnrichPhaseAlbumFields:  {[]string{"Song - Single"}, []string{"Shared Album"}},
+		model.EnrichPhaseAlbumFacts:   {[]string{"Song - Single"}, []string{"Shared Album"}},
 		model.EnrichPhaseBook:         {[]string{"Unofficial Book"}, []string{"Real Book"}},
 		model.EnrichPhaseBookFields:   {[]string{"Unofficial Book"}, []string{"Real Book"}},
 		model.EnrichPhaseLyrics:       {[]string{"Song", "Bonus"}, []string{"Hit"}},
@@ -190,6 +205,11 @@ func TestAnExclusionLeavesOutWhatOnlyExcludedItemsHold(t *testing.T) {
 		t.Fatalf("%d queues for %d phases", len(queues), len(model.EnrichPhases()))
 	}
 	for _, queue := range queues {
+		if queue.phase == model.EnrichPhaseAlbumFacts {
+			db := roConn(t, dbPath)
+			identifyAlbum(t, st, db, "Song - Single", relTestOneMBID)
+			identifyAlbum(t, st, db, "Shared Album", relTestTwoMBID)
+		}
 		w := want[queue.phase]
 		all := targetNames(pageOut(t, queue, model.EnrichQueueOptions{}))
 		for _, name := range slices.Concat(w.left, w.kept) {
@@ -247,6 +267,8 @@ func TestAnExclusionCountsWhatTheQueuesWalk(t *testing.T) {
 			t.Fatalf("mark %s: %v", name, err)
 		}
 	}
+
+	identifyAlbum(t, st, db, "Song - Single", relTestOneMBID)
 
 	front := model.ArtSlots{Front: true}
 	queues := exclusionQueues(st)
@@ -380,6 +402,12 @@ func trashExclusionFile(t *testing.T, st *sqlite.Store, db *sql.DB, essence stri
 	}
 }
 
+// bookReleaseID is the release id a book has, which a lookup of it asks by.
+func bookReleaseID(t *testing.T, db *sql.DB, item int64) string {
+	t.Helper()
+	return scalarQueryStr(t, db, "SELECT COALESCE(mbid, '') FROM book WHERE item_id = "+strconv.FormatInt(item, 10))
+}
+
 // markIdentities records a match for every artist, release group and book of the catalog.
 func markIdentities(t *testing.T, st *sqlite.Store, db *sql.DB) {
 	t.Helper()
@@ -395,7 +423,7 @@ func markIdentities(t *testing.T, st *sqlite.Store, db *sql.DB) {
 			return st.ApplyReleaseGroupEnrichment(ctx, model.ReleaseGroupEnrichment{ReleaseGroupID: id, PID: pid, Matched: true})
 		}},
 		{"SELECT id, pid FROM playable_item WHERE kind = 'book'", func(id int64, pid model.PID) error {
-			return st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: id, PID: pid, Matched: true})
+			return st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: id, PID: pid, Matched: true, MBID: bookReleaseID(t, db, id)})
 		}},
 	} {
 		rows, err := db.Query(q.rows)
@@ -481,9 +509,18 @@ func TestWhatOnlyTrashHoldsIsNotAsked(t *testing.T) {
 	exclusionTrack(t, st, lib.ID, "dl", "ess-official", "Official", "Download Artist", "Song - Single", exclDownloadGroup, "111", 2, nil)
 	gone := []string{"Gone", "Gone Artist", "Gone Album", "Gone Book", "Gone Author"}
 	download := []string{"Download Artist", "Song - Single"}
+	rw := writeConn(t, dbPath)
 	walked := func(rule *query.Query) map[model.EnrichPhase][]string {
 		out := map[model.EnrichPhase][]string{}
 		for _, q := range exclusionQueues(st) {
+			// The facts are asked of an album with a release id, and the release of one without.
+			ids := "NULL"
+			if q.phase == model.EnrichPhaseAlbumFacts {
+				ids = "printf('f0000000-0000-4000-8000-%012d', id)"
+			}
+			if _, err := rw.Exec("UPDATE album SET mbid = " + ids); err != nil {
+				t.Fatal(err)
+			}
 			out[q.phase] = targetNames(pageOut(t, q, model.EnrichQueueOptions{Sweep: model.SweepAll, Exclude: rule}))
 		}
 		return out
@@ -547,7 +584,7 @@ func TestABooksNewReleaseIDIsAskedAbout(t *testing.T) {
 	}
 	answer := func(matched bool) {
 		t.Helper()
-		if err := st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: id, PID: pid, Matched: matched}); err != nil {
+		if err := st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: id, PID: pid, Matched: matched, MBID: bookReleaseID(t, db, id)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -709,10 +746,10 @@ func TestAnIDThatLandsReopensTheFieldsLookup(t *testing.T) {
 			return retag(c, func(tr *model.Track) { tr.Composer = "Writer" })
 		}, func(c *catalog) int { return c.albums() }, false},
 		{"a book matched with an ASIN", func(c *catalog) error {
-			return c.st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: c.book, PID: c.bkPID, Matched: true, ASIN: "B000000001"})
+			return c.st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: c.book, PID: c.bkPID, Matched: true, MBID: release, ASIN: "B000000001"})
 		}, func(c *catalog) int { return c.bks() }, true},
 		{"a book matched with a publisher alone", func(c *catalog) error {
-			return c.st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: c.book, PID: c.bkPID, Matched: true, Publisher: "House"})
+			return c.st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: c.book, PID: c.bkPID, Matched: true, MBID: release, Publisher: "House"})
 		}, func(c *catalog) int { return c.bks() }, false},
 		{"a book given an ASIN", func(c *catalog) error {
 			return c.st.EditItemField(ctx, c.bkPID, "asin", "B000000001", user, model.LockUnchanged.By(nil), false)

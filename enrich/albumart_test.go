@@ -304,8 +304,9 @@ func TestAlbumArtRetriesAnExpiredMiss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Run: %v", err)
 	}
-	// The group's front, which the same provider missed at the group rung, expires too.
-	if res.Retried != 2 || res.AlbumArtEnriched != 1 || res.GroupArtEnriched != 1 || res.ArtFetched != 1 {
+	// The group's front, which the same provider missed at the group rung, expires too, and so
+	// does the release's lookup, which the mock knows nothing of.
+	if res.Retried != 3 || res.AlbumArtEnriched != 1 || res.GroupArtEnriched != 1 || res.ArtFetched != 1 {
 		t.Fatalf("result = %+v, want the album's cover landing on its retry beside the group's", res)
 	}
 	if len(asks) != 2 || !asks[1].Force {

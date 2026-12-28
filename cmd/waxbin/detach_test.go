@@ -98,7 +98,7 @@ func TestDetachAgainSaysItStripped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("detach again: %v", err)
 	}
-	if !strings.Contains(text, "stripped the release ids") {
+	if !strings.Contains(text, "stripped what") {
 		t.Errorf("detach again printed %q, want the strip named", text)
 	}
 	js, err := runLibraryCmd(t, db, true, "detach", pids["Two"], "--write-back")

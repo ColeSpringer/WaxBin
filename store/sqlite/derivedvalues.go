@@ -205,14 +205,25 @@ func groupMoves(ctx context.Context, q queryer, ids []int64) ([]derivedMove, err
 
 // statedAlbums reads albums with their year and values (albumValueFields). The year is
 // model.AlbumYear's of the years the members carry, the medium every one they are on in disc
-// order, and any other value the one most of them state, a list compared whole. A locked album
-// whose files all name another release keeps the values it had.
+// order, and any other value the one most of them state, a list compared whole. A value a file is
+// to give up is not one it states. A locked album whose files all name another release keeps the
+// values it had.
 func statedAlbums(ctx context.Context, q queryer, ids []int64) ([]statedEntity, error) {
 	type album struct {
 		statedEntity
 		years    []int
 		own, all [][]string // by field, what the members with a say state, and every member
 		say      bool
+	}
+	strips, err := valueStripsTx(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	giveUp := map[int64][]valueStrip{} // by item, of its own file
+	for _, s := range strips {
+		if !s.copied {
+			giveUp[s.item] = append(giveUp[s.item], s)
+		}
 	}
 	n := len(albumValueFields)
 	var held, stated, fields string
@@ -223,7 +234,7 @@ func statedAlbums(ctx context.Context, q queryer, ids []int64) ([]statedEntity, 
 	}
 	albums := map[int64]*album{}
 	var order []*album
-	err := queryEach(ctx, q, `SELECT al.id, al.pid, COALESCE(al.year, 0), COALESCE(ec.field, ''), COALESCE(ec.locked, 0), COALESCE(ec.found, 0), COALESCE(ec.value, '')`+held+`
+	err = queryEach(ctx, q, `SELECT al.id, al.pid, COALESCE(al.year, 0), COALESCE(ec.field, ''), COALESCE(ec.locked, 0), COALESCE(ec.found, 0), COALESCE(ec.value, '')`+held+`
 		FROM album al LEFT JOIN entity_curation ec ON ec.entity_type = 'album' AND ec.entity_id = al.id AND ec.field IN (`+fields[1:]+`)
 		WHERE al.id IN `+inArray+` ORDER BY al.id`, []any{idArray(ids)}, func(scan func(...any) error) error {
 		a := &album{own: make([][]string, n), all: make([][]string, n)}
@@ -249,14 +260,14 @@ func statedAlbums(ctx context.Context, q queryer, ids []int64) ([]statedEntity, 
 	if err != nil {
 		return nil, err
 	}
-	err = queryEach(ctx, q, `SELECT t.album_id, COALESCE(t.year, 0), `+namesAnother("album", "t.album_id", "release_mbid")+stated+` FROM track t `+votingMembers+`
+	err = queryEach(ctx, q, `SELECT t.album_id, t.item_id, COALESCE(t.year, 0), `+namesAnother("album", "t.album_id", "release_mbid")+stated+` FROM track t `+votingMembers+`
 		WHERE t.album_id IN `+inArray+`
 		ORDER BY t.album_id, COALESCE(t.disc_no, 1), t.track_no IS NULL, t.track_no, t.item_id`, []any{idArray(ids)}, func(scan func(...any) error) error {
-		var id int64
+		var id, item int64
 		var year int
 		var another bool
 		values := make([]string, n)
-		dests := []any{&id, &year, &another}
+		dests := []any{&id, &item, &year, &another}
 		for i := range values {
 			dests = append(dests, &values[i])
 		}
@@ -266,6 +277,10 @@ func statedAlbums(ctx context.Context, q queryer, ids []int64) ([]statedEntity, 
 		a := albums[id]
 		if a == nil {
 			return nil
+		}
+		for _, s := range giveUp[item] {
+			i := slices.Index(albumValueFields, s.field)
+			values[i] = withoutStrip(s.field, values[i], s.values)
 		}
 		a.years = append(a.years, year)
 		a.say = a.say || !another
@@ -434,9 +449,14 @@ func dropUngivenOwedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, fi
 		args = append(args, string(et)+"."+f)
 	}
 	args = append(args, string(et), len(et)+2)
-	_, err := tx.ExecContext(ctx, `DELETE FROM file_diagnostic WHERE file_id IN (`+files+`) AND origin = ? AND code = ? AND tag_key IN `+placeholders(len(fields))+`
-		AND NOT EXISTS (SELECT 1 FROM item_file gf JOIN track gt ON gt.item_id = gf.item_id JOIN entity_curation ec ON ec.entity_type = ? AND ec.entity_id = `+owner+`
-			WHERE gf.file_id = file_diagnostic.file_id AND ec.field = substr(file_diagnostic.tag_key, ?) AND `+givenValue+`)`, args...)
+	ungiven := ` WHERE file_id IN (` + files + `) AND origin = ? AND code = ? AND tag_key IN ` + placeholders(len(fields)) + `
+		AND NOT EXISTS (SELECT 1 FROM item_file gf JOIN track gt ON gt.item_id = gf.item_id JOIN entity_curation ec ON ec.entity_type = ? AND ec.entity_id = ` + owner + `
+			WHERE gf.file_id = file_diagnostic.file_id AND ec.field = substr(file_diagnostic.tag_key, ?) AND ` + givenValue + `)`
+	// One the file is to give up a value under goes on saying so.
+	if _, err := tx.ExecContext(ctx, `UPDATE file_diagnostic SET detail = tag_key || '`+gaveUpValue+`'`+ungiven+` AND strip <> ''`, args...); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM file_diagnostic`+ungiven+` AND strip = ''`, args...)
 	return err
 }
 
@@ -457,6 +477,11 @@ func settleOwedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, i
 		from, member = "release_group e JOIN album al ON al.release_group_id = e.id JOIN track t ON t.album_id = al.id", []string{originalDateField}
 		files = `SELECT jf.file_id FROM album al JOIN track t ON t.album_id = al.id JOIN item_file jf ON jf.item_id = t.item_id WHERE al.release_group_id IN ` + inArray
 	}
+	if et == model.MergeAlbum {
+		if err := settleValueStripsTx(ctx, tx, ids); err != nil {
+			return err
+		}
+	}
 	if err := dropUngivenOwedTx(ctx, tx, et, files, idArray(ids)); err != nil {
 		return err
 	}
@@ -476,11 +501,11 @@ func settleOwedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, i
 		owing := map[model.Attribution][]int64{}
 		var paid []int64
 		err := queryEach(ctx, tx, `SELECT DISTINCT f.id, `+agrees+` OR `+lost+`, ec.source, COALESCE(ec.provider, ''),
-				EXISTS (SELECT 1 FROM file_diagnostic o WHERE o.file_id = f.id AND o.origin = 'edit' AND o.code = 'tag_write_owed' AND o.tag_key = ?1)
+				EXISTS (SELECT 1 FROM file_diagnostic o WHERE o.file_id = f.id AND o.origin = 'edit' AND o.code = 'tag_write_owed' AND o.tag_key = ?1 AND o.detail = ?5)
 			FROM entity_curation ec JOIN `+from+` JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id
 			WHERE ec.entity_type = ?2 AND ec.entity_id = e.id AND e.id IN (SELECT value FROM json_each(?3)) AND ec.field = ?4
 				AND ec.found = 0 AND ec.source <> 'tag' AND (ec.locked = 1 OR COALESCE(ec.value, '') <> '') AND NOT `+fileSharedOrVirtualExpr+`
-			ORDER BY f.id`, []any{owed, string(et), idArray(ids), field}, func(scan func(...any) error) error {
+			ORDER BY f.id`, []any{owed, string(et), idArray(ids), field, owedDetail(owed)}, func(scan func(...any) error) error {
 			var file int64
 			var holds, noted bool
 			var by model.Attribution
@@ -557,20 +582,25 @@ func settleGroupsTx(ctx context.Context, tx *sql.Tx, ids []int64) (int, error) {
 		return 0, err
 	}
 	for _, m := range moves {
-		items, err := affectedItemPIDs(ctx, tx, model.MergeReleaseGroup, m.id)
-		if err != nil {
-			return 0, err
-		}
-		for _, pid := range items {
-			if err := appendChange(ctx, tx, "item", pid, model.OpUpdate); err != nil {
-				return 0, err
-			}
-		}
-		if err := appendChange(ctx, tx, "release_group", m.pid, model.OpUpdate); err != nil {
+		if err := groupMovedTx(ctx, tx, m.id); err != nil {
 			return 0, err
 		}
 	}
 	return len(moves), nil
+}
+
+// groupMovedTx announces an update of a release group and of the items that show its date.
+func groupMovedTx(ctx context.Context, tx *sql.Tx, id int64) error {
+	items, err := affectedItemPIDs(ctx, tx, model.MergeReleaseGroup, id)
+	if err != nil {
+		return err
+	}
+	for _, pid := range items {
+		if err := appendChange(ctx, tx, "item", pid, model.OpUpdate); err != nil {
+			return err
+		}
+	}
+	return entityMovedTx(ctx, tx, "release_group", id)
 }
 
 // settleValuesOfTx settles one album or release group, and an album's group with it: who has a say

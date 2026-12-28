@@ -204,6 +204,17 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 				}
 			}
 		}
+		// A guess sent back with the rest of a form says nothing of it.
+		if v := norm["mbid"]; v != "" && entityType == model.MergeAlbum && len(fields) > 1 && lock.Change == model.LockUnchanged {
+			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(al.mbid, '') = ?2 COLLATE NOCASE AND "+idGuessed("al.id")+" FROM album al WHERE al.id = ?1",
+				entityID, v).Scan(&rep.IDKept); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if rep.IDKept {
+				delete(norm, "mbid")
+				fields = slices.DeleteFunc(fields, func(f string) bool { return f == "mbid" })
+			}
+		}
 		// Reject an MBID already held by another entity of this type. Enrichment treats an
 		// entity MBID as unique (relation resolution reads a single artist by mbid;
 		// setReleaseGroupMBIDTx refuses to set a duplicate), so a user edit must not
@@ -319,6 +330,17 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
+		if edited && entityType == model.MergeAlbum {
+			// A value cleared beside the id is not what the pass wrote in the files by it.
+			if moved("mbid") {
+				err = oweAlbumStripsTx(ctx, tx, entityID, v, attr)
+			} else {
+				err = confirmFactsTx(ctx, tx, entityID)
+			}
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
 		// After the id, which says whose files have a say in them.
 		if len(stated) > 0 {
 			if err := editStatedTx(ctx, tx, entityType, table, entityID, stated, now, attr, lock, at); err != nil {
@@ -364,7 +386,7 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		// Before the re-key, so the in-place and guard-skip paths are covered too; a merge
 		// deletes it again for nothing.
 		if edited && moved("mbid") {
-			if err := entityIDMovedTx(ctx, tx, entityType, entityID); err != nil {
+			if err := entityIDMovedTx(ctx, tx, entityType, entityID, v, attr); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
@@ -537,7 +559,7 @@ func editStatedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table s
 		return err
 	}
 	// Owed anew, the rows name this edit's setter.
-	if err := deleteOwedTx(ctx, tx, "file_id IN (SELECT file_id FROM item_file WHERE role = 'primary' AND file_id IN "+inArray+")", idArray(files), given); err != nil {
+	if err := deleteOwedTx(ctx, tx, "strip = '' AND file_id IN (SELECT file_id FROM item_file WHERE role = 'primary' AND file_id IN "+inArray+")", idArray(files), given); err != nil {
 		return err
 	}
 	copies, err := queryInt64sTx(ctx, tx, "SELECT DISTINCT file_id FROM item_file WHERE role = 'alternate' AND file_id IN "+inArray, idArray(files))
@@ -550,9 +572,9 @@ func editStatedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table s
 	return settleOwedValuesTx(ctx, tx, et, []int64{id})
 }
 
-// entityIDMovedTx takes back what an entity holds on the strength of an id it is losing, whether
-// to another one or to none (EditEntityFields says why).
-func entityIDMovedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64) error {
+// entityIDMovedTx takes back what an entity holds on the strength of an id it is losing for now,
+// another one or none (EditEntityFields says why).
+func entityIDMovedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64, now string, attr model.Attribution) error {
 	switch et {
 	case model.MergeArtist:
 		return artistIDMovedTx(ctx, tx, id)
@@ -560,7 +582,7 @@ func entityIDMovedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id i
 		if err := clearEntityMarkerTx(ctx, tx, model.EnrichReleaseGroupType, id); err != nil {
 			return err
 		}
-		if err := dropFoundDateTx(ctx, tx, id); err != nil {
+		if err := dropFoundTx(ctx, tx, et, id, now, attr); err != nil {
 			return err
 		}
 		if err := deleteArtBackfillMarkerTx(ctx, tx, model.ArtReleaseGroup, id); err != nil {
@@ -568,27 +590,15 @@ func entityIDMovedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id i
 		}
 		return clearEnrichmentArtTx(ctx, tx, model.ArtReleaseGroup, id)
 	case model.MergeAlbum:
+		if err := dropFoundTx(ctx, tx, et, id, now, attr); err != nil {
+			return err
+		}
 		if err := albumEvidenceLandedTx(ctx, tx, id); err != nil {
 			return err
 		}
 		return clearEnrichmentArtTx(ctx, tx, model.ArtAlbum, id)
 	}
 	return nil
-}
-
-// dropFoundDateTx takes back the original date the enrichment pass found for a release group
-// under an id it is losing.
-func dropFoundDateTx(ctx context.Context, tx *sql.Tx, groupID int64) error {
-	r, err := tx.ExecContext(ctx, `DELETE FROM entity_curation WHERE entity_type = 'release_group' AND entity_id = ? AND field = ?
-		AND found = 1 AND locked = 0`, groupID, originalDateField)
-	if err != nil {
-		return err
-	}
-	if n, err := r.RowsAffected(); err != nil || n == 0 {
-		return err
-	}
-	_, err = settleGroupsTx(ctx, tx, []int64{groupID})
-	return err
 }
 
 // mbidKeyPrefix marks an entity key anchored on a MusicBrainz id rather than derived from
@@ -1170,15 +1180,25 @@ func (s *Store) UnlockEntityFields(ctx context.Context, entityType model.MergeEn
 // emptyUnlockedTx has the next enrichment pass look up a field an unlock left with no value, or a
 // group's type with the one it started as.
 func emptyUnlockedTx(ctx context.Context, tx *sql.Tx, table string, entityID int64, field string) error {
-	marker := map[string]string{"mbid": table, "type": table, originalDateField: table, "label": enrichEntityAlbumFields}[field]
-	if marker == "" {
+	markers := []string{table}
+	switch {
+	case field == "label":
+		markers = []string{enrichEntityAlbumFields, enrichEntityAlbumFacts}
+	case slices.Contains(albumValueFields, field):
+		markers = []string{enrichEntityAlbumFacts}
+	case field != "mbid" && field != "type" && field != originalDateField:
 		return nil
 	}
 	var empty bool
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE("+field+", '') IN ('', CASE ?1 WHEN 'type' THEN 'album' ELSE '' END) FROM "+table+" WHERE id = ?2", field, entityID).Scan(&empty); err != nil || !empty {
 		return err
 	}
-	return clearEntityMarkerTx(ctx, tx, marker, entityID)
+	for _, m := range markers {
+		if err := clearEntityMarkerTx(ctx, tx, m, entityID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // changeEntityLocks runs change over each of an entity's fields in one transaction and

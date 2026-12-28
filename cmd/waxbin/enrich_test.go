@@ -33,7 +33,7 @@ func TestEnrichScopeFlagValidation(t *testing.T) {
 		{"malformed entity", []string{"--entity", "artistonly"}, "wants type:pid"},
 		{"non-enrichable entity type", []string{"--entity", "genre:01J0Y"}, "non-enrichable entity type"},
 		{"unknown phase", []string{"--force-phase", "nope"}, "unknown enrichment phase"},
-		{"retired aux-art key", []string{"--force-phase", "aux-art"}, "unknown enrichment phase \"aux-art\" (want one of artist|release-group|album-release|group-art|"},
+		{"retired aux-art key", []string{"--force-phase", "aux-art"}, "unknown enrichment phase \"aux-art\" (want one of artist|release-group|album-release|album-facts|group-art|"},
 		{"phase with force", []string{"--force", "--force-phase", "artist"}, "exclusive"},
 		{"phase with a scope", []string{"--item", "01J0X", "--force-phase", "lyrics"}, "cannot combine"},
 		{"unknown listed phase", []string{"--phase", "nope"}, "unknown enrichment phase"},

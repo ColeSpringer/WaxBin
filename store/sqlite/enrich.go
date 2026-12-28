@@ -3,7 +3,9 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strconv"
@@ -82,6 +84,9 @@ const (
 	// fields walk, keyed by the album's own id. Separate from the album release match's
 	// "album" type so neither pass's no-match silences the other's queue.
 	enrichEntityAlbumFields = "fields_album"
+	// enrichEntityAlbumFacts is the entity_enrichment.entity_type for the lookup of the release an
+	// album's id names, keyed by the album's own id. It goes with the id (dropFoundTx).
+	enrichEntityAlbumFacts = "release_facts"
 	// enrichProviderNone labels a marker no provider answered. entity_enrichment.provider
 	// is NOT NULL and an art backfill regularly completes with nothing offered, so the row
 	// names the outcome rather than storing an empty string a reader would take for a
@@ -392,6 +397,27 @@ func (s *Store) AlbumsNeedingReleaseMatch(ctx context.Context, opts model.Enrich
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// AlbumsNeedingFacts returns the next keyset page of albums that hold a release id, whoever gave
+// it, and lack one of the values their release says of the edition (albumValueFields).
+func (s *Store) AlbumsNeedingFacts(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, ids []int64) ([]model.EnrichTarget, error) {
+	const op = "store.AlbumsNeedingFacts"
+	w, err := phaseWalk(model.EnrichPhaseAlbumFacts, opts, ids, model.ArtSlots{})
+	if err != nil {
+		return nil, err
+	}
+	stmt, args := w.page("al.id, al.pid, al.title, al.mbid", "", nil, afterID, limit)
+	var out []model.EnrichTarget
+	err = queryEach(ctx, s.rdb(), stmt, args, func(scan func(...any) error) error {
+		t := model.EnrichTarget{Type: enrichEntityAlbumFacts}
+		if err := scan(&t.ID, &t.PID, &t.Name, &t.MBID); err != nil {
+			return err
+		}
+		out = append(out, t)
+		return nil
+	})
+	return out, waxerr.Wrap(waxerr.CodeIO, op, err)
 }
 
 // CountEntitiesNeedingEnrichment totals the entities the phases in opts.Phases would
@@ -1524,9 +1550,9 @@ func carriedAuxArt(entity model.ArtEntity, aux map[model.ArtRole]*model.ArtImage
 // never asked about with an id the album does not hold, and an album carrying a curated
 // id is asked about with the user's id rather than the one this phase would have used.
 //
-// It deliberately does not write media or country back from the matched release: a
-// setAlbumMBIDTx that declines on a lock or collision would leave the album queued carrying
-// enrichment's own output as evidence.
+// It deliberately writes nothing else of the matched release: a setAlbumMBIDTx that declines
+// on a lock or collision would leave the album queued carrying enrichment's own output as
+// evidence. The next phase fills the rest from the id the album holds (ApplyAlbumFacts).
 //
 // The marker is the thing to know before adding another album-level pass. notEnriched
 // keys on (entity_type, entity_id) with no per-pass granularity, so a later pass would
@@ -1709,10 +1735,16 @@ func populateReleaseGroupGenresTx(ctx context.Context, tx *sql.Tx, rgID int64, g
 // column as-is; now only a real ISBN (or ASIN) fills the field.
 //
 // What it writes outlives a rescan while the part says nothing for the field
-// (overlayStoredBookTx), and a value the file states replaces it.
+// (overlayStoredBookTx), and a value the file states replaces it. It goes with the release id
+// (dropBookFactsTx), and a book that has come to hold another since the lookup asked takes nothing.
 func (s *Store) ApplyBookEnrichment(ctx context.Context, in model.BookEnrichment) error {
 	const op = "store.ApplyBookEnrichment"
 	return s.writeAliveTx(ctx, op, "playable_item", in.BookItemID, func(tx *sql.Tx) error {
+		var asked bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM book WHERE item_id = ? AND COALESCE(mbid, '') = ? COLLATE NOCASE)",
+			in.BookItemID, in.MBID).Scan(&asked); err != nil || !asked {
+			return err
+		}
 		if !in.Matched {
 			return s.markEnrichedTx(ctx, tx, model.EnrichBookType, in.BookItemID, enrichProviderMusicBrainz, false, "")
 		}
@@ -1773,6 +1805,9 @@ func (s *Store) ApplyBookEnrichment(ctx context.Context, in model.BookEnrichment
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 			}
+		}
+		if err := settleBookStripsTx(ctx, tx, in.BookItemID); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := s.markEnrichedTx(ctx, tx, model.EnrichBookType, in.BookItemID, enrichProviderMusicBrainz, true, in.MBID); err != nil {
 			return err
@@ -2243,13 +2278,11 @@ type logger interface {
 // on an owed item is written, the older ones along with the newest: a file being
 // rewritten anyway costs nothing more to stamp fully.
 //
-// A track's row also carries its album's enrichment label and when it was written, so
-// the one rewrite stamps both and the file is owed by whichever is newer than the stamp.
-// The label lives on the album row, so it has no field_provenance row of its own; the
-// members with no enrichment field to carry it on are EnrichedAlbumFiles' to write.
-// The label term counts only while the album still holds a label: the write settles at the
-// label's stamp only when there is a label to write, so an unguarded term would leave the
-// file owed on every pass for good.
+// A track's row also carries the values enrichment gave its album that the file is yet to be
+// settled for (foundAlbumValue), so the one rewrite takes both. They live on the album row, so
+// they have no field_provenance row of their own, and a file settles them value by value, since
+// it takes another album's when its song moves; the members with no enrichment field to carry
+// them on are EnrichedAlbumFiles' to write.
 //
 // The item_file join drops virtual tracks (start_frames IS NULL): one shared file backs
 // N cue-carved tracks, so an ungated join would rewrite that file once per track, each
@@ -2264,8 +2297,8 @@ const enrichedTagSelect = `WITH ` + enrichedIDHeldSets + `
 	SELECT pi.pid, f.pid, f.library_id, pi.kind, f.path, f.size, f.mtime_ns,
 		CASE WHEN itf.role = 'primary' THEN 1 ELSE 0 END,
 		CASE WHEN ` + fileSharedOrVirtualExpr + ` THEN 1 ELSE 0 END,
-		fpw.fields, fpw.newest,
-		CASE WHEN lab.entity_id IS NULL THEN '' ELSE COALESCE(al.label,'') END, COALESCE(lab.updated_at, 0), f.enrich_settled_at,
+		fpw.fields, fpw.newest, COALESCE(fpw.released, ''), COALESCE(bk.mbid, ''),
+		` + foundAlbumValues + `, f.enrich_settled_at,
 		` + enrichedIDCols + `,
 		COALESCE(t.genre,''), COALESCE(NULLIF(CAST(t.bpm AS TEXT),'0'),''),
 		COALESCE(t.isrc,''), COALESCE(t.composer,''), COALESCE(NULLIF(CAST(t.year AS TEXT),'0'),''),
@@ -2276,17 +2309,17 @@ const enrichedTagSelect = `WITH ` + enrichedIDHeldSets + `
 	JOIN item_file itf ON itf.item_id = pi.id AND itf.start_frames IS NULL
 	JOIN file f ON f.id = itf.file_id
 	JOIN library flib ON flib.id = f.library_id AND flib.read_only = ?
-	JOIN (SELECT item_id, GROUP_CONCAT(field) AS fields, MAX(updated_at) AS newest
+	JOIN (SELECT item_id, GROUP_CONCAT(field) AS fields, MAX(updated_at) AS newest,
+	             GROUP_CONCAT(CASE WHEN provider = '` + enrichProviderMusicBrainz + `' THEN field END) AS released
 	      FROM field_provenance WHERE source = 'enrichment' AND locked = 0
 	      GROUP BY item_id) fpw ON fpw.item_id = pi.id
 	LEFT JOIN book bk ON bk.item_id = pi.id
 	LEFT JOIN track t ON t.item_id = pi.id
 	LEFT JOIN album al ON al.id = t.album_id
-	LEFT JOIN entity_curation lab ON ` + enrichmentLabelRowJoin + `
 	` + enrichedIDJoins + `
 	WHERE pi.state = 'present' AND pi.kind IN ('track','book')
 	  AND (fpw.newest > f.enrich_settled_at
-	       OR (COALESCE(al.label,'') <> '' AND COALESCE(lab.updated_at, 0) > f.enrich_settled_at)
+	       OR ` + foundAlbumValuesOwed + `
 	       OR ` + enrichedIDsOwed + `)/*SCOPE*/
 	ORDER BY pi.id, CASE WHEN itf.role = 'primary' THEN 0 ELSE 1 END, itf.position, f.id`
 
@@ -2295,12 +2328,51 @@ const enrichedTagSelect = `WITH ` + enrichedIDHeldSets + `
 const narratorsApart = `(SELECT CASE WHEN COUNT(*) > 1 THEN GROUP_CONCAT(na.name, '; ' ORDER BY nc.position) END
 	FROM item_contributor nc JOIN artist na ON na.id = nc.artist_id WHERE nc.item_id = pi.id AND nc.role = 'narrator')`
 
-// enrichmentLabelRowJoin joins an album alias al to its enrichment-written, unlocked
-// label curation row as lab, while the row names the album's label. A locked row is left
-// out for the reason the item select leaves one out: a curated value did not come from the
-// file.
-const enrichmentLabelRowJoin = `lab.entity_type = 'album' AND lab.entity_id = al.id AND lab.field = 'label'
-	  AND lab.source = 'enrichment' AND lab.locked = 0 AND lab.value = al.label`
+// foundAlbumValue is true of a curation row ev giving the album al a value enrichment wrote that
+// goes in the file f of its track t, while the row names the value the album has. A locked row is
+// left out for the reason the item select leaves one out: a curated value did not come from the
+// file. What a release the edition tier guessed says of the album is left out with the guess
+// (enrichedIDJoins). A value a lookup found is left out where the track's file has another of its
+// own, which one it is to give up is not; the catalog does not keep what a copy's tags say, so a
+// write of one looks for itself (model.EnrichedValue).
+// foundAlbumValuesOwed is true of a file the write-back has yet to settle one for
+// (file_release_value), and foundAlbumValues reads those, for an enrichedValues.
+const (
+	foundAlbumValue = `ev.entity_type = 'album' AND ev.entity_id = al.id AND ev.source = 'enrichment' AND ev.locked = 0
+	  AND ev.provider IS NOT '` + model.EnrichProviderMBEdition + `' AND ev.value <> '' AND ev.value = CASE ev.field
+		WHEN 'label' THEN al.label WHEN 'barcode' THEN al.barcode WHEN 'catalog_number' THEN al.catalog_number WHEN 'country' THEN al.country END
+	  AND (ev.found = 0 OR ` + statedAlbumValue + ` IN ('', ev.value) OR replace(` + albumValueStrip + `, char(10), '; ') = ` + statedAlbumValue + ` COLLATE NOCASE)`
+	statedAlbumValue = `CASE ev.field WHEN 'label' THEN t.label WHEN 'barcode' THEN t.barcode WHEN 'catalog_number' THEN t.catalog_number WHEN 'country' THEN t.country END`
+	albumValueStrip  = `COALESCE((SELECT sd.strip FROM file_diagnostic sd WHERE sd.file_id = f.id AND sd.origin = 'edit'
+		AND sd.code = 'tag_write_owed' AND sd.tag_key = 'album.' || ev.field), '')`
+	albumValueUnsettled = `NOT EXISTS (SELECT 1 FROM file_release_value fv WHERE fv.file_id = f.id AND fv.field = 'album.' || ev.field AND fv.value = ev.value)`
+
+	foundAlbumValues = `(SELECT json_group_array(json_object('Field', ev.field, 'Value', ev.value, 'Found', ev.found, 'Strip', ` + albumValueStrip + `,
+			'Release', CASE WHEN ev.found = 1 AND ev.provider = '` + enrichProviderMusicBrainz + `' THEN lower(COALESCE(al.mbid, '')) ELSE '' END) ORDER BY ev.field)
+		FROM entity_curation ev WHERE ` + foundAlbumValue + ` AND ` + albumValueUnsettled + `)`
+	foundAlbumValuesOwed = `EXISTS (SELECT 1 FROM entity_curation ev WHERE ` + foundAlbumValue + ` AND ` + albumValueUnsettled + `)`
+)
+
+// enrichedValues scans the values foundAlbumValues reads.
+type enrichedValues struct{ out *[]model.EnrichedValue }
+
+func (v enrichedValues) Scan(src any) error {
+	text, ok := src.(string)
+	if !ok {
+		return fmt.Errorf("an album's values read as %T, not as text", src)
+	}
+	var rows []struct {
+		Field, Value, Strip, Release string
+		Found                        int
+	}
+	if err := json.Unmarshal([]byte(text), &rows); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		*v.out = append(*v.out, model.EnrichedValue{Field: r.Field, Value: r.Value, Found: r.Found == 1, Release: r.Release, Strip: parseOwedStrip(r.Strip).IDs})
+	}
+	return nil
+}
 
 // enrichedIDJoins joins an album alias al to its release group rg and to the curation
 // rows enrichment recorded with their ids, aid and gid, while each row names the id its
@@ -2464,12 +2536,12 @@ func (s *Store) enrichmentWriteback(ctx context.Context, scope *model.EnrichScop
 	for rows.Next() {
 		var r model.EnrichedTagRow
 		var primary, shared int
-		var written string
+		var written, released string
 		var ids enrichedIDs
 		var trackGenre, bpm, isrc, composer, trackYear string
 		var asin, isbn, publisher, bookGenre, bookYear, narrator, subtitle, edition, description string
 		dests := append([]any{&r.ItemPID, &r.FilePID, &r.LibraryID, &r.Kind, &r.Path, &r.Size, &r.MTimeNS,
-			&primary, &shared, &written, &r.Newest, &r.Label, &r.LabelUpdatedAt, &r.SettledAt}, ids.dests()...)
+			&primary, &shared, &written, &r.Newest, &released, &r.ReleaseMBID, enrichedValues{&r.AlbumValues}, &r.SettledAt}, ids.dests()...)
 		if err := rows.Scan(append(dests, &trackGenre, &bpm, &isrc, &composer, &trackYear,
 			&asin, &isbn, &publisher, &bookGenre, &bookYear, &narrator,
 			&subtitle, &edition, &description)...); err != nil {
@@ -2498,6 +2570,9 @@ func (s *Store) enrichmentWriteback(ctx context.Context, scope *model.EnrichScop
 				r.Fields = make(map[string]string, len(values))
 			}
 			r.Fields[f] = values[i]
+		}
+		if r.ReleaseMBID != "" {
+			r.ReleaseFields = slices.DeleteFunc(strings.Split(released, ","), func(f string) bool { return !slices.Contains(model.BookReleaseFields(), f) })
 		}
 		out = append(out, r)
 	}
@@ -2968,7 +3043,7 @@ func (s *Store) applyAlbumYearTx(ctx context.Context, tx *sql.Tx, in model.Album
 const enrichedAlbumFilesQ = `WITH ` + enrichedIDHeldSets + `
 	SELECT DISTINCT al.id, f.pid, f.library_id, f.path, f.size, f.mtime_ns,
 		CASE WHEN ` + fileSharedOrVirtualExpr + ` THEN 1 ELSE 0 END,
-		CASE WHEN lab.entity_id IS NULL THEN '' ELSE COALESCE(al.label,'') END, COALESCE(lab.updated_at, 0), f.enrich_settled_at,
+		` + foundAlbumValues + `,
 		` + enrichedIDCols + `
 	FROM album al
 	JOIN track t ON t.album_id = al.id
@@ -2976,18 +3051,17 @@ const enrichedAlbumFilesQ = `WITH ` + enrichedIDHeldSets + `
 	JOIN item_file itf ON itf.item_id = t.item_id AND itf.role IN ('primary', 'alternate')
 	JOIN file f ON f.id = itf.file_id
 	JOIN library flib ON flib.id = f.library_id AND flib.read_only = ?
-	LEFT JOIN entity_curation lab ON ` + enrichmentLabelRowJoin + `
 	` + enrichedIDJoins + `
 	WHERE al.id IN (SELECT ec.entity_id FROM entity_curation ec WHERE ec.entity_type = 'album'
-			AND ec.field IN ('label', 'mbid') AND ec.source = 'enrichment' AND ec.locked = 0
+			AND ec.field IN ('label', 'barcode', 'catalog_number', 'country', 'mbid') AND ec.source = 'enrichment' AND ec.locked = 0
 		UNION SELECT ga.id FROM entity_curation ec JOIN album ga ON ga.release_group_id = ec.entity_id
 			WHERE ec.entity_type = 'release_group' AND ec.field = 'mbid' AND ec.source = 'enrichment' AND ec.locked = 0)
-	  AND ((COALESCE(al.label,'') <> '' AND lab.updated_at > f.enrich_settled_at) OR ` + enrichedIDsOwed + `)/*SCOPE*/
+	  AND (` + foundAlbumValuesOwed + ` OR ` + enrichedIDsOwed + `)/*SCOPE*/
 	ORDER BY al.id, f.pid`
 
 // EnrichedAlbumFiles returns the member files still owed what enrichment wrote on their
-// album or its release group: the album's label, while it is newer than the file's settle
-// stamp, and the ids enrichment matched, while they are owed (enrichedIDJoins), from one
+// album or its release group: the album's values the file is yet to be settled for
+// (foundAlbumValue), and the ids enrichment matched, while they are owed (enrichedIDJoins), from one
 // query driven by the albums holding such a row. scope, when not nil, bounds the members
 // to a scoped run's reach. These values land on the entity rows rather than on any item,
 // so they carry no field_provenance row; a member with enrichment fields of its own takes
@@ -3020,7 +3094,7 @@ func (s *Store) enrichedAlbumFiles(ctx context.Context, scope *model.EnrichScope
 		var shared int
 		var ids enrichedIDs
 		if err := rows.Scan(append([]any{&albumID, &v.FilePID, &v.LibraryID, &v.Path, &v.Size, &v.MTimeNS, &shared,
-			&v.Label, &v.LabelUpdatedAt, &v.SettledAt}, ids.dests()...)...); err != nil {
+			enrichedValues{&v.Values}}, ids.dests()...)...); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		v.Shared = shared == 1
@@ -3034,8 +3108,8 @@ func (s *Store) enrichedAlbumFiles(ctx context.Context, scope *model.EnrichScope
 	return out, nil
 }
 
-// EnrichmentHeldReadOnly counts the files owed an enrichment write, a tag or an album
-// label, that the write-backs leave alone because their library is read-only, within
+// EnrichmentHeldReadOnly counts the files owed an enrichment write, a tag or a value of an
+// album's, that the write-backs leave alone because their library is read-only, within
 // scope's reach as EnrichmentWriteback reads it. An id is never owed there, since a
 // member file in a read-only library holds it from the whole album.
 func (s *Store) EnrichmentHeldReadOnly(ctx context.Context, scope *model.EnrichScope) (int, error) {
@@ -3043,15 +3117,15 @@ func (s *Store) EnrichmentHeldReadOnly(ctx context.Context, scope *model.EnrichS
 	if err != nil {
 		return 0, err
 	}
-	labels, err := s.enrichedAlbumFiles(ctx, scope, true)
+	albums, err := s.enrichedAlbumFiles(ctx, scope, true)
 	if err != nil {
 		return 0, err
 	}
-	held := make(map[model.PID]bool, len(rows)+len(labels))
+	held := make(map[model.PID]bool, len(rows)+len(albums))
 	for _, r := range rows {
 		held[r.FilePID] = true
 	}
-	for _, f := range labels {
+	for _, f := range albums {
 		held[f.FilePID] = true
 	}
 	return len(held), nil
@@ -3109,20 +3183,32 @@ func (s *Store) NoteTagWriteRefused(ctx context.Context, filePID model.PID, size
 }
 
 // SettleEnrichmentWrite records that the enrichment tag write-back has settled every
-// enrichment value on a file up to upTo (the newest one it carried, or recorded as
+// enrichment value of its item's on a file up to upTo (the newest one it carried, or recorded as
 // unable to land), and the album and release-group ids up to albumIDUpTo and groupIDUpTo,
-// so only a newer value reopens the file. No stamp moves back, and a file that vanished
-// since the select is not an error: there is nothing left to settle.
-func (s *Store) SettleEnrichmentWrite(ctx context.Context, filePID model.PID, upTo, albumIDUpTo, groupIDUpTo int64) error {
+// so only a newer value reopens the file, and each of values, which another of its field does. A
+// value the file is found to hold keeps the release a write before put it there of. No stamp
+// moves back, and a file that vanished since the select is not an error: there is nothing left
+// to settle.
+func (s *Store) SettleEnrichmentWrite(ctx context.Context, filePID model.PID, upTo, albumIDUpTo, groupIDUpTo int64, values ...model.SettledValue) error {
 	const op = "store.SettleEnrichmentWrite"
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx,
+		var id int64
+		err := tx.QueryRowContext(ctx,
 			`UPDATE file SET enrich_settled_at = MAX(enrich_settled_at, ?),
 				enrich_album_id_settled_at = MAX(enrich_album_id_settled_at, ?),
-				enrich_group_id_settled_at = MAX(enrich_group_id_settled_at, ?) WHERE pid = ?`,
-			upTo, albumIDUpTo, groupIDUpTo, string(filePID)); err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
+				enrich_group_id_settled_at = MAX(enrich_group_id_settled_at, ?) WHERE pid = ? RETURNING id`,
+			upTo, albumIDUpTo, groupIDUpTo, string(filePID)).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
 		}
-		return nil
+		for _, v := range values {
+			if err != nil {
+				break
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO file_release_value(file_id, field, value, release_mbid) VALUES (?, ?, ?, ?)
+				ON CONFLICT(file_id, field) DO UPDATE SET value = excluded.value, release_mbid = excluded.release_mbid
+				WHERE excluded.release_mbid <> '' OR value <> excluded.value`, id, v.Key, v.Value, normMBID(v.Release))
+		}
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	})
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -135,6 +136,10 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 			"An album's barcode, label, catalog_number, media and country and a release group's " +
 			"original_date are what most of its files say until one is set here. One cleared with " +
 			"--no-lock goes back to what the files say, and with --write-back is taken out of them.\n\n" +
+			"Changing or clearing an album's mbid takes along what enrichment found by the one it had: " +
+			"its cover, label, barcode, catalog number, country and medium, unless locked. With " +
+			"--write-back what `enrich --write-tags` put of those in the files comes off them too, and " +
+			"a file that states another of its own keeps it.\n\n" +
 			"An artist's mbid goes into every file that names the artist as its artist or album " +
 			"artist, a guest included, in MUSICBRAINZ_ARTISTID or MUSICBRAINZ_ALBUMARTISTID. A " +
 			"file lists an id there for everybody it credits or for nobody, so one that also " +
@@ -193,7 +198,7 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 				WriteBack: writeBack, Lock: lockChange(noLock, keepLock), Force: force,
 			})
 			// Classified before surfacing, which reports the failures and returns nil.
-			warning := entityClearDurabilityWarning(et, edits, writeBack, rep)
+			warning := cmp.Or(entityClearDurabilityWarning(et, edits, writeBack, rep), entityValuesWarning(et, edits, rep))
 			if err := surfaceWriteBack(cmd, err); err != nil {
 				if _, ok := edits["art"]; ok && waxerr.Is(err, waxerr.CodeInvalid) {
 					return withHint(err, fmt.Sprintf("use `waxbin art set %s --type %s --file <image>` to set the cover (--clear in place of --file removes it), and `%s` to release its lock",
@@ -214,13 +219,14 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 				Merges      []entityMergeView `json:"merges,omitempty"`
 				MovedAlbums []string          `json:"movedAlbums,omitempty"`
 				StripsOwed  int               `json:"stripsOwed,omitempty"`
+				ValuesOwed  int               `json:"valuesOwed,omitempty"`
 				Written     int               `json:"written,omitempty"`
 			}{Type: string(et), PID: pid, Fields: len(edits)}
 			if rep == nil {
 				return reply(cmd, g, view, fmt.Sprintf("edited %d field(s) on %s %s\n", len(edits), et, pid))
 			}
 			view.MergedInto, view.Merges = rep.MergedInto, entityMergeViews(rep.Merges)
-			view.MovedAlbums, view.StripsOwed, view.Written = pidStrings(rep.MovedAlbums), rep.StripsOwed, rep.Written
+			view.MovedAlbums, view.StripsOwed, view.ValuesOwed, view.Written = pidStrings(rep.MovedAlbums), rep.StripsOwed, rep.ValuesOwed, rep.Written
 			text := fmt.Sprintf("edited %d field(s) on %s %s\n", len(edits), et, pid)
 			if rep.MergedInto != "" {
 				text = fmt.Sprintf("cleared the mbid; %s %s merged into %s\n", et, pid, rep.MergedInto)
@@ -550,6 +556,20 @@ func entityClearDurabilityWarning(et model.MergeEntity, edits map[string]string,
 	}
 	return fmt.Sprintf("warning: the strip did not reach %d member file(s), so they still name the id "+
 		"and re-fork the identity on their next retag, move, or content change. ", rep.StripsOwed) + entityStripHint(et, rep)
+}
+
+// entityValuesWarning returns the caveat to print after an edit of an album's mbid while member
+// files still hold what enrichment wrote in them by the id it had, or "".
+func entityValuesWarning(et model.MergeEntity, edits map[string]string, rep *model.EntityEditReport) string {
+	if rep == nil || rep.ValuesOwed == 0 {
+		return ""
+	}
+	hint := "Repeat this edit with --write-back to take them off, adding --force while the field is locked."
+	if strings.TrimSpace(edits["mbid"]) == "" {
+		hint = entityStripHint(et, rep)
+	}
+	return fmt.Sprintf("warning: %d member file(s) still hold what enrichment wrote in them of the release the album had. "+
+		"The catalog passes it over. ", rep.ValuesOwed) + hint
 }
 
 // entityStripHint says how to strip the member files once they can be written: the clear

@@ -546,13 +546,15 @@ type EntityMerge struct {
 //
 // The report's member list and cleared ids are not carried: they steer the member-file
 // fan, which runs in the server's own process. StripsOwed counts the member files still
-// owing an mbid clear's strip once the call is done, and Written the files the write-back
+// owing an mbid clear's strip once the call is done, ValuesOwed those still holding what
+// enrichment wrote by an id the album no longer has, and Written the files the write-back
 // rewrote (model.EntityEditReport).
 type EditEntityResult struct {
 	MergedInto        string             `json:"mergedInto,omitempty"`
 	Merges            []EntityMerge      `json:"merges,omitempty"`
 	MovedAlbums       []string           `json:"movedAlbums,omitempty"`
 	StripsOwed        int                `json:"stripsOwed,omitempty"`
+	ValuesOwed        int                `json:"valuesOwed,omitempty"`
 	Written           int                `json:"written,omitempty"`
 	WriteBackFailures []WriteBackFailure `json:"writeBackFailures,omitempty"`
 }
@@ -612,12 +614,13 @@ type DetachParams struct {
 // grouped on nothing but the release id. OldAlbumPID is empty when the member was off the
 // id already and the call only stripped what its file still owed; the new pids then name
 // where it sits. StripsOwed counts the member's files still owing the strip of a release
-// id (model.DetachReport).
+// id, and ValuesOwed those of a value enrichment wrote by one (model.DetachReport).
 type DetachResult struct {
 	OldAlbumPID        string             `json:"oldAlbumPid"`
 	NewAlbumPID        string             `json:"newAlbumPid,omitempty"`
 	NewReleaseGroupPID string             `json:"newReleaseGroupPid,omitempty"`
 	StripsOwed         int                `json:"stripsOwed,omitempty"`
+	ValuesOwed         int                `json:"valuesOwed,omitempty"`
 	WriteBackFailures  []WriteBackFailure `json:"writeBackFailures,omitempty"`
 }
 

@@ -1084,8 +1084,16 @@ func TestAnAlbumMergeCarriesTheValuesItsRowsDescribe(t *testing.T) {
 			}
 			survivor, file := put("1", c.survivor)
 			loser, _ := put("2", c.loser)
-			if _, err := st.wdb().ExecContext(ctx, "UPDATE file SET enrich_settled_at = ?", nowNS()); err != nil {
-				t.Fatal(err)
+			due := func() bool {
+				rows, err := st.EnrichedAlbumFiles(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return slices.ContainsFunc(rows, func(r model.EnrichedAlbumFile) bool { return r.FilePID == file })
+			}
+			writeOwed(t, st)
+			if due() {
+				t.Fatal("the survivor's file is due a write before the merge")
 			}
 			if _, err := st.MergeEntity(ctx, model.MergeAlbum, survivor, loser); err != nil {
 				t.Fatalf("merge: %v", err)
@@ -1110,7 +1118,7 @@ func TestAnAlbumMergeCarriesTheValuesItsRowsDescribe(t *testing.T) {
 			if got := slices.Contains(owed, "album.label"); got != c.owed {
 				t.Errorf("the survivor's file owes %v, want album.label among them %v", owed, c.owed)
 			}
-			if got := scalarInt(t, st, "SELECT enrich_settled_at FROM file WHERE pid = ?", string(file)) == 0; got != c.due {
+			if got := due(); got != c.due {
 				t.Errorf("the survivor's file due the enrichment write = %v, want %v", got, c.due)
 			}
 			assertVerifyClean(t, st)

@@ -120,18 +120,18 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 		// stays answers a member the detach would leave where it is, and is done when its
 		// files still owe a strip, a detach's or a clear's, which is all such a detach can
 		// do: with strip, the report names where the member sits and the facade's
-		// write-back pays the strips; without, the refusal says to strip.
+		// write-back pays the strips, those of a release's values too; without, the refusal
+		// says to strip an id.
 		stays := func(why string) (bool, error) {
-			var owes bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM item_file itf
+			var owes, owesValue bool
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(d.tag_key IN (?, ?)), 0), COALESCE(MAX(d.tag_key IN (`+quotedList(albumValueKeys)+`)), 0) FROM item_file itf
 				JOIN file_diagnostic d ON d.file_id = itf.file_id AND d.origin = ? AND d.code = ?
-				WHERE itf.item_id = ? AND d.tag_key IN (?, ?) AND d.strip <> '')`,
-				string(model.OriginEdit), string(model.DiagTagWriteOwed), itemID,
-				model.OwedAlbumMBID, model.OwedReleaseGroupMBID).Scan(&owes); err != nil {
+				WHERE itf.item_id = ? AND d.strip <> ''`, model.OwedAlbumMBID, model.OwedReleaseGroupMBID,
+				string(model.OriginEdit), string(model.DiagTagWriteOwed), itemID).Scan(&owes, &owesValue); err != nil {
 				return true, waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			switch {
-			case owes && strip:
+			case (owes || owesValue) && strip:
 				rep.NewAlbumPID, rep.NewReleaseGroupPID = model.PID(albumPID.String), model.PID(rgPID.String)
 				return true, nil
 			case owes:

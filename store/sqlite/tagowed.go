@@ -136,10 +136,16 @@ func owedStripTx(ctx context.Context, tx *sql.Tx, fileID int64, key string) (mod
 	return parseOwedStrip(strip), err
 }
 
-// owedStripDetail is the detail of an owed row whose payment strips an id from the file.
+// owedStripDetail is the detail of an owed row whose payment strips an id from the file, or a value
+// the pass found by one.
 func owedStripDetail(key string) string {
+	if !strings.HasSuffix(key, ".mbid") {
+		return key + gaveUpValue
+	}
 	return key + ": the file still names an id the catalog gave up"
 }
+
+const gaveUpValue = ": the file still holds a value of a release the catalog gave up"
 
 // idsNamedTx lists, for each of files that names one, the ids an album or a release group holds
 // that the file's tags name (file.release_mbid), so a clear owes a strip only there.
@@ -343,11 +349,22 @@ func (s *Store) SettleOwedStrips(ctx context.Context, filePID model.PID, keys []
 }
 
 func settleOwedStripsTx(ctx context.Context, tx *sql.Tx, fileID int64, keys []string) error {
-	return settleStripsTx(ctx, tx, fileID, keys, "strip <> ''")
+	if err := settleStripsTx(ctx, tx, fileID, keys, "strip <> ''"); err != nil {
+		return err
+	}
+	return overwrittenTx(ctx, tx, fileID, keys)
+}
+
+// overwrittenTx forgets what the enrichment tag write put in a file under keys, once another write has
+// taken it off or put another value in its place.
+func overwrittenTx(ctx context.Context, tx *sql.Tx, fileID int64, keys []string) error {
+	_, err := tx.ExecContext(ctx, "DELETE FROM file_release_value WHERE file_id = ? AND field IN (SELECT value FROM json_each(?))", fileID, jsonOf(keys))
+	return err
 }
 
 // settleStripsTx settles the strips a file owes on keys that cond, over the strip column, holds
-// for: a row goes, but for one that owes an id a user set as well, which goes on owing that.
+// for: a row goes, but for one that owes an id or a value somebody set as well, which goes on
+// owing that.
 func settleStripsTx(ctx context.Context, tx *sql.Tx, fileID int64, keys []string, cond string) error {
 	if len(keys) == 0 {
 		return nil
@@ -362,6 +379,19 @@ func settleStripsTx(ctx context.Context, tx *sql.Tx, fileID int64, keys []string
 	}
 	for _, key := range keys {
 		held := key == model.OwedAlbumMBID && albumSet || key == model.OwedReleaseGroupMBID && groupSet
+		if field, of := strings.CutPrefix(key, "album."); of && field != "mbid" {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM item_file itf JOIN track t ON t.item_id = itf.item_id
+				JOIN entity_curation ec ON ec.entity_type = 'album' AND ec.entity_id = t.album_id AND ec.field = ?2 AND `+givenValue+`
+				WHERE itf.file_id = ?1)`, fileID, field).Scan(&held); err != nil {
+				return err
+			}
+		} else if slices.Contains(model.BookReleaseFields(), key) {
+			// The last note is a value's where one was given since the strip was owed.
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND detail = ?)`,
+				fileID, string(model.OriginEdit), string(model.DiagTagWriteOwed), key, owedDetail(key)).Scan(&held); err != nil {
+				return err
+			}
+		}
 		q := `DELETE FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND ` + cond
 		args := []any{fileID, string(model.OriginEdit), string(model.DiagTagWriteOwed), key}
 		if held {
@@ -394,7 +424,10 @@ func (s *Store) SettleTagWriteOwed(ctx context.Context, filePID model.PID, field
 }
 
 func settleTagWriteOwedTx(ctx context.Context, tx *sql.Tx, fileID int64, fields []string) error {
-	return deleteOwedTx(ctx, tx, "file_id = ?", fileID, withOwedTwins(fields))
+	if err := deleteOwedTx(ctx, tx, "file_id = ?", fileID, withOwedTwins(fields)); err != nil {
+		return err
+	}
+	return overwrittenTx(ctx, tx, fileID, fields)
 }
 
 // owedTwins pairs the scalar spelling of a column with its credit's, which share the tags

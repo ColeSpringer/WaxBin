@@ -45,6 +45,9 @@ type relMock struct {
 	browseOffsets  []string
 	requests       int
 	firstReleased  string // the release group's first-release-date
+	// known are the bodies of the releases a lookup by id finds, and lookups the ids asked for.
+	known   map[string]string
+	lookups []string
 }
 
 func newRelMock(t *testing.T, releases string) *relMock {
@@ -64,6 +67,10 @@ func newRelMock(t *testing.T, releases string) *relMock {
 				"artist-credit":[{"artist":{"id":"`+relArtistMBID+`","name":"Pink Floyd"}}]}]}`)
 		case r.URL.Path == "/release-group/"+relRGMBID:
 			io(w, `{"id":"`+relRGMBID+`","title":"Wish You Were Here","primary-type":"Album","secondary-types":[],"first-release-date":"`+m.firstReleased+`"}`)
+		case strings.HasPrefix(r.URL.Path, "/release/") && m.known[r.URL.Path[len("/release/"):]] != "":
+			id := r.URL.Path[len("/release/"):]
+			m.lookups = append(m.lookups, id)
+			io(w, m.known[id])
 		case r.URL.Path == "/release" && q != "":
 			m.releaseQueries = append(m.releaseQueries, q)
 			io(w, `{"releases":`+m.releases+`}`)

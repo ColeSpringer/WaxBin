@@ -744,6 +744,8 @@ type enrichView struct {
 	ReleaseGroupsMatched  int `json:"releaseGroupsMatched"`
 	AlbumsSearched        int `json:"albumsSearched"`
 	AlbumsMatched         int `json:"albumsMatched"`
+	AlbumFactsEnriched    int `json:"albumFactsEnriched,omitempty"`
+	AlbumFactsMatched     int `json:"albumFactsMatched,omitempty"`
 	BooksEnriched         int `json:"booksEnriched"`
 	BooksMatched          int `json:"booksMatched"`
 	LyricsEnriched        int `json:"lyricsEnriched"`
@@ -789,6 +791,7 @@ func toEnrichView(r *waxbin.EnrichResult) enrichView {
 		ArtistsEnriched: r.Result.ArtistsEnriched, ArtistsMatched: r.Result.ArtistsMatched,
 		ReleaseGroupsEnriched: r.Result.ReleaseGroupsEnriched, ReleaseGroupsMatched: r.Result.ReleaseGroupsMatched,
 		AlbumsSearched: r.Result.AlbumsSearched, AlbumsMatched: r.Result.AlbumsMatched,
+		AlbumFactsEnriched: r.Result.AlbumFactsEnriched, AlbumFactsMatched: r.Result.AlbumFactsMatched,
 		BooksEnriched: r.Result.BooksEnriched, BooksMatched: r.Result.BooksMatched,
 		LyricsEnriched: r.Result.LyricsEnriched, LyricsMatched: r.Result.LyricsMatched,
 		GroupArtEnriched: r.Result.GroupArtEnriched, GroupArtMatched: r.Result.GroupArtMatched,

@@ -180,6 +180,17 @@ func (s *Store) writtenReleaseIDsTx(ctx context.Context, tx *sql.Tx, fileID int6
 		if err := settleNamedFoldsTx(ctx, tx, song, key, "", affected); err != nil {
 			return err
 		}
+		// A song a fold had held there without a say is one of the release's now, and may be all
+		// there is to state a title.
+		albums, err := queryInt64sTx(ctx, tx, "SELECT album_id FROM track WHERE item_id = ? AND album_id IS NOT NULL", song)
+		if err != nil {
+			return err
+		}
+		for _, album := range albums {
+			if err := titleFollowsRestTx(ctx, tx, s.log, album, affected); err != nil {
+				return err
+			}
+		}
 	}
 	return maintainRollupsTx(ctx, tx, affected, nowNS())
 }
@@ -555,10 +566,10 @@ func namedIDTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, prior int6
 }
 
 // restateIDTx gives an album or release group the id its songs' files name now (namedIDTx).
-// What enrichment found for another id says nothing of this one, so it looks again. Nor does a
-// row naming who gave the one it replaces: it goes. A locked id stays as it is, unless a scan was
-// told to ignore that, and then the row goes on locking the field with no value
-// (retireProvenanceTx).
+// What enrichment found for another id, its cover included, says nothing of this one and goes,
+// and it looks again. So does a row naming who gave the one it replaces. A locked id stays as it
+// is, unless a scan was told to ignore that, and then the row goes on locking the field with no
+// value (retireProvenanceTx).
 func restateIDTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64, mbid string, ignoreLocks bool) error {
 	if !ignoreLocks {
 		if locked, err := entityFieldLockedTx(ctx, tx, string(et), id, "mbid"); err != nil || locked {
@@ -573,11 +584,11 @@ func restateIDTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64
 		nowNS(), string(et), id, mbid); err != nil {
 		return err
 	}
-	r, err := tx.ExecContext(ctx, "UPDATE "+string(et)+" SET mbid = NULLIF(?1, '') WHERE id = ?2 AND COALESCE(mbid, '') <> ?1", mbid, id)
-	if err != nil {
+	var was string
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(mbid, '') FROM "+string(et)+" WHERE id = ?", id).Scan(&was); err != nil || was == mbid {
 		return err
 	}
-	if n, err := r.RowsAffected(); err != nil || n == 0 {
+	if _, err := tx.ExecContext(ctx, "UPDATE "+string(et)+" SET mbid = NULLIF(?, '') WHERE id = ?", mbid, id); err != nil {
 		return err
 	}
 	// Nor is any file owed the one it replaces.
@@ -590,8 +601,16 @@ func restateIDTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64
 	if err := clearEntityMarkerTx(ctx, tx, string(et), id); err != nil {
 		return err
 	}
-	if et != model.MergeAlbum {
-		return dropFoundDateTx(ctx, tx, id)
+	if was != "" {
+		return entityIDMovedTx(ctx, tx, et, id, mbid, model.Attribution{Source: model.SourceUser})
 	}
-	return albumEvidenceLandedTx(ctx, tx, id)
+	if et == model.MergeAlbum {
+		return albumEvidenceLandedTx(ctx, tx, id)
+	}
+	// A group can have the date of one a pass matched it to and could not give it the id of, since
+	// another holds that.
+	if err := dropFoundTx(ctx, tx, et, id, mbid, model.Attribution{Source: model.SourceUser}); err != nil {
+		return err
+	}
+	return deleteArtBackfillMarkerTx(ctx, tx, model.ArtReleaseGroup, id)
 }

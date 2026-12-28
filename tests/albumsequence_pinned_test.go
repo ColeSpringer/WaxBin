@@ -465,3 +465,25 @@ func TestAlbumSequenceDetachedAfterItsAlbumWasOrganized(t *testing.T) {
 		{Kind: "detach", Songs: []string{"f0-0"}},
 	})
 }
+
+// TestAlbumSequenceIdentifiedOverItsMergedSongs: an album whose own songs have all left holds the
+// ones merged into it, which have no say in its title. Given a release id that is written into their
+// files, it is theirs.
+func TestAlbumSequenceIdentifiedOverItsMergedSongs(t *testing.T) {
+	t.Parallel()
+	const one, two = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e00", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e02"
+	runSequence(t, "by-artist", false, []seqFile{
+		{Folder: "f0", Title: "f0-0", Artists: []string{"Beta"}, AlbumArtist: "Beta", AlbumArtists: []string{"Beta", "AC/DC"}, Album: "One", Group: one},
+		{Folder: "f0", Title: "f0-1", Artists: []string{"Beta"}, AlbumArtist: "Beta", AlbumArtists: []string{"Beta", "AC/DC"}, Album: "One"},
+		{Folder: "f0", Title: "f0-2", Artists: []string{"AC/DC"}, AlbumArtist: "Beta", AlbumArtists: []string{"Beta", "AC/DC"}, Album: "One"},
+		{Folder: "f2", Title: "f2-0", Artists: []string{"The X"}, AlbumArtist: "Tyler, The Creator", Album: "Two", Group: two},
+		{Folder: "f2", Title: "f2-1", Artists: []string{"Tyler, The Creator", "Alpha"}, AlbumArtist: "Tyler, The Creator", Album: "Two", Group: two},
+		{Folder: "f2", Title: "f2-2", Artists: []string{"Beta", "AC/DC"}, AlbumArtist: "Tyler, The Creator", Album: "Two", Group: two},
+	}, []seqStep{
+		{Kind: "merge album", Songs: []string{"f2-1", "f0-0"}},
+		{Kind: "organize"},
+		{Kind: "tag", Songs: []string{"f0-0"}},
+		{Kind: "group id", Songs: []string{"f2-0"}},
+		{Kind: "album id", Songs: []string{"f2-2"}, Release: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f00"},
+	})
+}

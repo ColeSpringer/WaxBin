@@ -466,7 +466,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			out := proxy.EditEntityResult{}
 			if rep != nil {
 				out.MergedInto, out.Merges = string(rep.MergedInto), mergesToWire(rep.Merges)
-				out.MovedAlbums, out.StripsOwed, out.Written = pidStrings(rep.MovedAlbums), rep.StripsOwed, rep.Written
+				out.MovedAlbums, out.StripsOwed, out.ValuesOwed, out.Written = pidStrings(rep.MovedAlbums), rep.StripsOwed, rep.ValuesOwed, rep.Written
 			}
 			return writeBackResponse(editErr, func(f []proxy.WriteBackFailure) proxy.EditEntityResult {
 				out.WriteBackFailures = f
@@ -1103,6 +1103,7 @@ func detachResult(rep *model.DetachReport, failures []proxy.WriteBackFailure) pr
 		NewAlbumPID:        string(rep.NewAlbumPID),
 		NewReleaseGroupPID: string(rep.NewReleaseGroupPID),
 		StripsOwed:         rep.StripsOwed,
+		ValuesOwed:         rep.ValuesOwed,
 		WriteBackFailures:  failures,
 	}
 }
