@@ -108,6 +108,8 @@ type mbReleaseGroup struct {
 	Score          int            `json:"score"`
 	ArtistCredit   []mbArtistCred `json:"artist-credit"`
 	Genres         []mbGenre      `json:"genres"`
+	// FirstReleaseDate is a year, a month or a day, "" where MusicBrainz knows none.
+	FirstReleaseDate string `json:"first-release-date"`
 }
 
 type mbArtistCred struct {

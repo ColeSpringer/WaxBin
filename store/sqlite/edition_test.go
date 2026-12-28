@@ -75,9 +75,9 @@ func markerRows(t *testing.T, db *sql.DB, albumID int64) (n int, provider string
 	return n, provider, matched
 }
 
-// TestResolveAlbumStoresAndTopsUpEditionColumns covers both halves of the scan write: an
-// insert takes the first file's values, a later file fills only the empty columns.
-func TestResolveAlbumStoresAndTopsUpEditionColumns(t *testing.T) {
+// TestAlbumTakesItsEditionColumnsFromItsFiles: an album has what its file states, and has
+// something else once the file is retagged.
+func TestAlbumTakesItsEditionColumnsFromItsFiles(t *testing.T) {
 	t.Parallel()
 	st, dbPath, lib := openStoreAt(t)
 	db := roConn(t, dbPath)
@@ -87,15 +87,13 @@ func TestResolveAlbumStoresAndTopsUpEditionColumns(t *testing.T) {
 		t.Errorf("inserted album = (%q, %q), want (12\" Vinyl, GB)", media, country)
 	}
 
-	// A file that gained a country tag tops it up; the stored medium is not overwritten.
-	editionTrack(t, st, lib.ID, "ess-b", "TopUp", 1, model.Track{Media: "CD"})
-	if media, country := albumColumns(t, db, "TopUp"); media != "CD" || country != "" {
-		t.Fatalf("album before the top-up = (%q, %q), want (CD, empty)", media, country)
+	editionTrack(t, st, lib.ID, "ess-b", "Retag", 1, model.Track{Media: "CD"})
+	if media, country := albumColumns(t, db, "Retag"); media != "CD" || country != "" {
+		t.Fatalf("album before the retag = (%q, %q), want (CD, empty)", media, country)
 	}
-	editionTrack(t, st, lib.ID, "ess-b", "TopUp", 2, model.Track{Media: "DVD", Country: "JP"})
-	if media, country := albumColumns(t, db, "TopUp"); media != "CD" || country != "JP" {
-		t.Errorf("album after the top-up = (%q, %q), want (CD, JP): an empty column fills, a full one keeps",
-			media, country)
+	editionTrack(t, st, lib.ID, "ess-b", "Retag", 2, model.Track{Media: "DVD", Country: "JP"})
+	if media, country := albumColumns(t, db, "Retag"); media != "DVD" || country != "JP" {
+		t.Errorf("album after the retag = (%q, %q), want (DVD, JP)", media, country)
 	}
 }
 

@@ -2575,7 +2575,11 @@ func TestAlbumsNeedingArtGuards(t *testing.T) {
 	// album tag and left its one track ungrouped. It qualifies on every other part of the
 	// gate, which is what makes it the likeliest thing the heuristic has to catch.
 	folderTrack(t, st, lib.ID, "/lib/ghost/1.mp3", "ess-ghost", 1,
-		model.Track{Album: "Ghost", Barcode: "0724383024131"})
+		model.Track{Album: "Ghost"})
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, model.PID(scalarQueryStr(t, db, "SELECT pid FROM album WHERE title = 'Ghost'")),
+		map[string]string{"barcode": "0724383024131"}, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+		t.Fatal(err)
+	}
 	folderTrack(t, st, lib.ID, "/lib/ghost/1.mp3", "ess-ghost", 2, model.Track{})
 	if n := scalarQueryInt(t, db,
 		`SELECT COUNT(*) FROM track t JOIN album al ON al.id = t.album_id WHERE al.title='Ghost'`); n != 0 {

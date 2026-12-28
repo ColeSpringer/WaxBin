@@ -45,7 +45,8 @@ const ExportFormat = "waxbin-export"
 // Version 10 adds the title spelling and a track's album and album-artist spellings,
 // additive again.
 // Version 11 adds what archived an archived item, additive again.
-const ExportVersion = 11
+// Version 12 adds a track's medium and its release group's original date, additive again.
+const ExportVersion = 12
 
 // Manifest is the versioned header of a logical export.
 type Manifest struct {
@@ -108,7 +109,10 @@ type ItemExport struct {
 	Year      int    `json:"year,omitempty"`
 	Genre     string `json:"genre,omitempty"`
 	BPM       int    `json:"bpm,omitempty"`
-	RelPath   string `json:"relPath,omitempty"`
+	Media     string `json:"media,omitempty"`
+	// OriginalDate is when the item's release group first came out, a year, a month or a day.
+	OriginalDate string `json:"originalDate,omitempty"`
+	RelPath      string `json:"relPath,omitempty"`
 	// The sort spellings as the file or an edit states them, empty when none; the keys a
 	// catalog sorts by derive from them.
 	TitleSort       string `json:"titleSort,omitempty"`
@@ -203,7 +207,8 @@ func BuildSnapshot(schemaVersion int, createdAt int64, libs []*model.Library, it
 			PID: string(it.PID), Kind: string(it.Kind), State: string(it.State), Title: it.Title,
 			ArchiveReason: string(it.ArchiveReason), Artist: it.Artist, AlbumArtist: it.AlbumArtist, Album: it.Album,
 			TrackNo: it.TrackNo, TrackTotal: it.TrackTotal, DiscNo: it.DiscNo, DiscTotal: it.DiscTotal,
-			PartTotal: it.PartTotal, Year: it.Year, Genre: it.Genre, BPM: it.BPM, MBID: it.MBID, ISRC: it.ISRC,
+			PartTotal: it.PartTotal, Year: it.Year, Genre: it.Genre, BPM: it.BPM, Media: it.Media, OriginalDate: it.OriginalDate,
+			MBID: it.MBID, ISRC: it.ISRC,
 			TitleSort: it.TitleSort, ArtistSort: it.ArtistSort, AlbumSort: it.AlbumSort, AlbumArtistSort: it.AlbumArtistSort,
 			ComposerSort: it.ComposerSort, AuthorSort: it.AuthorSort,
 		}

@@ -273,6 +273,10 @@ func NormalizeIdentifierField(field, value string) (string, bool) {
 		return NormalizeBarcode(value)
 	case "country":
 		return NormalizeCountry(value)
+	case "label", "catalog_number":
+		return JoinEditionValues([]string{value}), true
+	case "original_date":
+		return value, value == "" || ValidPartialDate(value)
 	default:
 		return value, true
 	}

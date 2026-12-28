@@ -44,6 +44,7 @@ type relMock struct {
 	browsePages    []string
 	browseOffsets  []string
 	requests       int
+	firstReleased  string // the release group's first-release-date
 }
 
 func newRelMock(t *testing.T, releases string) *relMock {
@@ -62,7 +63,7 @@ func newRelMock(t *testing.T, releases string) *relMock {
 			io(w, `{"release-groups":[{"id":"`+relRGMBID+`","title":"Wish You Were Here","primary-type":"Album","score":100,
 				"artist-credit":[{"artist":{"id":"`+relArtistMBID+`","name":"Pink Floyd"}}]}]}`)
 		case r.URL.Path == "/release-group/"+relRGMBID:
-			io(w, `{"id":"`+relRGMBID+`","title":"Wish You Were Here","primary-type":"Album","secondary-types":[]}`)
+			io(w, `{"id":"`+relRGMBID+`","title":"Wish You Were Here","primary-type":"Album","secondary-types":[],"first-release-date":"`+m.firstReleased+`"}`)
 		case r.URL.Path == "/release" && q != "":
 			m.releaseQueries = append(m.releaseQueries, q)
 			io(w, `{"releases":`+m.releases+`}`)
@@ -417,5 +418,54 @@ func TestEnrichSkipsTheReleaseMatchWhenDisabled(t *testing.T) {
 	}
 	if got := albumMBID(t, dbPath); got != "" {
 		t.Errorf("album mbid = %q, want empty", got)
+	}
+}
+
+// TestEnrichFindsAGroupsOriginalDate: the pass gives a group the date MusicBrainz knows, as
+// closely as it does, where the files give none.
+func TestEnrichFindsAGroupsOriginalDate(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ tagged, known, want, source string }{
+		{"", "1975-09-12", "1975-09-12", "enrichment"},
+		{"", "1975", "1975", "enrichment"},
+		{"", "", "", ""},
+		{"1974", "1975-09-12", "1974", ""},
+	} {
+		t.Run(c.tagged+"/"+c.known, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st, dbPath, lib := openStore(t)
+			seedAlbumTrack(t, st, lib.ID, "ess-a", model.Track{Artist: "Pink Floyd", AlbumArtist: "Pink Floyd", Album: "Wish You Were Here", TrackNo: 1, OriginalDate: c.tagged})
+			mb := newRelMock(t, "[]")
+			mb.firstReleased = c.known
+			if _, err := newRelService(st, mb.server.URL).Run(ctx, enrich.RunOptions{}, nil); err != nil {
+				t.Fatal(err)
+			}
+			db := roDB(t, dbPath)
+			if got := scalarStr(t, db, "SELECT COALESCE(original_date, '') FROM release_group"); got != c.want {
+				t.Errorf("original date = %q, want %q", got, c.want)
+			}
+			if got := scalarStr(t, db, "SELECT COALESCE(MAX(source), '') FROM entity_curation WHERE field = 'original_date'"); got != c.source {
+				t.Errorf("its source = %q, want %q", got, c.source)
+			}
+		})
+	}
+}
+
+// TestEnrichSearchesByEachCatalogNumber: a release with two labels has a number from each, and
+// MusicBrainz may list the second alone.
+func TestEnrichSearchesByEachCatalogNumber(t *testing.T) {
+	t.Parallel()
+	st, dbPath, lib := openStore(t)
+	seedAlbumWithIdentifiers(t, st, lib.ID, "ess-a", "", "SHVL 814; PC-33453", "")
+	mb := newRelMock(t, "["+releaseDoc(relOneMBID, "", "PC 33453")+"]")
+	if _, err := newRelService(st, mb.server.URL).Run(context.Background(), enrich.RunOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := albumMBID(t, dbPath); got != relOneMBID {
+		t.Errorf("album mbid = %q, want the release the second number names", got)
+	}
+	if len(mb.releaseQueries) != 1 || !strings.Contains(mb.releaseQueries[0], `catno:"SHVL 814" OR catno:"PC\-33453"`) {
+		t.Errorf("searched %q, want one search by both numbers", mb.releaseQueries)
 	}
 }

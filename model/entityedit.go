@@ -14,13 +14,15 @@ import "strings"
 var artistEntityEditFields = map[string]bool{"sort": true, "mbid": true}
 
 // releaseGroupEntityEditFields are the fields editable on a release group: a sort-name
-// override, the group MBID, and the release-group type (album|ep|single|…), the one
-// field enrichment writes unconditionally, so a user edit must lock it.
-var releaseGroupEntityEditFields = map[string]bool{"sort": true, "mbid": true, "type": true}
+// override, the group MBID, the original date, and the release-group type
+// (album|ep|single|…), the one field enrichment writes unconditionally, so a user edit must
+// lock it.
+var releaseGroupEntityEditFields = map[string]bool{"sort": true, "mbid": true, "type": true, "original_date": true}
 
 // albumEntityEditFields are the fields editable on an album: a sort-name override, the
 // release MBID, the release identifiers (barcode/label/catalog number), and the two
-// descriptive edition columns (media/country).
+// descriptive edition columns (media/country). A label or a catalog number holds as many as
+// the edit gives, parted by ";" (EditionValues).
 var albumEntityEditFields = map[string]bool{
 	"sort": true, "mbid": true, "barcode": true, "label": true, "catalog_number": true,
 	"media": true, "country": true,
@@ -53,8 +55,8 @@ func IsEntityEditField(et MergeEntity, field string) bool {
 
 // EntityFieldWritable reports whether an entity field's value is written into its member
 // files' tags by a write-back: an album's sort, barcode, label, catalog number, country
-// and mbid, a release group's mbid, and an artist's sort and mbid. The rest stay in the
-// catalog.
+// and mbid, a release group's mbid and original date, and an artist's sort and mbid. The rest
+// stay in the catalog.
 func EntityFieldWritable(et MergeEntity, field string) bool {
 	switch et {
 	case MergeAlbum:
@@ -63,7 +65,7 @@ func EntityFieldWritable(et MergeEntity, field string) bool {
 			return true
 		}
 	case MergeReleaseGroup:
-		return field == "mbid"
+		return field == "mbid" || field == "original_date"
 	case MergeArtist:
 		return field == "sort" || field == "mbid"
 	}

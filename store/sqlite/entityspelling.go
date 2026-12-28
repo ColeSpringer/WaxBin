@@ -30,10 +30,10 @@ type entitySpelling struct {
 
 var (
 	albumSpelling = entitySpelling{table: "album", nameCol: "title", col: "title_sort", pool: `
-		SELECT t.album_sort AS s, t.item_id AS item_id FROM track t ` + liveMembers + `
+		SELECT t.album_sort AS s, t.item_id AS item_id FROM track t ` + votingMembers + `
 		WHERE t.album_id = e.id AND t.album_sort <> ''`}
 	releaseGroupSpelling = entitySpelling{table: "release_group", nameCol: "title", col: "title_sort", pool: `
-		SELECT t.album_sort AS s, t.item_id AS item_id FROM album al JOIN track t ON t.album_id = al.id ` + liveMembers + `
+		SELECT t.album_sort AS s, t.item_id AS item_id FROM album al JOIN track t ON t.album_id = al.id ` + votingMembers + `
 		WHERE al.release_group_id = e.id AND t.album_sort <> ''`}
 	artistSpelling = entitySpelling{table: "artist", nameCol: "name", col: "name_sort", pool: `
 		SELECT t.artist_sort AS s, t.item_id AS item_id FROM track t ` + liveMembers + `

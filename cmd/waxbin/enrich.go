@@ -29,7 +29,8 @@ func newEnrichCmd(g *globals) *cobra.Command {
 		Use:   "enrich",
 		Short: "Enrich catalog metadata from MusicBrainz and key-free providers",
 		Long: "Runs the resumable enrichment pass: resolves release groups and artists " +
-			"against MusicBrainz (MBID-first), populates the release-group type, artist " +
+			"against MusicBrainz (MBID-first), populates the release-group type and, where no " +
+			"file states one, its original date, artist " +
 			"aliases/relations, genres for untagged items (merged with community genres from " +
 			"ListenBrainz), release-group cover art from the Cover Art Archive, and lyrics for " +
 			"tracks that have none from LRCLIB. It is lock-respecting (never overwriting a " +

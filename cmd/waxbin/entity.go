@@ -33,8 +33,10 @@ func newEntityCmd(g *globals) *cobra.Command {
 			"look one up by pid, or star and rate a whole entity for a user.\n\n" +
 			"Editable entity types: artist, release_group, album.\n" +
 			"Artist fields: sort, mbid.\n" +
-			"Release-group fields: sort, mbid, type (album|ep|single|compilation|audiobook).\n" +
-			"Album fields: sort, mbid, barcode, label, catalog_number, media, country.\n" +
+			"Release-group fields: sort, mbid, type (album|ep|single|compilation|audiobook), " +
+			"original_date (1973, 1973-03 or 1973-03-01).\n" +
+			"Album fields: sort, mbid, barcode, label, catalog_number, media, country. A label or " +
+			"catalog_number can hold several, with \";\" between them.\n" +
 			"`entity rename` is the other verb: those fields never key an entity, while a " +
 			"rename moves the key itself. Renamable types: album, release_group, artist.\n" +
 			"`entity lock` and `entity unlock` lock and unlock those fields as they stand.\n" +
@@ -121,15 +123,18 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 		Long: "Edit identifiers and sort-name overrides on a shared entity. --write-back also " +
 			"fans the values that round-trip through a scan across the entity's member files' " +
 			"on-disk tags: an album's MUSICBRAINZ_ALBUMID, BARCODE, LABEL, CATALOGNUMBER, " +
-			"RELEASECOUNTRY, and ALBUMSORT, a release group's MUSICBRAINZ_RELEASEGROUPID, and an " +
-			"artist's ARTISTSORT and id. An album's or a release group's id goes on every member " +
+			"RELEASECOUNTRY, and ALBUMSORT, a release group's MUSICBRAINZ_RELEASEGROUPID and " +
+			"ORIGINALDATE, and an artist's ARTISTSORT and id. An album's or a release group's id goes on every member " +
 			"file or none: when one of them is " +
 			"in a read-only library, off disk, or shared, it is held from all of them and stays " +
 			"owed, and the same edit with --write-back writes it once they can take it, with " +
 			"--force while the field is locked. A value edited to what the entity already holds " +
 			"changes nothing in the catalog, so repeating an edit with --write-back is how a " +
 			"value it left owed reaches the files. A release group's sort and type and an " +
-			"album's media stay catalog-only.\n\n" +
+			"album's media stay catalog-only: a track's own medium is `edit --set media=...`.\n\n" +
+			"An album's barcode, label, catalog_number, media and country and a release group's " +
+			"original_date are what most of its files say until one is set here. One cleared with " +
+			"--no-lock goes back to what the files say, and with --write-back is taken out of them.\n\n" +
 			"An artist's mbid goes into every file that names the artist as its artist or album " +
 			"artist, a guest included, in MUSICBRAINZ_ARTISTID or MUSICBRAINZ_ALBUMARTISTID. A " +
 			"file lists an id there for everybody it credits or for nobody, so one that also " +
@@ -254,7 +259,9 @@ func newEntityLockCmd(g *globals, lock bool) *cobra.Command {
 		verb, past = "unlock", "unlocked"
 		short = "Clear locks on an entity's fields"
 		long = "Clears the lock on fields of an artist, a release group or an album and leaves their " +
-			"values as they are, but for a sort only the lock held, which goes by the files again. " +
+			"values as they are, but for one only the lock held, which goes by the files again: a " +
+			"sort, an album's label, catalog_number, barcode, country or media, a release group's " +
+			"original_date. " +
 			"An enrichment pass may write them again, and looks up the ones that have no value. " +
 			"For the artwork, use `waxbin art unlock --type <entity>`."
 	}
@@ -649,6 +656,9 @@ func newEntityInfoCmd(g *globals) *cobra.Command {
 			if info.Year != 0 {
 				fmt.Fprintf(tw, "YEAR\t%d\n", info.Year)
 			}
+			if info.OriginalDate != "" {
+				fmt.Fprintf(tw, "ORIGINAL DATE\t%s\n", info.OriginalDate)
+			}
 			if info.Barcode != "" {
 				fmt.Fprintf(tw, "BARCODE\t%s\n", info.Barcode)
 			}
@@ -982,6 +992,7 @@ type entityInfoView struct {
 	MBID              string   `json:"mbid,omitempty"`
 	Type              string   `json:"type,omitempty"`
 	Year              int      `json:"year,omitempty"`
+	OriginalDate      string   `json:"originalDate,omitempty"`
 	Barcode           string   `json:"barcode,omitempty"`
 	Label             string   `json:"label,omitempty"`
 	CatalogNumber     string   `json:"catalogNumber,omitempty"`
@@ -1010,7 +1021,7 @@ func toEntityInfoView(info *read.EntityInfo) entityInfoView {
 	}
 	return entityInfoView{
 		Kind: string(info.Kind), PID: string(info.PID), Name: info.Name, SortKey: info.SortKey,
-		MBID: info.MBID, Type: info.Type, Year: info.Year,
+		MBID: info.MBID, Type: info.Type, Year: info.Year, OriginalDate: info.OriginalDate,
 		Barcode: info.Barcode, Label: info.Label, CatalogNumber: info.CatalogNumber,
 		Media: info.Media, Country: info.Country,
 		ArtistPID: string(info.ArtistPID), ReleaseGroupPID: string(info.ReleaseGroupPID),

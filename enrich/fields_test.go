@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -463,9 +464,9 @@ func TestAlbumFieldsFillsLabelAndYear(t *testing.T) {
 	if len(reqs) != 1 || reqs[0].Title != "Wish You Were Here" || reqs[0].Artist != "Pink Floyd" {
 		t.Fatalf("provider asked %+v, want one release request keyed on the album", reqs)
 	}
-	if reqs[0].Barcode != "0075992739429" || reqs[0].CatalogNumber != "SHVL 804" {
+	if reqs[0].Barcode != "0075992739429" || !slices.Equal(reqs[0].CatalogNumbers, []string{"SHVL 804"}) {
 		t.Errorf("request identifiers = %q/%q, want the album's barcode and catalog number",
-			reqs[0].Barcode, reqs[0].CatalogNumber)
+			reqs[0].Barcode, reqs[0].CatalogNumbers)
 	}
 
 	if got := scalarStr(t, db, "SELECT COALESCE(label,'') FROM album"); got != "Harvest" {
@@ -701,8 +702,8 @@ func TestAlbumFieldsDatedMemberKeepsTheAlbumYear(t *testing.T) {
 
 // TestAlbumFieldsYearSurvivesRescan: a rescan of members whose files still say nothing
 // for the year keeps the year the album fields fill gave them, since an enrichment fill
-// stays until the file states its own, and the album keeps its pid. label survives too:
-// the scan's top-up is fill-when-empty and never clears it.
+// stays until the file states its own, and the album keeps its pid. label survives too, for as
+// long as no member's file states one.
 func TestAlbumFieldsYearSurvivesRescan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

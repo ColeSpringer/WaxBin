@@ -225,6 +225,7 @@ var MetadataFields = map[string]bool{
 	"isrc":          true,
 	"mbid":          true,
 	"compilation":   true,
+	"media":         true,
 	// Audiobook fields.
 	"author":      true,
 	"author_sort": true,

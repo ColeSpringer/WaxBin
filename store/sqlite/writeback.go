@@ -207,6 +207,72 @@ func (s *Store) MemberFiles(ctx context.Context, items []model.PID) ([]model.Ite
 	return out, nil
 }
 
+// writtenEditionTx gives the track a file is the primary of what a write left the file stating of
+// its edition and its original date, as the next scan of it would read, and settles its album and
+// release group from it. A year that was the file's goes on being so, where the original date is
+// all the file has to give one; a locked year stays, and the file owes it.
+func writtenEditionTx(ctx context.Context, tx *sql.Tx, fileID int64, ed model.FileEdition) error {
+	items, err := queryInt64sTx(ctx, tx, `SELECT t.item_id FROM item_file jf JOIN track t ON t.item_id = jf.item_id
+		WHERE jf.file_id = ? AND jf.role = 'primary'`, fileID)
+	if err != nil {
+		return err
+	}
+	affected := newAffectedRollups()
+	for _, item := range items {
+		was, err := readTrackColumnsTx(ctx, tx, item)
+		if err != nil {
+			return err
+		}
+		is := was
+		is.Label, is.CatalogNumber, is.Barcode, is.Country, is.OriginalDate = ed.Label, ed.CatalogNumber, ed.Barcode, ed.Country, ed.OriginalDate
+		if ed.Year != ed.YearWas && was.Year == ed.YearWas {
+			locked, err := fieldLockedTx(ctx, tx, item, "year")
+			if err != nil {
+				return err
+			}
+			if locked {
+				var by model.Attribution
+				if err := tx.QueryRowContext(ctx, "SELECT source, COALESCE(provider, '') FROM field_provenance WHERE item_id = ? AND field = 'year'", item).
+					Scan(&by.Source, &by.Provider); err != nil {
+					return err
+				}
+				if err := noteOwedTx(ctx, tx, []int64{fileID}, []string{"year"}, by); err != nil {
+					return err
+				}
+			} else {
+				is.Year = ed.Year
+				if _, err := retireProvenanceTx(ctx, tx, item, []string{"year"}, true); err != nil {
+					return err
+				}
+			}
+		}
+		moved := false
+		for _, f := range append([]string{"year", originalDateField}, albumValueFields...) {
+			moved = moved || scanFieldValue(f, itemTitle{}, was) != scanFieldValue(f, itemTitle{}, is)
+		}
+		if !moved {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE track SET label = ?, catalog_number = ?, barcode = ?, country = ?, original_date = ?, year = ? WHERE item_id = ?`,
+			is.Label, is.CatalogNumber, is.Barcode, is.Country, is.OriginalDate, nullInt(is.Year), item); err != nil {
+			return err
+		}
+		if err := setReleaseYearTx(ctx, tx, item, is.Year); err != nil {
+			return err
+		}
+		if err := affected.collectAlbumOf(ctx, tx, item, true); err != nil {
+			return err
+		}
+		if err := appendItemUpdateTx(ctx, tx, item); err != nil {
+			return err
+		}
+	}
+	if affected.empty() {
+		return nil
+	}
+	return maintainRollupsTx(ctx, tx, affected, nowNS())
+}
+
 // FollowAlbumSortWrite gives each track of the album whose primary file is among files the
 // ALBUMSORT a write-back just put in those files, as the next scan of them would read it,
 // and settles the album's and its release group's derived spellings from it. A track whose

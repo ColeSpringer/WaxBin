@@ -581,6 +581,11 @@ func (s *Store) UpdateFileStateIfUnchanged(ctx context.Context, in model.FileSta
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 			}
+			if in.Edition != nil {
+				if err := writtenEditionTx(ctx, tx, fileID, *in.Edition); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+			}
 			if in.Cover == nil {
 				return nil
 			}

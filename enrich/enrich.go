@@ -1520,6 +1520,7 @@ func (s *Service) enrichReleaseGroup(ctx context.Context, st *runState, res *Res
 		enr.Matched = true
 		enr.MBID = rg.ID
 		enr.Type = model.ReleaseGroupTypeOf(rg.PrimaryType, rg.SecondaryTypes)
+		enr.OriginalDate = model.MostPreciseDate([]string{rg.FirstReleaseDate})
 		// Genres: the MusicBrainz baseline merged with the genre providers in the pass's
 		// list order, deduped and capped. The winning provider of the display-primary
 		// genre is recorded as field provenance.
@@ -1754,7 +1755,7 @@ func (s *Service) enrichAlbumArt(ctx context.Context, st *runState, res *Result,
 	req := Request{
 		Type: TargetRelease, Force: st.artForced(t),
 		Title: t.Name, Artist: t.ArtistName, MBID: t.MBID,
-		Barcode: t.Barcode, CatalogNumber: t.CatalogNumber,
+		Barcode: t.Barcode, CatalogNumbers: model.EditionValues(t.CatalogNumber),
 		ReleaseGroupMBID: t.ReleaseGroupMBID, GroupFrontHash: t.GroupFrontHash,
 	}
 	if req.ReleaseGroupMBID != "" && !model.IsMBID(req.ReleaseGroupMBID) {
@@ -1973,8 +1974,8 @@ func (s *Service) matchAlbumRelease(ctx context.Context, st *runState, t model.E
 			return albumMatch{MBID: mbid, Reason: reason}, nil
 		}
 	}
-	if cat := strings.TrimSpace(t.CatalogNumber); cat != "" {
-		byCatNo, err := st.mb.searchReleaseByIdentifier(ctx, st.forced(), t.ReleaseGroupMBID, "catno", []string{cat})
+	if numbers := model.EditionValues(t.CatalogNumber); len(numbers) > 0 {
+		byCatNo, err := st.mb.searchReleaseByIdentifier(ctx, st.forced(), t.ReleaseGroupMBID, "catno", numbers)
 		if err != nil {
 			return albumMatch{}, err
 		}
@@ -2096,7 +2097,7 @@ func (s *Service) enrichAlbumFields(ctx context.Context, st *runState, t model.E
 	fields, providers, sf := s.gatherFields(ctx, st, Request{
 		Type: TargetRelease, Force: st.forced(), Want: CapFields,
 		Title: t.Name, Artist: t.ArtistName, MBID: t.MBID,
-		Barcode: t.Barcode, CatalogNumber: t.CatalogNumber,
+		Barcode: t.Barcode, CatalogNumbers: model.EditionValues(t.CatalogNumber),
 	}, CapFields, model.AlbumFillFields())
 	if len(fields) > 0 {
 		in.Matched, in.Fields, in.Providers = true, fields, providers

@@ -2277,8 +2277,10 @@ func (l *Library) LockEntity(ctx context.Context, entityType model.MergeEntity, 
 	return l.store.LockEntityFields(ctx, entityType, pid, opts.By, fields...)
 }
 
-// UnlockEntity clears the lock on each field and leaves its value as it is, but for a sort the
-// lock alone held, which goes by the files again. A field that holds no value, or a group's
+// UnlockEntity clears the lock on each field and leaves its value as it is, but for one the lock
+// alone held, which goes by the files again: a sort, an album's label, catalog number, barcode,
+// country or medium, a release group's original date. So do the values of an album whose files
+// name another release than the id it was locked to. A field that holds no value, or a group's
 // type still the "album" it started as, is looked up again by the next enrichment pass.
 func (l *Library) UnlockEntity(ctx context.Context, entityType model.MergeEntity, pid model.PID, fields ...string) error {
 	return l.store.UnlockEntityFields(ctx, entityType, pid, fields...)
@@ -2869,6 +2871,7 @@ func (l *Library) writeBackFiles(ctx context.Context, op string, origin model.Di
 			NewContentHash:  res.ContentHash,
 			Cover:           coverAfterWrite(covers, roots, file, fw),
 			ReleaseIDs:      res.ReleaseIDs,
+			Edition:         res.Edition,
 			Credits:         res.Credits,
 		}); err != nil {
 			l.log.Warn("edit file-state update", "path", path, "err", err)

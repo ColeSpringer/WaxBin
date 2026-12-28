@@ -123,7 +123,8 @@ of its own.
   album, year, and track/disc numbers. `title_sort` and `album_sort` set the spellings an
   item and its album collate by, as a file's TITLESORT and ALBUMSORT do.
 - `waxbin entity <pid> ...` edits a normalized entity's curated fields: a sort-name
-  override, release identifiers such as barcode and label, and MusicBrainz IDs.
+  override, release identifiers such as barcode and label, a release group's original
+  date, and MusicBrainz IDs.
 - `waxbin credit <pid> ...` curates contributor roles such as composer and performer. A
   credit and the field it fills (artist, album artist, composer, author, narrator) lock
   together, and an edit through either one replaces the other.

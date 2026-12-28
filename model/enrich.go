@@ -296,6 +296,7 @@ type ReleaseGroupEnrichment struct {
 	Matched        bool
 	MBID           string
 	Type           string // album|ep|single|compilation
+	OriginalDate   string // when it first came out, a year, a month or a day
 	Genres         []string
 	// GenreProvider is the provider that supplied the display-primary genre, recorded
 	// as field_provenance.provider for the genre field. Empty when no genre was found
@@ -534,7 +535,7 @@ type AlbumFieldsEnrichment struct {
 // no business deciding: the identity keys (a per-member write forks the entity off its
 // album or its author), the title, genre (CapGenres owns that), the recording MBID
 // (identity), the positions and flags a file's own tags settle (track_no, disc_no,
-// compilation), the derived sort fields (an edit of the display field regenerates them,
+// compilation), the medium, which is the album's release's to say, the derived sort fields (an edit of the display field regenerates them,
 // so filling one would be undone and could restore a locked value), and comment, which
 // is the listener's own note rather than a fact about the recording. A track's year is
 // out too: it is its release's, which the album rung fills (AlbumFillFields), where a

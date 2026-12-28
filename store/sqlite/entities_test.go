@@ -61,6 +61,7 @@ type trackSpec struct {
 	isrc                                  string
 	barcode, label, catNo                 string
 	media, country                        string
+	originalDate                          string
 	deferRollups                          bool
 }
 
@@ -121,6 +122,7 @@ func trackSpecInput(libID int64, s trackSpec) model.PutScannedTrackInput {
 			CatalogNumber:    s.catNo,
 			Media:            s.media,
 			Country:          s.country,
+			OriginalDate:     s.originalDate,
 		},
 	}
 }
@@ -608,10 +610,10 @@ func artistChanges(t *testing.T, st *Store) int {
 	return scalarInt(t, st, "SELECT COUNT(*) FROM change_log WHERE entity_type = 'artist'")
 }
 
-// TestAlbumIdentifierBackfill: barcode/label/catalog_number are not part of
-// identity.AlbumKey, so a late tag pass hits the existing row and never reaches the
-// insert that carries them.
-func TestAlbumIdentifierBackfill(t *testing.T) {
+// TestAnAlbumsIdentifiersFollowARetag: barcode/label/catalog_number are not part of
+// identity.AlbumKey, so a later tag pass hits the row already there, which takes what the file
+// says now.
+func TestAnAlbumsIdentifiersFollowARetag(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 
@@ -647,11 +649,16 @@ func TestAlbumIdentifierBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("album: %v", err)
 	}
-	if album.Barcode != "724385522925" || album.Label != "Parlophone" {
-		t.Errorf("stored identifiers were displaced by a later tag: %q/%q", album.Barcode, album.Label)
+	if album.Barcode != "036000291452" || album.Label != "Other" || album.CatalogNumber != "OTHER-1" {
+		t.Errorf("identifiers after a second retag = %q/%q/%q, want what the file says now", album.Barcode, album.Label, album.CatalogNumber)
 	}
-	if n := albumChanges(t, st); n != 2 {
-		t.Errorf("album change_log rows after a no-op re-resolve = %d, want the same 2", n)
+	if n := albumChanges(t, st); n != 3 {
+		t.Errorf("album change_log rows after the second retag = %d, want 3", n)
+	}
+	replacement.content, replacement.composer = "c4", "Thom Yorke"
+	putTrack(t, st, lib.ID, replacement)
+	if n := albumChanges(t, st); n != 3 {
+		t.Errorf("album change_log rows after a retag that says the same of it = %d, want the same 3", n)
 	}
 }
 

@@ -1711,14 +1711,14 @@ func fillRipTrack(vt *model.VirtualTrack, tags model.Tags) {
 	vt.Item.Kind, vt.Item.State = model.KindTrack, model.StatePresent
 	vt.Track.Genres = identity.SplitGenres(vt.Track.Genre)
 	// From the file's own tags: a .cue has no vocabulary for these, and without them a
-	// carved rip's album row is empty where a plain rip's is filled.
+	// carved rip's album has none where a plain rip's does.
 	//
 	// BPM is left out on purpose. A cue sheet states no tempo, and the file's own value
 	// describes the whole rip rather than the track being carved, so copying it down
 	// would stamp one number onto every track. A per-track bpm is an edit away for
 	// anyone who wants one.
 	vt.Track.Barcode, vt.Track.Label, vt.Track.CatalogNumber = tags.Barcode, tags.Label, tags.CatalogNumber
-	vt.Track.Media, vt.Track.Country = tags.Media, tags.Country
+	vt.Track.Media, vt.Track.Country, vt.Track.OriginalDate = tags.Media, tags.Country, tags.OriginalDate
 	// One rip is one disc, so every track it carves sits on the file's disc.
 	vt.Track.DiscNo, vt.Track.DiscTotal = tags.DiscNo, tags.DiscTotal
 }
@@ -1845,6 +1845,7 @@ func trackFromTags(tags model.Tags) model.Track {
 		CatalogNumber:    tags.CatalogNumber,
 		Media:            tags.Media,
 		Country:          tags.Country,
+		OriginalDate:     tags.OriginalDate,
 	}
 }
 

@@ -36,6 +36,10 @@ type Column struct {
 	// a correlated EXISTS subquery (see SetColumn) rather than a scalar comparison.
 	// Expr and Kind are ignored when Set is non-nil.
 	Set *SetColumn
+	// Each, when non-nil, marks a column whose Expr shows a list of values joined: a
+	// condition on a value (is, in, contains and the rest of what a SetColumn takes) asks it
+	// of each of them, while presence and sorting read Expr.
+	Each *SetColumn
 	// Member, when non-nil, marks a column an item matches through any of several rows,
 	// compiled to an id membership test the planner drives off the value's index (see
 	// MemberColumn). Expr and Kind are ignored when Member is non-nil.
@@ -338,6 +342,9 @@ func compileCond(c Cond, fields Fields, sb *strings.Builder, args *[]any, nu *bo
 	// (see SetColumn), so it lives in its own helper.
 	if col.Set != nil {
 		return compileSetCond(c, col.Set, sb, args)
+	}
+	if col.Each != nil && c.Op != OpIsPresent && c.Op != OpIsMissing {
+		return compileSetCond(c, col.Each, sb, args)
 	}
 	if col.Member != nil {
 		return compileMemberCond(c, col.Member, sb, args)

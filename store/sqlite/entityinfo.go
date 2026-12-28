@@ -46,21 +46,21 @@ func (s *Store) EntityByPID(ctx context.Context, kind read.EntityKind, pid model
 			Scan(&id, &info.Name, &info.SortKey, &info.MBID, &info.ItemCount, &info.ReleaseGroupCount, &info.TotalDurationMS)
 	case read.EntityReleaseGroup:
 		err = s.rstmts.queryRowContext(ctx, s.rdb(), `SELECT rg.id, rg.title, rg.sort_key, COALESCE(rg.mbid,''),
-			COALESCE(rg.type,''), COALESCE(pa.pid,''),
+			COALESCE(rg.type,''), COALESCE(rg.original_date,''), COALESCE(pa.pid,''),
 			COALESCE(rr.track_count,0), COALESCE(rr.total_duration_ms,0)
 			FROM release_group rg
 			LEFT JOIN artist pa ON pa.id = rg.primary_artist_id
 			LEFT JOIN release_group_rollup rr ON rr.release_group_id = rg.id
 			WHERE rg.pid = ?`, string(pid)).
-			Scan(&id, &info.Name, &info.SortKey, &info.MBID, &info.Type, &artistPID, &info.ItemCount, &info.TotalDurationMS)
+			Scan(&id, &info.Name, &info.SortKey, &info.MBID, &info.Type, &info.OriginalDate, &artistPID, &info.ItemCount, &info.TotalDurationMS)
 	case read.EntityAlbum:
 		err = s.rstmts.queryRowContext(ctx, s.rdb(), `SELECT al.id, al.title, al.sort_key, COALESCE(al.mbid,''),
-			COALESCE(al.year,0), COALESCE(rg.pid,''),
+			COALESCE(al.year,0), COALESCE(rg.original_date,''), COALESCE(rg.pid,''),
 			COALESCE(al.barcode,''), COALESCE(al.label,''), COALESCE(al.catalog_number,''),
 			COALESCE(al.media,''), COALESCE(al.country,'')
 			FROM album al LEFT JOIN release_group rg ON rg.id = al.release_group_id
 			WHERE al.pid = ?`, string(pid)).
-			Scan(&id, &info.Name, &info.SortKey, &info.MBID, &info.Year, &rgPID,
+			Scan(&id, &info.Name, &info.SortKey, &info.MBID, &info.Year, &info.OriginalDate, &rgPID,
 				&info.Barcode, &info.Label, &info.CatalogNumber, &info.Media, &info.Country)
 	case read.EntityGenre:
 		err = s.rstmts.queryRowContext(ctx, s.rdb(), `SELECT g.id, g.name, g.sort_key,
@@ -659,7 +659,7 @@ func (s *Store) entityBaseBatch(ctx context.Context, kind read.EntityKind, chunk
 		}
 	case read.EntityReleaseGroup:
 		stmt = `SELECT rg.id, rg.pid, rg.title, rg.sort_key, COALESCE(rg.mbid,''),
-			COALESCE(rg.type,''), COALESCE(pa.pid,''),
+			COALESCE(rg.type,''), COALESCE(rg.original_date,''), COALESCE(pa.pid,''),
 			COALESCE(rr.track_count,0), COALESCE(rr.total_duration_ms,0)
 			FROM release_group rg
 			LEFT JOIN artist pa ON pa.id = rg.primary_artist_id
@@ -670,13 +670,13 @@ func (s *Store) entityBaseBatch(ctx context.Context, kind read.EntityKind, chunk
 			var artistPID string
 			info := &read.EntityInfo{}
 			err := rows.Scan(&id, &info.PID, &info.Name, &info.SortKey, &info.MBID,
-				&info.Type, &artistPID, &info.ItemCount, &info.TotalDurationMS)
+				&info.Type, &info.OriginalDate, &artistPID, &info.ItemCount, &info.TotalDurationMS)
 			info.ArtistPID = model.PID(artistPID)
 			return id, info, err
 		}
 	case read.EntityAlbum:
 		stmt = `SELECT al.id, al.pid, al.title, al.sort_key, COALESCE(al.mbid,''),
-			COALESCE(al.year,0), COALESCE(rg.pid,''),
+			COALESCE(al.year,0), COALESCE(rg.original_date,''), COALESCE(rg.pid,''),
 			COALESCE(al.barcode,''), COALESCE(al.label,''), COALESCE(al.catalog_number,''),
 			COALESCE(al.media,''), COALESCE(al.country,'')
 			FROM album al LEFT JOIN release_group rg ON rg.id = al.release_group_id
@@ -685,7 +685,7 @@ func (s *Store) entityBaseBatch(ctx context.Context, kind read.EntityKind, chunk
 			var id int64
 			var rgPID string
 			info := &read.EntityInfo{}
-			err := rows.Scan(&id, &info.PID, &info.Name, &info.SortKey, &info.MBID, &info.Year, &rgPID,
+			err := rows.Scan(&id, &info.PID, &info.Name, &info.SortKey, &info.MBID, &info.Year, &info.OriginalDate, &rgPID,
 				&info.Barcode, &info.Label, &info.CatalogNumber, &info.Media, &info.Country)
 			info.ReleaseGroupPID = model.PID(rgPID)
 			return id, info, err

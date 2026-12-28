@@ -182,7 +182,7 @@ const itemViewCols = `pi.pid, pi.kind, pi.state, pi.title,
 	COALESCE((SELECT vapm.mbid FROM artist vapm WHERE vapm.id = ` + itemArtistIDExpr + `),''),
 	COALESCE((SELECT vaapm.mbid FROM artist vaapm WHERE vaapm.id = ` + itemAlbumArtistIDExpr + `),''),
 	t.bpm, bk.track_total, f.size, f.bitrate, pi.created_at, pi.title_sort, COALESCE(t.album_sort,''),
-	COALESCE(t.album_artist_sort,''), ` + archiveReasonExpr
+	COALESCE(t.album_artist_sort,''), COALESCE(t.media,''), COALESCE(rg.original_date,''), ` + archiveReasonExpr
 
 const itemSelect = `SELECT ` + itemViewCols + itemJoins
 
@@ -239,7 +239,7 @@ func itemViewDests(v *model.ItemView, n *itemViewNulls) []any {
 		&n.seriesPID, &n.libraryPID,
 		&v.MBID, &v.ISRC, &v.AlbumMBID, &v.ReleaseGroupMBID, &v.ArtistMBID, &v.AlbumArtistMBID,
 		&n.bpm, &n.partTotal, &n.fileSize, &n.bitrate, &v.CreatedAt, &v.TitleSort, &v.AlbumSort,
-		&v.AlbumArtistSort, &v.ArchiveReason,
+		&v.AlbumArtistSort, &v.Media, &v.OriginalDate, &v.ArchiveReason,
 	}
 }
 
@@ -710,8 +710,8 @@ func upsertTrack(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track) 
 	_, err := tx.ExecContext(ctx, `INSERT INTO track
 		(item_id, artist, artist_sort, artist_sort_key, album, album_sort, album_artist, album_artist_sort,
 		 composer, composer_sort, composer_sort_key, comment, track_no, track_total, disc_no, disc_total,
-		 year, bpm, genre, compilation, isrc, mbid)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 year, bpm, genre, compilation, isrc, mbid, media, label, barcode, catalog_number, country, original_date)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(item_id) DO UPDATE SET
 			artist=excluded.artist, artist_sort=excluded.artist_sort,
 			artist_sort_key=excluded.artist_sort_key, album=excluded.album, album_sort=excluded.album_sort,
@@ -720,11 +720,14 @@ func upsertTrack(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track) 
 			composer_sort=excluded.composer_sort, composer_sort_key=excluded.composer_sort_key,
 			comment=excluded.comment, track_no=excluded.track_no, track_total=excluded.track_total,
 			disc_no=excluded.disc_no, disc_total=excluded.disc_total, year=excluded.year, bpm=excluded.bpm,
-			genre=excluded.genre, compilation=excluded.compilation, isrc=excluded.isrc, mbid=excluded.mbid`,
+			genre=excluded.genre, compilation=excluded.compilation, isrc=excluded.isrc, mbid=excluded.mbid,
+			media=excluded.media, label=excluded.label, barcode=excluded.barcode,
+			catalog_number=excluded.catalog_number, country=excluded.country, original_date=excluded.original_date`,
 		itemID, tr.Artist, tr.ArtistSort, artistSortKey(tr), tr.Album, tr.AlbumSort, tr.AlbumArtist,
 		tr.AlbumArtistSort, tr.Composer, tr.ComposerSort, composerSortKey(tr), tr.Comment,
 		nullInt(tr.TrackNo), nullInt(tr.TrackTotal), nullInt(tr.DiscNo), nullInt(tr.DiscTotal),
-		nullInt(tr.Year), nullInt(tr.BPM), tr.Genre, boolInt(tr.Compilation), tr.ISRC, nullStr(tr.MBID))
+		nullInt(tr.Year), nullInt(tr.BPM), tr.Genre, boolInt(tr.Compilation), tr.ISRC, nullStr(tr.MBID),
+		tr.Media, tr.Label, tr.Barcode, tr.CatalogNumber, tr.Country, tr.OriginalDate)
 	return err
 }
 

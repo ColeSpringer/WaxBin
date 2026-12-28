@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/colespringer/waxbin/identity"
@@ -139,10 +138,7 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in reso
 	var albumID int64
 	if keepAlbum {
 		albumID = priorAlbumID.Int64
-		// What a file says of a release that was set aside is no word on this album.
-		if err = groupFollowsArtistTx(ctx, tx, log, keys.group, albumArtistID, affected); err == nil && !setAside {
-			err = fillAlbumTx(ctx, tx, albumID, tr)
-		}
+		err = groupFollowsArtistTx(ctx, tx, log, keys.group, albumArtistID, affected)
 	} else {
 		if held.foldKey != "" && keys.album != "" {
 			// The resolve below finds the album by the fold this leaves.
@@ -411,7 +407,11 @@ func dropLeftEntityOwedTx(ctx context.Context, tx *sql.Tx, itemID int64, entity 
 		AND substr(tag_key, 1, ?) = ? AND tag_key NOT IN (?, ?, ?)`,
 		itemID, string(model.OriginEdit), string(model.DiagTagWriteOwed), len(entity)+1, entity+".",
 		model.OwedAlbumMBID, model.OwedReleaseGroupMBID, model.OwedArtistMBID)
-	return err
+	if err != nil || entity != string(model.MergeAlbum) {
+		return err
+	}
+	// The release group left goes with the album.
+	return dropUngivenOwedTx(ctx, tx, model.MergeReleaseGroup, "SELECT file_id FROM item_file WHERE item_id = ?", itemID)
 }
 
 // idsFollowTrackTx keeps an item's files owing the ids of the album and release group
@@ -847,7 +847,7 @@ func albumChainKeys(ctx context.Context, tx *sql.Tx, tr model.Track, place track
 	// split one edition into separate album rows. The folder disambiguates editions kept
 	// in folders of their own, a disc subfolder counting as its album's; two same-titled
 	// records sharing a folder are one album, which audit reports by their repeated track
-	// numbers. The album's year is kept from its members (refreshAlbumYearsTx) and
+	// numbers. The album's year is kept from its members (deriveAlbumsTx) and
 	// disc_total is recorded for display. A MusicBrainz release id keys the album
 	// directly when present.
 	folder := place.folder
@@ -961,13 +961,13 @@ func resolveAlbumChain(ctx context.Context, tx *sql.Tx, log logger, tr model.Tra
 	case ledFold, ledSpelling, ledGroup:
 		// The album is under its own group, so the one the folded key names is not minted
 		// beside it.
-		return al.id, fillAlbumTx(ctx, tx, al.id, tr)
+		return al.id, nil
 	case ledKey, ledID:
 		// The album stays in the group it has, so one that the track names is not minted.
 		if err := groupFollowsArtistTx(ctx, tx, log, keys.group, albumArtistID, affected); err != nil {
 			return 0, err
 		}
-		return al.id, fillAlbumTx(ctx, tx, al.id, tr)
+		return al.id, nil
 	}
 	groupTitle := tr.Album
 	if taking.id != 0 && !taking.own {
@@ -1164,11 +1164,11 @@ func settleGroupArtistsTx(ctx context.Context, tx *sql.Tx, groups []int64, now i
 		merged                       bool
 	}
 	var out []count
-	const votes = `(SELECT t.album_artist_id AS artist, COUNT(*) AS n, MIN(t.item_id) AS first FROM album al JOIN track t ON t.album_id = al.id ` + liveMembers + `
+	const votes = `(SELECT t.album_artist_id AS artist, COUNT(*) AS n, MIN(t.item_id) AS first FROM album al JOIN track t ON t.album_id = al.id ` + votingMembers + `
 		WHERE al.release_group_id = rg.id AND t.album_artist_id IS NOT NULL GROUP BY t.album_artist_id ORDER BY n DESC, first LIMIT 1)`
 	err := chunkSlice(groups, idBatchSize, func(chunk []int64) error {
 		rows, err := tx.QueryContext(ctx, `SELECT rg.id, rg.pid, rg.primary_artist_id,
-				(SELECT COUNT(*) FROM album al JOIN track t ON t.album_id = al.id `+liveMembers+`
+				(SELECT COUNT(*) FROM album al JOIN track t ON t.album_id = al.id `+votingMembers+`
 					WHERE al.release_group_id = rg.id AND t.album_artist_id = rg.primary_artist_id),
 				COALESCE((SELECT artist FROM `+votes+`), 0), COALESCE((SELECT n FROM `+votes+`), 0),
 				rg.match_key NOT LIKE 'mbid:%' OR EXISTS(SELECT 1 FROM entity_fold f WHERE f.entity_type = 'release_group' AND f.entity_pid = rg.pid)
@@ -1207,14 +1207,9 @@ func settleGroupArtistsTx(ctx context.Context, tx *sql.Tx, groups []int64, now i
 }
 
 // newAlbumTx makes the specific release/edition an identity key that led to no row names
-// (resolveAlbumChain), recording its disc total and MusicBrainz release id when known.
-//
-// An existing row, found by its key, a fold or an adoption, takes any of
-// barcode/label/catalog_number/media/country it still lacks from tags that now supply
-// them (fillAlbumTx): they are not part of identity.AlbumKey, so a late tag pass hits
-// the row already there. The mbid is not filled because it is part of the key. A new row
-// takes its first member's year, and from then on the year is its members'
-// (refreshAlbumYearsTx, run for every album a resolve touches).
+// (resolveAlbumChain), recording its disc total and MusicBrainz release id when known. Its
+// year, label, barcode, catalog number, country and medium are not part of its key and come
+// from its members (deriveAlbumsTx), as every album's that a resolve touches do.
 //
 // A file carrying a release-group id but no release id keys its album on the key of the
 // group row holding that id (albumChainKeys), so it lands beside its untagged siblings. A
@@ -1226,25 +1221,13 @@ func settleGroupArtistsTx(ctx context.Context, tx *sql.Tx, groups []int64, now i
 // belongs to another group and a hit never repoints release_group_id. orphan.go sweeps
 // the empty group (album before release_group), so it costs a create/delete delta pair
 // per scan rather than leaking a row.
-//
-// media is first-scanned-file-wins, so a CD+DVD set whose CD track scanned first reads
-// "CD". That is acceptable, not merely unfixed: the release matcher accepts a release
-// when any of its mediums matches, so the true CD+DVD release and a CD-only sibling both
-// survive and the tier refuses on the tie. It costs a decision, not a wrong one, among
-// the editions MusicBrainz knows. Aggregating the album's distinct media would not help,
-// since discriminating on the SET means requiring a release to cover every value, and
-// narrowing is the shape the matcher rejects.
 func newAlbumTx(ctx context.Context, tx *sql.Tx, key string, releaseGroupID int64, tr model.Track, affected *affectedRollups) (int64, error) {
 	newPID := model.NewPID()
 	r, err := tx.ExecContext(ctx,
-		`INSERT INTO album(pid, release_group_id, title, sort_key, title_key, title_joined_key, year, disc_total, mbid,
-			barcode, label, catalog_number, media, country, match_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO album(pid, release_group_id, title, sort_key, title_key, title_joined_key, disc_total, mbid, match_key)
+			VALUES (?,?,?,?,?,?,?,?,?)`,
 		string(newPID), nullInt64(releaseGroupID), tr.Album, model.SortKey(tr.Album), model.SortKey(tr.Album),
-		joinedKey(tr.Album), nullInt(tr.Year),
-		nullInt(tr.DiscTotal), nullStr(normMBID(tr.MBReleaseID)),
-		nullStr(strings.TrimSpace(tr.Barcode)), nullStr(strings.TrimSpace(tr.Label)),
-		nullStr(strings.TrimSpace(tr.CatalogNumber)), nullStr(strings.TrimSpace(tr.Media)),
-		nullStr(strings.TrimSpace(tr.Country)), key)
+		joinedKey(tr.Album), nullInt(tr.DiscTotal), nullStr(normMBID(tr.MBReleaseID)), key)
 	if err != nil {
 		return 0, err
 	}
@@ -1254,33 +1237,6 @@ func newAlbumTx(ctx context.Context, tx *sql.Tx, key string, releaseGroupID int6
 	}
 	affected.created("album", id)
 	return id, appendChange(ctx, tx, "album", newPID, model.OpCreate)
-}
-
-// albumRow is an album as the identifier fill reads it.
-type albumRow struct {
-	pid                                   model.PID
-	barcode, label, catNo, media, country string
-}
-
-func albumRowTx(ctx context.Context, tx *sql.Tx, id int64) (albumRow, error) {
-	var r albumRow
-	err := tx.QueryRowContext(ctx, `SELECT pid, COALESCE(barcode,''), COALESCE(label,''),
-		COALESCE(catalog_number,''), COALESCE(media,''), COALESCE(country,'') FROM album WHERE id = ?`, id).
-		Scan(&r.pid, &r.barcode, &r.label, &r.catNo, &r.media, &r.country)
-	return r, err
-}
-
-// fillAlbumTx fills the identifiers an album lacks from what the file states. A file that
-// states none reads nothing.
-func fillAlbumTx(ctx context.Context, tx *sql.Tx, id int64, tr model.Track) error {
-	if strings.TrimSpace(tr.Barcode+tr.Label+tr.CatalogNumber+tr.Media+tr.Country) == "" {
-		return nil
-	}
-	r, err := albumRowTx(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	return fillAlbumIdentifiersTx(ctx, tx, id, r.pid, tr, r.barcode, r.label, r.catNo, r.media, r.country)
 }
 
 // adoptEntityByMBIDTx looks a release group or album up by its mbid column when an
@@ -1371,57 +1327,6 @@ func fillEntityFieldTx(ctx context.Context, tx *sql.Tx, entityType model.MergeEn
 	return true, err
 }
 
-// fillAlbumIdentifiersTx tops up an existing album's release identifiers and the two
-// descriptive edition columns, emitting one delta if anything landed. The cur values come
-// from its caller's read of the row (fillAlbumTx), so the common no-op costs nothing extra.
-//
-// A column the release matcher can decide on also clears a stale no-match marker, since
-// a retag that adds a barcode must re-queue an album the weak edition tier failed on and
-// the marker has no per-pass granularity. Only an unmatched one is cleared, because a
-// matched album already carries the id this would re-search for: re-queueing it could
-// write nothing (every mbid writer fills only when empty) and would discard the record of
-// which tier decided it. Undoing a match is a deliberate act, and clearing the album's
-// mbid through the entity-edit surface is what does it.
-func fillAlbumIdentifiersTx(ctx context.Context, tx *sql.Tx, id int64, pid model.PID,
-	tr model.Track, curBarcode, curLabel, curCatNo, curMedia, curCountry string) error {
-	var wrote, newEvidence bool
-	for _, f := range []struct{ column, cur, val string }{
-		{"barcode", curBarcode, tr.Barcode},
-		{"label", curLabel, tr.Label},
-		{"catalog_number", curCatNo, tr.CatalogNumber},
-		{"media", curMedia, tr.Media},
-		{"country", curCountry, tr.Country},
-	} {
-		if f.cur != "" {
-			continue
-		}
-		w, err := fillEntityFieldTx(ctx, tx, model.MergeAlbum, "album", f.column, id,
-			strings.TrimSpace(f.val))
-		if err != nil {
-			return err
-		}
-		wrote = wrote || w
-		if w && slices.Contains(albumMatchEvidence, f.column) {
-			newEvidence = true
-		}
-	}
-	if newEvidence {
-		if err := clearUnmatchedAlbumMarkerTx(ctx, tx, id); err != nil {
-			return err
-		}
-		// A landed identifier is new evidence for the art and fields rungs too, which ask by
-		// identifier and may have asked while the album carried none. Media and country
-		// over-clear them, costing one re-ask, the same tolerance the curation sites take.
-		if err := albumEvidenceLandedTx(ctx, tx, id); err != nil {
-			return err
-		}
-	}
-	if !wrote {
-		return nil
-	}
-	return appendChange(ctx, tx, "album", pid, model.OpUpdate)
-}
-
 // clearUnmatchedEntityMarkerTx removes one entity's no-match enrichment marker so a
 // pass re-queues it on new evidence. It is a no-op on a matched marker, which records
 // a real write.
@@ -1433,7 +1338,7 @@ func clearUnmatchedEntityMarkerTx(ctx context.Context, tx *sql.Tx, entityType st
 }
 
 // clearUnmatchedAlbumMarkerTx removes an album's no-match enrichment marker so a pass
-// re-queues it. It is a no-op on a matched marker; see fillAlbumIdentifiersTx.
+// re-queues it. It is a no-op on a matched marker; see deriveAlbumsTx.
 func clearUnmatchedAlbumMarkerTx(ctx context.Context, tx *sql.Tx, albumID int64) error {
 	return clearUnmatchedEntityMarkerTx(ctx, tx, model.EnrichAlbumType, albumID)
 }

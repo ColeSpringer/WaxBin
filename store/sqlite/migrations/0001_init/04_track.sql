@@ -8,7 +8,11 @@
 -- id when known. artist_sort and composer_sort are the sort spellings the file or an
 -- edit states, '' when none; each *_sort_key is what a sorted list compares, the
 -- spelling folded through model.SortKey or, with none, the name it sorts in place of
--- (the artist, else the album artist; the composer).
+-- (the artist, else the album artist; the composer). media through original_date are
+-- what the track's own file states of its edition: its album takes the first five from
+-- what its tracks state and its release group the last, a year, a month or a day. label
+-- and catalog_number hold every value the file states, joined with "; ". album_held marks
+-- a track somebody put on an album its file does not name, which has no say in those.
 CREATE TABLE track (
   item_id      INTEGER PRIMARY KEY REFERENCES playable_item(id) ON DELETE CASCADE,
   artist       TEXT    NOT NULL DEFAULT '',
@@ -32,6 +36,13 @@ CREATE TABLE track (
   compilation  INTEGER NOT NULL DEFAULT 0,
   isrc         TEXT    NOT NULL DEFAULT '',
   mbid         TEXT,
+  media          TEXT  NOT NULL DEFAULT '',
+  label          TEXT  NOT NULL DEFAULT '',
+  barcode        TEXT  NOT NULL DEFAULT '',
+  catalog_number TEXT  NOT NULL DEFAULT '',
+  country        TEXT  NOT NULL DEFAULT '',
+  original_date  TEXT  NOT NULL DEFAULT '',
+  album_held   INTEGER NOT NULL DEFAULT 0,
   artist_id       INTEGER REFERENCES artist(id) ON DELETE SET NULL,
   album_artist_id INTEGER REFERENCES artist(id) ON DELETE SET NULL,
   album_id        INTEGER REFERENCES album(id)  ON DELETE SET NULL

@@ -26,9 +26,12 @@ import (
 type EntityEditOptions struct {
 	// WriteBack also fans the edited identifiers and sort across the entity's member
 	// files' on-disk tags: an album's MUSICBRAINZ_ALBUMID, BARCODE, LABEL, CATALOGNUMBER,
-	// RELEASECOUNTRY and ALBUMSORT, a release group's MUSICBRAINZ_RELEASEGROUPID, and an
-	// artist's ARTISTSORT. An id goes on every member file or none (meta.EntityFieldTagKey).
-	// A release group's type stays DB-only. Clearing an mbid strips that one id from the
+	// RELEASECOUNTRY and ALBUMSORT, a release group's MUSICBRAINZ_RELEASEGROUPID and
+	// ORIGINALDATE, and an artist's ARTISTSORT. An id goes on every member file or none
+	// (meta.EntityFieldTagKey). An album's medium and a release group's type stay DB-only: a
+	// track's own medium is an item edit. A file whose only date is its original date gives the
+	// track its year by it, so an original date written there moves that year too. Clearing an
+	// mbid strips that one id from the
 	// files, which is what makes the clear survive the next scan that re-resolves them, and
 	// with it any id an earlier clear left owed on them.
 	//
@@ -83,8 +86,14 @@ func (o EntityEditOptions) Attribution() model.Attribution {
 
 // EditEntity applies curation edits to one shared entity (an artist, release group, or
 // album): sort-name overrides and release identifiers (barcode/label/catalog number and
-// the entity MBIDs, plus the release-group type). It records opts.Source (empty means a
-// user edit) and applies opts.Lock to each edited field. The catalog write is atomic. A
+// the entity MBIDs, plus an album's medium and country and a release group's type and
+// original date). It records opts.Source (empty means a user edit) and applies opts.Lock to
+// each edited field. An album's label, catalog number, barcode, country and medium and a
+// group's original date otherwise come from what the most of its files state, which one set
+// here stands over, locked or not, and one cleared without a lock falls back to. One sent
+// without a lock as the entity or its files have it already is no edit, so a form saved
+// whole leaves the rest of its fields to the files. A label or catalog number takes several
+// values, parted by ";". The catalog write is atomic. A
 // field that does not apply to the entity type, or an invalid value, is rejected; a
 // locked field returns CodeLocked unless opts.Force is set. Clearing an mbid re-keys the
 // entity chain, and when that lands on a heuristic twin the entity merges into it, which
@@ -557,7 +566,8 @@ func (l *Library) stripOwedIDs(ctx context.Context, op string, files []model.Ite
 // too, since what a clear takes off the files is stripOwedIDs' business, not a value fan.
 // Values are trimmed and identifier-normalized the way the store normalized them before
 // commit (barcode and country both dispatch through NormalizeIdentifierField), so the fanned
-// tag always carries the stored form. A value empty after trimming clears its tag.
+// tag always carries the stored form, a label or catalog number as a value each. A value empty
+// after trimming clears its tag.
 func entityTagEditsForFields(entityType model.MergeEntity, edits map[string]string) []meta.TagEdit {
 	out := make([]meta.TagEdit, 0, len(edits))
 	for field, value := range edits {
@@ -566,7 +576,12 @@ func entityTagEditsForFields(entityType model.MergeEntity, edits map[string]stri
 			continue
 		}
 		e := meta.TagEdit{Key: key}
-		if v, _ := model.NormalizeIdentifierField(field, strings.TrimSpace(value)); v != "" {
+		v, _ := model.NormalizeIdentifierField(field, strings.TrimSpace(value))
+		switch {
+		case v == "":
+		case field == "label" || field == "catalog_number":
+			e.Values = model.EditionValues(v)
+		default:
 			e.Values = []string{v}
 		}
 		out = append(out, e)

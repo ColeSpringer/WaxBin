@@ -732,7 +732,7 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 			// Free: rewrite the row in place. The unmatched enrichment marker is
 			// deleted so the rename re-queues an entity that never matched: RG
 			// resolution text-searches by title plus artist, and a key move is new
-			// evidence (the in-tree precedent is fillAlbumIdentifiersTx clearing the
+			// evidence (the in-tree precedent is deriveAlbumsTx clearing the
 			// unmatched album marker). Matched markers stay, they record real writes.
 			// primary_artist_id is left alone; the per-item loop's on-hit adoption
 			// corrects it when the credit moved.

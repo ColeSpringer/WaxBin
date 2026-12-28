@@ -36,7 +36,8 @@ func newEditCmd(g *globals) *cobra.Command {
 			"provenance and, by default, locks the field so enrichment and organize leave it alone. " +
 			"The edit is catalog-only unless --write-back also mirrors it into each file's on-disk " +
 			"tags (every part of a book); a value an edit changes is listed in `diagnostics` as " +
-			"tag_write_owed until a write-back lands it or a scan that re-reads the file finds it there.\n\n" +
+			"tag_write_owed until a write-back lands it or a scan that re-reads the file finds it there, " +
+			"and again once another program has written something else over a locked one.\n\n" +
 			"Targets are either explicit item pids, or items selected with the shared query flags " +
 			"(--artist, --genre, --year, ...) or a --rule document. A multi-item or selection edit " +
 			"previews the count and needs --yes to apply (or --dry-run to just preview).\n\n" +
@@ -45,7 +46,7 @@ func newEditCmd(g *globals) *cobra.Command {
 			"applied in one atomic catalog transaction. It excludes pids, --set, and the selection " +
 			"flags, and honors the same preview gate.\n\n" +
 			"Track fields: title, title_sort, artist, album_artist, album, album_sort, composer, composer_sort, " +
-			"comment, genre, year, track_no, track_total, disc_no, disc_total, bpm, isrc, mbid, compilation. " +
+			"comment, genre, year, track_no, track_total, disc_no, disc_total, bpm, isrc, mbid, compilation, media. " +
 			"A track_no or disc_no edited past a total it does not name clears that total, unless the total is locked. " +
 			"A title, album or composer edit drops the sort spelling beside it unless that spelling is locked or edited with it, " +
 			"and an artist or album_artist edit drops that name's spelling, which has no field of its own to lock. " +

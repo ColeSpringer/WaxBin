@@ -20,6 +20,15 @@ const (
 	itemAlbumArtistIDExpr = "COALESCE(t.album_artist_id, bk.author_id)"
 )
 
+// eachEditionValue is the field of a column holding an album's values joined as
+// model.JoinEditionValues joins them. A rule is asked of each, and of the whole as it is shown.
+func eachEditionValue(expr string) query.Column {
+	return query.Column{Expr: expr, Kind: query.KindText, Each: &query.SetColumn{
+		Sub:       `SELECT 1 FROM json_each('[' || json_quote(` + expr + `) || ',' || replace(json_quote(` + expr + `), '; ', '","') || ']') evq WHERE 1=1`,
+		ValueExpr: "evq.value",
+	}}
+}
+
 // itemYearExpr is an item's effective release year: a track's, else a book's, else an
 // episode's (derived from its pub date). Shared by the year field, itemViewCols, and
 // the by-year spec so they cannot disagree; newest orders by playable_item.release_year,
@@ -278,8 +287,13 @@ var itemFields = query.FieldMap{
 	"series_seq":      {Expr: "COALESCE(bk.series_seq,'')", Kind: query.KindText},
 	"series_seq_sort": {Expr: "COALESCE(bk.series_seq_sort,'')", Kind: query.KindText},
 	"year":            {Expr: itemYearExpr, Kind: query.KindInt},
-	"track_no":        {Expr: "t.track_no", Kind: query.KindInt},
-	"disc_no":         {Expr: "t.disc_no", Kind: query.KindInt},
+	// When the item's release group first came out, its own year standing in where nothing
+	// says. The date is text, a year, a month or a day, which sorts as it reads; the year is
+	// for comparing years.
+	"original_date": {Expr: "COALESCE(NULLIF(rg.original_date,''), CASE WHEN " + itemYearExpr + " > 0 THEN printf('%04d', " + itemYearExpr + ") END, '')", Kind: query.KindText},
+	"original_year": {Expr: "COALESCE(CAST(substr(NULLIF(rg.original_date,''), 1, 4) AS INTEGER), " + itemYearExpr + ")", Kind: query.KindInt},
+	"track_no":      {Expr: "t.track_no", Kind: query.KindInt},
+	"disc_no":       {Expr: "t.disc_no", Kind: query.KindInt},
 	// The column is read straight, like track_no and unlike the identifiers below: a
 	// track that states no tempo is genuinely missing one, so `bpm isMissing` should
 	// select it rather than a COALESCE turning it into a track at 0 bpm.
@@ -353,17 +367,20 @@ var itemFields = query.FieldMap{
 	// an entity edit normalizes, so `album_country is "US"` misses albums scanned "USA".
 	// album_media has no normalizer at all, so "CD", "2xCD", and "CD, Album, Reissue" are
 	// three values. Prefer `contains` unless the catalog is uniformly tagged; the
-	// enrichment matcher folds separately and shares nothing with these.
+	// enrichment matcher folds separately and shares nothing with these. The label, the
+	// catalog number and the media of an album can be several, which a rule asks one by one
+	// (eachEditionValue). media is the one the item's own disc is on.
 	//
 	// Deliberately not mirrored into itemViewCols: rows.go documents a per-column cost
 	// budget there, and these are entity-scoped values `entity info album` already serves.
 	// No CLI flags either, like album_mbid; they reach users through --rule and smart
 	// playlists.
 	"album_barcode":        {Expr: "COALESCE(alb.barcode,'')", Kind: query.KindText},
-	"album_label":          {Expr: "COALESCE(alb.label,'')", Kind: query.KindText},
-	"album_catalog_number": {Expr: "COALESCE(alb.catalog_number,'')", Kind: query.KindText},
-	"album_media":          {Expr: "COALESCE(alb.media,'')", Kind: query.KindText},
+	"album_label":          eachEditionValue("COALESCE(alb.label,'')"),
+	"album_catalog_number": eachEditionValue("COALESCE(alb.catalog_number,'')"),
+	"album_media":          eachEditionValue("COALESCE(alb.media,'')"),
 	"album_country":        {Expr: "COALESCE(alb.country,'')", Kind: query.KindText},
+	"media":                {Expr: "COALESCE(t.media,'')", Kind: query.KindText},
 
 	// Presence probes (0/1, never NULL; use `is 0`/`is 1`, not presence ops).
 	"has_art": {Expr: "CASE WHEN EXISTS(SELECT 1 FROM art_map amq WHERE amq.entity_type = " + itemArtSlotExpr +

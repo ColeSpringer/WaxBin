@@ -59,7 +59,7 @@ CREATE INDEX field_provenance_locked ON field_provenance(item_id) WHERE locked =
 CREATE TABLE entity_curation (
   entity_type TEXT    NOT NULL,        -- artist|release_group|album, plus any art entity for 'art'
   entity_id   INTEGER NOT NULL,
-  field       TEXT    NOT NULL,        -- sort|mbid|type|barcode|label|catalog_number|media|country|art
+  field       TEXT    NOT NULL,        -- sort|mbid|type|barcode|label|catalog_number|media|country|original_date|art
   source      TEXT    NOT NULL,        -- user|enrichment, tag on a lock with no value, plus the artifact values on the 'art' lock row
   provider    TEXT,                    -- enrichment provider id, when source = enrichment
   locked      INTEGER NOT NULL DEFAULT 0,

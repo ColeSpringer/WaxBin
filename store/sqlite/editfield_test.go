@@ -777,13 +777,13 @@ func TestEditArtistSameValueKeepsRawAnchor(t *testing.T) {
 //
 // The rule: a kind's editable scalar fields, minus its own identity keys (a per-member
 // write forks the entity), the title, genre (CapGenres owns it), the recording mbid
-// (identity), the positions and flags a file's tags settle, the derived sorts, comment,
-// and a track's year, which the album rung fills.
+// (identity), the positions and flags a file's tags settle, the medium, which is its album's
+// release's to say, the derived sorts, comment, and a track's year, which the album rung fills.
 func TestEnrichFillFieldsFollowTheEditVocabulary(t *testing.T) {
 	t.Parallel()
 	excluded := map[string]bool{
 		"title": true, "genre": true, "mbid": true,
-		"track_no": true, "disc_no": true, "track_total": true, "disc_total": true, "compilation": true,
+		"track_no": true, "disc_no": true, "track_total": true, "disc_total": true, "compilation": true, "media": true,
 		"composer_sort": true, "author_sort": true, "title_sort": true, "album_sort": true, "comment": true,
 	}
 	cases := []struct {

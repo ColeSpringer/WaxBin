@@ -1057,7 +1057,7 @@ func TestAnAlbumMergeCarriesTheValuesItsRowsDescribe(t *testing.T) {
 		{name: "an enriched label onto a file's", survivor: side{tag: "Harvest"}, loser: side{found: "Capitol"},
 			label: "Harvest"},
 		{name: "a service's label a host set onto a file's", survivor: side{tag: "Harvst"}, loser: side{set: v("Harvest"), attr: otherAttr},
-			label: "Harvest", source: "enrichment", due: true},
+			label: "Harvest", source: "enrichment", owed: true, due: true},
 		{name: "a hand-set label onto an enriched one", survivor: side{found: "Capitol"}, loser: side{set: v("Harvest"), attr: userAttr, lock: model.LockOn},
 			label: "Harvest", source: "user", locked: true, owed: true},
 		{name: "two hand-set labels", survivor: side{set: v("Harvest"), attr: userAttr}, loser: side{set: v("Capitol"), attr: userAttr, lock: model.LockOn},

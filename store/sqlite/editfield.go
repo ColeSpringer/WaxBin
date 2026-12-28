@@ -20,7 +20,7 @@ var trackEditFields = map[string]bool{
 	"title": true, "title_sort": true, "artist": true, "album_artist": true, "album": true, "album_sort": true,
 	"composer": true, "composer_sort": true, "comment": true, "genre": true, "year": true,
 	"track_no": true, "track_total": true, "disc_no": true, "disc_total": true, "bpm": true,
-	"isrc": true, "mbid": true, "compilation": true,
+	"isrc": true, "mbid": true, "compilation": true, "media": true,
 }
 
 // bookEditFields are the fields editable on a book item.
@@ -33,12 +33,15 @@ var bookEditFields = map[string]bool{
 
 // editEntityFields are the track fields whose edit re-resolves normalized entities
 // and their maintained rollups. genre drives item_genre + the genre rollup, so it
-// routes through the entity path alongside artist/album_artist/album. A year edit
-// re-resolves nothing, since the year keys no entity; it only marks the album, whose
-// year follows its members.
+// routes through the entity path alongside artist/album_artist/album. A year or a medium
+// keys no entity and re-resolves nothing (albumVoteFields).
 var editEntityFields = map[string]bool{
 	"artist": true, "album_artist": true, "album": true, "genre": true,
 }
+
+// albumVoteFields are the track fields an album takes its year and its medium from, and the
+// ones that say which of its tracks comes first (albumMoves). An edit of one marks the album.
+var albumVoteFields = map[string]bool{"year": true, "media": true, "disc_no": true, "track_no": true}
 
 // editKeyFields are the track fields that participate in the album-chain identity keys
 // (albumChainKeys), so editing any of them can move a member onto another entity chain
@@ -588,7 +591,7 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 	kept = map[string]bool{}
 	origComposerSort, origAlbumSort := tr.ComposerSort, tr.AlbumSort
 
-	var touchTitle, touchTrack, touchEntities, relink, resent, editedComposer, editedComposerSort, editedYear bool
+	var touchTitle, touchTrack, touchEntities, relink, resent, editedComposer, editedComposerSort, editedVote bool
 	var editedAlbum, editedAlbumSort bool
 	newTitle := title
 	for _, f := range fields {
@@ -611,7 +614,7 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 		editedComposerSort = editedComposerSort || f == "composer_sort"
 		editedAlbum = editedAlbum || f == "album"
 		editedAlbumSort = editedAlbumSort || f == "album_sort"
-		editedYear = editedYear || f == "year"
+		editedVote = editedVote || albumVoteFields[f]
 		if editEntityFields[f] {
 			touchEntities = true
 			// A genre moves the item between genres alone: no artist, album or release
@@ -664,9 +667,9 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
-	// The album's year follows its members' years, and the album and its release group
+	// The album's year and medium follow its members', and the album and its release group
 	// take their spellings from what members state.
-	if editedYear || editedAlbumSort {
+	if editedVote || editedAlbumSort {
 		if err := affected.collectAlbumOf(ctx, tx, itemID, editedAlbumSort); err != nil {
 			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -1002,6 +1005,8 @@ func applyTrackEdit(tr *model.Track, field, value, op string) error {
 		tr.ComposerSort = value
 	case "comment":
 		tr.Comment = value
+	case "media":
+		tr.Media = value
 	case "genre":
 		tr.Genre = value
 		tr.Genres = identity.SplitGenres(value)
@@ -1282,11 +1287,12 @@ func readTrackColumnsTx(ctx context.Context, q queryer, itemID int64) (model.Tra
 	var mbid sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT artist, artist_sort, album, album_sort, album_artist, album_artist_sort,
 		composer, composer_sort, comment, track_no, track_total, disc_no, disc_total, year, bpm, genre, compilation,
-		isrc, mbid
+		isrc, mbid, media, label, barcode, catalog_number, country, original_date
 		FROM track WHERE item_id = ?`, itemID).Scan(
 		&tr.Artist, &tr.ArtistSort, &tr.Album, &tr.AlbumSort, &tr.AlbumArtist, &tr.AlbumArtistSort,
 		&tr.Composer, &tr.ComposerSort, &tr.Comment, &trackNo, &trackTotal, &discNo, &discTotal, &year, &bpm,
-		&tr.Genre, &compilation, &tr.ISRC, &mbid)
+		&tr.Genre, &compilation, &tr.ISRC, &mbid, &tr.Media, &tr.Label, &tr.Barcode, &tr.CatalogNumber,
+		&tr.Country, &tr.OriginalDate)
 	if err != nil {
 		return tr, err
 	}

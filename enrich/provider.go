@@ -197,7 +197,7 @@ const (
 	// group's cover is one edition's art standing in for all of them, and a provider that
 	// only knows groups should answer nothing rather than the wrong picture.
 	//
-	// The request carries whichever of MBID, Barcode and CatalogNumber the catalog holds.
+	// The request carries whichever of MBID, Barcode and CatalogNumbers the catalog holds.
 	// A provider keyed on an identifier answers for the pressing; one keyed on a title
 	// alone answers nothing here, since the titles of a group's releases are the same.
 	TargetRelease   TargetType = "release"
@@ -227,12 +227,13 @@ type Request struct {
 	// keyed on it can answer without a text match. It is empty when the catalog holds
 	// none.
 	ISRC string
-	// Barcode and CatalogNumber are the release's printed identifiers, verbatim as the
+	// Barcode and CatalogNumbers are the release's printed identifiers, verbatim as the
 	// tags spelled them, so a provider normalizes before comparing (model.NormalizeBarcode
-	// is exported for it). Every TargetRelease request carries them, art and fields
-	// alike, and each is empty when the catalog holds none.
-	Barcode       string
-	CatalogNumber string
+	// is exported for it). A release with several labels has a catalog number from each.
+	// Every TargetRelease request carries them, art and fields alike, and each is empty
+	// when the catalog holds none.
+	Barcode        string
+	CatalogNumbers []string
 	// ReleaseGroupMBID is the group a TargetRelease request's release belongs to, when
 	// the catalog holds it. GroupFrontHash is the content hash of the group's enrichment
 	// front as the catalog holds it now (the group's own on a TargetReleaseGroup

@@ -160,6 +160,10 @@ func (s *Store) writtenReleaseIDsTx(ctx context.Context, tx *sql.Tx, fileID int6
 	}
 	affected := newAffectedRollups()
 	for _, song := range songs {
+		// Where the album is locked, the id its file names says whether the song has a say in it.
+		if err := affected.collectAlbumOf(ctx, tx, song, true); err != nil {
+			return err
+		}
 		if err := s.keepWrittenTx(ctx, tx, song, ids, folded[song], affected); err != nil {
 			return err
 		}
@@ -583,8 +587,11 @@ func restateIDTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64
 		string(model.OriginEdit), string(model.DiagTagWriteOwed), string(et)+".mbid", id); err != nil {
 		return err
 	}
-	if err := clearEntityMarkerTx(ctx, tx, string(et), id); err != nil || et != model.MergeAlbum {
+	if err := clearEntityMarkerTx(ctx, tx, string(et), id); err != nil {
 		return err
+	}
+	if et != model.MergeAlbum {
+		return dropFoundDateTx(ctx, tx, id)
 	}
 	return albumEvidenceLandedTx(ctx, tx, id)
 }

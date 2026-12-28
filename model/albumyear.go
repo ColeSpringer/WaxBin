@@ -5,7 +5,7 @@ package model
 // a stray reissue or remaster date on a few tracks aside; an even split goes to the
 // earlier year. With no such year the members carry their own original years, as on a
 // compilation, and the release is no older than its newest track, so it is the latest.
-// It is 0 when no member carries a year. The store's albumYearExpr reads the same rule.
+// It is 0 when no member carries a year.
 func AlbumYear(years []int) int {
 	counts := map[int]int{}
 	dated, top := 0, 0

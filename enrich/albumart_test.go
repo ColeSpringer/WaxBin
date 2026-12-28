@@ -55,7 +55,7 @@ func TestAlbumArtBackfillFillsAPicardTaggedAlbum(t *testing.T) {
 	st, dbPath, lib := openStore(t)
 	seedAlbumTrack(t, st, lib.ID, "ess-a", model.Track{
 		Artist: "Pink Floyd", AlbumArtist: "Pink Floyd", Album: "Wish You Were Here", TrackNo: 1,
-		MBReleaseID: edGBMBID, Barcode: relBarcode, CatalogNumber: "SHVL 804",
+		MBReleaseID: edGBMBID, Barcode: relBarcode, CatalogNumber: "SHVL 804; 11163",
 	})
 
 	var asks []enrich.Request
@@ -76,9 +76,9 @@ func TestAlbumArtBackfillFillsAPicardTaggedAlbum(t *testing.T) {
 		t.Fatalf("release asks = %d, want 1", len(asks))
 	}
 	got := asks[0]
-	if got.MBID != edGBMBID || got.Barcode != relBarcode || got.CatalogNumber != "SHVL 804" {
+	if got.MBID != edGBMBID || got.Barcode != relBarcode || !slices.Equal(got.CatalogNumbers, []string{"SHVL 804", "11163"}) {
 		t.Errorf("request identity = %q/%q/%q, want the album's release id, barcode and catalog number",
-			got.MBID, got.Barcode, got.CatalogNumber)
+			got.MBID, got.Barcode, got.CatalogNumbers)
 	}
 	if got.Want != enrich.CapCover {
 		t.Errorf("request Want = %v, want CapCover for an album with no front", got.Want)

@@ -636,7 +636,7 @@ func albumOwed(label, albumID, groupID string) albumEdits {
 		{groupID, groupIDTagKey, model.OwedReleaseGroupMBID},
 	} {
 		if v.value != "" {
-			out.edits = append(out.edits, meta.TagEdit{Key: v.key, Values: []string{v.value}})
+			out.edits = append(out.edits, meta.TagEdit{Key: v.key, Values: model.EditionValues(v.value)})
 			out.owed = append(out.owed, v.owed)
 		}
 	}
@@ -832,6 +832,7 @@ func (l *Library) writeEnrichmentFile(ctx context.Context, w *meta.Writer, r mod
 		NewMTimeNS:      res.MTimeNS,
 		NewContentHash:  res.ContentHash,
 		ReleaseIDs:      res.ReleaseIDs,
+		Edition:         res.Edition,
 	}); err != nil {
 		// The tags landed; only the file row's size/mtime/hash did not follow, which
 		// the next scan repairs. Not a write failure.

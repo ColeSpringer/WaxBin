@@ -378,8 +378,9 @@ func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 		ISRC:            strings.TrimSpace(fields.ISRC),
 		BPM:             bpmFromTag(firstNonEmpty(fields.BPM, firstTag(doc, tbpmKey))),
 		Barcode:         strings.TrimSpace(fields.Barcode),
-		Label:           strings.TrimSpace(fields.Label),
-		CatalogNumber:   strings.TrimSpace(fields.CatalogNumber),
+		Label:           editionTag(doc, tag.Label),
+		CatalogNumber:   editionTag(doc, tag.CatalogNumber),
+		OriginalDate:    model.MostPreciseDate(allTags(doc, tag.OriginalDate)),
 		Media:           strings.TrimSpace(fields.Media),
 		Country:         releaseCountryFromDoc(doc),
 		ArtistSort:      strings.TrimSpace(fields.ArtistSort),
@@ -388,9 +389,10 @@ func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 		ComposerSort:    strings.TrimSpace(fields.ComposerSort),
 		TitleSort:       strings.TrimSpace(fields.TitleSort),
 
-		NarratorRaw: strings.TrimSpace(fields.Narrator),
-		Grouping:    strings.TrimSpace(fields.Grouping),
-		Description: firstNonEmpty(fields.Description, fields.LongDescription),
+		NarratorRaw:  strings.TrimSpace(fields.Narrator),
+		PublisherRaw: strings.TrimSpace(fields.Label),
+		Grouping:     strings.TrimSpace(fields.Grouping),
+		Description:  firstNonEmpty(fields.Description, fields.LongDescription),
 
 		MBID:             strings.TrimSpace(fields.MusicBrainz.RecordingID),
 		MBReleaseID:      strings.TrimSpace(fields.MusicBrainz.ReleaseID),
@@ -411,6 +413,7 @@ func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 			AcquiredAt: parseAcquiredAt(fields.AcquisitionDate),
 		},
 	}
+	t.YearUnstated = t.Year > 0 && firstYear(fields.RecordingDate, fields.ReleaseDate) == 0
 	t.Genre = joinValues(t.Genres)
 	if at.Bitrate > 0 {
 		t.Bitrate = at.Bitrate / 1000 // bits/sec -> kbps for display
@@ -1028,8 +1031,8 @@ func bookSignal(fields tag.Tags, path string) model.BookSignal {
 // m4b and Audiobookshelf convention), the series comes from the grouping, and
 // abridged/edition from the conventional marker in the album, title or comment.
 //
-// Publisher rides the frame an album's label does (TPUB, Vorbis and Matroska PUBLISHER),
-// which the projection hands over as Label; a book consumes no album label, so the two
+// Publisher rides the frame an album's label does (TPUB, Vorbis and Matroska PUBLISHER), and is
+// the first the file states (PublisherRaw); a book consumes no album label, so the two
 // never collide. ASIN, ISBN, SUBTITLE and EDITION have no typed key in the tag library and
 // arrive as custom tags, as does TIT3, the ID3 subtitle frame other taggers write; they
 // move out of the custom map here. They stay reserved for a book alone
@@ -1066,7 +1069,7 @@ func PromoteBookFields(t *model.Tags) {
 	if subOK || tit3OK {
 		t.Subtitle = firstNonEmpty(sub, tit3)
 	}
-	t.Publisher = t.Label
+	t.Publisher = t.PublisherRaw
 	if v, ok := takeCustom(t, "ASIN"); ok {
 		t.ASIN = v
 	}
@@ -1090,6 +1093,17 @@ func takeCustom(t *model.Tags, key string) (string, bool) {
 		}
 	}
 	return "", true
+}
+
+// allTags returns the values of a canonical key.
+func allTags(doc *waxlabel.Document, key tag.Key) []string {
+	v, _ := doc.Get(key)
+	return v
+}
+
+// editionTag joins the values of a label or a catalog number, which a tagger writes one by one.
+func editionTag(doc *waxlabel.Document, key tag.Key) string {
+	return model.JoinEditionValues(allTags(doc, key))
 }
 
 // firstTag returns the first value of a canonical key, trimmed, or "". It reads
@@ -1254,7 +1268,7 @@ var (
 // sort title outranks the file name and the name's number prefix is stripped.
 //
 // It returns the catalog fields whose value the file's own tags do not state (a title
-// from the file name counts) and one diagnostic reporting what it did, nil when there is
+// from the file name counts, and a year the original date gave) and one diagnostic reporting what it did, nil when there is
 // nothing to say.
 //
 // A sort value with a comma is left alone: it is the inverted form ("Paak, Anderson",
@@ -1265,6 +1279,9 @@ func DisplayFallbacks(t *model.Tags, root, path string, titleFromName bool) ([]s
 	var derived, fromSort, fromName, skipped []string
 	if titleFromName {
 		derived = append(derived, "title")
+	}
+	if t.YearUnstated {
+		derived = append(derived, "year")
 	}
 	fill := func(field, label string, dst *string, sortValue string) bool {
 		switch {

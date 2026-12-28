@@ -115,6 +115,11 @@ func TestAMergeKeepsEachValueWithItsRow(t *testing.T) {
 					}
 					return pid
 				}
+				// Files that state a label stand over one the pass found.
+				value, row := c.value, c.row
+				if f.field == "label" && c.name == "the files' onto found" {
+					value, row = "y", "none"
+				}
 				survivor, loser := put("1", c.survivor), put("2", c.loser)
 				if _, err := st.MergeEntity(ctx, f.et, survivor, loser); err != nil {
 					t.Fatal(err)
@@ -127,11 +132,11 @@ func TestAMergeKeepsEachValueWithItsRow(t *testing.T) {
 					}
 					return s
 				}
-				if got := name(scalarStr(t, st, "SELECT COALESCE("+f.field+", '') FROM "+string(f.et)+" WHERE pid = ?", string(survivor))); got != c.value {
-					t.Errorf("the survivor's = %q, want %q", got, c.value)
+				if got := name(scalarStr(t, st, "SELECT COALESCE("+f.field+", '') FROM "+string(f.et)+" WHERE pid = ?", string(survivor))); got != value {
+					t.Errorf("the survivor's = %q, want %q", got, value)
 				}
-				if got := name(curationOf(t, st, f.et, survivor, f.field)); got != c.row {
-					t.Errorf("the survivor's is %s, want %s", got, c.row)
+				if got := name(curationOf(t, st, f.et, survivor, f.field)); got != row {
+					t.Errorf("the survivor's is %s, want %s", got, row)
 				}
 				assertVerifyClean(t, st)
 			})

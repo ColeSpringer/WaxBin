@@ -229,15 +229,16 @@ type Track struct {
 	MBArtistIDs      []string // see Tags.MBArtistIDs
 	MBAlbumArtistIDs []string
 
-	// Album-level release identifiers carried from the file's tags into album
-	// resolution (they land on the album entity, not the denormalized track row).
-	// Media and Country describe the edition rather than name it, and are what the
-	// enrichment release matcher falls back to when no identifier was printed.
+	// What the file states of its edition and of when the work first came out. Its album
+	// takes the first five from what most of its tracks state, and the album's release
+	// group the last. Media and Country describe the edition rather than name it, and are
+	// what the enrichment release matcher falls back to when no identifier was printed.
 	Barcode       string
-	Label         string
-	CatalogNumber string
-	Media         string
+	Label         string // every label stated (EditionValues)
+	CatalogNumber string // likewise
+	Media         string // the medium the track is on, which an item edit sets
 	Country       string
+	OriginalDate  string // a year, a month or a day (ValidPartialDate)
 }
 
 // ItemFile is an edge from a logical item to a backing file. The offsets support a
@@ -283,15 +284,18 @@ type Tags struct {
 	// AlbumArtists are the album artists of a file stating several, AlbumArtist the first.
 	AlbumArtists []string
 
-	// Release identifiers (album-level), carried into album resolution. They are
-	// stored on the album entity, not the track row. Media is the physical medium
-	// (MEDIA/TMED) and Country the release country (RELEASECOUNTRY); both describe
-	// the edition without naming it.
+	// What the file states of its edition. Label and CatalogNumber hold every value it
+	// states (EditionValues). Media is the physical medium (MEDIA/TMED) and Country the
+	// release country (RELEASECOUNTRY); both describe the edition without naming it.
+	// OriginalDate is the finest date under ORIGINALDATE (MostPreciseDate).
 	Barcode       string
 	Label         string
 	CatalogNumber string
 	Media         string
 	Country       string
+	OriginalDate  string
+	// YearUnstated says that no tag gives the release's year, and Year is OriginalDate's.
+	YearUnstated bool
 
 	// Sort spellings from tags. Each orders what it spells (see PlayableItem.TitleSort
 	// and Track.AlbumSort), and fills an empty display field when the file states the
@@ -326,23 +330,24 @@ type Tags struct {
 	// BookSignal is what the file's own tags say about it being an audiobook. The
 	// scanner decides the kind (scan.EffectiveKind), and the fields below hold for a
 	// file it catalogs as a book once meta.PromoteBookFields has run: the reader fills
-	// only Description, NarratorRaw and Grouping, so a file decided to be a track keeps
-	// its book-owned keys (ASIN, SUBTITLE...) as custom tags. Edition disambiguates an
+	// only Description, NarratorRaw, PublisherRaw and Grouping, so a file decided to be a
+	// track keeps its book-owned keys (ASIN, SUBTITLE...) as custom tags. Edition disambiguates an
 	// abridged release from the same title's unabridged one. Abridged is nil when the
 	// tags do not say.
-	BookSignal  BookSignal
-	NarratorRaw string // the NARRATOR tag, before a book falls back to the composer
-	Grouping    string // the GROUPING tag, which carries a book's series
-	Subtitle    string
-	Narrators   []string
-	Series      string
-	SeriesSeq   string
-	Publisher   string
-	ASIN        string
-	ISBN        string
-	Edition     string
-	Abridged    *bool
-	Description string
+	BookSignal   BookSignal
+	NarratorRaw  string // the NARRATOR tag, before a book falls back to the composer
+	PublisherRaw string // the first LABEL, which is a book's publisher
+	Grouping     string // the GROUPING tag, which carries a book's series
+	Subtitle     string
+	Narrators    []string
+	Series       string
+	SeriesSeq    string
+	Publisher    string
+	ASIN         string
+	ISBN         string
+	Edition      string
+	Abridged     *bool
+	Description  string
 
 	// Chapters are the file's embedded navigation chapters (M4B Nero/QuickTime,
 	// Matroska, MP3 CHAP), file-relative, in file order. Empty for music.
@@ -514,8 +519,15 @@ type ItemView struct {
 	ComposerSort string
 	// BPM is the track's stated tempo, whole (see Tags.BPM), and 0 for an item that
 	// states none or is not a track.
-	BPM        int
-	DurationMS int64
+	BPM int
+	// Media is the medium the track is on ("CD", "DVD"), "" for one that states none. An
+	// album has its tracks' (read.EntityInfo.Media).
+	Media string
+	// OriginalDate is when the track's release group first came out, a year, a month or a
+	// day, "" where nothing says: a remaster's Year is its own. The original_date query
+	// field has the item's year stand in for one that is missing.
+	OriginalDate string
+	DurationMS   int64
 
 	// Audiobook fields, populated for book items (empty for tracks). Author maps
 	// onto Artist for the shared read/organize paths; these carry the extras the

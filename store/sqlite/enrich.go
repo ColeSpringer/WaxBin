@@ -115,7 +115,7 @@ const trackTakesGroupGenres = `NOT EXISTS (SELECT 1 FROM item_genre ig WHERE ig.
 
 // albumMatchEvidence are the album columns the release matcher can decide on. One list
 // because three places must agree: the enrichment queue predicate, and the two writers
-// that clear a stale no-match marker when new evidence lands (the scan top-up and the
+// that clear a stale no-match marker when new evidence lands (deriveAlbumsTx and the
 // entity edit). label is deliberately absent, since it feeds no tier.
 var albumMatchEvidence = []string{"barcode", "catalog_number", "media", "country"}
 
@@ -589,12 +589,14 @@ func insertRelationsTx(ctx context.Context, tx *sql.Tx, srcID int64, rels []mode
 }
 
 // ApplyReleaseGroupEnrichment persists one release group's resolved data: MBID
-// (unless it collides with another group's, deferred to the merge gate), type,
-// genres added to member items that have none (respecting genre locks, recording
+// (unless it collides with another group's, deferred to the merge gate), type, original
+// date (findOriginalDateTx), genres added to member items that have none (respecting genre locks, recording
 // enrichment provenance), and the Cover Art Archive front cover. Touched genre
-// rollups are maintained so db verify stays clean. A match whose art or genre rider
-// failed or was out of the pass (in.Incomplete, in.Unasked) applies everything and leaves
-// the lookup owed, so a later pass asks the rider again (settleMarkerTx).
+// rollups are maintained so db verify stays clean. A match whose id the group's lock
+// refuses lands none of it, as an artist's does (ApplyArtistEnrichment). A match whose art
+// or genre rider failed or was out of the pass (in.Incomplete, in.Unasked) applies
+// everything and leaves the lookup owed, so a later pass asks the rider again
+// (settleMarkerTx).
 //
 // A deferred group is re-applied on a later pass and a forced run re-applies everything, so
 // the group's delta rides on a change (an MBID, a type, or an image that actually
@@ -616,6 +618,17 @@ func (s *Store) ApplyReleaseGroupEnrichment(ctx context.Context, in model.Releas
 		wroteMBID, err := setReleaseGroupMBIDTx(ctx, tx, s.log, in.ReleaseGroupID, in.MBID, enrichProviderMusicBrainz)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		// A lock that holds another id, or none, refuses the group that was found, and with it all
+		// that is known of that one.
+		var refused bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM entity_curation ec JOIN release_group rg ON rg.id = ec.entity_id
+			WHERE ec.entity_type = 'release_group' AND ec.entity_id = ? AND ec.field = 'mbid' AND ec.locked = 1 AND COALESCE(rg.mbid, '') <> ?)`,
+			in.ReleaseGroupID, normMBID(in.MBID)).Scan(&refused); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if refused {
+			return s.settleMarkerTx(ctx, tx, model.EnrichReleaseGroupType, in.ReleaseGroupID, enrichProviderMusicBrainz, true, in.Incomplete, in.Unasked, in.MBID)
 		}
 		// A landed id is new evidence for the group-art backfill, which walks by title and
 		// may already hold a no-match from an id-less request.
@@ -650,6 +663,9 @@ func (s *Store) ApplyReleaseGroupEnrichment(ctx context.Context, in model.Releas
 				}
 			}
 		}
+		if err := findOriginalDateTx(ctx, tx, in.ReleaseGroupID, in.OriginalDate); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 		aff := newAffectedRollups()
 		if err := populateReleaseGroupGenresTx(ctx, tx, in.ReleaseGroupID, in.Genres, in.GenreProvider, aff); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -677,6 +693,27 @@ func (s *Store) ApplyReleaseGroupEnrichment(ctx context.Context, in model.Releas
 		}
 		return appendChange(ctx, tx, "release_group", in.PID, model.OpUpdate)
 	})
+}
+
+// findOriginalDateTx records the original date a pass found for a release group, where neither an
+// edit nor its files give one, in place of one an earlier pass found. It stays in the catalog:
+// written into a file with no other date it would become that file's year.
+func findOriginalDateTx(ctx context.Context, tx *sql.Tx, groupID int64, date string) error {
+	if date == "" {
+		return nil
+	}
+	var free bool
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(rg.original_date, '') = '' AND COALESCE(ec.locked, 0) = 0
+			OR COALESCE(ec.found = 1 AND ec.locked = 0, 0)
+		FROM release_group rg LEFT JOIN entity_curation ec ON ec.entity_type = 'release_group' AND ec.entity_id = rg.id AND ec.field = ?
+		WHERE rg.id = ?`, originalDateField, groupID).Scan(&free); err != nil || !free {
+		return err
+	}
+	if err := foundTx(ctx, tx, model.MergeReleaseGroup, groupID, originalDateField, date, enrichProviderMusicBrainz); err != nil {
+		return err
+	}
+	_, err := settleGroupsTx(ctx, tx, []int64{groupID})
+	return err
 }
 
 // setReleaseGroupMBIDTx sets a release group's MBID only when it has none and the
@@ -1487,19 +1524,16 @@ func carriedAuxArt(entity model.ArtEntity, aux map[model.ArtRole]*model.ArtImage
 // never asked about with an id the album does not hold, and an album carrying a curated
 // id is asked about with the user's id rather than the one this phase would have used.
 //
-// It deliberately does not write media or country back from the matched release.
-// The scan's album fill is fill-when-empty, so an enrichment-written media=CD would permanently
-// shadow the file's real MEDIA=Vinyl, the column would stop meaning "what the tags said",
-// and a setAlbumMBIDTx that declines on a lock or collision would leave the album queued
-// carrying enrichment's own output as evidence. Per-edition detail is album.mbid plus a
-// lookup, which is what a match buys.
+// It deliberately does not write media or country back from the matched release: a
+// setAlbumMBIDTx that declines on a lock or collision would leave the album queued carrying
+// enrichment's own output as evidence.
 //
 // The marker is the thing to know before adding another album-level pass. notEnriched
 // keys on (entity_type, entity_id) with no per-pass granularity, so a later pass would
 // inherit this row and skip every album this one merely failed to match; give it its
 // own entity_type, as lyrics and the album-art backfill did. What keeps a retagged
-// album re-queueable without a second marker type is fillAlbumIdentifiersTx deleting
-// an unmatched marker on new evidence.
+// album re-queueable without a second marker type is deriveAlbumsTx deleting an unmatched
+// marker on new evidence.
 func (s *Store) ApplyAlbumReleaseMatch(ctx context.Context, in model.AlbumReleaseMatch) error {
 	const op = "store.ApplyAlbumReleaseMatch"
 	provider := in.Provider
@@ -2807,11 +2841,11 @@ func (s *Store) AlbumsNeedingFields(ctx context.Context, opts model.EnrichQueueO
 //
 // label is an album column: a fill-when-empty write plus a curation row naming the
 // provider, the way every other entity-rung enrichment value lands. It survives a forced
-// rescan, since the scan's own top-up is fill-when-empty and never clears it.
+// rescan for as long as no member's file states a label (curatedValue.stands).
 //
 // year fills every member that has no year and no lock on it, each taking a provenance
 // row naming the provider, so the write-back can put the year in its file, and the
-// album's year follows its members (refreshAlbumYearsTx). A member whose year is locked
+// album's year follows its members (settleAlbumsTx). A member whose year is locked
 // takes nothing, so an album whose members all lock theirs gets no year. It fills nothing
 // on an album that already has a year, which comes from its members. The year keys
 // nothing, so the fill moves no album.
@@ -2849,7 +2883,7 @@ func (s *Store) ApplyAlbumFields(ctx context.Context, in model.AlbumFieldsEnrich
 				return err
 			}
 		}
-		if v := strings.TrimSpace(in.Fields["label"]); v != "" {
+		if v := model.JoinEditionValues([]string{in.Fields["label"]}); v != "" {
 			ok, err := fillEntityFieldTx(ctx, tx, model.MergeAlbum, "album", "label", in.AlbumID, v)
 			if err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -2876,9 +2910,9 @@ func (s *Store) ApplyAlbumFields(ctx context.Context, in model.AlbumFieldsEnrich
 }
 
 // applyAlbumYearTx fills the year of an album the caller found year-less on its
-// year-less members. Trashed members are no part of the album's year, so they are neither
-// asked nor filled, and a live member carrying a year refuses the fill, since the album's
-// year is its members' wherever they have one.
+// year-less members. Trashed members and those held on the album are no part of its year
+// (votingMembers), so they are neither asked nor filled, and any other member carrying a year
+// refuses the fill, since the album's year is its members' wherever they have one.
 func (s *Store) applyAlbumYearTx(ctx context.Context, tx *sql.Tx, in model.AlbumFieldsEnrichment, year, provider, op string) error {
 	if n, err := strconv.Atoi(year); err != nil || n <= 0 {
 		s.log.Warn("enrichment: skipping a malformed album year", "value", year, "album", in.PID)
@@ -2891,7 +2925,7 @@ func (s *Store) applyAlbumYearTx(ctx context.Context, tx *sql.Tx, in model.Album
 	}
 	var targets []editEntry
 	rows, err := tx.QueryContext(ctx, `SELECT pi.pid, COALESCE(t.year, 0)
-		FROM track t `+liveMembers+`
+		FROM track t `+votingMembers+`
 		WHERE t.album_id = ? ORDER BY pi.id`, in.AlbumID)
 	if err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)

@@ -61,8 +61,9 @@ func shownFields(t *testing.T, ctx context.Context, db, table string, fields ...
 // TestAFormSavedAsItStandsLeavesTheFile: a form sends every field back as the catalog shows
 // it, with write-back. The file's tags say more than the catalog shows, as a tagger leaves
 // them: a full date, genres, composers, comments and album artists in a value each, a padded
-// track number, a tempo with a fraction, an audiobook's "(Unabridged)". None of that was
-// touched, so the file is not either.
+// track number, a tempo with a fraction, an audiobook's "(Unabridged)", a second label and
+// catalog number, the year of an original date beside the date. None of that was touched, so the
+// file is not either.
 func TestAFormSavedAsItStandsLeavesTheFile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -70,7 +71,8 @@ func TestAFormSavedAsItStandsLeavesTheFile(t *testing.T) {
 	track := [][]string{{"TITLE", "Come Together"}, {"ARTIST", "Alpha", "Beta"}, {"ALBUM", "Abbey Road"}, {"ALBUMARTIST", "Alpha", "Beta"},
 		{"COMPOSER", "John Lennon", "Paul McCartney"}, {"GENRE", "Rock", "Pop"}, {"DATE", "1969-09-26"}, {"COMMENT", "first", "second"},
 		{"BPM", "82.5"}, {"ISRC", "GBAYE0601690"}, {"TRACKNUMBER", "01"}, {"TRACKTOTAL", "17"}, {"DISCNUMBER", "1"}, {"DISCTOTAL", "2"},
-		{"MUSICBRAINZ_ARTISTID", alphaMBID, betaMBID}, {"LABEL", "Apple", "Parlophone"}}
+		{"MUSICBRAINZ_ARTISTID", alphaMBID, betaMBID}, {"LABEL", "Apple", "Parlophone"}, {"CATALOGNUMBER", "PCS 7088", "SO-383"},
+		{"MEDIA", "CD"}, {"ORIGINALDATE", "1969", "1969-09-26"}}
 	book := [][]string{{"TITLE", "Good Omens"}, {"ALBUM", "Good Omens (Unabridged)"}, {"ALBUMARTIST", "Neil Gaiman & Terry Pratchett"},
 		{"ARTIST", "Neil Gaiman & Terry Pratchett"}, {"NARRATOR", "Michael Sheen & David Tennant"}, {"COMPOSER", "Michael Sheen & David Tennant"},
 		{"GENRE", "Audiobook", "Fantasy"}, {"DATE", "1990-05-01"}, {"GROUPING", "Good Omens, Book 1"}, {"LABEL", "Gollancz"}, {"DESCRIPTION", "The end is nigh."}}
@@ -92,7 +94,7 @@ func TestAFormSavedAsItStandsLeavesTheFile(t *testing.T) {
 			tagFile(t, ctx, src, c.tags)
 			lib := openManaged(t, ctx, db, root)
 			scanLib(t, ctx, lib)
-			fields := []string{"artist", "album_artist", "album", "composer", "comment", "genre", "year", "track_no", "track_total", "disc_no", "disc_total", "bpm", "isrc"}
+			fields := []string{"artist", "album_artist", "album", "composer", "comment", "genre", "year", "track_no", "track_total", "disc_no", "disc_total", "bpm", "isrc", "media"}
 			table := "track"
 			if strings.HasPrefix(c.name, "book") {
 				fields, table = []string{"author", "narrator", "series", "genre", "year", "publisher", "description"}, "book"
@@ -111,11 +113,25 @@ func TestAFormSavedAsItStandsLeavesTheFile(t *testing.T) {
 				t.Fatalf("edit: %v", err)
 			}
 			if table == "track" {
-				// The album's own form, its label the first of the two the file states.
-				album := model.PID(catalogScalar[string](t, ctx, db, "SELECT pid FROM album WHERE label = 'Apple'"))
-				if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"label": "Apple"},
-					waxbin.EntityEditOptions{Lock: model.LockUnchanged, WriteBack: true}); err != nil {
-					t.Fatalf("album edit: %v", err)
+				// The forms of the album and its release group.
+				for et, edits := range map[model.MergeEntity]map[string]string{
+					model.MergeAlbum:        {"label": "Apple; Parlophone", "catalog_number": "PCS 7088; SO-383", "media": "CD"},
+					model.MergeReleaseGroup: {"original_date": "1969-09-26"},
+				} {
+					for f, v := range edits {
+						// An MP3 keeps one original date, the first, as the writer puts it there.
+						if f == "original_date" && c.name == "song.mp3" {
+							v = "1969"
+							edits[f] = v
+						}
+						if got := catalogScalar[string](t, ctx, db, "SELECT "+f+" FROM "+string(et)); got != v {
+							t.Fatalf("the %s's %s = %q, want %q; the test's premise is gone", et, f, got, v)
+						}
+					}
+					pid := model.PID(catalogScalar[string](t, ctx, db, "SELECT pid FROM "+string(et)))
+					if _, err := lib.EditEntity(ctx, et, pid, edits, waxbin.EntityEditOptions{Lock: model.LockUnchanged, WriteBack: true}); err != nil {
+						t.Fatalf("%s edit: %v", et, err)
+					}
 				}
 			}
 			after, err := os.ReadFile(src)

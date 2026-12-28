@@ -453,7 +453,7 @@ func (f *mergeFollowers) owe(ctx context.Context, tx *sql.Tx, et model.MergeEnti
 	if et != model.MergeAlbum && et != model.MergeReleaseGroup {
 		return nil
 	}
-	if err := f.oweValuesTx(ctx, tx); err != nil {
+	if err := f.oweValuesTx(ctx, tx, et); err != nil {
 		return err
 	}
 	now := f.survivorIDs
@@ -494,8 +494,8 @@ func (f *mergeFollowers) owe(ctx context.Context, tx *sql.Tx, et model.MergeEnti
 
 // oweValuesTx owes the files of the survivor's own tracks the values the merge brought it, as
 // the edit that set each owed the members it found. A label enrichment filled is written by
-// its own pass, which takes the files up again.
-func (f *mergeFollowers) oweValuesTx(ctx context.Context, tx *sql.Tx) error {
+// its own pass, which takes the files up again, and no other value it found is written.
+func (f *mergeFollowers) oweValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity) error {
 	if len(f.values) == 0 {
 		return nil
 	}
@@ -507,15 +507,23 @@ func (f *mergeFollowers) oweValuesTx(ctx context.Context, tx *sql.Tx) error {
 		}
 		files = append(files, ids...)
 	}
+	copies, err := queryInt64sTx(ctx, tx, "SELECT DISTINCT file_id FROM item_file WHERE role = 'alternate' AND file_id IN "+inArray, idArray(files))
+	if err != nil {
+		return err
+	}
 	for _, v := range f.values {
 		var err error
 		switch {
-		case !model.EntityFieldWritable(model.MergeAlbum, v.field):
+		case !model.EntityFieldWritable(et, v.field):
 		case v.field == "label" && v.attr.Source == model.SourceEnrichment && !v.locked:
 			_, err = tx.ExecContext(ctx, `UPDATE file SET enrich_settled_at = 0
 				WHERE id IN `+inArray+` AND enrich_settled_at >= ?`, idArray(files), v.at)
+		case v.found && !v.locked:
+		case fromFiles(et, v.field):
+			// The settle has the primaries owe it that say another.
+			err = noteOwedTx(ctx, tx, copies, []string{string(et) + "." + v.field}, v.attr)
 		default:
-			err = noteOwedTx(ctx, tx, files, []string{string(model.MergeAlbum) + "." + v.field}, v.attr)
+			err = noteOwedTx(ctx, tx, files, []string{string(et) + "." + v.field}, v.attr)
 		}
 		if err != nil {
 			return err
@@ -790,7 +798,7 @@ func repointArtMap(ctx context.Context, tx *sql.Tx, entityType string, sid, lid 
 // the row has moved (refreshEntitySortKeyTx).
 var mergedColumns = map[model.MergeEntity][]string{
 	model.MergeArtist:       {"mbid"},
-	model.MergeReleaseGroup: {"mbid", "type"},
+	model.MergeReleaseGroup: {"mbid", "type", originalDateField},
 	model.MergeAlbum:        {"mbid", "label", "barcode", "catalog_number", "media", "country"},
 }
 
@@ -901,7 +909,7 @@ func settleMergedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity,
 		switch {
 		case f == "mbid" && !strings.EqualFold(mine.value, theirs.value):
 			out.gained, out.gone, out.by = mine.value == "", mine.value, theirs.attr
-		case et == model.MergeAlbum && f != "mbid":
+		case et == model.MergeAlbum && f != "mbid" || fromFiles(et, f):
 			if theirs.has && (mine.has || mine.value != theirs.value) {
 				out.carried = append(out.carried, theirs)
 			}
@@ -927,7 +935,7 @@ func settleMergedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity,
 	}
 	if newEvidence {
 		// A value the release matcher and the art and fields walks ask by, which none had for
-		// this album (fillAlbumIdentifiersTx).
+		// this album (deriveAlbumsTx).
 		if err := clearUnmatchedAlbumMarkerTx(ctx, tx, sid); err != nil {
 			return out, err
 		}

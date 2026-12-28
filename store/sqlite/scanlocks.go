@@ -488,6 +488,8 @@ func copyTrackField(tr *model.Track, cur model.Track, field string) {
 		tr.MBID = cur.MBID
 	case "compilation":
 		tr.Compilation = cur.Compilation
+	case "media":
+		tr.Media = cur.Media
 	}
 }
 

@@ -67,7 +67,8 @@ type PutScannedTrackInput struct {
 	// The scanner sets it on every scan except an explicit `--ignore-locks` run.
 	PreserveLocks bool
 	// Derived names the fields whose scanned value the file's own tags do not state: a
-	// title from the file name, or a fill from a sort tag, the file name or the folders.
+	// title from the file name, a fill from a sort tag, the file name or the folders, or a
+	// year from the original date, which a year enrichment found outlasts.
 	// A locked field holding such a value is still owed to the file (DiagTagWriteOwed).
 	Derived []string
 	// CustomTags are the file's non-standard tag frames WaxBin's typed model does not
@@ -690,6 +691,9 @@ type FileStateUpdate struct {
 	// what they name from then on. The file's songs stay on their albums, though the ids may
 	// have been what found them.
 	ReleaseIDs *ReleaseIDs
+	// Edition is set by a write that changed what the file's tags say of its edition or its
+	// original date, and is what they say from then on, as the file's track keeps it.
+	Edition *FileEdition
 	// Credits is what the write did to the lists the file keeps beside its artist credits.
 	// They are recorded for a file read since the write too, whose row the update leaves.
 	Credits []CreditWrite
@@ -698,6 +702,14 @@ type FileStateUpdate struct {
 // ReleaseIDs are the MusicBrainz release and release group a file's tags name, each empty
 // for none.
 type ReleaseIDs struct{ Release, Group string }
+
+// FileEdition is what a file's tags state of its edition and its original date once a write is
+// in, as a scan reads them. Year is the year a scan reads, which the original date gives where
+// the file has no other, and YearWas the one it read before the write.
+type FileEdition struct {
+	Label, CatalogNumber, Barcode, Country, OriginalDate string
+	Year, YearWas                                        int
+}
 
 // FileCover is the cover a file states, in its tags or beside it: a picture, or none.
 // With neither set it says nothing. Sidecar is the cover beside the file when Art is a

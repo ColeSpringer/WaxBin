@@ -19,13 +19,13 @@ import (
 // has to follow the column: the entity links, the search row, the item delta, and the
 // provenance row, which would otherwise describe a value the item no longer holds.
 
-// scanFields are the item columns a track scan put writes. artist_sort and
-// album_artist_sort have no edit surface of their own, but a put that changes only one
-// still changes the item.
+// scanFields are the item columns a track scan put writes. artist_sort, album_artist_sort
+// and the values a track keeps for its album (label through original_date) have no edit
+// surface of their own, but a put that changes only one still changes the item.
 var scanFields = []string{
 	"title", "title_sort", "artist", "artist_sort", "album", "album_sort", "album_artist", "album_artist_sort",
 	"composer", "composer_sort", "comment", "genre", "year", "track_no", "track_total", "disc_no", "disc_total",
-	"bpm", "isrc", "mbid", "compilation",
+	"bpm", "isrc", "mbid", "compilation", "media", "label", "barcode", "catalog_number", "country", "original_date",
 }
 
 // scanFieldValue reads one scanFields column off the values a put writes, as the string
@@ -74,6 +74,18 @@ func scanFieldValue(field string, it itemTitle, tr model.Track) string {
 		return tr.MBID
 	case "compilation":
 		return strconv.FormatBool(tr.Compilation)
+	case "media":
+		return tr.Media
+	case "label":
+		return tr.Label
+	case "barcode":
+		return tr.Barcode
+	case "catalog_number":
+		return tr.CatalogNumber
+	case "country":
+		return tr.Country
+	case "original_date":
+		return tr.OriginalDate
 	}
 	return ""
 }

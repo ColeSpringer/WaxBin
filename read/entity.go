@@ -75,9 +75,16 @@ type EntityInfo struct {
 	Type string // release-group primary type (album|ep|single|...); empty otherwise
 	Year int    // album release year; 0 otherwise
 
-	// The album's other release identifiers and the two columns describing its
-	// edition, filled by scan from tags and writable through entity edit. Album only,
-	// empty for every other kind, as Type and Year are.
+	// OriginalDate is when the work first came out, as closely as it is known: a year
+	// ("1973"), a month ("1973-03") or a day. A release group has its own and an album its
+	// group's; empty where nothing says, and for every other kind. Year is the edition's.
+	OriginalDate string
+
+	// The album's other release identifiers and the two columns describing its edition:
+	// what somebody set through entity edit, else what most of its files state, else what
+	// enrichment found. Album only, empty for every other kind, as Type and Year are.
+	// Label and CatalogNumber hold every one the files state, joined with "; "
+	// (model.EditionValues parts them), and Media each medium of a set in disc order.
 	//
 	// The two writers normalize differently by policy: an edit runs Barcode and Country
 	// through their normalizers, a scan stores the tag verbatim (the track.mbid rule), so

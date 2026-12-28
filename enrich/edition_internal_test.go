@@ -625,3 +625,29 @@ func TestBarcodeInGroupIsNotAnEditionMatch(t *testing.T) {
 		t.Errorf("matchEdition = (%q, %q, %v), want rel-b decided by the edition tier", id, reason, edition)
 	}
 }
+
+// TestEditionOfASetHasEachMedium: an album of a CD and a DVD is no release of one of them, which
+// nothing else may stand in for: with no release of both, the country alone decides nothing. A
+// release MusicBrainz gives no medium for stays a candidate, and a medium no table knows asks
+// nothing.
+func TestEditionOfASetHasEachMedium(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, media string
+		country     string
+		group       releaseGroupEditions
+		want        string
+	}{
+		{"each on a release of its own", "CD; DVD", "GB", group(ed("cd", []string{"CD"}, "US"), ed("dvd", []string{"DVD"}, "GB")), ""},
+		{"the set beside its CD alone", "CD; DVD", "", group(ed("cd", []string{"CD"}, "GB"), ed("set", []string{"CD", "DVD"}, "GB")), "set"},
+		{"in a finer spelling", "CD; DVD", "", group(ed("cd", []string{"CD"}, "GB"), ed("set", []string{"Enhanced CD", "DVD-Video"}, "GB")), "set"},
+		{"a release of no known medium", "CD; DVD", "", group(ed("set", []string{"CD", "DVD"}, "GB"), ed("bare", nil, "GB")), ""},
+		{"a medium that is none", "CD; Bonus Material", "GB", group(ed("cd", []string{"CD"}, "GB"), ed("lp", []string{`12" Vinyl`}, "GB")), "cd"},
+		{"one of the set's discs", "CD", "", group(ed("lp", []string{"Vinyl"}, "GB"), ed("set", []string{"CD", "DVD"}, "GB")), "set"},
+		{"a Discogs description is one medium", "CD, Album, DVD", "", group(ed("cd", []string{"CD"}, "GB")), "cd"},
+	} {
+		if got, _, _ := matchEdition(editionTarget(tc.media, tc.country), tc.group); got != tc.want {
+			t.Errorf("%s: matched %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

@@ -76,6 +76,7 @@ CREATE TABLE release_group (
   primary_artist_id INTEGER REFERENCES artist(id) ON DELETE SET NULL,
   mbid              TEXT,
   type              TEXT,                 -- album|ep|single|compilation|audiobook
+  original_date     TEXT,                 -- when the work first came out: a year, a month or a day
   match_key         TEXT    NOT NULL UNIQUE
 );
 CREATE INDEX release_group_sort   ON release_group(sort_key);
@@ -109,10 +110,12 @@ CREATE TABLE album (
   year             INTEGER,
   disc_total       INTEGER,
   mbid             TEXT,
+  -- The year above and these five are kept from what the album's tracks state and its
+  -- curation rows say (derivedvalues.go).
   barcode          TEXT,                 -- release barcode (UPC/EAN)
-  label            TEXT,                 -- record label
-  catalog_number   TEXT,                 -- label catalog number
-  media            TEXT,                 -- physical medium as tagged, e.g. "CD", "12\" Vinyl"
+  label            TEXT,                 -- every record label, joined with "; "
+  catalog_number   TEXT,                 -- every catalog number, likewise
+  media            TEXT,                 -- each physical medium in disc order, e.g. "CD; DVD"
   country          TEXT,                 -- release country as tagged, e.g. "GB", "US & Europe"
   match_key        TEXT    NOT NULL UNIQUE
 );

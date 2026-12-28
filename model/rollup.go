@@ -1,8 +1,8 @@
 package model
 
 // RollupSettle counts the entities a SettleRollups call recomputed, by kind: an album
-// settles its year, the others their rollups, and an album, a release group and an artist
-// their derived sort spellings.
+// settles its year and values, the others their rollups, a release group its original date
+// too, and an album, a release group and an artist their derived sort spellings.
 type RollupSettle struct {
 	Artists       int
 	ReleaseGroups int
@@ -13,8 +13,9 @@ type RollupSettle struct {
 // RefreshReport counts what a RefreshRollups rewrote, each from the drift check that
 // reports it, so the report and the check cannot disagree: the artists, release groups
 // and genres whose rollups were not their recompute, the books whose total duration or
-// ISBN key had drifted, the albums and items whose year moved, and the static playlists
-// renumbered.
+// ISBN key had drifted, the albums and items whose year moved, the albums whose label,
+// barcode, catalog number, country or medium did (AlbumValues), the release groups whose
+// original date did, and the static playlists renumbered.
 type RefreshReport struct {
 	Artists       int
 	ReleaseGroups int
@@ -22,6 +23,8 @@ type RefreshReport struct {
 	BookDurations int
 	ISBNKeys      int
 	AlbumYears    int
+	AlbumValues   int
+	OriginalDates int
 	ReleaseYears  int
 	// Covers counts the items whose cover from disk it settled to the one their files
 	// state.

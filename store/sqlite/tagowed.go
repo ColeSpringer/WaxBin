@@ -424,7 +424,7 @@ func withOwedTwins(fields []string) []string {
 }
 
 // deleteOwedTx deletes the owed rows naming fields on the files where picks them.
-func deleteOwedTx(ctx context.Context, tx *sql.Tx, where string, arg int64, fields []string) error {
+func deleteOwedTx(ctx context.Context, tx *sql.Tx, where string, arg any, fields []string) error {
 	if len(fields) == 0 {
 		return nil
 	}
@@ -474,7 +474,8 @@ type scanSettle struct {
 	copyTags            copyTags            // of a copy, whose tags are its own
 }
 
-// settleOwedByScanTx clears the owed rows a scan put pays. A row goes from this file once
+// settleOwedByScanTx clears the owed rows a scan put pays, and has the file owe a person's locked
+// edit its tags contradict by now (oweLockedEditsTx). A row goes from this file once
 // the catalog holds what the file says, and from every file of the item once the put
 // re-derived the value from disk, since the edit the rows were about is then gone.
 //
@@ -490,10 +491,10 @@ type scanSettle struct {
 // custom tag goes from this file when the file's values are the catalog's, and from
 // every file once the put replaced the catalog's values with the file's. An artist's id goes
 // once the file lists it and none taken back, and is owed by a file that comes to credit the
-// artist without it (settleArtistIDOwedTx). An entity's other
-// identifiers and sort and an album's cover are never re-derived by a scan, so only the
-// write-back that lands them pays those; an item that moves off the entity drops them
-// (dropLeftEntityOwedTx).
+// artist without it (settleArtistIDOwedTx). A value a track keeps for its album or its release
+// group goes once the file states the one they hold (statesEntityValueTx). An entity's sort and
+// an album's cover are never re-derived by a scan, so only the write-back that lands them pays
+// those; an item that moves off the entity drops them (dropLeftEntityOwedTx).
 func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s scanSettle) error {
 	owed, err := owedFieldsTx(ctx, tx, fileID)
 	if err != nil {
@@ -509,6 +510,13 @@ func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s
 		if err := settleArtistIDOwedTx(ctx, tx, fileID, s.copyTags); err != nil {
 			return err
 		}
+	}
+	if s.preserveLocks {
+		edits, err := oweLockedEditsTx(ctx, tx, fileID, itemID, s.isBook)
+		if err != nil {
+			return err
+		}
+		owed = append(owed, edits...)
 	}
 	if len(owed) == 0 {
 		return nil
@@ -566,7 +574,15 @@ func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s
 				here = append(here, f)
 			}
 		case strings.HasPrefix(f, "album.") || strings.HasPrefix(f, "artist.") || strings.HasPrefix(f, "release_group."):
-			// An entity's value ("album.label", "album.art"): a scan never re-derives it.
+			// An entity's value ("album.label", "album.art"). A scan derives none of them from
+			// this file alone, but one the file states by now is no longer owed.
+			agrees, err := statesEntityValueTx(ctx, tx, itemID, f, s.fileTrack)
+			if err != nil {
+				return err
+			}
+			if agrees {
+				here = append(here, f)
+			}
 		case strings.HasPrefix(f, "tag."):
 			key, _ := model.CutTagPrefix(f)
 			if slices.Contains(s.tagsReplaced, key) {
@@ -637,6 +653,57 @@ func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s
 		return err
 	}
 	return deleteOwedTx(ctx, tx, "file_id IN (SELECT file_id FROM item_file WHERE item_id = ?)", itemID, everywhere)
+}
+
+// oweLockedEditsTx has a file owe each value of its item that somebody gave it and locked, and that
+// it does not owe already, and returns them for settleOwedByScanTx, which holds the file's tags
+// against them and drops the ones it says. A lock on what the files said is no edit, and what an
+// enrichment or a normalize pass gave is written by a pass of its own. Nor does a file owe again what
+// a write since the edit found it cannot hold.
+func oweLockedEditsTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, book bool) ([]string, error) {
+	var out []string
+	owing := map[model.Attribution][]string{}
+	err := queryEach(ctx, tx, `SELECT fp.field, fp.source, COALESCE(fp.provider, '') FROM field_provenance fp JOIN file f ON f.id = ?1
+		WHERE fp.item_id = ?2 AND fp.locked = 1 AND fp.source NOT IN ('tag', 'enrichment', 'normalize') AND NOT `+fileSharedOrVirtualExpr+`
+			AND NOT EXISTS (SELECT 1 FROM file_diagnostic d WHERE d.file_id = ?1 AND d.origin = 'edit'
+				AND (d.code = 'tag_write_owed' AND d.tag_key = fp.field OR d.code = 'tag_write_lost' AND d.seen_at >= fp.updated_at))
+		ORDER BY fp.field`, []any{fileID, itemID}, func(scan func(...any) error) error {
+		var field string
+		var by model.Attribution
+		if err := scan(&field, &by.Source, &by.Provider); err != nil {
+			return err
+		}
+		key, custom := model.CutTagPrefix(field)
+		if custom && !model.IsRetargetedTagKey(key) || field == "title" || field == "title_sort" || book && bookOwedColumn(field) != "" || !book && slices.Contains(scanFields, trackColumnOf(field)) {
+			out, owing[by] = append(out, field), append(owing[by], field)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for by, fields := range owing {
+		if err := noteOwedTx(ctx, tx, []int64{fileID}, fields, by); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// statesEntityValueTx reports whether a file's own tags state the value the album or the release
+// group its track sits on holds under an owed key, one a track keeps for them (fromFiles).
+func statesEntityValueTx(ctx context.Context, tx *sql.Tx, itemID int64, key string, file model.Track) (bool, error) {
+	typ, field, _ := strings.Cut(key, ".")
+	if !fromFiles(model.MergeEntity(typ), field) {
+		return false, nil
+	}
+	var value string
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(`+map[string]string{"album": "al", "release_group": "rg"}[typ]+`.`+field+`, '') FROM track t
+		JOIN album al ON al.id = t.album_id LEFT JOIN release_group rg ON rg.id = al.release_group_id WHERE t.item_id = ?`, itemID).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && value == scanFieldValue(field, itemTitle{}, file), err
 }
 
 // canonicalTags returns a file's custom tags under their canonical keys, cleaned as the

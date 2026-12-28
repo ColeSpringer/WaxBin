@@ -3,7 +3,6 @@ package sqlite
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
@@ -21,7 +20,9 @@ type DerivedReport struct {
 	SortKeyDrift            int // stored sort keys != regenerated; a row can hold several
 	BookDurationDrift       int // books whose stored total_duration_ms != summed parts
 	BookISBNKeyDrift        int // books whose stored isbn_key != identity.ISBNKey(isbn)
-	AlbumYearDrift          int // albums whose year != their members' most common year
+	AlbumYearDrift          int // albums whose year is not their members' (model.AlbumYear)
+	AlbumValueDrift         int // albums whose label, barcode, catalog number, country or medium is not what their members and curation give
+	OriginalDateDrift       int // release groups whose original date is not, likewise
 	ReleaseYearDrift        int // items whose release_year != their track's or book's year
 	// Items whose cover from disk is not the one their files state (settleFrontTx), which
 	// a write that moved a file and settled no cover leaves behind.
@@ -69,7 +70,8 @@ func (r DerivedReport) Consistent() bool {
 	return r.SortKeyDrift == 0 && r.ItemsMissingFTS == 0 && r.OrphanFTSRows == 0 &&
 		r.ArtistRollupDrift == 0 && r.GenreRollupDrift == 0 &&
 		r.ReleaseGroupRollupDrift == 0 && r.BookDurationDrift == 0 &&
-		r.BookISBNKeyDrift == 0 && r.AlbumYearDrift == 0 && r.ReleaseYearDrift == 0 && r.SortSpellingDrift == 0 &&
+		r.BookISBNKeyDrift == 0 && r.AlbumYearDrift == 0 && r.AlbumValueDrift == 0 && r.OriginalDateDrift == 0 &&
+		r.ReleaseYearDrift == 0 && r.SortSpellingDrift == 0 &&
 		r.CoverDrift == 0
 }
 
@@ -102,10 +104,6 @@ func (s *Store) VerifyDerived(ctx context.Context) (*DerivedReport, error) {
 		}
 		return " AND NOT " + settlePending(kind, idExpr)
 	}
-	albumYears := strings.Replace(albumYearDriftQ, "/*FILTER*/", "", 1)
-	if scanning {
-		albumYears = strings.Replace(albumYearDriftQ, "/*FILTER*/", "WHERE NOT "+settlePending("album", "al.id"), 1)
-	}
 
 	checks := []struct {
 		dst  *int
@@ -120,9 +118,6 @@ func (s *Store) VerifyDerived(ctx context.Context) (*DerivedReport, error) {
 		{&rep.GenreRollupDrift, genreRollupDriftQ + unsettled("genre", "g.id")},
 		{&rep.ReleaseGroupRollupDrift, releaseGroupRollupDriftQ + unsettled("release_group", "rg.id")},
 		{&rep.BookDurationDrift, bookDurationDriftQ},
-		// The same query refreshAlbumYearsTx repairs from, so the check and the repair
-		// cannot disagree.
-		{&rep.AlbumYearDrift, "SELECT COUNT(*) FROM (" + albumYears + ")"},
 		{&rep.ReleaseYearDrift, releaseYearDriftQ},
 		{&rep.CoverDrift, "SELECT COUNT(*) FROM (" + coverDriftQ + ")"},
 		{&rep.PlaylistPositionDrift, "SELECT COUNT(*) FROM (" + playlistPositionDriftQ + ")"},
@@ -135,6 +130,9 @@ func (s *Store) VerifyDerived(ctx context.Context) (*DerivedReport, error) {
 		if err := s.rdb().QueryRowContext(ctx, c.stmt).Scan(c.dst); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
+	}
+	if err := s.verifyValues(ctx, rep); err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	// The derived spellings settle with the rollups, so the same pending rule applies.
 	for _, sp := range entitySpellings {
@@ -180,6 +178,38 @@ func (s *Store) VerifyDerived(ctx context.Context) (*DerivedReport, error) {
 	}
 	rep.SortKeyDrift = drift
 	return rep, nil
+}
+
+// verifyValues counts the albums and release groups whose year, values or original date are not
+// what the repair would make them (albumMoves, groupMoves). They settle with the rollups, so
+// while a scan runs those it has yet to settle are left out. It takes several statements, read in
+// one transaction: a scan writing between two of them would look like drift.
+func (s *Store) verifyValues(ctx context.Context, rep *DerivedReport) error {
+	tx, err := s.rdb().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, d := range []struct {
+		table string
+		moves func(context.Context, queryer, []int64) ([]derivedMove, error)
+		count func([]derivedMove)
+	}{
+		{"album", albumMoves, func(m []derivedMove) { rep.AlbumYearDrift, rep.AlbumValueDrift = countMoves(m) }},
+		{"release_group", groupMoves, func(m []derivedMove) { _, rep.OriginalDateDrift = countMoves(m) }},
+	} {
+		ids, err := queryInt64sTx(ctx, tx, "SELECT e.id FROM "+d.table+" e WHERE NOT ("+settlePending(d.table, "e.id")+
+			" AND EXISTS (SELECT 1 FROM lease WHERE scope = ?))", model.FSMutateScope)
+		if err != nil {
+			return err
+		}
+		moves, err := d.moves(ctx, tx, ids)
+		if err != nil {
+			return err
+		}
+		d.count(moves)
+	}
+	return nil
 }
 
 // bookISBNKeyDrift counts books whose stored isbn_key does not match recomputing it from

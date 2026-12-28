@@ -543,6 +543,8 @@ func (s *Store) DerivedDrift(ctx context.Context) (model.DerivedDrift, error) {
 		BookDurationDrift:       rep.BookDurationDrift,
 		BookISBNKeyDrift:        rep.BookISBNKeyDrift,
 		AlbumYearDrift:          rep.AlbumYearDrift,
+		AlbumValueDrift:         rep.AlbumValueDrift,
+		OriginalDateDrift:       rep.OriginalDateDrift,
 		ReleaseYearDrift:        rep.ReleaseYearDrift,
 		CoverDrift:              rep.CoverDrift,
 	}, nil

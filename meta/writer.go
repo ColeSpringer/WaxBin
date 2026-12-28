@@ -79,6 +79,7 @@ var fieldTagKeys = map[string]string{
 	"disc_no":       "DISCNUMBER",
 	"disc_total":    "DISCTOTAL",
 	"bpm":           "BPM",
+	"media":         "MEDIA",
 	"isrc":          "ISRC",
 	"mbid":          "MUSICBRAINZ_TRACKID", // recording MBID (track write-back only)
 	"compilation":   "COMPILATION",
@@ -287,9 +288,9 @@ func BookFieldTagKeys(field string) ([]string, bool) {
 // BookFieldClearKeys returns the keys a clear of a book field must empty besides the ones
 // it writes. The reader folds DESCRIPTION and LONGDESCRIPTION into one description, reads
 // the author sort from ARTISTSORT where ALBUMARTISTSORT is empty, and reads the title
-// spelling of a book with no album from TITLESORT where ALBUMSORT is empty, so clearing
-// the first key alone lets the other read back as the old value; a set leaves the other
-// alone, since the key it writes is the one read first.
+// spelling of a book with no album from TITLESORT where ALBUMSORT is empty and the year from
+// RELEASEDATE where DATE is, so clearing the first key alone lets the other read back as the
+// old value; a set leaves the other alone, since the key it writes is the one read first.
 func BookFieldClearKeys(field string) []string {
 	switch field {
 	case "description":
@@ -298,16 +299,23 @@ func BookFieldClearKeys(field string) []string {
 		return []string{string(tag.ArtistSort)}
 	case "title_sort":
 		return []string{string(tag.TitleSort)}
+	case "year":
+		return []string{string(tag.ReleaseDate)}
 	}
 	return nil
 }
 
 // TrackFieldClearKeys returns the keys a clear of a track field must empty besides the one
-// it writes: the reader takes the tempo from TBPM where BPM says none, so clearing BPM alone
-// would read the old tempo back. A set leaves it, since BPM is read first.
+// it writes: the reader takes the tempo from TBPM where BPM says none and the year from
+// RELEASEDATE where DATE does, so clearing the first alone would read the old value back. A set
+// leaves the other, since the key it writes is read first. The original date stays, and a file
+// left with no other gives its year.
 func TrackFieldClearKeys(field string) []string {
-	if field == "bpm" {
+	switch field {
+	case "bpm":
 		return []string{tbpmKey}
+	case "year":
+		return []string{string(tag.ReleaseDate)}
 	}
 	return nil
 }
@@ -320,8 +328,8 @@ const BookSeriesTagKey = string(tag.Grouping)
 // EntityFieldTagKey returns the on-disk tag key an entity-curation field fans out to
 // across the entity's member files, and whether the field has one: an album's release
 // identifiers and sort (MUSICBRAINZ_ALBUMID, BARCODE, LABEL, CATALOGNUMBER,
-// RELEASECOUNTRY, ALBUMSORT), a release group's id (MUSICBRAINZ_RELEASEGROUPID), and an
-// artist's sort (ARTISTSORT).
+// RELEASECOUNTRY, ALBUMSORT), a release group's id and original date
+// (MUSICBRAINZ_RELEASEGROUPID, ORIGINALDATE), and an artist's sort (ARTISTSORT).
 //
 // An album's or a group's id is safe to write because a scan of a file naming one joins
 // the row holding it in its mbid column, so the entity keeps its row though its key does
@@ -332,7 +340,8 @@ const BookSeriesTagKey = string(tag.Grouping)
 //
 // An album's media stays DB-only, for a reason that is about the tag rather than
 // identity: MEDIA is a per-medium tag while the fan-out writes one value to every member
-// file, so an album-level edit would stamp "CD" over a DVD medium's tracks. Country has no
+// file, so an album-level edit would stamp "CD" over a DVD medium's tracks, whose own medium
+// is an item's field (fieldTagKeys). Country has no
 // such problem, since every disc of a release shares one, and it fans. The two-letter code
 // model.NormalizeCountry produces is also what WaxLabel's malformed-country lint accepts,
 // so a fanned value is clean on disk. A release group's type stays DB-only.
@@ -354,8 +363,11 @@ func EntityFieldTagKey(entityType model.MergeEntity, field string) (string, bool
 			return string(tag.MBReleaseID), true
 		}
 	case model.MergeReleaseGroup:
-		if field == "mbid" {
+		switch field {
+		case "mbid":
 			return string(tag.MBReleaseGroupID), true
+		case "original_date":
+			return string(tag.OriginalDate), true
 		}
 	case model.MergeArtist:
 		if field == "sort" {
@@ -385,6 +397,9 @@ type WriteResult struct {
 	// ReleaseIDs is set by a write that named the tags of the release or its group: the ids
 	// a read finds in the file once the write is in.
 	ReleaseIDs *model.ReleaseIDs
+	// Edition is set by a write that named a tag of the edition or the original date: what a
+	// read finds in the file once the write is in.
+	Edition *model.FileEdition
 	// Credits is what the write did to the lists beside each credit it was given (Credited),
 	// and for one that changed nothing what the file lists there.
 	Credits []model.CreditWrite
@@ -533,8 +548,9 @@ func writeWarnings(ws []waxlabel.Warning) []model.TagWriteWarning {
 		for _, k := range w.Keys {
 			e := mw
 			e.Key = string(k)
-			// Several album artists are read back, whatever other readers make of them.
-			if w.Code == waxlabel.WarnSingleValuedMulti && k == tag.AlbumArtist {
+			// Several album artists, labels or catalog numbers are read back, whatever other
+			// readers make of them.
+			if w.Code == waxlabel.WarnSingleValuedMulti && (k == tag.AlbumArtist || editionList(k)) {
 				e.Unrepresented = false
 			}
 			out = append(out, e)
@@ -579,22 +595,59 @@ func (w *Writer) Apply(ctx context.Context, path string, edits []TagEdit, opts .
 		return &WriteResult{Changed: false}, nil
 	}
 	var credits []model.CreditWrite
-	res, err := writeTags(ctx, "meta.Writer.Apply", path, applyEdits(edits, o, &credits), nil)
+	var yearWas int
+	record := applyEdits(edits, o, &credits)
+	res, err := writeTags(ctx, "meta.Writer.Apply", path, func(doc *waxlabel.Document, ed *waxlabel.Editor) error {
+		yearWas = readEdition(doc).Year
+		return record(doc, ed)
+	}, nil)
 	if err != nil {
 		return nil, err
 	}
 	res.Credits = credits
-	if !res.Changed || !slices.ContainsFunc(edits, namesRelease) {
+	release, edition := slices.ContainsFunc(edits, namesRelease), slices.ContainsFunc(edits, namesEdition)
+	if !res.Changed || !release && !edition {
 		return res, nil
 	}
-	doc, err := waxlabel.ParseFile(ctx, path, waxlabel.WithUnmeasuredAudio())
+	// The bytes are in, so a cancel is too late to matter.
+	doc, err := waxlabel.ParseFile(context.WithoutCancel(ctx), path, waxlabel.WithUnmeasuredAudio())
 	if err != nil {
-		// The bytes are in, and the next scan reads what they say.
+		// What the file says now is not known. Recorded with a time it does not have, it is read
+		// by the next scan, which would pass it over otherwise.
+		res.MTimeNS = 0
 		return res, nil
 	}
-	ids := doc.Fields().MusicBrainz
-	res.ReleaseIDs = &model.ReleaseIDs{Release: strings.TrimSpace(ids.ReleaseID), Group: strings.TrimSpace(ids.ReleaseGroupID)}
+	if release {
+		ids := doc.Fields().MusicBrainz
+		res.ReleaseIDs = &model.ReleaseIDs{Release: strings.TrimSpace(ids.ReleaseID), Group: strings.TrimSpace(ids.ReleaseGroupID)}
+	}
+	if edition {
+		is := readEdition(doc)
+		is.YearWas = yearWas
+		res.Edition = &is
+	}
 	return res, nil
+}
+
+// readEdition is what a scan reads in a file of its edition and its original date.
+func readEdition(doc *waxlabel.Document) model.FileEdition {
+	t := tagsFromDoc(doc, doc.Fields())
+	applyLegacyFallback(&t, doc)
+	return model.FileEdition{Label: t.Label, CatalogNumber: t.CatalogNumber, Barcode: t.Barcode, Country: t.Country,
+		OriginalDate: t.OriginalDate, Year: t.Year}
+}
+
+// editionList reports a key a scan reads every value of, joined (model.EditionValues).
+func editionList(k tag.Key) bool { return k == tag.Label || k == tag.CatalogNumber }
+
+// namesEdition reports whether an edit is of a tag a track keeps for its album or the album's
+// release group.
+func namesEdition(e TagEdit) bool {
+	switch tag.Key(e.Key) {
+	case tag.Label, tag.CatalogNumber, tag.Barcode, tag.ReleaseCountry, tag.OriginalDate:
+		return !e.Book
+	}
+	return false
 }
 
 // namesRelease reports whether an edit is of a tag that names the file's release or its group.
@@ -657,6 +710,10 @@ func applyEdits(edits []TagEdit, o applyOptions, credits *[]model.CreditWrite) t
 			held, _ := doc.Get(k)
 			switch {
 			case len(e.people) > 0 && slices.Equal(creditedIn(k, held), e.people):
+			case !e.Book && editionList(k) && len(e.Values) > 0:
+				if model.JoinEditionValues(held) != model.JoinEditionValues(e.Values) {
+					set(k, e.Values...)
+				}
 			case len(e.Values) == 1 && readsAs(k, readFrom(doc, k, held), e):
 			case len(e.Values) == 1 && len(held) > 1 && keptApart(k, e.Book):
 				set(k, trimAll(strings.Split(e.Values[0], ";"))...)
@@ -722,6 +779,8 @@ func readsAs(k tag.Key, held []string, e TagEdit) bool {
 		read = joinValues(held)
 	case k == tag.RecordingDate:
 		read = strconv.Itoa(leadingYear(read))
+	case k == tag.OriginalDate:
+		read = model.MostPreciseDate(held)
 	case k.NumberPair():
 		n, _ := tag.ParseNumPair(read, "")
 		read = strconv.Itoa(n)

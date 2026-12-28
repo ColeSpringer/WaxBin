@@ -164,3 +164,24 @@ func TestBarcodeSpellingsAsksForBothStoredForms(t *testing.T) {
 		}
 	}
 }
+
+// TestMatchReleasePrefersEveryCatalogNumber: a release with two labels lists both numbers, where
+// another edition has one of them.
+func TestMatchReleasePrefersEveryCatalogNumber(t *testing.T) {
+	t.Parallel()
+	both, second, first := rel("both", "", "SHVL 804", "SMAS-11163"), rel("us", "", "SMAS-11163"), rel("uk", "", "SHVL 804")
+	for _, tc := range []struct {
+		name string
+		hits []mbRelease
+		want string
+	}{
+		{"both beside one", []mbRelease{second, both}, "both"},
+		{"one listed alone", []mbRelease{second}, "us"},
+		{"one each", []mbRelease{second, first}, ""},
+		{"both twice", []mbRelease{both, rel("again", "", "SHVL 804", "SMAS 11163")}, ""},
+	} {
+		if got, _ := matchRelease(target("", "SHVL 804; SMAS-11163"), nil, tc.hits); got != tc.want {
+			t.Errorf("%s: matched %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

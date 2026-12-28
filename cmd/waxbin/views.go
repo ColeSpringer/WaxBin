@@ -148,6 +148,10 @@ type itemView struct {
 	ComposerSort    string `json:"composerSort,omitempty"`
 	// The track's stated tempo, a whole number, absent when the file states none.
 	BPM int `json:"bpm,omitempty"`
+	// The medium the track is on, and when its release group first came out (a year, a month
+	// or a day), each absent when nothing says.
+	Media        string `json:"media,omitempty"`
+	OriginalDate string `json:"originalDate,omitempty"`
 	// Episode fields, present for episode items only. pubDateNs is nanoseconds, the
 	// unit every timestamp in this JSON contract uses. explicit is the episode's own
 	// advisory flag and podcastExplicit its show's; the two are independent, so a
@@ -207,7 +211,7 @@ func toItemView(v *model.ItemView) itemView {
 		ReleaseGroupMBID: v.ReleaseGroupMBID,
 		ArtistMBID:       v.ArtistMBID, AlbumArtistMBID: v.AlbumArtistMBID,
 		TitleSort: v.TitleSort, ArtistSort: v.ArtistSort, AlbumSort: v.AlbumSort, AlbumArtistSort: v.AlbumArtistSort,
-		Composer: v.Composer, ComposerSort: v.ComposerSort, BPM: v.BPM,
+		Composer: v.Composer, ComposerSort: v.ComposerSort, BPM: v.BPM, Media: v.Media, OriginalDate: v.OriginalDate,
 		Explicit: v.Explicit, PodcastExplicit: v.PodcastExplicit,
 		Season: v.Season, PubDateNS: v.PubDateNS, PubDatePrecision: string(v.PubDatePrecision), Source: string(v.Source),
 		DurationMS: v.DurationMS, CreatedAt: v.CreatedAt, Codec: v.Codec, Container: v.Container,
@@ -627,6 +631,8 @@ type derivedView struct {
 	BookDurationDrift       int `json:"bookDurationDrift"`
 	BookISBNKeyDrift        int `json:"bookIsbnKeyDrift"`
 	AlbumYearDrift          int `json:"albumYearDrift"`
+	AlbumValueDrift         int `json:"albumValueDrift"`
+	OriginalDateDrift       int `json:"originalDateDrift"`
 	ReleaseYearDrift        int `json:"releaseYearDrift"`
 	CoverDrift              int `json:"coverDrift"`
 	SortSpellingDrift       int `json:"sortSpellingDrift"`
@@ -663,6 +669,8 @@ type refreshView struct {
 	BookDurations      int `json:"bookDurations"`
 	ISBNKeys           int `json:"isbnKeys"`
 	AlbumYears         int `json:"albumYears"`
+	AlbumValues        int `json:"albumValues"`
+	OriginalDates      int `json:"originalDates"`
 	ReleaseYears       int `json:"releaseYears"`
 	Covers             int `json:"covers"`
 	PlaylistsCompacted int `json:"playlistsCompacted"`
@@ -684,7 +692,7 @@ func toDerivedView(r *sqlite.DerivedReport) derivedView {
 		ArtistRollupDrift: r.ArtistRollupDrift, GenreRollupDrift: r.GenreRollupDrift,
 		ReleaseGroupRollupDrift: r.ReleaseGroupRollupDrift, SortKeyDrift: r.SortKeyDrift,
 		BookDurationDrift: r.BookDurationDrift, BookISBNKeyDrift: r.BookISBNKeyDrift,
-		AlbumYearDrift: r.AlbumYearDrift, ReleaseYearDrift: r.ReleaseYearDrift, CoverDrift: r.CoverDrift,
+		AlbumYearDrift: r.AlbumYearDrift, AlbumValueDrift: r.AlbumValueDrift, OriginalDateDrift: r.OriginalDateDrift, ReleaseYearDrift: r.ReleaseYearDrift, CoverDrift: r.CoverDrift,
 		SortSpellingDrift:     r.SortSpellingDrift,
 		PlaylistPositionDrift: r.PlaylistPositionDrift, RollupsPending: r.RollupsPending,
 		OrphanArtSources:            r.OrphanArtSources,

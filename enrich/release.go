@@ -119,9 +119,9 @@ func barcodeSpellings(barcode string) []string {
 // never be adopted on a catalog number that query never constrained.
 //
 // A release is accepted when the album's barcode equals its barcode and exactly one
-// returned release satisfies that, or, failing that, when the album's catalog number
-// equals one of its label-info catalog numbers and exactly one returned release
-// satisfies that. A tie at either tier writes nothing.
+// returned release satisfies that, or, failing that, when it lists every catalog number the
+// album has and exactly one returned release does, or, where none does, one of them. A tie
+// at either tier writes nothing.
 //
 // Folding a catalog number widens the comparison, not the search: the query goes out as
 // the tagged string, unlike a barcode's two spellings, so a release stored under other
@@ -142,14 +142,23 @@ func matchRelease(t model.EnrichTarget, byBarcode, byCatNo []mbRelease) (mbid, r
 			return id, "barcode"
 		}
 	}
-	if want := foldAlnum(t.CatalogNumber); want != "" {
+	wanted := map[string]bool{}
+	for _, number := range model.EditionValues(t.CatalogNumber) {
+		wanted[foldAlnum(number)] = true
+	}
+	delete(wanted, "")
+	for _, enough := range []int{len(wanted), 1} {
+		if enough == 0 {
+			break
+		}
 		if id, ok := soleRelease(t.ReleaseGroupMBID, byCatNo, func(r *mbRelease) bool {
+			listed := map[string]bool{}
 			for _, li := range r.LabelInfo {
-				if foldAlnum(li.CatalogNumber) == want {
-					return true
+				if n := foldAlnum(li.CatalogNumber); wanted[n] {
+					listed[n] = true
 				}
 			}
-			return false
+			return len(listed) >= enough
 		}); ok {
 			return id, "catalog number"
 		}
@@ -276,7 +285,7 @@ func editionOf(r *mbRelease) releaseEdition {
 // digits directly would instead drop the whole predicate for "2 CD" and "3 LP".
 var mediaCountPrefix = regexp.MustCompile(`^\s*\d+(?:\s*[xX×]\s*(.+)|(\s*[a-zA-Z].*))$`)
 
-// mediaAlternatives turns the album's raw media column into the formats it may be
+// mediaAlternatives turns one medium as tagged into the formats it may be
 // offering, never a single narrowed value. It splits on , ; and / and adds a
 // count-stripped form as an extra alternative rather than a replacement. Junk tokens are free: the predicate is a
 // disjunction, so a Discogs-style "CD, Album, Reissue" contributes CD and nothing else.
@@ -524,15 +533,32 @@ func countryCompatible(alts []string, e releaseEdition) bool {
 	return !specific
 }
 
-// mediaAffirmed reports whether some release positively carries a compatible format, as
-// opposed to surviving only because its format is unrecorded.
-func mediaAffirmed(alts []string, editions []releaseEdition) bool {
-	for _, e := range editions {
-		if len(e.Formats) > 0 && mediaCompatible(alts, e) {
-			return true
+// albumMedia returns the alternatives of each medium an album is on (model.EditionValues), a
+// set having several, less the ones that name no format.
+func albumMedia(raw string, editions []releaseEdition) [][]string {
+	var out [][]string
+	for _, medium := range model.EditionValues(raw) {
+		if alts := mediaAlternatives(medium); mediaInterpretable(alts, editions) {
+			out = append(out, alts)
 		}
 	}
-	return false
+	return out
+}
+
+// hasEachMedium reports whether a release may be the album's: each of its media is compatible
+// with one of the release's.
+func hasEachMedium(media [][]string, e releaseEdition) bool {
+	return !slices.ContainsFunc(media, func(alts []string) bool { return !mediaCompatible(alts, e) })
+}
+
+// mediaAffirmed reports whether some release positively carries a format compatible with one of
+// the album's media, as opposed to surviving only because its format is unrecorded. One is
+// enough: a group with the discs of a set on releases of their own does know the set's media, and
+// has no release of it.
+func mediaAffirmed(media [][]string, editions []releaseEdition) bool {
+	return slices.ContainsFunc(editions, func(e releaseEdition) bool {
+		return len(e.Formats) > 0 && slices.ContainsFunc(media, func(alts []string) bool { return mediaCompatible(alts, e) })
+	})
 }
 
 // countryAffirmed reports whether some release positively names one of the alternatives.
@@ -569,23 +595,23 @@ func matchEdition(t model.EnrichTarget, g releaseGroupEditions) (mbid, reason st
 			return id, "barcode in group", false
 		}
 	}
-	mediaAlts, countryAlts := editionPredicates(t, g.Editions)
+	media, countryAlts := editionPredicates(t, g.Editions)
 	// A predicate no release affirms carries no positive evidence: it can only exclude,
 	// leaving the releases whose value MusicBrainz does not record to win by default,
 	// which is a coin flip dressed as evidence. Drop it, so a country the group does not
 	// use (a nonstandard code, or a pressing MusicBrainz lacks) fails toward inclusion
 	// like any other value the matcher cannot act on.
-	if len(mediaAlts) > 0 && !mediaAffirmed(mediaAlts, g.Editions) {
-		mediaAlts = nil
+	if len(media) > 0 && !mediaAffirmed(media, g.Editions) {
+		media = nil
 	}
 	if len(countryAlts) > 0 && !countryAffirmed(countryAlts, g.Editions) {
 		countryAlts = nil
 	}
-	if len(mediaAlts) == 0 && len(countryAlts) == 0 {
+	if len(media) == 0 && len(countryAlts) == 0 {
 		return "", "", false
 	}
 	id, ok := soleMatching(g.Editions, func(e releaseEdition) bool {
-		return (len(mediaAlts) == 0 || mediaCompatible(mediaAlts, e)) &&
+		return hasEachMedium(media, e) &&
 			(len(countryAlts) == 0 || countryCompatible(countryAlts, e))
 	})
 	if !ok {
@@ -595,9 +621,9 @@ func matchEdition(t model.EnrichTarget, g releaseGroupEditions) (mbid, reason st
 	// provider marker records. The flag is returned rather than inferred from the reason,
 	// so a reworded log line cannot change which marker gets written.
 	switch {
-	case len(mediaAlts) > 0 && len(countryAlts) > 0:
+	case len(media) > 0 && len(countryAlts) > 0:
 		return id, "medium and country", true
-	case len(mediaAlts) > 0:
+	case len(media) > 0:
 		return id, "medium", true
 	default:
 		return id, "country", true
@@ -607,10 +633,8 @@ func matchEdition(t model.EnrichTarget, g releaseGroupEditions) (mbid, reason st
 // editionPredicates returns the album-side alternatives that survived interpretation,
 // each nil when its predicate drops. A nil editions only costs the media side its
 // "a format the group uses" clause, which is what lets editionEvidence run pre-fetch.
-func editionPredicates(t model.EnrichTarget, editions []releaseEdition) (media, country []string) {
-	if alts := mediaAlternatives(t.Media); mediaInterpretable(alts, editions) {
-		media = alts
-	}
+func editionPredicates(t model.EnrichTarget, editions []releaseEdition) (media [][]string, country []string) {
+	media = albumMedia(t.Media, editions)
 	if alts := countryAlternatives(t.Country); countryInterpretable(alts) {
 		country = alts
 	}

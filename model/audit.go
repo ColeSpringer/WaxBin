@@ -236,6 +236,8 @@ type DerivedDrift struct {
 	BookDurationDrift       int
 	BookISBNKeyDrift        int
 	AlbumYearDrift          int
+	AlbumValueDrift         int
+	OriginalDateDrift       int
 	ReleaseYearDrift        int
 	CoverDrift              int
 }
@@ -246,6 +248,7 @@ func (d DerivedDrift) Consistent() bool {
 		d.ArtistRollupDrift == 0 && d.GenreRollupDrift == 0 &&
 		d.ReleaseGroupRollupDrift == 0 && d.SortKeyDrift == 0 &&
 		d.BookDurationDrift == 0 && d.BookISBNKeyDrift == 0 && d.AlbumYearDrift == 0 &&
+		d.AlbumValueDrift == 0 && d.OriginalDateDrift == 0 &&
 		d.ReleaseYearDrift == 0 && d.CoverDrift == 0
 }
 
