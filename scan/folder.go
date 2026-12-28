@@ -350,7 +350,7 @@ func (s *Scanner) settleFolder(ctx context.Context, lib *model.Library, root, wa
 	f.loaded = false
 	catalog, err := s.folderCatalog(ctx, lib, root, f.folder, f)
 	if err != nil {
-		s.log.Warn("folder rule: listing the folder", "folder", f.folder, "err", err)
+		warnUnlessCanceled(ctx, s.log, "folder rule: listing the folder", err, "folder", f.folder)
 		return
 	}
 	sole := map[model.PID]bool{}
@@ -371,11 +371,14 @@ func (s *Scanner) settleFolder(ctx context.Context, lib *model.Library, root, wa
 		}
 		b, _, err := s.onlyBook(ctx, lib, root, f, f.folder, own)
 		if err != nil {
-			s.log.Warn("folder rule: listing the folder", "folder", f.folder, "err", err)
+			warnUnlessCanceled(ctx, s.log, "folder rule: listing the folder", err, "folder", f.folder)
 		}
 		return b
 	}
 	for _, l := range f.loose {
+		if ctx.Err() != nil {
+			return
+		}
 		b := settled(l.album, l.part, l.item)
 		switch {
 		case b != nil && b.ItemPID != l.item && (!l.track || s.strong(ctx, b)):
@@ -388,7 +391,7 @@ func (s *Scanner) settleFolder(ctx context.Context, lib *model.Library, root, wa
 	if !pathx.UnderRoot(walkRoot, f.folder) {
 		standing, err := s.cat.FolderStanding(ctx, lib.ID, root, f.folder)
 		if err != nil {
-			s.log.Warn("folder rule: listing the folder", "folder", f.folder, "err", err)
+			warnUnlessCanceled(ctx, s.log, "folder rule: listing the folder", err, "folder", f.folder)
 		}
 		for _, st := range standing {
 			if p := string(st.Path); !pathx.UnderRoot(walkRoot, p) {
@@ -401,6 +404,9 @@ func (s *Scanner) settleFolder(ctx context.Context, lib *model.Library, root, wa
 		read[b.ItemPID] = true
 	}
 	for _, u := range unread {
+		if ctx.Err() != nil {
+			return
+		}
 		if u.known.KindLocked || read[u.known.ItemPID] {
 			continue
 		}
@@ -430,7 +436,7 @@ func (s *Scanner) rejoin(ctx context.Context, lib *model.Library, root, path str
 	err := s.scanAudioFile(ctx, lib, root, path, &again, sc, "")
 	sc.adoptOnly, sc.unadopt = false, false
 	if err != nil {
-		s.log.Warn("folder rule: joining a book", "path", path, "err", err)
+		warnUnlessCanceled(ctx, s.log, "folder rule: joining a book", err, "path", path)
 		return
 	}
 	if counted == nil || again.ItemsCreated+again.ItemsUpdated+again.SidecarsUpdated+again.Copies+again.Unchanged == 0 {

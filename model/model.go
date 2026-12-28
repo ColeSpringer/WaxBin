@@ -540,10 +540,12 @@ type ItemView struct {
 	// both false for a track or a book (WaxBin stores no music advisory flag). The
 	// two are independent: a feed may mark itself explicit at the channel level and
 	// leave every episode unmarked. Use AdvisoryFlagged rather than either alone.
-	Season          int
-	PubDateNS       int64 // publication time, unix nanoseconds (0 when undated)
-	Explicit        bool
-	PodcastExplicit bool
+	Season    int
+	PubDateNS int64 // publication time, unix nanoseconds (0 when undated)
+	// PubDatePrecision is how closely that time is known (FormatPubDate shows it).
+	PubDatePrecision DatePrecision
+	Explicit         bool
+	PodcastExplicit  bool
 
 	// Source is the item's acquisition origin (local/rss/youtube/manual). A locally
 	// scanned item has no acquisition row and reads back as "local"; an acquired item

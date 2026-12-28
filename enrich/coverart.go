@@ -18,7 +18,7 @@ import (
 // answers with a redirect to the image on archive.org, which the netsafe client
 // follows. A 404 means the release group has no cover, reported as CodeNotFound.
 type coverArt struct {
-	client  *netsafe.Client
+	client  *pacedClient
 	baseURL string // e.g. https://coverartarchive.org
 	cache   cache
 }

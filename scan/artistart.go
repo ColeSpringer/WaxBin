@@ -130,9 +130,9 @@ func (p *artistArtPass) ownerIn(ctx context.Context, library int64, root, dir st
 func (s *Scanner) settleArtistArt(ctx context.Context, lib *model.Library, look artistLook) (int, error) {
 	p := &artistArtPass{s: s, lib: lib, root: string(lib.Root), artistLook: look, owners: map[string]*model.ArtistFolder{}}
 	moved, err := p.run(ctx)
-	if err != nil && ctx.Err() == nil {
-		s.log.Warn("settling the pictures in artists' folders", "library", lib.PID, "err", err)
-		err = nil
+	if err != nil {
+		warnUnlessCanceled(ctx, s.log, "settling the pictures in artists' folders", err, "library", lib.PID)
+		err = ctx.Err()
 	}
 	return moved, err
 }

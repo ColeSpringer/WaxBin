@@ -186,7 +186,8 @@ func (e *downgradeError) Error() string {
 
 // Do executes a buffered request and returns the size-capped response body. It is
 // for small/medium resources (feeds, transcripts, OPML); use Stream for large
-// enclosures.
+// enclosures. An answer refused for its status, its type or its size comes back beside the
+// error, with no Body.
 func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 	const op = "netsafe.Do"
 	req, err := c.request(ctx, r, op)
@@ -208,10 +209,10 @@ func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 		return out, nil
 	}
 	if err := checkStatus(resp, op, cmp.Or(out.FinalURL, r.URL), r.Credentials); err != nil {
-		return nil, err
+		return out, err
 	}
 	if err := validateMIME(mediaTypes(resp.Header.Get("Content-Type")), r, op); err != nil {
-		return nil, err
+		return out, err
 	}
 
 	max := r.MaxBytes
@@ -220,7 +221,7 @@ func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 	}
 	data, err := readCapped(ctx, resp.Body, max)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	out.Body = data
 	return out, nil

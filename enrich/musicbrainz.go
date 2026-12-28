@@ -21,7 +21,7 @@ import (
 // The mandatory contact User-Agent and the 1 req/sec pacing are applied by the
 // shared netsafe client the Service builds. A run works on a copy of the Service's.
 type musicBrainz struct {
-	client  *netsafe.Client
+	client  *pacedClient
 	baseURL string // e.g. https://musicbrainz.org/ws/2
 	cache   cache
 	log     *slog.Logger
@@ -354,18 +354,19 @@ func (m *musicBrainz) get(ctx context.Context, force bool, cacheKey, pathAndQuer
 // wedge every non-forced resume until --force.
 //
 // A server too busy to answer (429, 503) is asked again after the wait it named, or at the
-// client's pace when it named none, for as long as patience allows. The 404 and the 400 are
-// answers, about what was asked: there is no such thing, or there can be none. Any other
-// failure is an unansweredError, a refusal of the client (401, 403, 407) as much as a 500 or
-// a dropped connection.
+// client's pace when it named none, for as long as patience allows, what the host's Pace
+// holds it for not counted. The 404 and the 400 are answers, about what was asked: there is
+// no such thing, or there can be none. Any other failure is an unansweredError, a refusal of
+// the client (401, 403, 407) as much as a 500 or a dropped connection.
 func (m *musicBrainz) fetchJSON(ctx context.Context, pathAndQuery string, out any) ([]byte, error) {
 	const op = "enrich.musicbrainz"
 	until := time.Now().Add(m.patience)
 	for {
-		resp, err := m.client.Do(ctx, netsafe.Request{
+		resp, held, err := m.client.do(ctx, netsafe.Request{
 			URL:        m.baseURL + pathAndQuery,
 			AcceptMIME: jsonMIME,
 		})
+		until = until.Add(held)
 		if err == nil {
 			if err = json.Unmarshal(resp.Body, out); err != nil {
 				return nil, &unansweredError{waxerr.Wrapf(waxerr.CodeInvalid, op, err, "parsing %s", pathAndQuery)}

@@ -1,0 +1,437 @@
+- **A scan canceled as it begins is warned of as a failure.** A scan
+  loads its library's file index before the walk (`scan.Scan`), and
+  whatever stops that load is logged as a warning, "scan fast-path
+  disabled: could not preload file index", a canceled context included.
+  Real use: a person deletes or moves a track just as the timed rescan
+  begins. WaxDeck cancels the rescan so that the change goes ahead, and
+  the server's log warns of a failure that is none. The same line now
+  and then fails `TestADeleteWhileTheTimedRescanRunsGoesAhead`, which
+  holds that a rescan stepping aside is not logged as a failure. Wanted:
+  a canceled load ends the scan as canceled, with no warning. Shipped
+  workaround: none.
+- **A track cannot be taken off its release group alone.** `Detach`
+  frees a track from an album that holds a release id, and the group's
+  id comes off its file with that one. Where the album holds none it
+  refuses, although the file names the group's, and it refuses an
+  album's only track. That one's way out is to clear the album's id,
+  which leaves the group's in the file where the group has another
+  album. Editing the track back to its own names leaves it there too, so
+  the next forced rescan files the track in that group again. Real use:
+  the library has a rip the nightly pass matched to its group and to no
+  edition. A song from YouTube is approved to one edition of it, the
+  next pass, writing into files, gives the song's file the group's id as
+  well, and the approval is undone. Wanted: `Detach` takes a track off
+  its group wherever the file names the group's id, an album's only
+  track included. The id comes off the file, and the track is filed by
+  its own names. The group and its other albums keep theirs. Shipped
+  workaround: none. The id stays in the file.
+- **An import is placed by the file's own tags alone.** `AcquiredFile`
+  takes no names to lay a file out by, so a download approved to a match
+  lands in the folder its delivered tags give, and the match's names are
+  written once it is there. An album with no release id in its files is
+  keyed by its folder, so where the library already holds that release
+  the edit makes a second album of it. An organize joins the two later,
+  unless the first is keyed by its release id. Real use: a video from
+  the channel "Queen Official", approved to the release by Queen, is
+  filed under "Queen Official/Unknown Album". A download kept as it is
+  gets the album "Title - Single" only once it has landed under "Unknown
+  Album". An uploaded album with no album artist and guests on some
+  tracks ("A", "A feat. B"), approved to one release, lands in two
+  folders and becomes two albums, the second refused the release id.
+  Wanted: on `AcquiredFile`, for a track, the names to place it by:
+  artist and album artist (each a name or a list), album, title, track
+  and disc number, year, genre, composer, whether it is a compilation,
+  and the MusicBrainz release id. One left empty is the file's own. They
+  go through what tags go through (`alignAlbums`) and count for
+  `HoldUnits`. The release id finds an album keyed by it, and also one
+  that holds it in its `mbid` column alone, as a match leaves it, which
+  `AlbumPIDs` misses today. The file is placed under that album's title,
+  album artist and year: `alignAlbums` takes only the title of a
+  standing album today, so a file dated 2011 lands beside its album of
+  1975. The plan gives that album's own title, album artist and year
+  beside `AlbumPID`, since the match's spelling of either name starts a
+  second album in the same folder, and its year can move an album of one
+  song. An organize then finds the file in place once the host has
+  written all three. A track put on the album by its pid ("An edit
+  cannot put a track on an album in another folder") may keep a title of
+  its own, but not an album artist, which names its folder. A
+  destination that is taken is held under the codes there are, with its
+  occupant, in the plan and again as it is applied, and `AlbumPID` names
+  the album a file of those names would join. `AcquiredUnitFront` takes
+  them too. They place the file and no more: its tags, and the item made
+  from them, stay as delivered, since the host writes the names next
+  under their own source and has to be able to take them back. So a
+  title or number the tags lack is read off the staged name, not the new
+  one (`meta.DisplayFallbacks`). A book has `AcquiredBook` and needs
+  none of this. Shipped workaround: none as it lands. An administrator
+  moves the file afterwards, with Move into place under Health's path
+  rule or from the Organize screen, and at the version WaxDeck runs on
+  the second album stays. Some downloads are tagged with their artist as
+  they come in (`sourcetags.Stamp`), and so are filed under it: a Topic
+  channel's, an Art Track, and a video whose page has a Music card. A
+  VEVO channel's is tagged with the name its title or the channel
+  spells, which is not the artist's where the channel is named otherwise
+  ("Iamdoechii").
+- **An import cannot be taken back.** `ImportAcquiredUnit` and
+  `ApplyImport` move staged files into a library, and no call moves one
+  out again: a delete takes it to the trash or off the disk. A host can
+  copy the file out and then delete it for good, which archives the item
+  and lets the same audio bring it back, but the copy is outside the
+  file lease, and the delete does not notice a file written in between.
+  Real use: a download approved to the wrong release and undone a second
+  later. The reviewer expects it back in the queue as if it had never
+  been approved, and it stays in the library. Wanted: a call that takes
+  imported files back to paths the host names, under the file lease and
+  crash safe, on another volume too, with the sidecars that came along
+  and the emptied folders removed, as Organize's undo does. The item is
+  archived under a reason of its own (`ArchiveReason`) with its plays,
+  stars and playlist places, so that importing the same audio brings it
+  back as it does a deleted one (`scan.VerdictRevived`). Until then it
+  reads as a deleted one does, out of every count, the trash list and
+  the missing check. A file that joined an item the library had leaves
+  that item on the file it had. Albums, artists and groups left empty
+  are settled as a delete settles them. Refused with a reason for a
+  read-only library, a file replaced since, and a cue rip's. Shipped
+  workaround: WaxDeck's undo puts the tags and cover back and marks the
+  entry reverted. The song stays in the library, and the app says only
+  "Decision undone".
+- **An edit cannot put a track on an album in another folder.** An item
+  edit files a track by its names and its folder (`albumChainKeys`), so
+  one given the artist and title of an album kept elsewhere starts a
+  second album of that name, and `EditEntity` refuses that one the
+  release id the first holds. No field names an album, and `SetItemTags`
+  refuses `MUSICBRAINZ_ALBUMID` as reserved. A host can merge the second
+  album into the first and write both ids again. To undo it, it gives
+  the track an album title of its own, detaches it, forgets the fold and
+  edits it back. That is seven calls, any of which can fail with the
+  others done, and a track detached under the album's own names keeps
+  the group's id in its file. Real use: a song of an album the library
+  has, downloaded later or lying in a folder of its own, approved to
+  that release in the review queue. Wanted: an item edit that names, by
+  pid, the album to file the track on, with the fields it writes and in
+  the same transaction. The track stays there when it is read again or
+  moved, as a merged one does, and with write-back its file takes the
+  release ids the album's own files name. Naming no album takes it off
+  again and files it by its names and folder, also where its title is
+  that album's own: the album's and the group's ids come off its file,
+  no fold is left that only this track needed (another song of its
+  folder may rest on the same one), and the album keeps its ids and its
+  artist. An album of another library is refused. Shipped workaround:
+  none. The second album stays, and the approval warns that another
+  album in the library already holds the release. An administrator can
+  merge the two under Health's Duplicates.
+- **No lookup from a MusicBrainz id, or from names, to an album.**
+  `EntityByPIDs` takes pids. A release or release group id can be asked
+  for only through the item fields `album_mbid` and
+  `release_group_mbid`, which answer tracks and read every song to do it
+  (90 ms at 100,000), past the indexes on `album.mbid` and
+  `release_group.mbid`. Names have `Search` alone, one album at a time
+  and by title, since the item fields `album` and `album_artist` match
+  only the exact spelling. Real use: the review queue offers up to five
+  releases for a download, and the reviewer wants to see which of them
+  the library holds, in that edition or another. A rip with no ids has
+  to be found by its names. Wanted: the albums that answer to each of a
+  batch of release ids, release group ids, or pairs of album artist and
+  title, as pids for `EntityByPIDs`. An id finds an album keyed by it,
+  one that holds it in its column alone, and one it was folded into by a
+  merge. Names are folded as a scan folds them, whatever the folder, so
+  a pair can answer several albums. An album with nothing but deleted
+  tracks is answered too, its `ItemCount` saying so. Shipped workaround:
+  none. A candidate does not say that the library holds it.
+- **A guest in ARTIST splits an album that states no album artist.**
+  With no ALBUMARTIST an album is keyed on the whole ARTIST text
+  (`anchorCredit`), so in one folder "A" and "A feat. B" make two albums
+  of one title, both under A's name, and the organizer and the importer
+  lay them out in two folders ("A", "A feat. B"). A file that repeats
+  ARTIST, one value per artist, goes by the first and stays with the
+  rest. Real use: rips and downloads tagged with a guest on some tracks
+  and no album artist. Wanted: a credit in one value treated as a
+  repeated one is. The album is keyed on the first artist the credit
+  names, as the track's own artists are read from it
+  (`SplitPerformerCredit`, or the whole text where one id makes it one
+  artist), in a scan, an edit and the importer (`releaseGroupKey`), and
+  `{albumartist}` is that artist. A stated album artist and a
+  compilation are left as they are. An album whose key this changes
+  keeps its pid when its files are read again. Shipped workaround: one
+  album artist given to every track and written to the files, which
+  makes one album, in one folder once it is organized. Merging the pair
+  Health's Duplicates lists ("Same title and album artist") lasts only
+  until then: the files go to two folders, and at the version WaxDeck
+  runs on a forced rescan parts the album again.
+- **An album does not say who it is credited to.** `EntityInfo` leaves
+  `ArtistPID` empty for an album, and an album's `read.Bucket` has no
+  artist. Its release group names one artist, so an album by "A feat. B"
+  or "A; B" is A's alone. `SearchHit.Subtitle` is the only read that
+  gives the credit. Real use: a list of albums, where two of one title
+  cannot be told apart, and an album's page, whose tracks name guests.
+  Wanted: on an album's `EntityInfo` and its bucket, the album artist as
+  its tracks state it, and the artists it credits, in order, by pid and
+  name. Where the tracks disagree it is what most of the live ones
+  state, chosen as the group's artist is (`settleGroupArtistsTx`). Where
+  none states an album artist both are empty, so that a host can tell
+  that from a stated one, and the group's artist says whose it is filed
+  as. Shipped workaround: a pinned album shows its release group's
+  artist, so the second name is missing. The Albums index shows no
+  artist. The album page takes the album artist most of its tracks
+  state. Where none states one it takes the group's artist if that
+  artist is behind more than half of the tracks, else the one name the
+  tracks share, else "Various artists".
+- **An episode's date does not say how closely it is known.**
+  `FeedEpisode` carries `PubDateNS` alone, and a provider can know a date
+  only roughly. Real use: following a YouTube channel lists up to 1,000
+  videos and looks up 25, and the list says the age of the rest in words
+  ("8 months ago"), so 975 episodes have a date that is right to within a
+  month or a year. An app has to show no more of it than that. Wanted: the
+  unit beside the date, on the feed's episode and the stored one. Shipped
+  workaround: YouTube's own dates are whole seconds, so
+  `syncsource.Approximate` marks an estimate in the microseconds of
+  `PubDateNS`, and `syncsource.PrecisionOf` reads the mark back.
+- **A genre rule cannot match one genre of several.** The query field
+  `genre` compares an item's genres joined as one text
+  (`store/sqlite/fields.go`), so `is Rock` misses a track holding "Rock;
+  Dub", `isNot Rock` keeps it, and `contains Rock` takes "Punk Rock" as
+  well. It compares letter for letter, so `hip hop` misses "Hip-Hop",
+  which the catalog files as the same genre. `genre_pid` compares each
+  genre but takes a catalog id, which a person writing a rule and an
+  imported `.nsp` do not have. Real use: a smart playlist "genre is
+  Rock", made in the app or brought from Navidrome, over files that list
+  two genres. Wanted: `genre` compared with each of an item's genres by
+  name, a book's included. `is` and `in` match an item that has the
+  genre, under the key the catalog files a genre by
+  (`identity.MatchKey`), and a name merged into another genre finds that
+  one. `isNot` and `notIn` are their opposites, as they are on
+  `genre_pid`: an item with that genre among others is left out, and one
+  with no genre is kept. `contains`, `startsWith` and `endsWith` look
+  within one genre at a time. Presence, and sorting by `genre`, stay as
+  they are. Shipped workaround: none. A rule written with `contains`
+  reaches the track, and "Punk Rock" with it.
+- **A facet bucket does not say when its entity was added or released.**
+  `read.Bucket` carries a count, a label and a cover, so a host that
+  lists a library's albums by facet cannot put them in the order they
+  arrived or came out. The arrival takes a read of every track. The year
+  takes a second read through `EntityByPIDs`, which works out each
+  album's counts, libraries and cover beside it: 0.4 s for 10,000
+  albums, on top of the facet's 0.3 s. The store reads the years alone
+  (`AlbumYears`), and the facade does not pass it on. Real use: opening
+  Albums to find what was imported this week, or this year's releases.
+  Wanted: on the album dimension, two more values on each bucket: the
+  latest `created_at` among the items the bucket counts, so that a query
+  kept to one library says nothing of a song in another, and the album's
+  year, 0 where it has none, as `EntityInfo.Year` gives it. The bucket
+  for items with no album needs neither, and no new `FacetOrder` is
+  needed. Shipped workaround: none in the app, whose Albums index is
+  ordered by name or by number of tracks. The Subsonic lists `newest`
+  and `byYear` are made from an index of every track the server keeps
+  for that API.
+- **An artist's id the enrichment pass finds records no source.**
+  `ApplyArtistEnrichment` fills `artist.mbid` and writes no
+  `entity_curation` row, where a release group's and an album's id each
+  get an unlocked one that names MusicBrainz (`enrichedIDLandedTx` in
+  `store/sqlite/enrich.go`). By the rule that no row means the files
+  said it, the id then reads as the files' own. A release group's type
+  is overwritten in the same way, and one a person set without a lock
+  leaves their row behind, saying "ep" is theirs while the group reads
+  "album". Real use: a library tagged without MusicBrainz ids goes
+  through the nightly pass, a namesake is picked, and an administrator
+  opens the artist to see where the wrong id came from. Wanted: the row
+  the other two ids get on both writes, whenever the value changes,
+  taking over an unlocked row that stands there. The id must still count
+  as found and not as edited: `editedIDJoin`
+  (`store/sqlite/creditlists.go`) reads any row naming the artist's id
+  as an edit, so with the row alone the next credit written to a file
+  leaves it owing the id. Shipped workaround: the artist editor shows
+  the id and names no source for it, whether the pass found it or the
+  files said it. Reverting a review that renamed the artist puts such an
+  id back as the files'.
+- **An organize tag write takes over the source of values it only
+  copied.** Where organize changes any tag of a file it moves, it stamps
+  `organize` over the source of every field it wrote
+  (`organize/organize.go`): the album artist, the track and disc numbers
+  and their totals, though each came from the catalog and the file may
+  have held it already. Locked fields are left alone, and a file that
+  changes nowhere gets no stamp. Real use: an administrator corrects the
+  album artist of an album in the catalog, without a lock, and then
+  organizes it under a profile that writes tags. The correction no
+  longer says who made it, and the track numbers the files always had
+  say the organizer supplied them. Wanted: the stamp only on a value
+  that is organize's own, which `TagField.Substitute` marks already, a
+  compilation's "Various Artists". Any other field keeps the row it has,
+  or goes without one. Shipped workaround: none. The metadata editor
+  names the organizer as the source.
+- **A lock does not say who set it.** A row of `field_provenance` or
+  `entity_curation` holds one source, the value's, and the lock is a bit
+  beside it. `Library.Lock` keeps the source it finds, and on a field
+  locked already it writes nothing (`setLock` in
+  `store/sqlite/provenance.go`). So a lock a person puts on a value from
+  MusicBrainz reads the same as the one a review approval set as it
+  wrote that value. A merge has the same effect on an album, a group or
+  an artist: the survivor keeps its source and takes the other's lock.
+  Real use: an approval locks each field it writes, so that no rescan
+  undoes it. A person who then corrects a typo in an approved title is
+  refused, though nobody meant to keep them out, and a host cannot let
+  that edit through without also passing over what people locked
+  themselves. Wanted: the lock's own source and provider beside the
+  value's, on `FieldProvenance` and `EntityCuration`, an `art` or
+  `lyrics` row included, where the picture's or the words' source now
+  hides the lock's. An edit with `LockOn` records its own attribution as
+  the lock's. `Lock` and `SetArtLock` record a person's unless the
+  caller names another, which a host putting an earlier lock back needs,
+  and so may an edit. The last to lock is the one recorded, a `Lock` on
+  a locked field included. `LockUnchanged` leaves the record alone and
+  an unlock clears it. A lock that moves, in a merge or between `artist`
+  and `credit.artist`, takes its record along, and where both sides were
+  locked a person's stands. What a lock refuses stays as it is. Shipped
+  workaround: none. An ordinary edit of an approved field is refused
+  until the person unlocks that field, which the editor of an album, a
+  group or an artist has no control for, or turns on Force, which passes
+  over their own locks too.
+- **A track's medium cannot be written to its file.** `MEDIA` is read
+  onto the album alone, from the first of its files a scan reads
+  (`newAlbumTx` in `store/sqlite/entities.go`), so a set of a CD and a
+  DVD reads "CD" and no track says which disc it is on. An album's
+  `media` edit stays in the catalog with write-back on, since one value
+  for every file would be wrong for such a set
+  (`meta.EntityFieldTagKey`), a track has no such field, and
+  `SetItemTags` refuses the key as reserved. Real use: albums with a
+  bonus DVD, tagged by Picard, which writes each disc's own medium. A
+  medium an administrator types for an album whose files name none is
+  also lost when the catalog is reset or rebuilt from the files, where
+  the label typed beside it comes back. Wanted: `media` as a field of a
+  track, read from `MEDIA`, set and cleared by an item edit, and written
+  back as its other fields are. The album's is then what its tracks say,
+  each medium once in disc order, joined as the release matcher splits
+  it (`mediaAlternatives`), and one set on the album by hand stands over
+  that. One the pass filled stands only while no track names a medium.
+  Shipped workaround: none. An album's medium is edited in the catalog
+  alone, and the editor says so.
+- **An album's original release date is not kept.** A file's dates give
+  one year, from `DATE`, else `RELEASEDATE`, else `ORIGINALDATE` (the
+  order `meta/waxlabel.go` gives `firstYear`), and the rest is dropped:
+  `ORIGINALDATE` lands nowhere, and `SetItemTags` refuses it as
+  reserved. Real use: a 2011 remaster of a 1973 album tagged by Picard,
+  which writes both dates. It is filed, sorted and shown under 2011, and
+  1973 is shown and editable nowhere. Setting the year to 1973 is the
+  one way to sort it there, and with write-back that replaces the file's
+  `DATE=2011-09-26` with `1973`. Wanted: an original date on the release
+  group, as precise as it is known (a year, a month or a day), beside
+  the year, which stays the edition's. It is read from `ORIGINALDATE`.
+  Where a group's files differ, the year is chosen by the rule the
+  album's year has (`model.AlbumYear`), and the most precise date of
+  that year stands. A file can give two values under that key, since
+  Picard's `ORIGINALYEAR` is folded onto it, in an MP3 ahead of the full
+  date, so the most precise one counts there too. `EditEntity` sets and
+  clears it, with write-back into every member file, and one set by hand
+  stands over what the files say. The pass fills an empty one from the
+  `first-release-date` of a group it looks up. Albums and tracks can be
+  sorted and queried by it, the year standing in where there is none. A
+  file with no other date goes on reading its year from it. Shipped
+  workaround: none.
+- **An album that holds a release id is not given that release's
+  facts.** The release match walks albums with no id
+  (`AlbumsNeedingReleaseMatch`), and the album fields phase asks
+  injected providers alone and takes a label and a year from them
+  (`model.AlbumFillFields`), so no phase looks up an album's release.
+  Where the match itself finds the release by its barcode, the answer
+  holds the label, catalog number, medium and country too, and only the
+  id is kept. A book's release id is looked up for its publisher, ASIN
+  and ISBN (`enrichBook`). Real use: an administrator pastes a
+  MusicBrainz release id into the album editor, or a nightly pass
+  matches an album from its barcode, and the album page goes on showing
+  the rest blank. Wanted: an album's barcode, label, catalog number,
+  medium and country filled from the release its id names, whoever set
+  the id, each only where it is empty and unlocked, recorded as
+  MusicBrainz's. All but the medium are written back as an enriched
+  label is. Where the edition tier guessed the id, none of them is, as
+  the id itself is kept out of the files. The label and catalog number
+  are the first the release lists, `[no label]` counting as none. The
+  medium goes on the album in the catalog alone, and only where every
+  disc has the same one. It gives way to what the tracks say once they
+  carry a medium of their own ("A track's medium cannot be written to
+  its file"). A scoped run on the album does it at once. What was filled
+  from an id goes when the id is changed or cleared, as the art fetched
+  for it does, and from the files where that edit is written back.
+  Otherwise a wrong release's barcode would have the next pass match
+  that release again. Shipped workaround: none. The fields are typed by
+  hand.
+- **The enrichment pass keeps a pace of its own beside its host's.**
+  `enrich.New` builds the clients for MusicBrainz, the Cover Art Archive
+  and AcoustID at a request a second each, and for ListenBrainz and
+  LRCLIB at two, and neither `Options` nor `config.EnrichConfig` carries
+  a pace, a client or a hook. So a host that asks MusicBrainz too cannot
+  keep the two of them under its limit, which is one request a second
+  for an address, and past which it declines every request until the
+  rate drops. Real use: `WAXDECK_ENRICHMENT_CONTACT` is set, and a large
+  upload is still being identified when the nightly pass starts. WaxDeck
+  asks every 1.1 seconds and the pass every second, nearly twice the
+  limit. Wanted: a hook on `Options` the pass calls before each request
+  it sends, a repeated one included, with the context and the request's
+  host, which may wait or return an error, and one it calls after with
+  the host, the status, the `Retry-After` and any error, so that a
+  refusal either side meets holds both back. The pass's own spacing
+  stays beneath the hook. Time spent waiting in it counts neither
+  against a provider's 15 seconds (`providerTimeout`) nor against how
+  long a busy MusicBrainz is asked again. Injected providers pace
+  themselves and do not pass through it. Shipped workaround: none. The
+  two run side by side.
+- **A track cannot be given a start and an end inside its own file.** A
+  window exists only for the tracks a cue sheet carves out of a rip
+  (`PutScannedVirtualTracks`), and no call sets one on a track that has
+  a file to itself. The columns it uses would not do for one: a re-tag,
+  a move, a forced scan or a restore from the trash links the file again
+  whole (`linkPrimaryFile`), and `start_frames` marks a file as shared,
+  so write-back refuses it, Organize holds it and it exports no
+  fingerprint. Real use: a song downloaded as a music video opens with
+  talking or ends on half a minute of credits, a live recording runs on
+  into applause, a rip has ten minutes of silence before a hidden track.
+  iTunes keeps a start and a stop time for this and leaves the file
+  alone. Wanted: a call that sets or clears a track's start and end, in
+  milliseconds (a CD frame turns a typed 12.34 s into 12.33 or 12.35),
+  an end of 0 being the file's. It is refused, with a reason each, for a
+  book, an episode, a cue track, a file whose length or sample rate is
+  unknown, and a range that is empty or outside the file. Nothing is
+  written to the file, and a read-only library's track takes one.
+  - `ItemView` carries it apart from a cue window: `StartMS` and `EndMS`
+    with a flag of its own, `Virtual` false. `Location.Span` answers it
+    in samples.
+  - The item's duration is the trimmed one, in the view, the
+    `duration_ms` field, the rollups and the stats.
+  - It belongs to the audio it was set on. It is kept through a forced
+    scan, a re-tag from outside, a move, Organize, the trash and back,
+    and where an identical copy takes the file's place. Another encoding
+    that becomes the primary plays whole. It goes when the file's audio
+    is replaced or the track is made a book.
+  - Everything about the file stays the whole file's: tag write-back,
+    Organize, delete, upgrades, loudness, peaks, the fingerprint, and
+    the length a `PortableRef` is matched by.
+  - Setting it moves resume positions and bookmarks with their audio, as
+    `SetChapters` does, one left outside going to the nearer edge, and
+    logs an item change.
+  - `Lyrics` answers timed lines on the trimmed track's clock and
+    `SetLyrics` takes them on it, so lines from the file, a sidecar or a
+    person move with the start. A provider's were matched by the old
+    length or by none, so they stand until a pass asks again by the new
+    one.
+
+
+- **A file's second label or catalog number is dropped.** A scan keeps
+  the first `LABEL` and the first `CATALOGNUMBER` a file states
+  (`meta/waxlabel.go`), and an album's write-back writes one value over
+  all of them. Real use: Picard writes each label and catalog number of
+  a release as a value of its own, and releases with two are common. The
+  album shows the first alone, and an edit of either field with
+  write-back, a review approval included, takes the others out of every
+  file. A host that puts the edit back has only the first to put. Wanted:
+  both fields read, kept and written back as the list they are, shown
+  joined, an edit taking several values. Shipped workaround: an approval
+  leaves alone a label or catalog number from the files that is one of
+  those the release lists. It writes over any other, and a second one in
+  the file is lost.
+- **The rule that names a release group's type is not exported.**
+  `mapReleaseGroupType` in `enrich/map.go` turns MusicBrainz's primary
+  and secondary types into the five words `release_group.type` takes, and
+  a host has `model.ValidReleaseGroupType` alone. Real use: a review
+  approval records the approved release's type on its group, which the
+  nightly pass records too. Told by two copies of the rule, two albums of
+  one kind are typed apart once one of them changes. Wanted: the rule
+  exported from `model`, beside `ValidReleaseGroupType`. Shipped
+  workaround: WaxDeck's MusicBrainz client carries the same rule.

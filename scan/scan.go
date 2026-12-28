@@ -84,7 +84,15 @@ func (c *rollupCadence) put(ctx context.Context) {
 func (c *rollupCadence) settle(ctx context.Context) {
 	c.puts = 0
 	if _, err := c.cat.SettleRollups(ctx); err != nil {
-		c.log.Warn("scan: settling deferred rollups", "err", err)
+		warnUnlessCanceled(ctx, c.log, "scan: settling deferred rollups", err)
+	}
+}
+
+// warnUnlessCanceled logs a failure a scan carries on past, unless ctx has ended: what the
+// cancel cut short did not fail, and the scan ends as canceled.
+func warnUnlessCanceled(ctx context.Context, log *slog.Logger, msg string, err error, attrs ...any) {
+	if ctx.Err() == nil {
+		log.Warn(msg, append(attrs, "err", err)...)
 	}
 }
 
@@ -457,10 +465,14 @@ func (s *Scanner) Scan(ctx context.Context, req Request, hb Heartbeat) (*Result,
 	if req.SubPath != "" {
 		scopePrefix = append([]byte(walkRoot), filepath.Separator)
 	}
-	if idx, err := s.cat.LoadScopedFileIndex(ctx, req.Library.ID, scopePrefix); err != nil {
-		s.log.Warn("scan fast-path disabled: could not preload file index", "err", err)
-	} else {
+	idx, err := s.cat.LoadScopedFileIndex(ctx, req.Library.ID, scopePrefix)
+	switch {
+	case err == nil:
 		sc.index = idx
+	case ctx.Err() != nil:
+		return res, waxerr.FromContext(op, ctx.Err(), waxerr.CodeIO)
+	default:
+		s.log.Warn("scan fast-path disabled: could not preload file index", "err", err)
 	}
 	sc.passOver(root)
 	knownCount := len(sc.index)
@@ -845,10 +857,13 @@ func (s *Scanner) reread(ctx context.Context, promoted []model.PromotedFile, pre
 	}
 	libs, err := s.cat.Libraries(ctx)
 	if err != nil {
-		s.log.Warn("re-reading promoted files", "err", err)
+		warnUnlessCanceled(ctx, s.log, "re-reading promoted files", err)
 		return len(files)
 	}
 	for _, p := range files {
+		if ctx.Err() != nil {
+			break
+		}
 		path := string(p.Path)
 		i := slices.IndexFunc(libs, func(l *model.Library) bool { return l.ID == p.LibraryID })
 		if i < 0 {
@@ -860,7 +875,7 @@ func (s *Scanner) reread(ctx context.Context, promoted []model.PromotedFile, pre
 		lib := libs[i]
 		reread := &scanCtx{cache: artCacheAt(string(lib.Root)), preserveLocks: preserveLocks, rollups: rollups, ids: ids, job: job}
 		if err := s.scanAudioFile(ctx, lib, string(lib.Root), path, &Result{}, reread, ""); err != nil {
-			s.log.Warn("re-reading a promoted file", "path", path, "err", err)
+			warnUnlessCanceled(ctx, s.log, "re-reading a promoted file", err, "path", path)
 		}
 	}
 	return len(files)
@@ -2374,7 +2389,7 @@ func (s *Scanner) settleUnknownCover(ctx context.Context, path string, known mod
 	}
 	moved, err := s.putFolderCover(ctx, PlacedFile{FilePID: known.FilePID, Path: path}, sc.cache, sc.preserveLocks)
 	if err != nil {
-		s.log.Warn("settling a folder cover", "path", path, "err", err)
+		warnUnlessCanceled(ctx, s.log, "settling a folder cover", err, "path", path)
 	}
 	return moved
 }
@@ -2409,9 +2424,12 @@ func (s *Scanner) SettleFolderCovers(ctx context.Context, lib *model.Library, fi
 	cache.log = s.log
 	moved := 0
 	for _, f := range files {
+		if ctx.Err() != nil {
+			break
+		}
 		changed, err := s.putFolderCover(ctx, f, cache, true)
 		if err != nil {
-			s.log.Warn("settling a folder cover", "path", f.Path, "err", err)
+			warnUnlessCanceled(ctx, s.log, "settling a folder cover", err, "path", f.Path)
 			continue
 		}
 		if changed {

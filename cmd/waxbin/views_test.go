@@ -113,6 +113,48 @@ func TestPrintItemTableEpisodeColumn(t *testing.T) {
 	}
 }
 
+// TestAnEstimatedDateShowsWhatIsKnown: the listings and the JSON views show an episode's date
+// to the month or the year it is right to, and the JSON names that beside it.
+func TestAnEstimatedDateShowsWhatIsKnown(t *testing.T) {
+	t.Parallel()
+	const ns = 1736416800_000000000 // 2025-01-09
+	item := &model.ItemView{PID: "e1", Kind: model.KindEpisode, Title: "Ep One", PubDateNS: ns, PubDatePrecision: model.DateToMonth}
+	var table strings.Builder
+	if err := printItemTable(&table, []*model.ItemView{item}); err != nil {
+		t.Fatal(err)
+	}
+	if row := lineWith(t, table.String(), "Ep One"); !strings.HasSuffix(row, " 2025-01") {
+		t.Errorf("row = %q, want the month alone", row)
+	}
+	b, err := json.Marshal(toItemView(item))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"pubDateNs":1736416800000000000,"pubDatePrecision":"month"`) {
+		t.Errorf("item = %s, want the precision beside the date", b)
+	}
+	for _, c := range []struct {
+		ep    model.Episode
+		label string
+		json  string
+	}{
+		{model.Episode{PubDateNS: ns, PubDatePrecision: model.DateToYear}, "2025", `"published":"2025","pubDatePrecision":"year"`},
+		{model.Episode{PubDateNS: ns}, "2025-01-09", `"published":"2025-01-09","state"`},
+		{model.Episode{}, "-", `"title":"","state"`},
+	} {
+		if got := pubDateLabel(&c.ep); got != c.label {
+			t.Errorf("label = %q, want %q", got, c.label)
+		}
+		b, err := json.Marshal(toEpisodeView(&c.ep))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), c.json) {
+			t.Errorf("episode = %s, want %s", b, c.json)
+		}
+	}
+}
+
 // TestEnrichViewGroupArtCounts pins the group-art backfill counters in the `enrich
 // --json` payload: present when the phase ran, absent when it did not. They matter
 // because Result.total() counts them, which means `enrich --limit N` can spend its

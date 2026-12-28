@@ -102,8 +102,8 @@ const (
 // artist/album_artist/album/year/genre columns COALESCE the track values with the
 // book's author/series/year and the podcast's title so one view shape serves all
 // three kinds; the composer pair and the audiobook columns are empty for the
-// kinds that lack them, and the podcast columns (season, pub_date, and the episode's
-// own and its show's explicit flags) are empty otherwise. The duration is the
+// kinds that lack them, and the podcast columns (season, pub_date with its precision, and the
+// episode's own and its show's explicit flags) are empty otherwise. The duration is the
 // book's denormalized total_duration_ms (the sum of its parts), then the item's
 // effective duration (a virtual track's window, else the primary file's whole
 // duration for a downloaded episode or a track), then the feed-declared episode
@@ -166,7 +166,7 @@ const itemViewCols = `pi.pid, pi.kind, pi.state, pi.title,
 	COALESCE(t.composer,''), COALESCE(t.composer_sort,''),
 	COALESCE(bk.author_sort,''), COALESCE(bk.narrator,''), COALESCE(srs.name,''),
 	COALESCE(bk.series_seq,''), COALESCE(bk.subtitle,''), COALESCE(bk.asin,''), COALESCE(bk.edition,''),
-	ep.season, ep.pub_date, ep.explicit, COALESCE(pod.explicit, 0),
+	ep.season, ep.pub_date, COALESCE(ep.pub_date_precision,''), ep.explicit, COALESCE(pod.explicit, 0),
 	COALESCE(acq.source_type, pod.source_type, 'local'),
 	f.pid, f.path, f.display_path,
 	COALESCE(bk.total_duration_ms, ` + itemEffectiveDurationExpr + `, ep.duration_ms),
@@ -232,7 +232,7 @@ func itemViewDests(v *model.ItemView, n *itemViewNulls) []any {
 		&v.Artist, &v.AlbumArtist, &v.Album, &n.trackNo, &n.trackTotal, &n.discNo, &n.discTotal, &n.year, &v.Genre, &n.compilation,
 		&v.ArtistSort, &v.Composer, &v.ComposerSort,
 		&v.AuthorSort, &v.Narrator, &v.Series, &v.SeriesSeq, &v.Subtitle, &v.ASIN, &v.Edition,
-		&n.season, &n.pubDate, &n.explicit, &n.podcastExplicit, &v.Source,
+		&n.season, &n.pubDate, &v.PubDatePrecision, &n.explicit, &n.podcastExplicit, &v.Source,
 		&n.fpid, &n.fpath, &n.fdisp, &n.dur, &n.container, &n.codec, &n.sampleRate,
 		&n.startFrames, &n.endFrames,
 		&n.artistPID, &n.albumArtistPID, &n.albumPID, &n.releaseGroupPID, &n.podcastPID,

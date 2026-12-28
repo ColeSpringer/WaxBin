@@ -1,5 +1,7 @@
 package model
 
+import "time"
+
 // Podcast is a subscribed feed. Its stable identity is IdentityKey, derived from
 // the feed URL or published <podcast:guid>, not the title. HTTP validators support
 // conditional sync. RetentionKeep is the number of newest downloaded episodes to
@@ -67,33 +69,78 @@ const (
 	EpisodeBonus   EpisodeType = "bonus"
 )
 
+// DatePrecision is how closely a publication date is known: the unit it is right to within.
+// A provider that reads "8 months ago" beside an episode knows its date to the month.
+type DatePrecision string
+
+const (
+	DateExact    DatePrecision = ""
+	DateToMinute DatePrecision = "minute"
+	DateToHour   DatePrecision = "hour"
+	DateToDay    DatePrecision = "day"
+	DateToWeek   DatePrecision = "week"
+	DateToMonth  DatePrecision = "month"
+	DateToYear   DatePrecision = "year"
+)
+
+// dateSpans gives each precision the longest its unit runs.
+var dateSpans = map[DatePrecision]time.Duration{
+	DateExact: 0, DateToMinute: time.Minute, DateToHour: time.Hour, DateToDay: 24 * time.Hour,
+	DateToWeek: 7 * 24 * time.Hour, DateToMonth: 31 * 24 * time.Hour, DateToYear: 366 * 24 * time.Hour,
+}
+
+// Valid reports whether p is one of the precisions a date is stored with.
+func (p DatePrecision) Valid() bool { _, ok := dateSpans[p]; return ok }
+
+// Span is the longest p's unit runs, 0 for an exact date.
+func (p DatePrecision) Span() time.Duration { return dateSpans[p] }
+
+// FormatPubDate renders a publication time to no more than p says of it: the year, the year
+// and month (a week's day would claim too much), or the day. An undated one is "". It is
+// read in UTC, since a reader's own zone would move the day.
+func FormatPubDate(ns int64, p DatePrecision) string {
+	if ns == 0 {
+		return ""
+	}
+	layout := time.DateOnly
+	switch p {
+	case DateToYear:
+		layout = "2006"
+	case DateToMonth, DateToWeek:
+		layout = "2006-01"
+	}
+	return time.Unix(0, ns).UTC().Format(layout)
+}
+
 // Episode is the podcast subtype of a playable_item (shares its ID, kind=episode).
 // It is cataloged from the feed (State=remote) and gains a file when downloaded
 // (State=present). The enclosure pointer survives a download/retention cycle so an
 // episode can be re-downloaded after retention reclaims its file.
 type Episode struct {
-	PID            PID
-	PodcastPID     PID
-	PodcastTitle   string
-	Title          string
-	GUID           string
-	Description    string
-	Link           string
-	State          ItemState
-	PubDateNS      int64 // unix nanoseconds; 0 when undated
-	Year           int
-	Season         int
-	EpisodeNo      int
-	EpisodeType    EpisodeType
-	DurationMS     int64
-	Explicit       bool
-	EnclosureURL   string
-	EnclosureType  string
-	EnclosureSize  int64
-	TranscriptURL  string
-	TranscriptType string
-	ChaptersURL    string
-	ImageURL       string // episode artwork (ingested into the art store)
+	PID          PID
+	PodcastPID   PID
+	PodcastTitle string
+	Title        string
+	GUID         string
+	Description  string
+	Link         string
+	State        ItemState
+	PubDateNS    int64 // unix nanoseconds; 0 when undated
+	// PubDatePrecision is how closely that date is known (FormatPubDate shows it).
+	PubDatePrecision DatePrecision
+	Year             int
+	Season           int
+	EpisodeNo        int
+	EpisodeType      EpisodeType
+	DurationMS       int64
+	Explicit         bool
+	EnclosureURL     string
+	EnclosureType    string
+	EnclosureSize    int64
+	TranscriptURL    string
+	TranscriptType   string
+	ChaptersURL      string
+	ImageURL         string // episode artwork (ingested into the art store)
 	// Pinned marks an explicitly kept episode that retention never reclaims, so its
 	// download outlives a keep-newest-N sweep.
 	Pinned bool
@@ -140,28 +187,36 @@ type FeedSoundbite struct {
 
 // FeedEpisode is one episode parsed from a feed, before persistence. It is the
 // boundary type between the feed parser and the store: feed-native fields plus the
-// derived identity key. PubDateNS is 0 when the item carries no parseable date.
+// derived identity key. PubDateNS is 0 when the item carries no parseable date, and
+// PubDatePrecision says how closely it is known when it is an estimate.
+//
+// A listing's date is settled against the stored one rather than written over it: it is
+// taken when it is known more closely, when it is as close an estimate and an earlier one,
+// or when it is two of its units or more away (one, for two dates known to the day). Else
+// the stored date and Year stand, as they do for an item that comes with none. An episode
+// upserted on its own (UpsertEpisodeInput) is written as given.
 type FeedEpisode struct {
-	GUID           string
-	Title          string
-	Description    string
-	Link           string
-	PubDateNS      int64
-	Year           int
-	Season         int
-	EpisodeNo      int
-	EpisodeType    EpisodeType
-	DurationMS     int64
-	Explicit       bool
-	EnclosureURL   string
-	EnclosureType  string
-	EnclosureSize  int64
-	TranscriptURL  string
-	TranscriptType string
-	ChaptersURL    string
-	ImageURL       string
-	Persons        []FeedPerson
-	Soundbites     []FeedSoundbite
+	GUID             string
+	Title            string
+	Description      string
+	Link             string
+	PubDateNS        int64
+	PubDatePrecision DatePrecision
+	Year             int
+	Season           int
+	EpisodeNo        int
+	EpisodeType      EpisodeType
+	DurationMS       int64
+	Explicit         bool
+	EnclosureURL     string
+	EnclosureType    string
+	EnclosureSize    int64
+	TranscriptURL    string
+	TranscriptType   string
+	ChaptersURL      string
+	ImageURL         string
+	Persons          []FeedPerson
+	Soundbites       []FeedSoundbite
 }
 
 // Feed is a parsed podcast feed: channel metadata plus its episodes. It is what the

@@ -253,24 +253,26 @@ func ParseFeed(data []byte) (*model.Feed, error) {
 
 // normalizeItem converts a parsed RSS item into a normalized FeedEpisode.
 func normalizeItem(it *rssItem) model.FeedEpisode {
+	published, precision := parsePubDate(it.PubDate)
 	ep := model.FeedEpisode{
-		GUID:          strings.TrimSpace(it.GUID.Value),
-		Title:         strings.TrimSpace(it.Title),
-		Description:   firstNonEmpty(strings.TrimSpace(it.ContentEncoded), strings.TrimSpace(it.Description), strings.TrimSpace(it.ITunesSummary)),
-		Link:          strings.TrimSpace(it.Link),
-		PubDateNS:     parsePubDate(it.PubDate),
-		Season:        atoiSafe(it.ITunesSeason),
-		EpisodeNo:     atoiSafe(it.ITunesEpisode),
-		EpisodeType:   normalizeEpisodeType(it.ITunesEpisodeType),
-		DurationMS:    parseDurationMS(it.ITunesDuration),
-		Explicit:      parseExplicit(it.ITunesExplicit),
-		EnclosureURL:  strings.TrimSpace(it.Enclosure.URL),
-		EnclosureType: strings.TrimSpace(it.Enclosure.Type),
-		EnclosureSize: atoi64Safe(it.Enclosure.Length),
-		ImageURL:      strings.TrimSpace(it.ITunesImage.Href),
-		ChaptersURL:   strings.TrimSpace(it.Chapters.URL),
-		Persons:       normalizePersons(it.Persons.list),
-		Soundbites:    normalizeSoundbites(it.Soundbites.list),
+		GUID:             strings.TrimSpace(it.GUID.Value),
+		Title:            strings.TrimSpace(it.Title),
+		Description:      firstNonEmpty(strings.TrimSpace(it.ContentEncoded), strings.TrimSpace(it.Description), strings.TrimSpace(it.ITunesSummary)),
+		Link:             strings.TrimSpace(it.Link),
+		PubDateNS:        published,
+		PubDatePrecision: precision,
+		Season:           atoiSafe(it.ITunesSeason),
+		EpisodeNo:        atoiSafe(it.ITunesEpisode),
+		EpisodeType:      normalizeEpisodeType(it.ITunesEpisodeType),
+		DurationMS:       parseDurationMS(it.ITunesDuration),
+		Explicit:         parseExplicit(it.ITunesExplicit),
+		EnclosureURL:     strings.TrimSpace(it.Enclosure.URL),
+		EnclosureType:    strings.TrimSpace(it.Enclosure.Type),
+		EnclosureSize:    atoi64Safe(it.Enclosure.Length),
+		ImageURL:         strings.TrimSpace(it.ITunesImage.Href),
+		ChaptersURL:      strings.TrimSpace(it.Chapters.URL),
+		Persons:          normalizePersons(it.Persons.list),
+		Soundbites:       normalizeSoundbites(it.Soundbites.list),
 	}
 	ep.Year = yearOf(ep.PubDateNS)
 	if t := pickTranscript(it.Transcripts.list); t != nil {
@@ -374,18 +376,35 @@ func normalizeSoundbites(sbs []pcSoundbite) []model.FeedSoundbite {
 	return out
 }
 
-// pubDateLayouts are the date formats podcast feeds use, tried in order. Only
-// numeric-offset (and offset-less date) forms are listed: Go's time.Parse cannot
-// resolve a named abbreviation like EST/PST that is not the process's local zone and
-// silently fabricates a zero offset, so a named-zone value is instead rewritten to a
-// numeric offset (replaceTZAbbrev) before parsing.
+// pubDateLayouts are the date formats podcast feeds use, less the weekday, tried in order.
+// Only numeric-offset forms are listed: Go's time.Parse cannot resolve a named abbreviation
+// like EST/PST that is not the process's local zone and silently fabricates a zero offset,
+// so a named-zone value is instead rewritten to a numeric offset (replaceTZAbbrev) before
+// parsing.
 var pubDateLayouts = []string{
-	time.RFC1123Z,
-	"Mon, 2 Jan 2006 15:04:05 -0700",
 	"2 Jan 2006 15:04:05 -0700",
-	time.RFC822Z,
+	"2 Jan 2006 15:04 -0700",
+	"2 Jan 06 15:04:05 -0700",
+	"2 Jan 06 15:04 -0700",
+	"2 January 2006 15:04:05 -0700",
+	"2 January 2006 15:04 -0700",
 	"2006-01-02T15:04:05Z07:00", // ISO 8601 (some feeds use it)
-	"2006-01-02",
+}
+
+// pubDayLayouts are the same dates with no zone or no time, which leaves the day.
+var pubDayLayouts = []string{
+	"2 Jan 2006 15:04:05",
+	"2 Jan 2006 15:04",
+	"2 Jan 2006",
+	"2 Jan 06 15:04:05",
+	"2 Jan 06 15:04",
+	"2 Jan 06",
+	"2 January 2006 15:04:05",
+	"2 January 2006 15:04",
+	"2 January 2006",
+	"2006-01-02T15:04:05",
+	time.DateTime,
+	time.DateOnly,
 }
 
 // tzOffsets maps the common English timezone abbreviations feeds use to their
@@ -398,27 +417,35 @@ var tzOffsets = map[string]string{
 	"MST": "-0700", "MDT": "-0600", "PST": "-0800", "PDT": "-0700",
 }
 
-// parsePubDate parses an RSS pubDate into unix nanoseconds, returning 0 when it is
-// empty or unparseable (an undated episode sorts last rather than erroring).
-func parsePubDate(s string) int64 {
+// parsePubDate parses an RSS pubDate into unix nanoseconds and how closely they are known,
+// returning 0 when it is empty or unparseable (an undated episode sorts last rather than
+// erroring). A time whose zone is missing or unknown is read as UTC and known to its day.
+func parsePubDate(s string) (int64, model.DatePrecision) {
+	// The weekday says nothing the date does not, and feeds spell it out or have it wrong.
+	if _, rest, ok := strings.Cut(s, ","); ok {
+		s = rest
+	}
 	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0
-	}
-	if ns, ok := tryPubDateLayouts(s); ok {
-		return ns
-	}
-	// Fall back: rewrite a trailing named zone to its numeric offset and retry.
+	zoned := s
 	if repl, ok := replaceTZAbbrev(s); ok {
-		if ns, ok := tryPubDateLayouts(repl); ok {
-			return ns
+		zoned = repl
+	}
+	if ns, ok := tryLayouts(pubDateLayouts, zoned); ok {
+		return ns, model.DateExact
+	}
+	if ns, ok := tryLayouts(pubDayLayouts, s); ok {
+		return ns, model.DateToDay
+	}
+	if i := strings.LastIndexByte(s, ' '); i > 0 {
+		if ns, ok := tryLayouts(pubDayLayouts, s[:i]); ok {
+			return ns, model.DateToDay
 		}
 	}
-	return 0
+	return 0, model.DateExact
 }
 
-func tryPubDateLayouts(s string) (int64, bool) {
-	for _, layout := range pubDateLayouts {
+func tryLayouts(layouts []string, s string) (int64, bool) {
+	for _, layout := range layouts {
 		if t, err := time.Parse(layout, s); err == nil {
 			return t.UnixNano(), true
 		}

@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +11,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/config"
@@ -136,6 +139,60 @@ func TestEnrichScopedFacade(t *testing.T) {
 	}
 	if cov.Artists != 1 || cov.ReleaseGroups != 1 {
 		t.Fatalf("coverage = %+v, want exactly the scoped artist and release group marked", cov)
+	}
+}
+
+// TestTheHostPacesTheEnrichmentPass: Options.EnrichmentPace hears of each request a pass
+// sends, before it goes and with how it ended, and its refusal leaves the pass standing.
+func TestTheHostPacesTheEnrichmentPass(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.mp3"), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{
+		Title: "One", Artist: "Artist One", Album: "Album One", Audio: testaudio.AudioWithSeed(1)}))
+	var before, answered atomic.Int32
+	var closed atomic.Bool
+	lib, err := openSeeded(t, ctx, waxbin.Options{
+		DBPath:     filepath.Join(t.TempDir(), "catalog.db"),
+		Roots:      []config.Root{{Path: root, Mode: model.ModeInPlace, Profile: "waxbin-native"}},
+		Enrichment: enrichTestConfig(enrichMBMock(t).URL),
+		EnrichmentPace: enrich.Pace{
+			Before: func(_ context.Context, host string) error {
+				if host != "127.0.0.1" {
+					t.Errorf("asked about a request to %q, want the mock's host", host)
+				}
+				if closed.Load() {
+					return errors.New("no request may go out now")
+				}
+				before.Add(1)
+				return nil
+			},
+			After: func(_ string, status int, _ time.Duration, err error) {
+				if status == http.StatusOK && err == nil {
+					answered.Add(1)
+				}
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("open library: %v", err)
+	}
+	t.Cleanup(func() { _ = lib.Close() })
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	closed.Store(true)
+	res, err := lib.Enrich(ctx, waxbin.EnrichOptions{})
+	if err != nil || res.Result.Unanswered != 2 || res.Result.ArtistsEnriched != 0 {
+		t.Fatalf("held back: %+v (err %v), want the artist and the group unanswered and the pass standing", res, err)
+	}
+	closed.Store(false)
+	res, err = lib.Enrich(ctx, waxbin.EnrichOptions{})
+	if err != nil || res.Result.ArtistsEnriched != 1 || res.Result.ReleaseGroupsEnriched != 1 {
+		t.Fatalf("let through: %+v (err %v), want the artist and the group looked up", res, err)
+	}
+	if n := before.Load(); n == 0 || answered.Load() != n {
+		t.Errorf("heard of %d requests going and %d answered, want as many of each", n, answered.Load())
 	}
 }
 

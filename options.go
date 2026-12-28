@@ -95,6 +95,11 @@ type Options struct {
 	// simply not asked: a release group resolved meanwhile keeps no front from it until
 	// its phase is forced again (see enrich.Config.ProviderList). Nil keeps the fixed list.
 	EnrichmentProviderList func(fixed []enrich.Provider) []enrich.Provider
+	// EnrichmentPace, when set, holds the requests the built-in enrichment clients send to a
+	// pace of the host's, for a host that asks MusicBrainz or another of their services too:
+	// one func runs ahead of each request and may wait or refuse it, the other hears how it
+	// ended (see enrich.Pace). The EnrichmentProviders pace their own.
+	EnrichmentPace enrich.Pace
 	// SecretCipher, when set, seals secret-table values (private-feed passwords) at
 	// rest; an embedder supplies one to own the key. Nil keeps secrets in plaintext.
 	SecretCipher model.SecretCipher

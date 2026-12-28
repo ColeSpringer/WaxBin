@@ -10,6 +10,7 @@ import (
 	"html"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/internal/pathx"
@@ -598,9 +599,17 @@ const feedRowWhere = " WHERE p.feed_url = ? OR p.identity_key = ? ORDER BY p.fee
 
 // upsertEpisode inserts or updates one episode item and subtype. It reads the
 // stored row first so identical feed items do not rewrite the database or FTS, and
-// it never moves a downloaded episode back to remote.
+// it never moves a downloaded episode back to remote. managePinned marks an episode given
+// by hand, whose pin and date are written as given; a feed's leaves the pin and settles
+// the date (settleDate).
 func upsertEpisode(ctx context.Context, tx *sql.Tx, podcastID int64, podcastTitle, key string, fe model.FeedEpisode, pinned, managePinned bool, now int64) (added, changed bool, err error) {
 	const op = "store.UpsertFeed"
+	if !fe.PubDatePrecision.Valid() {
+		return false, false, waxerr.New(waxerr.CodeInvalid, op, "unknown date precision: "+string(fe.PubDatePrecision))
+	}
+	if fe.PubDateNS == 0 {
+		fe.PubDatePrecision = model.DateExact
+	}
 	var itemID int64
 	var itemPID string
 	var stored storedEpisode
@@ -611,14 +620,14 @@ func upsertEpisode(ctx context.Context, tx *sql.Tx, podcastID int64, podcastTitl
 	// select before emitting a delta.
 	scanErr := tx.QueryRowContext(ctx, `SELECT pi.id, pi.pid, pi.title,
 		COALESCE(e.guid,''), COALESCE(e.description,''), COALESCE(e.link,''),
-		COALESCE(e.pub_date,0), COALESCE(e.year,0), COALESCE(e.season,0), COALESCE(e.episode_no,0),
+		COALESCE(e.pub_date,0), COALESCE(e.pub_date_precision,''), COALESCE(e.year,0), COALESCE(e.season,0), COALESCE(e.episode_no,0),
 		COALESCE(e.episode_type,''), COALESCE(e.duration_ms,0), COALESCE(e.explicit,0),
 		COALESCE(e.enclosure_url,''), COALESCE(e.enclosure_type,''), COALESCE(e.enclosure_size,0),
 		COALESCE(e.transcript_url,''), COALESCE(e.transcript_type,''), COALESCE(e.chapters_url,''),
 		COALESCE(e.image_url,''), COALESCE(e.extras_hash,''), COALESCE(e.pinned,0)
 		FROM playable_item pi LEFT JOIN episode e ON e.item_id = pi.id
 		WHERE pi.kind='episode' AND pi.identity_key=?`, key).Scan(&itemID, &itemPID, &stored.title,
-		&stored.guid, &stored.description, &stored.link, &stored.pubDate, &stored.year, &stored.season,
+		&stored.guid, &stored.description, &stored.link, &stored.pubDate, &stored.pubDatePrecision, &stored.year, &stored.season,
 		&stored.episodeNo, &stored.episodeType, &stored.durationMS, &explicitInt,
 		&stored.enclosureURL, &stored.enclosureType, &stored.enclosureSize,
 		&stored.transcriptURL, &stored.transcriptType, &stored.chaptersURL, &stored.imageURL,
@@ -639,6 +648,9 @@ func upsertEpisode(ctx context.Context, tx *sql.Tx, podcastID int64, podcastTitl
 			return false, false, waxerr.Wrap(waxerr.CodeIO, op, err)
 		} else if len(locked) > 0 {
 			fe = overlayLockedEpisodeFields(fe, stored, locked)
+		}
+		if !managePinned {
+			settleDate(&fe, stored)
 		}
 		// Unchanged: write nothing and emit no delta (state, which may be present for a
 		// downloaded episode, is untouched throughout). pinned participates in the change
@@ -791,6 +803,30 @@ func editEpisodeFieldsTx(ctx context.Context, tx *sql.Tx, itemID int64, fields [
 	return nil
 }
 
+// settleDate gives a feed's item the stored date, and its year, unless the item's own is
+// known more closely or is too far from it for both to be right. A listing says the age of
+// an episode in words, so without this it would take the place of a date somebody looked up
+// and rewrite its own estimate each time it was read. Too far is two of the item's units: a
+// listing and the host reading it can count months and years differently, which puts an
+// estimate a few days more than one off. A feed stating days alone states each one, so there
+// a day apart is a correction. Of two estimates known alike the earlier stands: an age is
+// counted in whole units past, so each is at or after the true date.
+func settleDate(fe *model.FeedEpisode, stored storedEpisode) {
+	if stored.pubDate == 0 {
+		return
+	}
+	span := fe.PubDatePrecision.Span()
+	far := 2 * span
+	if fe.PubDatePrecision == model.DateToDay && stored.pubDatePrecision == model.DateToDay {
+		far = span
+	}
+	apart := time.Unix(0, fe.PubDateNS).Sub(time.Unix(0, stored.pubDate)).Abs()
+	closer := fe.PubDatePrecision == stored.pubDatePrecision && fe.PubDateNS < stored.pubDate
+	if fe.PubDateNS == 0 || !closer && span >= stored.pubDatePrecision.Span() && apart < far {
+		fe.PubDateNS, fe.PubDatePrecision, fe.Year = stored.pubDate, stored.pubDatePrecision, int(stored.year)
+	}
+}
+
 // validEpisodeType reports whether t is one of the three feed episode types.
 func validEpisodeType(t string) bool {
 	switch model.EpisodeType(t) {
@@ -857,6 +893,7 @@ func rekeyEpisodes(ctx context.Context, tx *sql.Tx, podcastID int64, oldKey, new
 type storedEpisode struct {
 	title, guid, description, link, episodeType          string
 	pubDate, year, season, episodeNo, durationMS         int64
+	pubDatePrecision                                     model.DatePrecision
 	enclosureSize                                        int64
 	explicit, pinned                                     bool
 	enclosureURL, enclosureType                          string
@@ -891,7 +928,7 @@ func (e storedEpisode) equals(fe model.FeedEpisode) bool {
 		e.guid == fe.GUID &&
 		e.description == fe.Description &&
 		e.link == fe.Link &&
-		e.pubDate == fe.PubDateNS &&
+		e.pubDate == fe.PubDateNS && e.pubDatePrecision == fe.PubDatePrecision &&
 		e.year == int64(fe.Year) &&
 		e.season == int64(fe.Season) &&
 		e.episodeNo == int64(fe.EpisodeNo) &&
@@ -915,13 +952,14 @@ func (e storedEpisode) equals(fe model.FeedEpisode) bool {
 // true and can pin/un-pin. A new episode always inserts with the given pinned value.
 func writeEpisodeRow(ctx context.Context, tx *sql.Tx, itemID, podcastID int64, fe model.FeedEpisode, extrasHash string, pinned, managePinned bool, now int64) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO episode
-		(item_id, podcast_id, guid, description, link, pub_date, year, season, episode_no,
+		(item_id, podcast_id, guid, description, link, pub_date, pub_date_precision, year, season, episode_no,
 		 episode_type, duration_ms, explicit, enclosure_url, enclosure_type, enclosure_size,
 		 transcript_url, transcript_type, chapters_url, image_url, extras_hash, pinned, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(item_id) DO UPDATE SET
 			podcast_id=excluded.podcast_id, guid=excluded.guid, description=excluded.description,
-			link=excluded.link, pub_date=excluded.pub_date, year=excluded.year, season=excluded.season,
+			link=excluded.link, pub_date=excluded.pub_date, pub_date_precision=excluded.pub_date_precision,
+			year=excluded.year, season=excluded.season,
 			episode_no=excluded.episode_no, episode_type=excluded.episode_type,
 			duration_ms=excluded.duration_ms, explicit=excluded.explicit,
 			enclosure_url=excluded.enclosure_url, enclosure_type=excluded.enclosure_type,
@@ -930,7 +968,7 @@ func writeEpisodeRow(ctx context.Context, tx *sql.Tx, itemID, podcastID int64, f
 			image_url=excluded.image_url, extras_hash=excluded.extras_hash,
 			pinned=CASE WHEN ? THEN excluded.pinned ELSE pinned END,
 			updated_at=excluded.updated_at`,
-		itemID, podcastID, fe.GUID, fe.Description, fe.Link, nullInt64(fe.PubDateNS), nullInt(fe.Year),
+		itemID, podcastID, fe.GUID, fe.Description, fe.Link, nullInt64(fe.PubDateNS), string(fe.PubDatePrecision), nullInt(fe.Year),
 		nullInt(fe.Season), nullInt(fe.EpisodeNo), string(episodeTypeOr(fe.EpisodeType)),
 		nullInt64(fe.DurationMS), boolInt(fe.Explicit), fe.EnclosureURL, fe.EnclosureType,
 		fe.EnclosureSize, fe.TranscriptURL, fe.TranscriptType, fe.ChaptersURL, fe.ImageURL,

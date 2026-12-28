@@ -351,3 +351,18 @@ func TestEveryTemplateFieldRenders(t *testing.T) {
 		}
 	}
 }
+
+// TestTheDateFieldNamesNoMoreThanIsKnown: an episode whose date is an estimate is filed under
+// the month or the year the date is right to.
+func TestTheDateFieldNamesNoMoreThanIsKnown(t *testing.T) {
+	t.Parallel()
+	item := &model.ItemView{Title: "Episode", Album: "Show", PubDateNS: time.Date(2024, 3, 9, 0, 0, 0, 0, time.UTC).UnixNano()}
+	for precision, want := range map[model.DatePrecision]string{
+		model.DateExact: "2024-03-09 - Episode", model.DateToMonth: "2024-03 - Episode", model.DateToYear: "2024 - Episode",
+	} {
+		item.PubDatePrecision = precision
+		if got, err := renderTemplate("<{pubdate} - >{episode}", itemFields(Profile{}, item)); err != nil || got != want {
+			t.Errorf("known to %q: %q (err %v), want %q", precision, got, err, want)
+		}
+	}
+}

@@ -242,6 +242,9 @@ type Config struct {
 	// RunOptions.ForcePhases re-asks its phase.
 	ProviderList func(fixed []Provider) []Provider
 
+	// Pace, when set, holds the built-in clients' requests to a pace of the host's.
+	Pace Pace
+
 	// Network policy applied to the shared netsafe client.
 	BlockPrivateIPs bool
 	Timeout         time.Duration
@@ -307,6 +310,8 @@ type Service struct {
 	log   *slog.Logger
 	// fpcalc is the fpcalc binary the AcoustID fallback runs, "" for none.
 	fpcalc string
+	// lookupTime is how long one provider has to answer, providerTimeout as New sets it.
+	lookupTime time.Duration
 
 	// mb + aid are the identity spine: MusicBrainz resolves the anchoring MBID (and,
 	// for a release group, its type and its own genres) and AcoustID is the internal
@@ -351,20 +356,21 @@ func New(store Store, cfg Config, log *slog.Logger) *Service {
 	if timeout <= 0 {
 		timeout = defaultEnrichTimeout
 	}
-	client := netsafe.New(netsafe.Policy{
+	client := &pacedClient{pace: cfg.Pace, web: netsafe.New(netsafe.Policy{
 		UserAgent:       ua,
 		Timeout:         timeout,
 		BlockPrivateIPs: cfg.BlockPrivateIPs,
 		MinHostInterval: interval,
-	})
+	})}
 	c := cache{store: store}
 	s := &Service{
-		store:  store,
-		cfg:    cfg,
-		log:    log,
-		fpcalc: cfg.FpcalcPath,
-		mb:     &musicBrainz{client: client, baseURL: baseOr(cfg.MusicBrainzBaseURL, defaultMBBaseURL), cache: c, log: log, patience: busyPatience},
-		aid:    &acoustID{client: client, baseURL: baseOr(cfg.AcoustIDBaseURL, defaultAcoustBaseURL), key: cfg.AcoustIDKey},
+		store:      store,
+		cfg:        cfg,
+		log:        log,
+		fpcalc:     cfg.FpcalcPath,
+		lookupTime: providerTimeout,
+		mb:         &musicBrainz{client: client, baseURL: baseOr(cfg.MusicBrainzBaseURL, defaultMBBaseURL), cache: c, log: log, patience: busyPatience},
+		aid:        &acoustID{client: client, baseURL: baseOr(cfg.AcoustIDBaseURL, defaultAcoustBaseURL), key: cfg.AcoustIDKey},
 	}
 
 	// Injected providers rank first in the fixed list, ahead of the built-ins.
@@ -430,12 +436,12 @@ func New(store Store, cfg Config, log *slog.Logger) *Service {
 	s.builtins = append(s.builtins, mbGenres{})
 	if cfg.FetchCommunityGenres {
 		s.builtins = append(s.builtins, &listenBrainz{
-			client: netsafe.New(builtinPolicy), baseURL: baseOr(cfg.ListenBrainzBaseURL, defaultLBBaseURL),
+			client: &pacedClient{netsafe.New(builtinPolicy), cfg.Pace}, baseURL: baseOr(cfg.ListenBrainzBaseURL, defaultLBBaseURL),
 		})
 	}
 	if cfg.FetchLyrics {
 		s.builtins = append(s.builtins, &lrclib{
-			client: netsafe.New(builtinPolicy), baseURL: baseOr(cfg.LRCLibBaseURL, defaultLRCLibBaseURL),
+			client: &pacedClient{netsafe.New(builtinPolicy), cfg.Pace}, baseURL: baseOr(cfg.LRCLibBaseURL, defaultLRCLibBaseURL),
 		})
 	}
 	s.fixed = append(s.fixed, s.builtins...)
@@ -585,16 +591,16 @@ type Result struct {
 	// a slot it could have filled still open, the release match's edition browse came back
 	// short, or an identity's rider provider was out of the pass. What the other providers
 	// answered was applied, and a later pass asks again after its new targets; that ask
-	// settles the lookup even if it fails again. They count in the phase totals and
-	// against --limit like every walked target, since each spent a real request; this says
-	// how much of the run is waiting on a lookup to succeed.
+	// settles the lookup even if it fails again, unless the host's Pace kept it from going
+	// out. They count in the phase totals and against --limit like every walked target; this
+	// says how much of the run is waiting on a lookup to succeed.
 	Deferred int
 	// Unanswered counts the targets a MusicBrainz phase walked and MusicBrainz gave no answer
 	// about: a lookup of the target found it busy for half a minute on end, broken or out of
-	// reach, or it refuses this client. They keep whatever marker they had, so a target
-	// nothing has asked about yet heads the next pass, and one a forced or scoped run asked
-	// about again keeps what an earlier pass settled until it is forced again. They are in no
-	// phase's figures and count against --limit, since each spent a request.
+	// reach, or it refuses this client, or the host's Pace kept the lookup back. They keep
+	// whatever marker they had, so a target nothing has asked about yet heads the next pass,
+	// and one a forced or scoped run asked about again keeps what an earlier pass settled
+	// until it is forced again. They are in no phase's figures and count against --limit.
 	Unanswered int
 	// Stalled names the phases whose sweep ended early because every provider serving
 	// them had dropped out of the pass, MusicBrainz for its own four. Their remaining targets
@@ -1221,10 +1227,10 @@ func (st *runState) forced() bool { return st.force || st.retrying || st.forcing
 // always fails on costs one more request, and a run of them at the head of the owed
 // sweep can trip the provider for one pass at most rather than hold up every owed lookup
 // behind them until they age out. A walk that could not ask the provider is not that
-// ask: an identity's unasked rider stays owed wherever it is walked. An art backfill
-// decides it per half instead (gatherHalves), since the halves one walk asks can stand
-// on different sweeps.
-func (st *runState) owes(failed bool) bool { return failed && !st.owedWalk }
+// ask: an identity's unasked rider stays owed wherever it is walked, and so does a lookup
+// the host's Pace held back. An art backfill decides it per half instead (gatherHalves),
+// since the halves one walk asks can stand on different sweeps.
+func (st *runState) owes(sf shortfall) bool { return sf.incomplete && (!st.owedWalk || sf.heldBack) }
 
 // artForced reports whether an art backfill target is asked the way a forced run asks:
 // when the walk is, or when a half due on it is a miss whose window has expired, which
@@ -1310,10 +1316,26 @@ type outcome struct {
 
 // shortfall is what a gather reports beside its values, the half of an outcome the
 // apply records: incomplete when a provider it called failed with a slot of the full set
-// still open, unasked when a provider serving such a slot was out of the pass.
+// still open, unasked when a provider serving such a slot was out of the pass. heldBack says
+// an incomplete one is short of a request the host's Pace kept from going out.
 type shortfall struct {
 	incomplete bool
 	unasked    bool
+	heldBack   bool
+}
+
+// failed notes a lookup that ended in err.
+func (sf *shortfall) failed(err error) {
+	sf.incomplete, sf.heldBack = true, sf.heldBack || isHeldBack(err)
+}
+
+// among is what is left of sf where the slots it speaks of are open, and nothing where they
+// are filled.
+func (sf shortfall) among(open bool) shortfall {
+	if !open {
+		return shortfall{}
+	}
+	return sf
 }
 
 // runSweep walks one sweep of one phase in keyset pages, enriching each target. It is
@@ -1493,11 +1515,11 @@ func (s *Service) enrichReleaseGroup(ctx context.Context, st *runState, res *Res
 		return outcome{}, err
 	}
 	if rg == nil {
-		enr.Incomplete, enr.Unasked = st.owes(fingerprint.incomplete), fingerprint.unasked
+		enr.Incomplete, enr.Unasked = st.owes(fingerprint), fingerprint.unasked
 	} else {
 		enr.Matched = true
 		enr.MBID = rg.ID
-		enr.Type = mapReleaseGroupType(rg.PrimaryType, rg.SecondaryTypes)
+		enr.Type = model.ReleaseGroupTypeOf(rg.PrimaryType, rg.SecondaryTypes)
 		// Genres: the MusicBrainz baseline merged with the genre providers in the pass's
 		// list order, deduped and capped. The winning provider of the display-primary
 		// genre is recorded as field provenance.
@@ -1507,8 +1529,8 @@ func (s *Service) enrichReleaseGroup(ctx context.Context, st *runState, res *Res
 		// every member already carries one, a re-walk could add nothing the failed
 		// provider would answer. Only an empty merge with a member to fill leaves genres
 		// owed.
-		owesGenres := len(enr.Genres) == 0 && t.NeedsGenres
-		enr.Incomplete, enr.Unasked = st.owes(owesGenres && genres.incomplete), owesGenres && genres.unasked
+		genres = genres.among(len(enr.Genres) == 0 && t.NeedsGenres)
+		enr.Incomplete, enr.Unasked = st.owes(genres), genres.unasked
 		// A held front's refresh: the first cover provider to answer per role, in the pass's
 		// list order (the fixed list puts an embedder's fanart.tv ahead of the built-in
 		// Cover Art Archive). Best-effort: never aborts, and owes nothing. Skipped for a
@@ -1560,9 +1582,9 @@ func (s *Service) resolveReleaseGroup(ctx context.Context, st *runState, t model
 	if st.acoustOff {
 		return nil, shortfall{unasked: true}, nil
 	}
-	mbid, failed := s.acoustResolveReleaseGroup(ctx, st, t)
+	mbid, sf := s.acoustResolveReleaseGroup(ctx, st, t)
 	if mbid == "" {
-		return nil, shortfall{incomplete: failed}, nil
+		return nil, sf, nil
 	}
 	rg, err := st.mb.lookupReleaseGroup(ctx, st.forced(), mbid)
 	if waxerr.Is(err, waxerr.CodeNotFound) {
@@ -1576,23 +1598,26 @@ func (s *Service) resolveReleaseGroup(ctx context.Context, st *runState, t model
 // had is skipped, and a read error fpcalc reports after fingerprinting the span asked for
 // is not one. An AcoustID error (a bad or expired key, a quota, or an endpoint problem
 // usually recurs for every file) disables the fallback for the rest of the run instead of
-// retrying, and failed reports it. It never aborts the pass, since AcoustID is an optional
-// resolver layered on top of MusicBrainz.
-func (s *Service) acoustResolveReleaseGroup(ctx context.Context, st *runState, t model.EnrichTarget) (mbid string, failed bool) {
+// retrying, and the shortfall reports it. It never aborts the pass, since AcoustID is an
+// optional resolver layered on top of MusicBrainz.
+func (s *Service) acoustResolveReleaseGroup(ctx context.Context, st *runState, t model.EnrichTarget) (mbid string, sf shortfall) {
 	fp, durSec, ok := s.acoustFingerprint(ctx, t)
 	if !ok {
-		return "", false
+		return "", sf
 	}
 	m, err := s.aid.lookup(ctx, fp, durSec)
 	if err != nil {
-		s.log.Warn("acoustid lookup failed; disabling the fallback for this run", "err", err)
+		if ctx.Err() == nil {
+			s.log.Warn("acoustid lookup failed; disabling the fallback for this run", "err", err)
+		}
 		st.acoustOff = true
-		return "", true
+		sf.failed(err)
+		return "", sf
 	}
 	if m == nil {
-		return "", false
+		return "", sf
 	}
-	return m.ReleaseGroupMBID, false
+	return m.ReleaseGroupMBID, sf
 }
 
 // acoustFingerprint is the compressed fingerprint and duration AcoustID is asked about for
@@ -1680,7 +1705,7 @@ func (s *Service) enrichAlbumRelease(ctx context.Context, st *runState, t model.
 	if m.Skip {
 		s.log.Debug("enrichment: release match inconclusive this run, leaving the album queued",
 			"album", t.PID, "group", t.ReleaseGroupMBID)
-		in := model.AlbumReleaseMatch{AlbumID: t.ID, PID: t.PID, Incomplete: st.owes(true)}
+		in := model.AlbumReleaseMatch{AlbumID: t.ID, PID: t.PID, Incomplete: st.owes(shortfall{incomplete: true})}
 		if err := s.store.ApplyAlbumReleaseMatch(ctx, in); err != nil {
 			return outcome{}, err
 		}
@@ -1827,10 +1852,11 @@ func (s *Service) enrichArtistArt(ctx context.Context, st *runState, res *Result
 // past even when that half is not due, since the store fills them only where empty.
 //
 // A failed half is owed unless the queue reports it owed already, in which case this was
-// its one more ask and it settles (runState.owes, decided per half here).
+// its one more ask and it settles, one the host's Pace held back excepted (runState.owes,
+// decided per half here).
 func (s *Service) gatherHalves(ctx context.Context, st *runState, req Request, t model.EnrichTarget) (artGather, model.ArtHalf, model.ArtHalf) {
 	half := func(sf shortfall, provider string, owed bool) model.ArtHalf {
-		return model.ArtHalf{Asked: true, Incomplete: sf.incomplete && !owed, Unasked: sf.unasked, Provider: provider}
+		return model.ArtHalf{Asked: true, Incomplete: sf.incomplete && (!owed || sf.heldBack), Unasked: sf.unasked, Provider: provider}
 	}
 	var front, aux model.ArtHalf
 	switch {
@@ -1878,18 +1904,18 @@ func (s *Service) gatherAuxArt(ctx context.Context, st *runState, req Request) (
 	need := len(roles)
 	var out map[model.ArtRole]*model.ArtImage
 	var provider string
-	failed, skipped := false, false
+	var sf shortfall
 	for _, p := range st.providers {
 		if !capabilitiesAt(p, req.Type).Has(auxCap) {
 			continue
 		}
 		if st.tripped[p.Name()] {
-			skipped = true
+			sf.unasked = true
 			continue
 		}
 		cand, err := s.callProvider(ctx, st, p, req)
 		if err != nil {
-			failed = true
+			sf.failed(err)
 			continue
 		}
 		if cand == nil {
@@ -1913,8 +1939,7 @@ func (s *Service) gatherAuxArt(ctx context.Context, st *runState, req Request) (
 			break
 		}
 	}
-	open := len(out) < need
-	return out, provider, shortfall{incomplete: failed && open, unasked: skipped && open}
+	return out, provider, sf.among(len(out) < need)
 }
 
 // albumMatch is what one album's tier ladder decided. Edition separates the descriptive
@@ -2031,7 +2056,7 @@ func (s *Service) enrichTrackFields(ctx context.Context, st *runState, t model.E
 		in.Matched, in.Fields, in.Providers = true, fields, providers
 		in.Provider = firstFieldProvider(providers)
 	}
-	in.Incomplete, in.Unasked = st.owes(sf.incomplete), sf.unasked
+	in.Incomplete, in.Unasked = st.owes(sf), sf.unasked
 	if err := s.store.ApplyItemFields(ctx, in); err != nil {
 		return outcome{}, err
 	}
@@ -2055,7 +2080,7 @@ func (s *Service) enrichBookFields(ctx context.Context, st *runState, t model.En
 		in.Matched, in.Fields, in.Providers = true, fields, providers
 		in.Provider = firstFieldProvider(providers)
 	}
-	in.Incomplete, in.Unasked = st.owes(sf.incomplete), sf.unasked
+	in.Incomplete, in.Unasked = st.owes(sf), sf.unasked
 	if err := s.store.ApplyItemFields(ctx, in); err != nil {
 		return outcome{}, err
 	}
@@ -2077,7 +2102,7 @@ func (s *Service) enrichAlbumFields(ctx context.Context, st *runState, t model.E
 		in.Matched, in.Fields, in.Providers = true, fields, providers
 		in.Provider = firstFieldProvider(providers)
 	}
-	in.Incomplete, in.Unasked = st.owes(sf.incomplete), sf.unasked
+	in.Incomplete, in.Unasked = st.owes(sf), sf.unasked
 	if err := s.store.ApplyAlbumFields(ctx, in); err != nil {
 		return outcome{}, err
 	}
@@ -2108,18 +2133,17 @@ func (s *Service) gatherFields(ctx context.Context, st *runState, req Request, w
 		}
 		values[key], providers[key] = value, name
 	}
-	failed, skipped := false, false
 	for _, p := range st.providers {
 		if !capabilitiesAt(p, req.Type).Has(want) {
 			continue
 		}
 		if st.tripped[p.Name()] {
-			skipped = true
+			sf.unasked = true
 			continue
 		}
 		cand, err := s.callProvider(ctx, st, p, req)
 		if err != nil {
-			failed = true
+			sf.failed(err)
 			continue
 		}
 		if cand == nil {
@@ -2137,9 +2161,7 @@ func (s *Service) gatherFields(ctx context.Context, st *runState, req Request, w
 			break
 		}
 	}
-	open := len(values) < len(allowed)
-	sf.incomplete, sf.unasked = failed && open, skipped && open
-	return values, providers, sf
+	return values, providers, sf.among(len(values) < len(allowed))
 }
 
 // firstFieldProvider names the provider a marker should credit: the one behind the
@@ -2171,18 +2193,18 @@ func (s *Service) enrichLyrics(ctx context.Context, st *runState, t model.Enrich
 	}
 	var got *model.Lyrics
 	var provider string
-	failed, skipped := false, false
+	var sf shortfall
 	for _, p := range st.providers {
 		if !capabilitiesAt(p, req.Type).Has(CapLyrics) {
 			continue
 		}
 		if st.tripped[p.Name()] {
-			skipped = true
+			sf.unasked = true
 			continue
 		}
 		cand, err := s.callProvider(ctx, st, p, req)
 		if err != nil {
-			failed = true
+			sf.failed(err)
 			continue
 		}
 		if cand == nil || !cand.Lyrics.HasContent() {
@@ -2196,9 +2218,9 @@ func (s *Service) enrichLyrics(ctx context.Context, st *runState, t model.Enrich
 		got.Source, got.Provider = model.SourceEnrichment, p.Name()
 		break
 	}
+	sf = sf.among(got == nil)
 	in := model.LyricsEnrichment{ItemID: t.ID, PID: t.PID, Matched: got != nil, Lyrics: got, Provider: provider,
-		Incomplete: st.owes(failed && got == nil),
-		Unasked:    skipped && got == nil,
+		Incomplete: st.owes(sf), Unasked: sf.unasked,
 	}
 	if err := s.store.ApplyLyricsEnrichment(ctx, in); err != nil {
 		return outcome{}, err
@@ -2245,7 +2267,7 @@ func (s *Service) gatherGenres(ctx context.Context, st *runState, rg *mbReleaseG
 		cand, err := s.callProvider(ctx, st, p, req)
 		if err != nil {
 			// A merge has no full set to measure against, so any failure leaves it short.
-			sf.incomplete = true
+			sf.failed(err)
 			continue
 		}
 		if cand == nil {
@@ -2342,7 +2364,7 @@ func (s *Service) gatherArt(ctx context.Context, st *runState, req Request, aux 
 	var frontProvider, auxProvider string
 	fromGroup := false
 	auxHeld := 0
-	failedFront, failedAux := false, false
+	var front, back shortfall
 	var skipped []Provider
 	for _, p := range st.providers {
 		caps := capabilitiesAt(p, req.Type)
@@ -2369,8 +2391,12 @@ func (s *Service) gatherArt(ctx context.Context, st *runState, req Request, aux 
 		}
 		cand, err := s.callProvider(ctx, st, p, ask)
 		if err != nil {
-			failedFront = failedFront || askFront
-			failedAux = failedAux || (wantAux && askAux)
+			if askFront {
+				front.failed(err)
+			}
+			if wantAux && askAux {
+				back.failed(err)
+			}
 			continue
 		}
 		if cand == nil {
@@ -2428,11 +2454,9 @@ func (s *Service) gatherArt(ctx context.Context, st *runState, req Request, aux 
 	auxOpen := wantAux && auxHeld < auxNeed
 	servesFront := func(p Provider) bool { return capabilitiesAt(p, req.Type).Has(frontCap) }
 	servesAux := func(p Provider) bool { return capabilitiesAt(p, req.Type).Has(auxCap) }
-	frontUnasked := !frontSettled && skippedServing(skipped, servesFront)
-	auxUnasked := auxOpen && skippedServing(skipped, servesAux)
+	front.unasked, back.unasked = skippedServing(skipped, servesFront), skippedServing(skipped, servesAux)
 	return artGather{art: out, frontProvider: frontProvider, auxProvider: auxProvider, fromGroup: fromGroup,
-		front: shortfall{incomplete: failedFront && !frontSettled, unasked: frontUnasked},
-		aux:   shortfall{incomplete: failedAux && auxOpen, unasked: auxUnasked}}
+		front: front.among(!frontSettled), aux: back.among(auxOpen)}
 }
 
 // artAux is what a gather does about the auxiliary roles beside the front.
@@ -2484,7 +2508,7 @@ func auxArtRoles(art map[model.ArtRole]*model.ArtImage) map[model.ArtRole]*model
 // than marked. Run cancellation still propagates, because the next store write (or the
 // runSweep loop's context check) observes it.
 func (s *Service) callProvider(ctx context.Context, st *runState, p Provider, req Request) (*Candidate, error) {
-	cctx, cancel := context.WithTimeout(ctx, providerTimeout)
+	cctx, cancel := s.bounded(ctx, p)
 	defer cancel()
 	cand, err := p.Enrich(cctx, req)
 	if err != nil {
@@ -2492,6 +2516,7 @@ func (s *Service) callProvider(ctx context.Context, st *runState, p Provider, re
 		if ctx.Err() != nil {
 			return nil, err
 		}
+		err = s.outOfTime(cctx, err)
 		s.log.Warn("enrich provider failed", "provider", p.Name(), "target", req.Type, "err", err)
 		s.countFailure(st, p.Name())
 		return nil, err

@@ -17,7 +17,7 @@ import (
 // MusicBrainz recording and release-group ids, which enrichment then resolves
 // through MusicBrainz proper.
 type acoustID struct {
-	client  *netsafe.Client
+	client  *pacedClient
 	baseURL string // e.g. https://api.acoustid.org
 	key     string
 }

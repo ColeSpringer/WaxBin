@@ -41,8 +41,9 @@ type Provider interface {
 	// is the receipt that the enumeration it came from committed. Two syncs of one
 	// show can interleave, in which case the pair that comes back is the last to
 	// commit rather than the last returned, so a provider must be prepared to hand an
-	// item over again; the store treats a repeated item as an update. Enumeration
-	// says what a Feed has to carry.
+	// item over again; the store treats a repeated item as an update, its date apart, which
+	// is settled against the one held (model.FeedEpisode). Enumeration says what a Feed has
+	// to carry.
 	Enumerate(ctx context.Context, req Request) (*Enumeration, error)
 	// Fetch streams one item's media to w, returning the byte count and the tagged
 	// content hash computed from the streamed bytes.

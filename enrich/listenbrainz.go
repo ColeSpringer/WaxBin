@@ -20,7 +20,7 @@ import (
 // has no store handle. The per-entity enrichment marker keeps a re-run from looking a
 // group up twice, so a within-run single fetch needs no response cache.
 type listenBrainz struct {
-	client  *netsafe.Client
+	client  *pacedClient
 	baseURL string // e.g. https://api.listenbrainz.org
 }
 

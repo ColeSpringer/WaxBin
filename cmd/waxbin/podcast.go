@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"sort"
@@ -212,7 +213,7 @@ func newPodcastEpisodeCmd(g *globals) *cobra.Command {
 			fmt.Fprintf(w, "pid:        %s\n", e.PID)
 			fmt.Fprintf(w, "title:      %s\n", e.Title)
 			fmt.Fprintf(w, "podcast:    %s (%s)\n", e.PodcastTitle, e.PodcastPID)
-			fmt.Fprintf(w, "published:  %s\n", pubDateLabel(e.PubDateNS))
+			fmt.Fprintf(w, "published:  %s\n", pubDateLabel(e))
 			fmt.Fprintf(w, "duration:   %s\n", durationLabel(e.DurationMS))
 			fmt.Fprintf(w, "state:      %s\n", episodeStateLabel(e))
 			if len(d.Persons) > 0 {
@@ -457,7 +458,7 @@ func newPodcastShowCmd(g *globals) *cobra.Command {
 			fmt.Fprintln(tw, "  PID\tPUBLISHED\tDUR\tSTATE\tTITLE")
 			for _, e := range eps {
 				fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\n",
-					e.PID, pubDateLabel(e.PubDateNS), durationLabel(e.DurationMS), episodeStateLabel(e), e.Title)
+					e.PID, pubDateLabel(e), durationLabel(e.DurationMS), episodeStateLabel(e), e.Title)
 			}
 			return tw.Flush()
 		},
@@ -800,25 +801,28 @@ func sourceLabel(st model.SourceType) string {
 }
 
 type episodeView struct {
-	PID           model.PID `json:"pid"`
-	Title         string    `json:"title"`
-	Podcast       string    `json:"podcast,omitempty"`
-	GUID          string    `json:"guid,omitempty"`
-	Published     string    `json:"published,omitempty"`
-	Season        int       `json:"season,omitempty"`
-	EpisodeNo     int       `json:"episode,omitempty"`
-	Type          string    `json:"type,omitempty"`
-	DurationMS    int64     `json:"durationMs,omitempty"`
-	State         string    `json:"state"`
-	Downloaded    bool      `json:"downloaded"`
-	HasTranscript bool      `json:"hasTranscript"`
-	EnclosureURL  string    `json:"enclosureUrl,omitempty"`
+	PID       model.PID `json:"pid"`
+	Title     string    `json:"title"`
+	Podcast   string    `json:"podcast,omitempty"`
+	GUID      string    `json:"guid,omitempty"`
+	Published string    `json:"published,omitempty"`
+	// PubDatePrecision is the unit the date is right to within, absent for an exact one.
+	PubDatePrecision string `json:"pubDatePrecision,omitempty"`
+	Season           int    `json:"season,omitempty"`
+	EpisodeNo        int    `json:"episode,omitempty"`
+	Type             string `json:"type,omitempty"`
+	DurationMS       int64  `json:"durationMs,omitempty"`
+	State            string `json:"state"`
+	Downloaded       bool   `json:"downloaded"`
+	HasTranscript    bool   `json:"hasTranscript"`
+	EnclosureURL     string `json:"enclosureUrl,omitempty"`
 }
 
 func toEpisodeView(e *model.Episode) episodeView {
 	return episodeView{
 		PID: e.PID, Title: e.Title, Podcast: e.PodcastTitle, GUID: e.GUID,
-		Published: pubDateLabel(e.PubDateNS), Season: e.Season, EpisodeNo: e.EpisodeNo,
+		Published: model.FormatPubDate(e.PubDateNS, e.PubDatePrecision), PubDatePrecision: string(e.PubDatePrecision),
+		Season: e.Season, EpisodeNo: e.EpisodeNo,
 		Type: string(e.EpisodeType), DurationMS: e.DurationMS, State: string(e.State),
 		Downloaded: e.Downloaded, HasTranscript: e.HasTranscript, EnclosureURL: e.EnclosureURL,
 	}
@@ -866,11 +870,8 @@ func keepLabel(keep int) string {
 	return fmt.Sprintf("newest %d", keep)
 }
 
-func pubDateLabel(ns int64) string {
-	if ns == 0 {
-		return "-"
-	}
-	return time.Unix(0, ns).UTC().Format("2006-01-02")
+func pubDateLabel(e *model.Episode) string {
+	return cmp.Or(model.FormatPubDate(e.PubDateNS, e.PubDatePrecision), "-")
 }
 
 func episodeStateLabel(e *model.Episode) string {

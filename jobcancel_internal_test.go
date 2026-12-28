@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,6 +168,40 @@ func TestCancelJobEndsABackgroundScan(t *testing.T) {
 	canceledOnRequest(t, waitJobEnd(t, lib, pid), &res)
 	if res.ItemsCreated != 1 || res.Errored != 0 {
 		t.Errorf("scan result = %+v, want one item cataloged and nothing errored", res)
+	}
+}
+
+// cancelOnIndex cancels the newest job as its scan loads the library's file index.
+type cancelOnIndex struct {
+	model.Catalog
+	t   *testing.T
+	lib *Library
+}
+
+func (c cancelOnIndex) LoadScopedFileIndex(ctx context.Context, library int64, prefix []byte) (map[string]model.ScopedFile, error) {
+	cancelNewestJob(c.t, c.lib)
+	return c.Catalog.LoadScopedFileIndex(ctx, library, prefix)
+}
+
+// TestAScanCanceledAsItBeginsIsCanceled: a rescan stepping aside for a delete as it loads
+// its file index ends canceled on request, and the log warns of no failure.
+func TestAScanCanceledAsItBeginsIsCanceled(t *testing.T) {
+	t.Parallel()
+	lib, _ := threeTracks(t, model.ModeInPlace)
+	warned := &warnings{}
+	lib.log = slog.New(warned)
+	lib.scanner = scan.New(cancelOnIndex{Catalog: lib.store, t: t, lib: lib}, meta.NewReader(), lib.log)
+	pid, err := lib.StartScan(context.Background(), ScanRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res scan.Result
+	canceledOnRequest(t, waitJobEnd(t, lib, pid), &res)
+	if res.FilesSeen != 0 {
+		t.Errorf("scan result = %+v, want nothing read", res)
+	}
+	if msgs := warned.take(); len(msgs) != 0 {
+		t.Errorf("warnings = %q, want none", msgs)
 	}
 }
 

@@ -158,7 +158,7 @@ func (s *Store) PodcastForFeed(ctx context.Context, feedURL, key string) (*model
 // episodeSelect reads an episode joined to its podcast and (when downloaded) its
 // primary file, plus whether a transcript is stored.
 const episodeSelect = `SELECT pi.pid, pi.title, pi.state, p.pid, p.title,
-	e.guid, e.description, e.link, e.pub_date, e.year, e.season, e.episode_no, e.episode_type,
+	e.guid, e.description, e.link, e.pub_date, e.pub_date_precision, e.year, e.season, e.episode_no, e.episode_type,
 	e.duration_ms, e.explicit, e.enclosure_url, e.enclosure_type, e.enclosure_size,
 	e.transcript_url, e.transcript_type, e.chapters_url, e.image_url, e.pinned, e.created_at, e.updated_at,
 	f.pid, f.display_path, f.duration_ms,
@@ -175,7 +175,7 @@ func scanEpisode(sc rowScanner) (*model.Episode, error) {
 	var pubDate, year, season, episodeNo, durMS, fileDurMS sql.NullInt64
 	var fpid, fdisp sql.NullString
 	if err := sc.Scan(&e.PID, &e.Title, &state, &e.PodcastPID, &e.PodcastTitle,
-		&e.GUID, &e.Description, &e.Link, &pubDate, &year, &season, &episodeNo, &epType,
+		&e.GUID, &e.Description, &e.Link, &pubDate, &e.PubDatePrecision, &year, &season, &episodeNo, &epType,
 		&durMS, &e.Explicit, &e.EnclosureURL, &e.EnclosureType, &e.EnclosureSize,
 		&e.TranscriptURL, &e.TranscriptType, &e.ChaptersURL, &e.ImageURL, &e.Pinned, &e.CreatedAt, &e.UpdatedAt,
 		&fpid, &fdisp, &fileDurMS, &e.HasTranscript); err != nil {

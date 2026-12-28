@@ -68,6 +68,7 @@ CREATE TABLE episode (
   description     TEXT    NOT NULL DEFAULT '',
   link            TEXT    NOT NULL DEFAULT '',
   pub_date        INTEGER,                          -- unix ns of publication
+  pub_date_precision TEXT NOT NULL DEFAULT '',      -- how closely pub_date is known ('' = exact): minute|hour|day|week|month|year
   year            INTEGER,                          -- publication year (browse/sort)
   season          INTEGER,                          -- itunes:season
   episode_no      INTEGER,                          -- itunes:episode

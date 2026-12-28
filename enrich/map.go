@@ -69,33 +69,6 @@ func mapRelationKind(t string) string {
 	}
 }
 
-// mapReleaseGroupType folds a MusicBrainz primary/secondary type into WaxBin's
-// release_group.type vocabulary (album|ep|single|compilation). Compilation and
-// audiobook secondary types take precedence over the primary type.
-func mapReleaseGroupType(primary string, secondary []string) string {
-	for _, s := range secondary {
-		switch strings.ToLower(strings.TrimSpace(s)) {
-		case "compilation":
-			return "compilation"
-		case "audiobook", "audio drama", "spokenword":
-			return "audiobook"
-		}
-	}
-	switch strings.ToLower(strings.TrimSpace(primary)) {
-	case "album":
-		return "album"
-	case "ep":
-		return "ep"
-	case "single":
-		return "single"
-	case "":
-		return ""
-	default:
-		// Broadcast, Other, etc. group under album for browse.
-		return "album"
-	}
-}
-
 // genreNames extracts distinct, non-empty genre display names from MusicBrainz
 // genres, ordered by descending vote count so the most-agreed genres come first
 // (the denormalized track.genre stores the first, so the ordering is user-visible).

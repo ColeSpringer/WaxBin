@@ -297,14 +297,80 @@ func TestParseDurationForms(t *testing.T) {
 func TestParsePubDateNamedZone(t *testing.T) {
 	t.Parallel()
 	// "EST" must resolve to -0500, not Go's fabricated +0000.
-	got := parsePubDate("Tue, 10 Jun 2003 04:00:00 EST")
+	got, _ := parsePubDate("Tue, 10 Jun 2003 04:00:00 EST")
 	want := time.Date(2003, 6, 10, 9, 0, 0, 0, time.UTC).UnixNano() // 04:00 -0500 == 09:00 UTC
 	if got != want {
 		t.Fatalf("named-zone pubDate = %d, want %d (04:00 EST == 09:00 UTC)", got, want)
 	}
 	// A numeric-offset form still parses.
-	if parsePubDate("Tue, 02 Jan 2024 15:04:05 +0000") == 0 {
+	if ns, _ := parsePubDate("Tue, 02 Jan 2024 15:04:05 +0000"); ns == 0 {
 		t.Fatal("numeric-offset pubDate should parse")
+	}
+}
+
+// TestTheDatesRealFeedsWrite: RFC 822 leaves the weekday and the seconds to the writer and
+// has years of two digits, and feeds go past it: a weekday that is wrong or spelled out, a
+// month in full, a zone nobody knows or none, a day alone. A date whose zone cannot be read
+// is known to its day.
+func TestTheDatesRealFeedsWrite(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2024, 1, 2, 15, 4, 5, 0, time.UTC)
+	minute, day := at.Truncate(time.Minute), at.Truncate(24*time.Hour)
+	for s, want := range map[string]struct {
+		at        time.Time
+		precision model.DatePrecision
+	}{
+		"Tue, 02 Jan 2024 15:04:05 GMT":         {at, model.DateExact},
+		"Tue, 2 Jan 2024 10:04:05 -0500":        {at, model.DateExact},
+		"02 Jan 2024 15:04:05 +0000":            {at, model.DateExact},
+		"Tue, 02 Jan 2024 15:04 GMT":            {minute, model.DateExact},
+		"02 Jan 2024 10:04 EST":                 {minute, model.DateExact},
+		"Tue, 02 Jan 24 15:04:05 GMT":           {at, model.DateExact},
+		"02 Jan 24 15:04 +0000":                 {minute, model.DateExact},
+		"Wed, 02 Jan 2024 15:04:05 GMT":         {at, model.DateExact},
+		"Tuesday, 02 January 2024 15:04:05 GMT": {at, model.DateExact},
+		"Tue,02 January 2024 10:04:05 EST":      {at, model.DateExact},
+		"2024-01-02T15:04:05Z":                  {at, model.DateExact},
+		"2024-01-02T10:04:05-05:00":             {at, model.DateExact},
+		"Tue, 02 Jan 2024 15:04:05":             {at, model.DateToDay},
+		"Tue, 02 Jan 2024 15:04:05 CEST":        {at, model.DateToDay},
+		"2024-01-02T15:04:05":                   {at, model.DateToDay},
+		"2024-01-02 15:04:05":                   {at, model.DateToDay},
+		"Tue, 02 Jan 2024":                      {day, model.DateToDay},
+		"2 January 2024":                        {day, model.DateToDay},
+		"2024-01-02":                            {day, model.DateToDay},
+	} {
+		if ns, precision := parsePubDate(s); ns != want.at.UnixNano() || precision != want.precision {
+			t.Errorf("%q = %v known to %q, want %v known to %q", s, time.Unix(0, ns).UTC(), precision, want.at, want.precision)
+		}
+	}
+	for _, s := range []string{"", " ", "yesterday", "Tue,", "Tue, 02", "15:04:05 GMT", "02 Foo 2024 15:04:05 GMT"} {
+		if ns, precision := parsePubDate(s); ns != 0 || precision != model.DateExact {
+			t.Errorf("%q = %d known to %q, want no date", s, ns, precision)
+		}
+	}
+}
+
+// TestADateWithNoTimeIsKnownToItsDay: a feed that states only the day leaves the time
+// unknown, and the episode says so.
+func TestADateWithNoTimeIsKnownToItsDay(t *testing.T) {
+	t.Parallel()
+	feed, err := ParseFeed([]byte(`<rss version="2.0"><channel><title>Show</title>
+<item><title>Day</title><guid>1</guid><pubDate>2024-01-02</pubDate></item>
+<item><title>Time</title><guid>2</guid><pubDate>2024-01-02T15:04:05Z</pubDate></item>
+<item><title>None</title><guid>3</guid></item></channel></rss>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	for i, want := range []model.FeedEpisode{
+		{PubDateNS: day.UnixNano(), PubDatePrecision: model.DateToDay, Year: 2024},
+		{PubDateNS: day.Add(15*time.Hour + 4*time.Minute + 5*time.Second).UnixNano(), Year: 2024},
+		{},
+	} {
+		if e := feed.Episodes[i]; e.PubDateNS != want.PubDateNS || e.PubDatePrecision != want.PubDatePrecision || e.Year != want.Year {
+			t.Errorf("%s: date %d known to %q in %d, want %d known to %q", e.Title, e.PubDateNS, e.PubDatePrecision, e.Year, want.PubDateNS, want.PubDatePrecision)
+		}
 	}
 }
 

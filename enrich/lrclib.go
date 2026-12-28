@@ -19,7 +19,7 @@ import (
 // flagship built-in lyrics provider and, like the other built-ins, does not cache:
 // the per-recording enrichment marker keeps a re-run from re-querying a track.
 type lrclib struct {
-	client  *netsafe.Client
+	client  *pacedClient
 	baseURL string // e.g. https://lrclib.net
 }
 

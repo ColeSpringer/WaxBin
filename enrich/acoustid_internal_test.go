@@ -39,7 +39,7 @@ func TestAcoustIDLookupPostsFormBody(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	a := &acoustID{client: netsafe.New(netsafe.Policy{}), baseURL: srv.URL, key: "testkey"}
+	a := &acoustID{client: &pacedClient{web: netsafe.New(netsafe.Policy{})}, baseURL: srv.URL, key: "testkey"}
 	// A fingerprint containing base64 specials (+ / =) must survive form encoding.
 	m, err := a.lookup(context.Background(), "AQADtMk+/=abc", 240)
 	if err != nil {
@@ -64,7 +64,7 @@ func TestAcoustIDLookupPostsFormBody(t *testing.T) {
 
 func TestAcoustIDNoKeyIsUnsupported(t *testing.T) {
 	t.Parallel()
-	a := &acoustID{client: netsafe.New(netsafe.Policy{}), baseURL: "http://unused", key: ""}
+	a := &acoustID{client: &pacedClient{web: netsafe.New(netsafe.Policy{})}, baseURL: "http://unused", key: ""}
 	if _, err := a.lookup(context.Background(), "fp", 100); !waxerr.Is(err, waxerr.CodeUnsupported) {
 		t.Fatalf("no-key lookup err = %v, want CodeUnsupported", err)
 	}
@@ -78,7 +78,7 @@ func TestAcoustIDLowScoreYieldsNoMatch(t *testing.T) {
 			"recordings":[{"id":"rec","releasegroups":[{"id":"rg"}]}]}]}`))
 	}))
 	defer srv.Close()
-	a := &acoustID{client: netsafe.New(netsafe.Policy{}), baseURL: srv.URL, key: "k"}
+	a := &acoustID{client: &pacedClient{web: netsafe.New(netsafe.Policy{})}, baseURL: srv.URL, key: "k"}
 	m, err := a.lookup(context.Background(), "fp", 100)
 	if err != nil {
 		t.Fatalf("lookup: %v", err)
@@ -100,7 +100,7 @@ func TestAcoustIDPrefersRecordingWithReleaseGroup(t *testing.T) {
 			{"id":"rec-with-rg","releasegroups":[{"id":"the-rg"}]}]}]}`))
 	}))
 	defer srv.Close()
-	a := &acoustID{client: netsafe.New(netsafe.Policy{}), baseURL: srv.URL, key: "k"}
+	a := &acoustID{client: &pacedClient{web: netsafe.New(netsafe.Policy{})}, baseURL: srv.URL, key: "k"}
 	m, err := a.lookup(context.Background(), "fp", 100)
 	if err != nil {
 		t.Fatalf("lookup: %v", err)
@@ -117,7 +117,7 @@ func TestAcoustIDErrorResponse(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"error","error":{"message":"invalid api key"}}`))
 	}))
 	defer srv.Close()
-	a := &acoustID{client: netsafe.New(netsafe.Policy{}), baseURL: srv.URL, key: "k"}
+	a := &acoustID{client: &pacedClient{web: netsafe.New(netsafe.Policy{})}, baseURL: srv.URL, key: "k"}
 	if _, err := a.lookup(context.Background(), "fp", 100); err == nil {
 		t.Fatal("an AcoustID error response should surface as an error")
 	}
@@ -180,15 +180,15 @@ func acoustService(srv *httptest.Server, st Store, bin string) *Service {
 		cfg:    Config{AcoustIDKey: "k"},
 		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		fpcalc: bin,
-		aid:    &acoustID{client: netsafe.New(netsafe.Policy{}), baseURL: srv.URL, key: "k"},
+		aid:    &acoustID{client: &pacedClient{web: netsafe.New(netsafe.Policy{})}, baseURL: srv.URL, key: "k"},
 	}
 }
 
 // resolveByFingerprint is what the fallback finds for target, where AcoustID is up.
 func resolveByFingerprint(t *testing.T, s *Service, st *runState, target model.EnrichTarget) string {
 	t.Helper()
-	got, failed := s.acoustResolveReleaseGroup(context.Background(), st, target)
-	if failed {
+	got, sf := s.acoustResolveReleaseGroup(context.Background(), st, target)
+	if sf.incomplete {
 		t.Errorf("the lookup of %s failed", target.FilePath)
 	}
 	return got

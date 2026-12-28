@@ -328,9 +328,9 @@ func TestTripIsPerProvider(t *testing.T) {
 	}
 }
 
-// warnings records the messages of every record at Warn or above, and the provider each
-// names, empty when it names none.
-type warnings struct{ msgs, providers []string }
+// warnings records the messages of every record at Warn or above, the provider each names,
+// empty when it names none, and the errors they carry.
+type warnings struct{ msgs, providers, errs []string }
 
 func (w *warnings) Enabled(context.Context, slog.Level) bool { return true }
 func (w *warnings) Handle(_ context.Context, r slog.Record) error {
@@ -338,9 +338,11 @@ func (w *warnings) Handle(_ context.Context, r slog.Record) error {
 		w.msgs = append(w.msgs, r.Message)
 		provider := ""
 		r.Attrs(func(a slog.Attr) bool {
-			if a.Key == "provider" {
+			switch a.Key {
+			case "provider":
 				provider = a.Value.String()
-				return false
+			case "err":
+				w.errs = append(w.errs, a.Value.String())
 			}
 			return true
 		})

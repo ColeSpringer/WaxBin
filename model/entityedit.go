@@ -1,5 +1,7 @@
 package model
 
+import "strings"
+
 // This file defines the vocabulary for entity-level curation: editing a field on a
 // shared entity (an artist, a release group, or an album) rather than on one item.
 // The two motivating cases are sort-name overrides (a user-chosen collation name) and
@@ -76,6 +78,27 @@ var releaseGroupTypes = map[string]bool{
 
 // ValidReleaseGroupType reports whether s is an accepted release-group type.
 func ValidReleaseGroupType(s string) bool { return releaseGroupTypes[s] }
+
+// ReleaseGroupTypeOf names the type a release group takes from MusicBrainz's primary and
+// secondary ones, as the enrichment pass records it. A compilation or a spoken record is one
+// whatever its primary type, and a primary type with no word of its own (Broadcast, Other)
+// reads as an album. No primary type is "".
+func ReleaseGroupTypeOf(primary string, secondary []string) string {
+	for _, s := range secondary {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "compilation":
+			return "compilation"
+		case "audiobook", "audio drama", "spokenword":
+			return "audiobook"
+		}
+	}
+	switch p := strings.ToLower(strings.TrimSpace(primary)); p {
+	case "", "ep", "single":
+		return p
+	default:
+		return "album"
+	}
+}
 
 // EntityEditReport records what an entity edit did beyond writing the fields it was
 // given. MergedInto names the survivor when clearing an mbid re-keyed the entity onto a

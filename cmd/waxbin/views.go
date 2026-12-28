@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/model"
@@ -46,7 +45,7 @@ func printItemTable(w io.Writer, items []*model.ItemView) error {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s",
 			v.PID, v.Title, v.Artist, v.Album, blankZero(v.TrackNo), blankZero(v.Year))
 		if withPub {
-			fmt.Fprintf(tw, "\t%s", pubDate(v.PubDateNS))
+			fmt.Fprintf(tw, "\t%s", model.FormatPubDate(v.PubDateNS, v.PubDatePrecision))
 		}
 		fmt.Fprintln(tw)
 	}
@@ -70,16 +69,6 @@ func blankZero(n int) string {
 		return ""
 	}
 	return strconv.Itoa(n)
-}
-
-// pubDate renders a publication time as a date, blank when undated. UTC, not local:
-// the stored value is a resolved instant, and the reader's zone would shift the date
-// across a day boundary for everyone west of the publisher.
-func pubDate(ns int64) string {
-	if ns == 0 {
-		return ""
-	}
-	return time.Unix(0, ns).UTC().Format("2006-01-02")
 }
 
 type libView struct {
@@ -167,8 +156,10 @@ type itemView struct {
 	PodcastExplicit bool  `json:"podcastExplicit,omitempty"`
 	Season          int   `json:"season,omitempty"`
 	PubDateNS       int64 `json:"pubDateNs,omitempty"`
+	// pubDatePrecision is the unit that date is right to within, absent for an exact one.
+	PubDatePrecision string `json:"pubDatePrecision,omitempty"`
 
-	// Everything below is kind-agnostic; the episode block above ends at pubDateNs.
+	// Everything below is kind-agnostic; the episode block above ends at pubDatePrecision.
 	Source     string `json:"source,omitempty"`
 	DurationMS int64  `json:"durationMs,omitempty"`
 	// createdAt is when the item entered the catalog (unix ns, a string as every catalog
@@ -218,7 +209,7 @@ func toItemView(v *model.ItemView) itemView {
 		TitleSort: v.TitleSort, ArtistSort: v.ArtistSort, AlbumSort: v.AlbumSort, AlbumArtistSort: v.AlbumArtistSort,
 		Composer: v.Composer, ComposerSort: v.ComposerSort, BPM: v.BPM,
 		Explicit: v.Explicit, PodcastExplicit: v.PodcastExplicit,
-		Season: v.Season, PubDateNS: v.PubDateNS, Source: string(v.Source),
+		Season: v.Season, PubDateNS: v.PubDateNS, PubDatePrecision: string(v.PubDatePrecision), Source: string(v.Source),
 		DurationMS: v.DurationMS, CreatedAt: v.CreatedAt, Codec: v.Codec, Container: v.Container,
 		SampleRate: v.SampleRate, Bitrate: v.Bitrate, FileSize: v.FileSize, Path: v.DisplayPath, FilePID: string(v.FilePID),
 		Virtual: v.Virtual, StartFrames: v.StartFrames, EndFrames: v.EndFrames,

@@ -240,6 +240,7 @@ func Open(ctx context.Context, opts Options) (*Library, error) {
 	decoder := decode.New(log)
 	ec := enrichConfig(opts.Enrichment, opts.EnrichmentProviders, opts.EnrichmentProviderList)
 	ec.FpcalcPath = fpcalc
+	ec.Pace = opts.EnrichmentPace
 	l := &Library{
 		store:     st,
 		jobs:      jobs.NewManager(st, owner, log),
