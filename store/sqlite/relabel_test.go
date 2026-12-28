@@ -160,7 +160,7 @@ func TestAMovedFileUnderANewExtentKeepsItsStanding(t *testing.T) {
 	from := file("Tome/01.mp3", "c1")
 	res := putAssigned(t, st, lib.ID, bookSpec{path: from, essence: "sha256/mp3-frames-v1:aa", content: "c1",
 		title: "Tome", author: "Author"}, new(4))
-	if err := st.LockField(ctx, res.ItemPID, model.KindLockField); err != nil {
+	if err := st.LockFields(ctx, res.ItemPID, model.Attribution{}, model.KindLockField); err != nil {
 		t.Fatal(err)
 	}
 	to := filepath.Join(filepath.Dir(filepath.Dir(from)), "Moved", "01.mp3")

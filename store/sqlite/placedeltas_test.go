@@ -64,7 +64,7 @@ func TestAChapterEditAnnouncesThePlacesItMoves(t *testing.T) {
 	}
 	marks := bookmarkPIDs(t, st, book)
 	seq, _ := st.LatestChangeSeq(ctx)
-	if err := st.SetItemChapters(ctx, book, []model.Chapter{{Title: "New"}}, model.LockUnchanged, false); err != nil {
+	if err := st.SetItemChapters(ctx, book, []model.Chapter{{Title: "New"}}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if got := updatesSince(t, st, seq, "play_state"); got[book] != 1 {

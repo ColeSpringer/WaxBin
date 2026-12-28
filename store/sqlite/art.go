@@ -972,9 +972,13 @@ func (s *Store) ArtRoles(ctx context.Context, ref model.EntityRef) ([]model.ArtR
 	}
 	whole := locks["art"]
 	for i := range out {
-		own := locks[artRoleLockField(out[i].Role)].Locked
-		out[i].RoleLocked = own
-		out[i].Locked = whole.Locked || own
+		own := locks[artRoleLockField(out[i].Role)]
+		holder := own
+		if !own.Locked {
+			holder = whole
+		}
+		out[i].RoleLocked, out[i].Locked = own.Locked, holder.Locked
+		out[i].LockSource, out[i].LockProvider = holder.LockSource, holder.LockProvider
 	}
 	// A lock with nothing attached. Synthesize the entry from the lock row alone,
 	// carrying its recorded source and timestamp rather than zero values, the way
@@ -1001,6 +1005,7 @@ func (s *Store) ArtRoles(ctx context.Context, ref model.EntityRef) ([]model.ArtR
 			Role:        role,
 			Attribution: lock.Attribution,
 			UpdatedAt:   lock.UpdatedAt, Locked: true, RoleLocked: true,
+			LockSource: lock.LockSource, LockProvider: lock.LockProvider,
 		})
 	}
 	// Role order, which the SQL already gave the stored rows and the synthesized ones
@@ -1021,11 +1026,11 @@ func (s *Store) artLockRows(ctx context.Context, entityType model.ArtEntity, ent
 	)
 	if artLockIsItemScoped(entityType) {
 		rows, err = s.rdb().QueryContext(ctx,
-			`SELECT field, locked, source, COALESCE(provider,''), updated_at FROM field_provenance
+			`SELECT field, `+artLockCols+` FROM field_provenance
 			 WHERE item_id = ? AND (field = 'art' OR field LIKE 'art.%')`, entityID)
 	} else {
 		rows, err = s.rdb().QueryContext(ctx,
-			`SELECT field, locked, source, COALESCE(provider,''), updated_at FROM entity_curation
+			`SELECT field, `+artLockCols+` FROM entity_curation
 			 WHERE entity_type = ? AND entity_id = ? AND (field = 'art' OR field LIKE 'art.%')`,
 			string(entityType), entityID)
 	}
@@ -1035,13 +1040,11 @@ func (s *Store) artLockRows(ctx context.Context, entityType model.ArtEntity, ent
 	defer rows.Close()
 	out := map[string]artLock{}
 	for rows.Next() {
-		var field, source string
-		var locked int
+		var field string
 		var lock artLock
-		if err := rows.Scan(&field, &locked, &source, &lock.Provider, &lock.UpdatedAt); err != nil {
+		if err := rows.Scan(append([]any{&field}, lock.dests()...)...); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		lock.Locked, lock.Source = locked == 1, model.ProvenanceSource(source)
 		out[field] = lock
 	}
 	if err := rows.Err(); err != nil {

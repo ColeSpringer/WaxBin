@@ -1077,7 +1077,7 @@ func TestForcedRescanCountsRederivedEditAsUpdated(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("items = %d (err %v), want 1", len(items), err)
 	}
-	if err := st.EditItemField(ctx, items[0].PID, "title", "Edited", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, items[0].PID, "title", "Edited", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 

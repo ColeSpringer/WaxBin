@@ -46,7 +46,7 @@ func seedArtWalk(t *testing.T) *artWalkCatalog {
 	set := func(typ model.ArtEntity, pid model.PID) model.ArtFront {
 		t.Helper()
 		img := pic()
-		if _, err := st.SetEntityArt(ctx, typ, pid, model.ArtRoleFront, img.Data, "", user, model.LockOf(false), false); err != nil {
+		if _, err := st.SetEntityArt(ctx, typ, pid, model.ArtRoleFront, img.Data, "", user, model.LockOf(false).By(nil), false); err != nil {
 			t.Fatalf("set %s art: %v", typ, err)
 		}
 		return model.ArtFront{SourceHash: img.Hash, Level: typ}

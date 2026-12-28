@@ -64,6 +64,8 @@ type EntityEditOptions struct {
 	// release is read as naming this one, where that keeps its song on the album. A song given
 	// the release of another album goes to that album, in its own group.
 	Lock model.LockChange
+	// LockBy is whose lock a LockOn sets, nil for the edit's own.
+	LockBy *model.Attribution
 	// Force overrides a locked entity field.
 	Force bool
 	// Source is where the values came from; empty records a user edit.
@@ -119,7 +121,7 @@ func (o EntityEditOptions) Attribution() model.Attribution {
 // entity holds changes nothing in the catalog, so the same edit with write-back pays it.
 func (l *Library) EditEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, edits map[string]string, opts EntityEditOptions) (*model.EntityEditReport, error) {
 	rep, err := l.store.EditEntityFields(ctx, entityType, entityPID, edits,
-		opts.Attribution(), opts.Lock, opts.Force)
+		opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force)
 	if err != nil {
 		return nil, err
 	}

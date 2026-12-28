@@ -129,7 +129,7 @@ func TestAMatchedAlbumAnswersWhereItsFilesAre(t *testing.T) {
 	}
 	album := albumPIDByItem(t, st, pids[0])
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": release},
-		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged, false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	for _, folder := range []string{"one", "one 2001"} {
@@ -193,7 +193,7 @@ func TestSameNamedAlbumsOrganizedIntoOneFolder(t *testing.T) {
 					continue
 				}
 				if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPIDByItem(t, st, pids[2*i]), map[string]string{"mbid": release},
-					model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged, false); err != nil {
+					model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
 					t.Fatal(err)
 				}
 				specs[2*i].mbRelease, specs[2*i+1].mbRelease = release, release
@@ -400,7 +400,7 @@ func TestAMatchedAlbumOfMixedFilesFollowsItsFolder(t *testing.T) {
 			}
 			album := albumPIDByItem(t, st, pids[0])
 			if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": x},
-				model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged, false); err != nil {
+				model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
 				t.Fatal(err)
 			}
 			specs[2].mbRelease, specs[2].content = x, specs[2].content+"x"
@@ -430,7 +430,7 @@ func movedByHand(t *testing.T, named ...bool) (*Store, *model.Library, []trackSp
 		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
 	}
 	if _, err := st.EditEntityFields(context.Background(), model.MergeAlbum, albumPIDByItem(t, st, pids[0]), map[string]string{"mbid": release},
-		userAttr, model.LockUnchanged, false); err != nil {
+		userAttr, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	for i, is := range named {

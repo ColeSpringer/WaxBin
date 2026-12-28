@@ -22,7 +22,7 @@ func TestEditNormalizesISRC(t *testing.T) {
 	})
 
 	if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{"isrc": "us-rc1-77-00001"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	var isrc string
@@ -49,7 +49,7 @@ func TestEditNormalizesISRC(t *testing.T) {
 	}
 
 	if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{"isrc": "not-an-isrc"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("malformed isrc = %v, want CodeInvalid", err)
 	}
 	// The prior value survived the rejected edit.
@@ -61,7 +61,7 @@ func TestEditNormalizesISRC(t *testing.T) {
 
 	// An empty value still clears (force past the lock the first edit set).
 	if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{"isrc": ""},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), true); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
 	if err := st.rdb().QueryRowContext(ctx,
@@ -85,7 +85,7 @@ func TestEditNormalizesBookIdentifiers(t *testing.T) {
 
 	if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{
 		"isbn": "978-0-13-468599-1", "asin": "b000fa5kk0",
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	var isbn, asin string
@@ -100,7 +100,7 @@ func TestEditNormalizesBookIdentifiers(t *testing.T) {
 
 	err := st.EditItemFields(ctx, res.ItemPID, map[string]string{
 		"isbn": "1234", "publisher": "Legit Books",
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true), false)
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false)
 	if !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("malformed isbn = %v, want CodeInvalid", err)
 	}
@@ -124,7 +124,7 @@ func TestEntityEditNormalizesBarcode(t *testing.T) {
 	albumPID := entityPIDByName(t, st, "album", "title", "Album")
 
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPID,
-		map[string]string{"barcode": "0 36000 29145 2"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+		map[string]string{"barcode": "0 36000 29145 2"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	var barcode string
@@ -146,7 +146,7 @@ func TestEntityEditNormalizesBarcode(t *testing.T) {
 	}
 
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPID,
-		map[string]string{"barcode": "12345"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+		map[string]string{"barcode": "12345"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("malformed barcode = %v, want CodeInvalid", err)
 	}
 }

@@ -16,15 +16,15 @@ import (
 // lockKindTx pins an item's kind for a put whose caller forced it against the rule, and
 // reports whether that changed the row.
 func lockKindTx(ctx context.Context, tx *sql.Tx, itemID, now int64) (bool, error) {
-	r, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, locked, updated_at)
-		VALUES (?, ?, ?, 1, ?)
-		ON CONFLICT(item_id, field) DO UPDATE SET locked = 1, updated_at = excluded.updated_at WHERE locked = 0`,
-		itemID, model.KindLockField, string(model.SourceUser), now)
-	if err != nil {
-		return false, err
-	}
-	n, err := r.RowsAffected()
-	return n > 0, err
+	return itemFieldKey(itemID, model.KindLockField).lockTx(ctx, tx, model.SourceUser, model.Attribution{Source: model.SourceUser}, now)
+}
+
+// windowedTx reports whether an item is a window of a file, a cue track.
+func windowedTx(ctx context.Context, tx *sql.Tx, itemID int64) (bool, error) {
+	var windowed bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM item_file
+		WHERE item_id = ? AND role = 'primary' AND start_frames IS NOT NULL)`, itemID).Scan(&windowed)
+	return windowed, err
 }
 
 // LockKinds pins the kind of each item pids names (source user), emitting an update for
@@ -41,9 +41,8 @@ func (s *Store) LockKinds(ctx context.Context, pids []model.PID) error {
 			if !curatableFieldForKind(kind, model.KindLockField) {
 				return waxerr.New(waxerr.CodeInvalid, op, "a "+kind+" item's kind cannot be locked")
 			}
-			var windowed bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM item_file
-				WHERE item_id = ? AND role = 'primary' AND start_frames IS NOT NULL)`, itemID).Scan(&windowed); err != nil {
+			windowed, err := windowedTx(ctx, tx, itemID)
+			if err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			if windowed {

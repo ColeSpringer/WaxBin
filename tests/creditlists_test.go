@@ -318,7 +318,7 @@ func TestTheListOfNamesFollowsARespelling(t *testing.T) {
 			l := newCreditedLibrary(t, ctx, "song.flac", tags(c.each))
 			if c.locked {
 				for _, f := range []string{"tag.ARTISTS", "tag.ALBUMARTISTS"} {
-					if err := l.lib.Lock(ctx, l.item, f); err != nil {
+					if err := l.lib.Lock(ctx, l.item, waxbin.LockOptions{}, f); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -597,7 +597,7 @@ func TestOrganizePutsAnAlbumArtistsListsBack(t *testing.T) {
 		t.Errorf("album artist Beta: ids = %q, want the one taken off the artist", got)
 	}
 	// The list stays where the catalog holds it as a tag of its own.
-	if err := lib.Lock(ctx, item, "tag.ALBUMARTISTS"); err != nil {
+	if err := lib.Lock(ctx, item, waxbin.LockOptions{}, "tag.ALBUMARTISTS"); err != nil {
 		t.Fatal(err)
 	}
 	if err := lib.EditFields(ctx, item, map[string]string{"album_artist": "Delta"}, waxbin.EditOptions{Lock: model.LockOff}); err != nil {

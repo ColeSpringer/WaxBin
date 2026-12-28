@@ -13,6 +13,9 @@
 -- they carry the artifact's own source, which may be 'sidecar' or 'feed' as well. That
 -- row is what FieldProvenance and ArtRoles report when the artifact was cleared and
 -- locked and there is nothing else left to attribute.
+--
+-- lock_source and lock_provider are whose lock it is, which need not be who gave the value: a
+-- person can lock what enrichment filled. Any source may hold a lock.
 CREATE TABLE field_provenance (
   item_id    INTEGER NOT NULL REFERENCES playable_item(id) ON DELETE CASCADE,
   field      TEXT    NOT NULL,        -- canonical field name (title|artist|album|...)
@@ -20,8 +23,11 @@ CREATE TABLE field_provenance (
   provider   TEXT,                    -- enrichment provider id, when source = enrichment
   locked     INTEGER NOT NULL DEFAULT 0,
   value      TEXT,                    -- the curated value, when set by a user edit
-  updated_at INTEGER NOT NULL,        -- unix nanoseconds
-  PRIMARY KEY (item_id, field)
+  updated_at INTEGER NOT NULL,        -- unix nanoseconds; when the value was given, which a lock leaves
+  lock_source   TEXT,                 -- who locked it, NULL while unlocked
+  lock_provider TEXT,                 -- enrichment provider id, when lock_source = enrichment
+  PRIMARY KEY (item_id, field),
+  CHECK (CASE WHEN locked = 1 THEN lock_source IS NOT NULL ELSE lock_source IS NULL AND lock_provider IS NULL END)
 );
 CREATE INDEX field_provenance_locked ON field_provenance(item_id) WHERE locked = 1;
 
@@ -46,6 +52,10 @@ CREATE INDEX field_provenance_locked ON field_provenance(item_id) WHERE locked =
 -- rather than an empty string. art_map's is NOT NULL DEFAULT '' because it keeps no
 -- such contract. Without the column an entity edit carrying a source of 'enrichment'
 -- would lose the name of the service that supplied the value.
+--
+-- lock_source and lock_provider are field_provenance's. found is 1 on a value the enrichment
+-- pass filled itself, where an edit, whoever it is attributed to, is 0: a found value gives
+-- way in a merge to one somebody edited, and an artist's found id is owed to no file.
 CREATE TABLE entity_curation (
   entity_type TEXT    NOT NULL,        -- artist|release_group|album, plus any art entity for 'art'
   entity_id   INTEGER NOT NULL,
@@ -53,9 +63,13 @@ CREATE TABLE entity_curation (
   source      TEXT    NOT NULL,        -- user|enrichment, tag on a lock with no value, plus the artifact values on the 'art' lock row
   provider    TEXT,                    -- enrichment provider id, when source = enrichment
   locked      INTEGER NOT NULL DEFAULT 0,
-  value       TEXT,                    -- the curated value, when set by a user edit
-  updated_at  INTEGER NOT NULL,        -- unix nanoseconds
-  PRIMARY KEY (entity_type, entity_id, field)
+  value       TEXT,                    -- the curated value, when set by a user edit or found
+  updated_at  INTEGER NOT NULL,        -- unix nanoseconds, as on field_provenance
+  lock_source   TEXT,                  -- who locked it, NULL while unlocked
+  lock_provider TEXT,                  -- enrichment provider id, when lock_source = enrichment
+  found       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (entity_type, entity_id, field),
+  CHECK (CASE WHEN locked = 1 THEN lock_source IS NOT NULL ELSE lock_source IS NULL AND lock_provider IS NULL END)
 );
 CREATE INDEX entity_curation_locked ON entity_curation(entity_type, entity_id) WHERE locked = 1;
 

@@ -154,7 +154,7 @@ func TestFileStandingFindsATrashedItem(t *testing.T) {
 	ctx := context.Background()
 	const path = "/lib/Author/Tome/01.mp3"
 	res := putBook(t, st, lib.ID, bookSpec{path: path, essence: "te1", content: "tc1", title: "Tome", author: "Author"})
-	if err := st.LockField(ctx, res.ItemPID, model.KindLockField); err != nil {
+	if err := st.LockFields(ctx, res.ItemPID, model.Attribution{}, model.KindLockField); err != nil {
 		t.Fatalf("lock kind: %v", err)
 	}
 	if _, err := st.TrashFile(ctx, model.TrashFileInput{FilePID: res.FilePID, TrashPath: []byte("/trash/01.mp3"), TrashDisplay: "/trash/01.mp3"}); err != nil {

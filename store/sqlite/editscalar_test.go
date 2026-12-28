@@ -20,7 +20,7 @@ func TestEditTrackScalarIdentifiers(t *testing.T) {
 		"mbid":        "b1a9c0e9-d987-4042-ae91-78d6a3267d69",
 		"compilation": "true",
 	}
-	if err := st.EditItemFields(ctx, pid, edits, model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if err := st.EditItemFields(ctx, pid, edits, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit scalars: %v", err)
 	}
 
@@ -50,7 +50,7 @@ func TestEditTrackBPM(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "bpm", "128", model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "bpm", "128", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("set bpm: %v", err)
 	}
 	var bpm int
@@ -71,13 +71,13 @@ func TestEditTrackBPM(t *testing.T) {
 	}
 
 	for _, bad := range []string{"120.5", "-3", "fast"} {
-		if err := st.EditItemField(ctx, pid, "bpm", bad, model.Attribution{Source: model.SourceUser}, model.LockOf(true), true); !waxerr.Is(err, waxerr.CodeInvalid) {
+		if err := st.EditItemField(ctx, pid, "bpm", bad, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true); !waxerr.Is(err, waxerr.CodeInvalid) {
 			t.Errorf("bpm %q = %v, want CodeInvalid", bad, err)
 		}
 	}
 
 	// An empty value clears the column back to NULL.
-	if err := st.EditItemField(ctx, pid, "bpm", "", model.Attribution{Source: model.SourceUser}, model.LockOf(true), true); err != nil {
+	if err := st.EditItemField(ctx, pid, "bpm", "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true); err != nil {
 		t.Fatalf("clear bpm: %v", err)
 	}
 	var stored sql.NullInt64
@@ -128,10 +128,10 @@ func TestEditTrackCompilationClear(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "compilation", "1", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "compilation", "1", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set compilation: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "compilation", "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), true); err != nil {
+	if err := st.EditItemField(ctx, pid, "compilation", "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), true); err != nil {
 		t.Fatalf("clear compilation: %v", err)
 	}
 	var comp int
@@ -150,14 +150,14 @@ func TestEditTrackBadValues(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "mbid", "not-a-uuid", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if err := st.EditItemField(ctx, pid, "mbid", "not-a-uuid", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("bad mbid = %v, want CodeInvalid", err)
 	}
-	if err := st.EditItemField(ctx, pid, "compilation", "maybe", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if err := st.EditItemField(ctx, pid, "compilation", "maybe", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("bad compilation = %v, want CodeInvalid", err)
 	}
 	// A book-only field is rejected on a track.
-	if err := st.EditItemField(ctx, pid, "publisher", "x", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if err := st.EditItemField(ctx, pid, "publisher", "x", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("publisher on track = %v, want CodeInvalid", err)
 	}
 }
@@ -175,7 +175,7 @@ func TestEditBookScalarFields(t *testing.T) {
 		"description": "A long description.",
 		"mbid":        "c5e3a0f1-1111-2222-3333-444455556666",
 	}
-	if err := st.EditItemFields(ctx, pid, edits, model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if err := st.EditItemFields(ctx, pid, edits, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit book scalars: %v", err)
 	}
 

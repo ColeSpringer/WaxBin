@@ -109,7 +109,7 @@ func entityColumnForField(field string) string {
 // deletes, and a merge carries curation rows but no column values, so the combination is
 // refused with CodeConflict naming the survivor rather than reported as a success that
 // wrote half of what it was asked for.
-func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, edits map[string]string, attr model.Attribution, lock model.LockChange, force bool) (*model.EntityEditReport, error) {
+func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, edits map[string]string, attr model.Attribution, lock model.LockWrite, force bool) (*model.EntityEditReport, error) {
 	const op = "store.EditEntityFields"
 	table, ok := entityTableFor(entityType)
 	if !ok {
@@ -122,21 +122,15 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 	if err != nil {
 		return nil, err
 	}
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return nil, err
 	}
 	// Validate every field name and value up front so a bad edit is rejected before any
 	// write. Iterate in a stable order so the edit is deterministic.
 	fields := make([]string, 0, len(edits))
 	for f := range edits {
-		if !model.IsEntityEditField(entityType, f) {
-			// "art" gets its own branch rather than the generic message: it is a real
-			// curatable field whose value is bytes, set through SetEntityArt.
-			if f == "art" {
-				return nil, waxerr.New(waxerr.CodeInvalid, op,
-					"art is bytes, not a scalar field: set, clear or unlock the "+string(entityType)+"'s artwork instead")
-			}
-			return nil, waxerr.New(waxerr.CodeInvalid, op, "field "+f+" is not editable on a "+string(entityType)+" entity")
+		if err := checkEntityField(entityType, f, op); err != nil {
+			return nil, err
 		}
 		fields = append(fields, f)
 	}
@@ -299,8 +293,13 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 			if err := applyEntityFieldTx(ctx, tx, entityType, table, entityID, f, norm[f]); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if err := upsertEntityCurationTx(ctx, tx, string(entityType), entityID, f, attr, norm[f], lock, now); err != nil {
+			if err := upsertEntityCurationTx(ctx, tx, string(entityType), entityID, f, attr, norm[f], lock, now, false); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if lock.Change == model.LockOff && norm[f] == "" {
+				if err := emptyUnlockedTx(ctx, tx, table, entityID, f); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
 			}
 			if entityType == model.MergeAlbum && norm[f] != "" && slices.Contains(albumMatchEvidence, f) && moved(f) {
 				newEvidence = true
@@ -336,25 +335,7 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		// Before the re-key, so the in-place and guard-skip paths are covered too; a merge
 		// deletes it again for nothing.
 		if edited && moved("mbid") {
-			var err error
-			switch entityType {
-			case model.MergeReleaseGroup:
-				err = deleteArtBackfillMarkerTx(ctx, tx, model.ArtReleaseGroup, entityID)
-				if err == nil {
-					err = clearEnrichmentArtTx(ctx, tx, model.ArtReleaseGroup, entityID)
-				}
-				if err == nil {
-					err = clearEntityMarkerTx(ctx, tx, model.EnrichReleaseGroupType, entityID)
-				}
-			case model.MergeArtist:
-				err = artistIDMovedTx(ctx, tx, entityID)
-			case model.MergeAlbum:
-				err = albumEvidenceLandedTx(ctx, tx, entityID)
-				if err == nil {
-					err = clearEnrichmentArtTx(ctx, tx, model.ArtAlbum, entityID)
-				}
-			}
-			if err != nil {
+			if err := entityIDMovedTx(ctx, tx, entityType, entityID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
@@ -467,6 +448,29 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		return nil, err
 	}
 	return rep, nil
+}
+
+// entityIDMovedTx takes back what an entity holds on the strength of an id it is losing, whether
+// to another one or to none (EditEntityFields says why).
+func entityIDMovedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64) error {
+	switch et {
+	case model.MergeArtist:
+		return artistIDMovedTx(ctx, tx, id)
+	case model.MergeReleaseGroup:
+		if err := clearEntityMarkerTx(ctx, tx, model.EnrichReleaseGroupType, id); err != nil {
+			return err
+		}
+		if err := deleteArtBackfillMarkerTx(ctx, tx, model.ArtReleaseGroup, id); err != nil {
+			return err
+		}
+		return clearEnrichmentArtTx(ctx, tx, model.ArtReleaseGroup, id)
+	case model.MergeAlbum:
+		if err := albumEvidenceLandedTx(ctx, tx, id); err != nil {
+			return err
+		}
+		return clearEnrichmentArtTx(ctx, tx, model.ArtAlbum, id)
+	}
+	return nil
 }
 
 // mbidKeyPrefix marks an entity key anchored on a MusicBrainz id rather than derived from
@@ -945,18 +949,24 @@ func refreshEntitySortKeyTx(ctx context.Context, tx *sql.Tx, entityType model.Me
 // upsertEntityCurationTx writes an entity field's curation row with the caller's
 // attribution, the curated value, and the lock the caller asked for. It mirrors
 // upsertEditProvenanceTx for the entity scope, LockUnchanged included: the stored lock
-// survives a write that formed no lock intent, and a fresh row inserts unlocked.
-func upsertEntityCurationTx(ctx context.Context, tx *sql.Tx, entityType string, entityID int64, field string, attr model.Attribution, value string, lock model.LockChange, now int64) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO entity_curation(entity_type, entity_id, field, source, provider, locked, value, updated_at)
-		VALUES (?,?,?,?,?,?,?,?)
+// survives a write that formed no lock intent, and a fresh row inserts unlocked. found says the
+// enrichment pass filled the value; an edit's row says it did not, whoever it names.
+func upsertEntityCurationTx(ctx context.Context, tx *sql.Tx, entityType string, entityID int64, field string, attr model.Attribution, value string, lock model.LockWrite, now int64, found bool) error {
+	on, lockSource, lockProvider := lockColumns(lock, attr)
+	_, err := tx.ExecContext(ctx, `INSERT INTO entity_curation(entity_type, entity_id, field, source, provider, value, updated_at, found, locked, lock_source, lock_provider)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(entity_type, entity_id, field) DO UPDATE SET
 			source=excluded.source, provider=excluded.provider,
-			locked=CASE WHEN ? THEN excluded.locked ELSE locked END,
-			value=excluded.value, updated_at=excluded.updated_at`,
-		entityType, entityID, field, string(attr.Source), nullStr(attr.Provider),
-		boolInt(lock == model.LockOn), value, now,
-		boolInt(lock != model.LockUnchanged))
+			value=excluded.value, updated_at=excluded.updated_at, found=excluded.found`+lockUpsert(lock),
+		entityType, entityID, field, string(attr.Source), nullStr(attr.Provider), value, now, found, on, lockSource, lockProvider)
 	return err
+}
+
+// foundTx records a value the enrichment pass just filled on an entity, naming provider, over
+// whatever unlocked row stood there.
+func foundTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64, field, value, provider string) error {
+	return upsertEntityCurationTx(ctx, tx, string(et), id, field,
+		model.Attribution{Source: model.SourceEnrichment, Provider: provider}, value, model.LockUnchanged.By(nil), nowNS(), true)
 }
 
 // setEntityCurationLockTx upserts the lock bit on an entity's curation field, carrying
@@ -968,22 +978,128 @@ func upsertEntityCurationTx(ctx context.Context, tx *sql.Tx, entityType string, 
 // The row it writes is not inert: ArtRoles synthesizes an entity's front entry from it
 // when the cover was cleared and locked, so the attribution recorded here is the only
 // one that read has to report.
-func setEntityCurationLockTx(ctx context.Context, tx *sql.Tx, entityType string, entityID int64, field string, attr model.Attribution, lock model.LockChange) error {
-	switch lock {
+func setEntityCurationLockTx(ctx context.Context, tx *sql.Tx, entityType string, entityID int64, field string, attr model.Attribution, lock model.LockWrite) error {
+	switch lock.Change {
 	case model.LockUnchanged:
 		return nil
 	case model.LockOn:
-		_, err := tx.ExecContext(ctx, `INSERT INTO entity_curation(entity_type, entity_id, field, source, provider, locked, updated_at)
-			VALUES (?,?,?,?,?,1,?)
+		on, lockSource, lockProvider := lockColumns(lock, attr)
+		_, err := tx.ExecContext(ctx, `INSERT INTO entity_curation(entity_type, entity_id, field, source, provider, updated_at, locked, lock_source, lock_provider)
+			VALUES (?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(entity_type, entity_id, field) DO UPDATE SET
-				source=excluded.source, provider=excluded.provider, locked=1, updated_at=excluded.updated_at`,
-			entityType, entityID, field, string(attr.Source), nullStr(attr.Provider), nowNS())
+				source=excluded.source, provider=excluded.provider, updated_at=excluded.updated_at`+lockUpsert(lock),
+			entityType, entityID, field, string(attr.Source), nullStr(attr.Provider), nowNS(), on, lockSource, lockProvider)
 		return err
 	}
 	_, err := tx.ExecContext(ctx,
 		"DELETE FROM entity_curation WHERE entity_type=? AND entity_id=? AND field=? AND (value IS NULL OR value='')",
 		entityType, entityID, field)
 	return err
+}
+
+// LockEntityFields locks fields of an artist, a release group or an album without editing them,
+// as by's, in one transaction: the entity-scoped twin of LockFields, over the fields an edit
+// takes (model.IsEntityEditField). A sort with no override takes the spelling the entity sorts by
+// as one, which the lock holds.
+func (s *Store) LockEntityFields(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, by model.Attribution, fields ...string) error {
+	const op = "store.LockEntityFields"
+	by, err := checkLockHolder(by, op)
+	if err != nil {
+		return err
+	}
+	return s.changeEntityLocks(ctx, entityType, entityPID, fields, op, func(tx *sql.Tx, table string, entityID int64, field string, now int64) (bool, error) {
+		changed, err := entityFieldKey(string(entityType), entityID, field).lockTx(ctx, tx, model.SourceTag, by, now)
+		sp, ok := spellingFor(entityType)
+		if err != nil || !changed || field != "sort" || !ok {
+			return changed, err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE entity_curation SET source = 'tag', provider = NULL,
+				value = (SELECT COALESCE(NULLIF(`+sp.col+`, ''), `+sp.nameCol+`) FROM `+table+` WHERE id = ?2)
+			WHERE entity_type = ?1 AND entity_id = ?2 AND field = 'sort' AND COALESCE(value, '') = ''`, string(entityType), entityID)
+		return true, err
+	})
+}
+
+// UnlockEntityFields clears the locks on an entity's fields in one transaction. A row that was
+// only there to carry the lock goes, and a field left empty is looked up again by the next
+// pass, whose marker says the lookup was answered while the lock refused it.
+func (s *Store) UnlockEntityFields(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, fields ...string) error {
+	const op = "store.UnlockEntityFields"
+	return s.changeEntityLocks(ctx, entityType, entityPID, fields, op, func(tx *sql.Tx, table string, entityID int64, field string, now int64) (bool, error) {
+		changed, err := entityFieldKey(string(entityType), entityID, field).unlockTx(ctx, tx)
+		if err != nil || !changed {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM entity_curation WHERE entity_type = ? AND entity_id = ? AND field = ?
+			AND locked = 0 AND source = 'tag'`, string(entityType), entityID, field); err != nil {
+			return false, err
+		}
+		if field == "sort" {
+			return true, refreshEntitySortKeyTx(ctx, tx, entityType, entityID)
+		}
+		return true, emptyUnlockedTx(ctx, tx, table, entityID, field)
+	})
+}
+
+// emptyUnlockedTx has the next enrichment pass look up a field an unlock left with no value, or a
+// group's type with the one it started as.
+func emptyUnlockedTx(ctx context.Context, tx *sql.Tx, table string, entityID int64, field string) error {
+	marker := map[string]string{"mbid": table, "type": table, "label": enrichEntityAlbumFields}[field]
+	if marker == "" {
+		return nil
+	}
+	var empty bool
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE("+field+", '') IN ('', CASE ?1 WHEN 'type' THEN 'album' ELSE '' END) FROM "+table+" WHERE id = ?2", field, entityID).Scan(&empty); err != nil || !empty {
+		return err
+	}
+	return clearEntityMarkerTx(ctx, tx, marker, entityID)
+}
+
+// changeEntityLocks runs change over each of an entity's fields in one transaction and
+// announces the entity once if any of them moved. A lock moves no value, so no member changed.
+func (s *Store) changeEntityLocks(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, fields []string, op string,
+	change func(tx *sql.Tx, table string, entityID int64, field string, now int64) (bool, error)) error {
+	table, ok := entityTableFor(entityType)
+	if !ok {
+		return waxerr.New(waxerr.CodeUnsupported, op, "entity curation is not supported for a "+string(entityType)+" entity")
+	}
+	for _, f := range fields {
+		if err := checkEntityField(entityType, f, op); err != nil {
+			return err
+		}
+	}
+	return s.writeTx(ctx, func(tx *sql.Tx) error {
+		entityID, err := entityIDByPID(ctx, tx, table, entityPID, op)
+		if err != nil {
+			return err
+		}
+		now, changed := nowNS(), false
+		for _, f := range fields {
+			c, err := change(tx, table, entityID, f, now)
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			changed = changed || c
+		}
+		if !changed {
+			return nil
+		}
+		return appendChange(ctx, tx, table, entityPID, model.OpUpdate)
+	})
+}
+
+// checkEntityField refuses a field an entity of the type does not have.
+func checkEntityField(entityType model.MergeEntity, field, op string) error {
+	switch {
+	case model.IsEntityEditField(entityType, field):
+		return nil
+	case field == "art":
+		// A real curatable field whose value is bytes, set through SetEntityArt and locked
+		// through SetArtLock.
+		return waxerr.New(waxerr.CodeInvalid, op,
+			"art is bytes, not a scalar field: set, clear, lock or unlock the "+string(entityType)+"'s artwork instead")
+	}
+	return waxerr.New(waxerr.CodeInvalid, op, "field "+field+" is not editable on a "+string(entityType)+" entity")
 }
 
 // entityFieldLockedTx reports whether an entity field is locked in entity_curation. A
@@ -1022,7 +1138,7 @@ func (s *Store) EntityCuration(ctx context.Context, entityType model.MergeEntity
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	rows, err := s.rdb().QueryContext(ctx, `SELECT field, source, COALESCE(provider,''), locked,
-		COALESCE(value,''), updated_at
+		COALESCE(lock_source,''), COALESCE(lock_provider,''), COALESCE(value,''), updated_at
 		FROM entity_curation WHERE entity_type = ? AND entity_id = ? ORDER BY field`,
 		string(entityType), entityID)
 	if err != nil {
@@ -1032,13 +1148,9 @@ func (s *Store) EntityCuration(ctx context.Context, entityType model.MergeEntity
 	var out []model.EntityCuration
 	for rows.Next() {
 		ec := model.EntityCuration{EntityType: entityType, EntityPID: entityPID}
-		var source string
-		var locked int
-		if err := rows.Scan(&ec.Field, &source, &ec.Provider, &locked, &ec.Value, &ec.UpdatedAt); err != nil {
+		if err := rows.Scan(&ec.Field, &ec.Source, &ec.Provider, &ec.Locked, &ec.LockSource, &ec.LockProvider, &ec.Value, &ec.UpdatedAt); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		ec.Source = model.ProvenanceSource(source)
-		ec.Locked = locked == 1
 		out = append(out, ec)
 	}
 	return out, rows.Err()

@@ -520,14 +520,15 @@ func oweArtistIDTx(ctx context.Context, tx *sql.Tx, artistID int64, gone string,
 
 // oweMergedArtistIDTx settles what files owe of artist ids once a merge gave an artist the
 // credits of moved: every file of the artist where somebody edited the id it holds, which can
-// have come with the merge, and else those of moved, which owe another id no longer.
-func oweMergedArtistIDTx(ctx context.Context, tx *sql.Tx, artistID int64, moved []searchItem) error {
+// have come with the merge and by's in the place of gone, and else those of moved, which owe
+// another id no longer.
+func oweMergedArtistIDTx(ctx context.Context, tx *sql.Tx, artistID int64, moved []searchItem, gone string, by model.Attribution) error {
 	var edited bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM artist a JOIN "+editedIDJoin+" WHERE a.id = ?)", artistID).Scan(&edited); err != nil {
 		return err
 	}
-	if edited {
-		return oweArtistIDTx(ctx, tx, artistID, "", model.Attribution{})
+	if edited || gone != "" {
+		return oweArtistIDTx(ctx, tx, artistID, normMBID(gone), by)
 	}
 	for _, it := range moved {
 		if err := settleArtistIDsOwedTx(ctx, tx, it.id); err != nil {
@@ -537,15 +538,16 @@ func oweMergedArtistIDTx(ctx context.Context, tx *sql.Tx, artistID int64, moved 
 	return nil
 }
 
-// editedIDJoin joins, as ec, the row of whoever edited the id an artist aliased a holds.
+// editedIDJoin joins, as ec, the row of whoever edited the id an artist aliased a holds. One the
+// pass found is no edit.
 const editedIDJoin = `entity_curation ec ON ec.entity_type = 'artist' AND ec.entity_id = a.id AND ec.field = 'mbid'
-	AND a.mbid <> '' AND ec.value = a.mbid COLLATE NOCASE`
+	AND ec.found = 0 AND a.mbid <> '' AND ec.value = a.mbid COLLATE NOCASE`
 
 // editedIDCredited is true of an item, ?1, that credits an artist whose id somebody edited, if
 // only to none. It is the cheap half of settleArtistIDOwedTx, for a put, which few items need
 // the rest of.
 const editedIDCredited = `EXISTS (SELECT 1 FROM item_contributor ic JOIN entity_curation ec ON ec.entity_type = 'artist'
-	AND ec.entity_id = ic.artist_id AND ec.field = 'mbid' WHERE ic.item_id = ?1)`
+	AND ec.entity_id = ic.artist_id AND ec.field = 'mbid' AND ec.found = 0 WHERE ic.item_id = ?1)`
 
 // settleArtistIDsOwedTx is settleArtistIDOwedTx for the files of an item whose credits moved.
 func settleArtistIDsOwedTx(ctx context.Context, tx *sql.Tx, itemID int64) error {

@@ -74,7 +74,7 @@ func TestRekindTrackToBookKeepsTheItem(t *testing.T) {
 	if _, _, err := setTag(ctx, st, pid, "MOOD", []string{"calm"}, model.Attribution{}, model.LockOn, false); err != nil {
 		t.Fatalf("custom tag: %v", err)
 	}
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, tinyPNG(t), "png", model.Attribution{}, model.LockUnchanged, false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, tinyPNG(t), "png", model.Attribution{}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("art: %v", err)
 	}
 	for field, value := range map[string]string{"album": "Edited Album", "mbid": "4e2b1b2a-0000-4000-8000-000000000001", "title": "Edited"} {
@@ -82,12 +82,12 @@ func TestRekindTrackToBookKeepsTheItem(t *testing.T) {
 			t.Fatalf("provenance %s: %v", field, err)
 		}
 	}
-	if err := st.LockField(ctx, pid, "genre"); err != nil {
+	if err := st.LockFields(ctx, pid, model.Attribution{}, "genre"); err != nil {
 		t.Fatalf("lock genre: %v", err)
 	}
 	// What only a track holds: lyrics, a book-owned key as a custom tag, an owed album, and
 	// an enrichment marker for the track's fields.
-	if err := st.SetItemLyrics(ctx, pid, &model.Lyrics{Unsynced: "la la"}, model.LockUnchanged, false); err != nil {
+	if err := st.SetItemLyrics(ctx, pid, &model.Lyrics{Unsynced: "la la"}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("lyrics: %v", err)
 	}
 	if _, _, err := setTag(ctx, st, pid, "ASIN", []string{"B000TEST"}, model.Attribution{}, model.LockOn, false); err != nil {
@@ -187,7 +187,7 @@ func TestRekindBookToTrackDropsChapters(t *testing.T) {
 	pid := putBook(t, st, lib.ID, bookSpec{path: path, essence: "rk2", content: "rkc2", title: "The Hobbit",
 		author: "Tolkien", narrators: []string{"Inglis"}, durationMS: 2000,
 		chapters: []model.Chapter{{Position: 0, Title: "One"}, {Position: 1, Title: "Two", FileStartMS: 1000}}}).ItemPID
-	if err := st.LockField(ctx, pid, "chapters"); err != nil {
+	if err := st.LockFields(ctx, pid, model.Attribution{}, "chapters"); err != nil {
 		t.Fatalf("lock chapters: %v", err)
 	}
 	res := putTrack(t, st, lib.ID, trackSpec{path: path, essence: "rk2", content: "rkc2", title: "The Hobbit",
@@ -265,7 +265,7 @@ func TestRekindHoldsBackForAKindLock(t *testing.T) {
 	const path = "/lib/Tolkien/hobbit.mp3"
 	pid := putTrack(t, st, lib.ID, trackSpec{path: path, essence: "lk1", content: "lkc1", title: "Chapter One",
 		artist: "Tolkien", album: "The Hobbit"}).ItemPID
-	if err := st.LockField(ctx, pid, model.KindLockField); err != nil {
+	if err := st.LockFields(ctx, pid, model.Attribution{}, model.KindLockField); err != nil {
 		t.Fatalf("lock kind: %v", err)
 	}
 	in := bookSpecInput(lib.ID, bookSpec{path: path, essence: "lk1", content: "lkc1", title: "The Hobbit",

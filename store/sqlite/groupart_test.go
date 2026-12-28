@@ -83,7 +83,7 @@ func TestReleaseGroupsNeedingArtHalves(t *testing.T) {
 	setRGArt(t, st, pid("Held"), model.ArtRoleFront, "held-front")
 	setRGArt(t, st, pid("HeldFull"), model.ArtRoleFront, "held-full-front")
 	fillRGAux(t, st, pid("HeldFull"))
-	if _, err := st.SetArtLock(ctx, model.ArtReleaseGroup, pid("Whole"), model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtReleaseGroup, pid("Whole"), model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 	mark := func(title string, front, aux bool) {
@@ -190,7 +190,7 @@ func TestApplyReleaseGroupArtBackfillFillsAVacantFront(t *testing.T) {
 	ctx := context.Background()
 	st, id, pid, count := groupArtFixture(t, "Vacant", "Held", "Locked")
 	setRGArt(t, st, pid("Held"), model.ArtRoleFront, "user-front")
-	if _, err := st.SetArtLock(ctx, model.ArtReleaseGroup, pid("Locked"), model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtReleaseGroup, pid("Locked"), model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 	front := func(title string) int {
@@ -256,7 +256,7 @@ func TestGroupArtMarkerClearsOnAFrontClear(t *testing.T) {
 	setRGArt(t, st, pid("FrontCleared"), model.ArtRoleFront, "front")
 	mark()
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, pid("FrontCleared"), model.ArtRoleFront, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("clear front: %v", err)
 	}
 	if n := count(`SELECT COUNT(*) FROM entity_enrichment WHERE entity_type='group_art' AND entity_id=?`, id("FrontCleared")); n != 1 ||
@@ -267,7 +267,7 @@ func TestGroupArtMarkerClearsOnAFrontClear(t *testing.T) {
 	setRGArt(t, st, pid("FrontCleared"), model.ArtRoleFront, "front-again")
 	mark()
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, pid("FrontCleared"), model.ArtRoleFront, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("clear and lock front: %v", err)
 	}
 	if n := markers(); n != 2 {

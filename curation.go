@@ -22,9 +22,9 @@ import (
 // as a user edit. Synced lines are stored in time order whatever order they are sent
 // in, lines sent at one time in the order sent, and a time outside 0 to
 // model.MaxSyncedLineMS at the nearer end (model.NormalizeSyncedLines). lock is the
-// instruction for the "lyrics" field's lock, and its zero value leaves whatever is
-// stored alone.
-func (l *Library) SetLyrics(ctx context.Context, itemPID model.PID, ly *model.Lyrics, lock model.LockChange, force bool) error {
+// instruction for the "lyrics" field's lock and whose it is (model.LockOn.By), and its
+// zero value leaves whatever is stored alone.
+func (l *Library) SetLyrics(ctx context.Context, itemPID model.PID, ly *model.Lyrics, lock model.LockWrite, force bool) error {
 	return l.store.SetItemLyrics(ctx, itemPID, ly, lock, force)
 }
 
@@ -34,9 +34,9 @@ func (l *Library) SetLyrics(ctx context.Context, itemPID model.PID, ly *model.Ly
 // across the parts, and a list read and set back stays where it was. An edit that
 // changes how long a part runs (one dropping curated chapters that held it past its
 // audio, or a last chapter ending past the book) moves resume positions and bookmarks
-// with their audio. lock is the instruction for the "chapters" field's lock, and its
-// zero value leaves whatever is stored alone.
-func (l *Library) SetChapters(ctx context.Context, itemPID model.PID, chapters []model.Chapter, lock model.LockChange, force bool) error {
+// with their audio. lock is the instruction for the "chapters" field's lock and whose it
+// is, as on SetLyrics.
+func (l *Library) SetChapters(ctx context.Context, itemPID model.PID, chapters []model.Chapter, lock model.LockWrite, force bool) error {
 	return l.store.SetItemChapters(ctx, itemPID, chapters, lock, force)
 }
 
@@ -50,6 +50,8 @@ type ArtEditOptions struct {
 	// caller that only meant to change the picture cannot clobber a pin it never read;
 	// the CLI states LockOn or LockOff explicitly.
 	Lock model.LockChange
+	// LockBy is whose lock a LockOn sets, nil for the edit's own.
+	LockBy *model.Attribution
 	// Force overrides a locked front cover for this one write. It skips the lock check
 	// and nothing else: the lock itself still follows Lock.
 	Force bool
@@ -114,7 +116,7 @@ func (l *Library) SetItemArt(ctx context.Context, itemPID model.PID, role model.
 			"write-back embeds only the front cover; set role "+string(role)+" without it")
 	}
 	stored, err := l.store.SetItemArt(ctx, itemPID, role, raw, art.NormalizeFormat(opts.Format),
-		opts.Attribution(), opts.Lock, opts.Force)
+		opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force)
 	if err != nil {
 		return err
 	}
@@ -155,7 +157,7 @@ func (l *Library) SetEntityArt(ctx context.Context, entityType model.ArtEntity, 
 			"write-back embeds only the front cover; set role "+string(role)+" without it")
 	}
 	stored, err := l.store.SetEntityArt(ctx, entityType, entityPID, role, raw, art.NormalizeFormat(opts.Format),
-		opts.Attribution(), opts.Lock, opts.Force)
+		opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force)
 	if err != nil {
 		return err
 	}
@@ -184,9 +186,10 @@ func (l *Library) ArtLocked(ctx context.Context, entityType model.ArtEntity, ent
 //
 // The report says whether the slot's own pin actually moved and whether the slot is
 // still locked afterwards, so a caller can tell an unlock that opened the slot from one
-// that released a role's pin while the entity's whole art pin kept it shut.
-func (l *Library) SetArtLock(ctx context.Context, entityType model.ArtEntity, entityPID model.PID, role model.ArtRole, lock bool) (model.ArtLockChange, error) {
-	return l.store.SetArtLock(ctx, entityType, entityPID, role, lock)
+// that released a role's pin while the entity's whole art pin kept it shut. opts.By is whose
+// lock it is, which an unlock has no use for.
+func (l *Library) SetArtLock(ctx context.Context, entityType model.ArtEntity, entityPID model.PID, role model.ArtRole, lock bool, opts LockOptions) (model.ArtLockChange, error) {
+	return l.store.SetArtLock(ctx, entityType, entityPID, role, lock, opts.By)
 }
 
 // SetArtPlaceholder marks a stored picture as standing in for a cover, or unmarks it.
@@ -274,6 +277,8 @@ type TagEditOptions struct {
 	// against a scan re-deriving it from the file. The zero value leaves the stored
 	// lock alone; the CLI states LockOn or LockOff explicitly.
 	Lock model.LockChange
+	// LockBy is whose lock a LockOn sets, nil for the edit's own.
+	LockBy *model.Attribution
 	// Force overrides a locked custom tag.
 	Force bool
 	// Source is where the values came from; empty records a user edit, and a bulk
@@ -337,7 +342,7 @@ func (l *Library) SetItemTags(ctx context.Context, itemPID model.PID, edits []mo
 			return TagsResult{}, waxerr.New(waxerr.CodeInvalid, op, msg)
 		}
 	}
-	stored, err := l.store.SetItemTags(ctx, itemPID, edits, opts.Attribution(), opts.Lock, opts.Force)
+	stored, err := l.store.SetItemTags(ctx, itemPID, edits, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force)
 	res := TagsResult{Tags: stored}
 	if err != nil || !opts.WriteBack {
 		return res, err

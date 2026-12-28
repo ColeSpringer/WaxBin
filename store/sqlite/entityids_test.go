@@ -27,7 +27,7 @@ func TestAFileNamingOnlyItsGroupLandsOnItsAlbum(t *testing.T) {
 	rg := model.PID(scalarStr(t, st, "SELECT pid FROM release_group"))
 	const group = "dddddddd-dddd-dddd-dddd-dddddddddddd"
 	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rg, map[string]string{"mbid": group},
-		model.Attribution{Source: model.SourceUser}, model.LockOff, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
 		t.Fatalf("set the group's id: %v", err)
 	}
 	putTrack(t, st, lib.ID, spec("1", "c1-retagged", group))
@@ -78,10 +78,10 @@ func TestATrackJoiningAnAlbumOwesTheIDsAUserSet(t *testing.T) {
 	album := albumPID(t, st)
 	rg := model.PID(scalarStr(t, st, "SELECT pid FROM release_group"))
 	user := model.Attribution{Source: model.SourceUser}
-	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": release}, user, model.LockOn, false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": release}, user, model.LockOn.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rg, map[string]string{"mbid": group}, user, model.LockOn, false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rg, map[string]string{"mbid": group}, user, model.LockOn.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	bare := putTrack(t, st, lib.ID, spec("2", "", ""))
@@ -107,7 +107,7 @@ func TestATrackJoiningAnAlbumOwesTheIDsAUserSet(t *testing.T) {
 	}
 	moved := putTrack(t, st, lib.ID, other("4"))
 	merged := putTrack(t, st, lib.ID, other("5"))
-	if err := st.EditItemFields(ctx, moved.ItemPID, map[string]string{"album": "One"}, user, model.LockOn, false); err != nil {
+	if err := st.EditItemFields(ctx, moved.ItemPID, map[string]string{"album": "One"}, user, model.LockOn.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	two := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE title = 'Two'"))
@@ -161,11 +161,10 @@ func TestAHeldAlbumWithNoGroupHoldsNoOtherGroupsID(t *testing.T) {
 	}
 }
 
-// TestAUserRowNamingAnotherIDOwesNothing: the survivor of a merge holds the id its
-// files name, and the loser's id, set by a user, came with the merge on a row of its
-// own. The row names another id than the album holds, so it says nothing of the
-// album's id: no file is owed it as a user's.
-func TestAUserRowNamingAnotherIDOwesNothing(t *testing.T) {
+// TestAMergedAlbumsFilesOweTheIDAPersonGave: the survivor of a merge has the id its files name,
+// and the loser one a person set. That is the album's from then on, and each song of it whose
+// file says another owes it, one that joins later included.
+func TestAMergedAlbumsFilesOweTheIDAPersonGave(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st, lib := entityFixture(t)
@@ -182,7 +181,7 @@ func TestAUserRowNamingAnotherIDOwesNothing(t *testing.T) {
 	}
 	one, two := pidOf(survivor.ItemPID), pidOf(loser.ItemPID)
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, two, map[string]string{"mbid": set},
-		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.wdb().ExecContext(ctx, "DELETE FROM file_diagnostic WHERE code = ?", string(model.DiagTagWriteOwed)); err != nil {
@@ -191,10 +190,17 @@ func TestAUserRowNamingAnotherIDOwesNothing(t *testing.T) {
 	if _, err := st.MergeEntity(ctx, model.MergeAlbum, one, two); err != nil {
 		t.Fatal(err)
 	}
-	putTrack(t, st, lib.ID, spec("3", "One", ""))
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM file_diagnostic WHERE code = ? AND tag_key = ?",
-		string(model.DiagTagWriteOwed), model.OwedAlbumMBID); n != 0 {
-		t.Errorf("%d files owe the album's id as a user's, want none: the user's row names another id", n)
+	joined := putTrack(t, st, lib.ID, spec("3", "One", tagged))
+	if got := scalarStr(t, st, "SELECT mbid FROM album WHERE pid = ?", string(one)); got != set {
+		t.Errorf("the album's id = %q, want the person's", got)
+	}
+	if got := pidOf(joined.ItemPID); got != one {
+		t.Errorf("the song that joined is on %s, want %s", got, one)
+	}
+	for name, f := range map[string]*model.ScanItemResult{"the survivor's own": survivor, "the one that joined": joined} {
+		if keys, err := owedKeysOf(ctx, st, f.FilePID); err != nil || !slices.Contains(keys, model.OwedAlbumMBID) {
+			t.Errorf("%s file owes %v (err %v), want the album's id", name, keys, err)
+		}
 	}
 }
 
@@ -236,7 +242,7 @@ func TestAMergeOwesAGainedIDToTheSurvivorsOwnMembers(t *testing.T) {
 	} {
 		loser := put(tc.name+"1", "Lose"+tc.name, "Lost "+tc.name)
 		survivor := put(tc.name+"2", "Keep"+tc.name, "Kept "+tc.name)
-		if _, err := st.EditEntityFields(ctx, tc.et, of(loser, tc.col), map[string]string{"mbid": tc.id}, user, model.LockOn, false); err != nil {
+		if _, err := st.EditEntityFields(ctx, tc.et, of(loser, tc.col), map[string]string{"mbid": tc.id}, user, model.LockOn.By(nil), false); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.SettleTagWriteOwed(ctx, loser.FilePID, []string{tc.key}); err != nil {
@@ -326,7 +332,7 @@ func newGroupHeld(t *testing.T, specs ...trackSpec) *groupHeld {
 			}
 		}
 	}
-	if _, err := g.st.EditEntityFields(ctx, model.MergeReleaseGroup, g.group(t, g.pids[0]), map[string]string{"mbid": heldGroup}, userAttr, model.LockUnchanged, false); err != nil {
+	if _, err := g.st.EditEntityFields(ctx, model.MergeReleaseGroup, g.group(t, g.pids[0]), map[string]string{"mbid": heldGroup}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	for i := range g.specs {
@@ -407,14 +413,14 @@ func TestAMergedSongItsGroupHoldsFollowsARenamedAlbum(t *testing.T) {
 		g.read(t, i, func(s *trackSpec) { s.path = "/lib/Bonus renamed/" + s.title + ".flac" })
 	}
 	g.want(t, "its folder renamed")
-	if _, err := g.st.RenameEntity(ctx, model.MergeAlbum, g.album, map[string]string{"album": "Bonus"}, userAttr, model.LockUnchanged, false); err != nil {
+	if _, err := g.st.RenameEntity(ctx, model.MergeAlbum, g.album, map[string]string{"album": "Bonus"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	for i := range g.specs {
 		g.specs[i].album = "Bonus"
 	}
 	g.want(t, "the album renamed")
-	if _, err := g.st.RenameEntity(ctx, model.MergeArtist, entityPID(t, g.st, "artist", "Alfa"), map[string]string{"name": "Alpha"}, userAttr, model.LockUnchanged, false); err != nil {
+	if _, err := g.st.RenameEntity(ctx, model.MergeArtist, entityPID(t, g.st, "artist", "Alfa"), map[string]string{"name": "Alpha"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("rename the artist: %v", err)
 	}
 	for i := range g.specs {
@@ -523,7 +529,7 @@ func TestASongItsGroupHoldsFollowsItsAlbumToAnotherGroup(t *testing.T) {
 				putTrack(t, g.st, g.lib.ID, beside)
 				g.read(t, 0, func(s *trackSpec) { s.mbReleaseGroup = "" })
 				if how == "renamed" {
-					if err := g.st.EditItemFields(ctx, g.pids[0], map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged, false); err != nil {
+					if err := g.st.EditItemFields(ctx, g.pids[0], map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -582,7 +588,7 @@ func TestADetachedSongReadAgainLeavesTheOthers(t *testing.T) {
 	}
 	own := albumPIDByItem(t, st, pids[3])
 	// An edit of its other fields is no edit of its album.
-	if err := st.EditItemFields(ctx, pids[3], map[string]string{"title": "Fourth"}, userAttr, model.LockOn, false); err != nil {
+	if err := st.EditItemFields(ctx, pids[3], map[string]string{"title": "Fourth"}, userAttr, model.LockOn.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	specs[2].content += "x"

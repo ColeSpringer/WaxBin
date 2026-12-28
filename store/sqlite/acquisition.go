@@ -255,9 +255,9 @@ func putAcquisitionTx(ctx context.Context, tx *sql.Tx, itemID int64, itemPID mod
 // the curation surfaces use where the automatic writers skip in silence. lock is applied
 // after the write, and LockUnchanged is its zero value the way it is on every other
 // curation verb.
-func (s *Store) SetAcquisition(ctx context.Context, itemPID model.PID, in model.AcquisitionInput, lock model.LockChange, force bool) error {
+func (s *Store) SetAcquisition(ctx context.Context, itemPID model.PID, in model.AcquisitionInput, lock model.LockWrite, force bool) error {
 	const op = "store.SetAcquisition"
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return err
 	}
 	if in.SourceType == model.SourceLocal {
@@ -359,13 +359,13 @@ func acquisitionTagStateTx(ctx context.Context, tx *sql.Tx, itemID int64) (strin
 // LockOff is the explicit opt-out. SetItemTags' clear is the precedent for a clear owning
 // its own lock rule, and it points the other way: a locked-empty custom tag would block a
 // later re-set from the file, while a locked-empty acquisition is exactly the point.
-func (s *Store) ClearAcquisition(ctx context.Context, itemPID model.PID, lock model.LockChange, force bool) error {
+func (s *Store) ClearAcquisition(ctx context.Context, itemPID model.PID, lock model.LockWrite, force bool) error {
 	const op = "store.ClearAcquisition"
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return err
 	}
-	if lock == model.LockUnchanged {
-		lock = model.LockOn
+	if lock.Change == model.LockUnchanged {
+		lock.Change = model.LockOn
 	}
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
 		itemID, kind, err := itemIDKindByPIDTx(ctx, tx, itemPID, op)
@@ -388,10 +388,18 @@ func (s *Store) ClearAcquisition(ctx context.Context, itemPID model.PID, lock mo
 		// done, so it returns before both the lock refusal and the delta. That keeps the
 		// verb idempotent, which the batch contract above promises and which the default
 		// lock would otherwise break: the first clear locks, and the second would meet its
-		// own predecessor's lock with CodeLocked. It is setLock's idempotence guard, on
-		// the pair of things this verb writes rather than on the lock alone.
-		if !hasRow && wasLocked == (lock == model.LockOn) {
-			return nil
+		// own predecessor's lock with CodeLocked. Whose lock it is may still move, as it does
+		// for a lock on a locked field (LockFields).
+		user := model.Attribution{Source: model.SourceUser}
+		if !hasRow && wasLocked == (lock.Change == model.LockOn) {
+			if !wasLocked {
+				return nil
+			}
+			changed, err := itemFieldKey(itemID, "acquisition").lockTx(ctx, tx, model.SourceUser, lock.Holder(user), nowNS())
+			if err != nil || !changed {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			return appendChange(ctx, tx, "item", itemPID, model.OpUpdate)
 		}
 		if wasLocked && !force {
 			return waxerr.New(waxerr.CodeLocked, op, "acquisition is locked (use force to override)")
@@ -400,12 +408,11 @@ func (s *Store) ClearAcquisition(ctx context.Context, itemPID model.PID, lock mo
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if hasRow {
-			if err := noteOwedItemTx(ctx, tx, itemID, kind, []string{model.OwedAcquisition}, model.Attribution{Source: model.SourceUser}); err != nil {
+			if err := noteOwedItemTx(ctx, tx, itemID, kind, []string{model.OwedAcquisition}, user); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
-		if err := setCurationLockTx(ctx, tx, itemID, "acquisition",
-			model.Attribution{Source: model.SourceUser}, lock); err != nil {
+		if err := setCurationLockTx(ctx, tx, itemID, "acquisition", user, lock); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		return appendChange(ctx, tx, "item", itemPID, model.OpUpdate)

@@ -244,11 +244,11 @@ func TestAlbumArtDoesNotReuseWhenTheGroupFrontChangedUnderTheRecord(t *testing.T
 	rgPID := model.PID(scalarStr(t, db, "SELECT pid FROM release_group WHERE title='Wish You Were Here'"))
 	alPID := model.PID(scalarStr(t, db, "SELECT pid FROM album WHERE title='Wish You Were Here'"))
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, rgPID, model.ArtRoleFront, otherPNG(t), "",
-		model.Attribution{Source: model.SourceEnrichment, Provider: "coverartarchive"}, model.LockOf(false), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "coverartarchive"}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("replace the group front: %v", err)
 	}
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, alPID, model.ArtRoleFront, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("clear the album front: %v", err)
 	}
 
@@ -274,7 +274,7 @@ func TestAlbumArtDoesNotReuseAHandSetGroupCover(t *testing.T) {
 
 	rgPID := model.PID(scalarStr(t, roDB(t, dbPath), "SELECT pid FROM release_group WHERE title='Wish You Were Here'"))
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, rgPID, model.ArtRoleFront, otherPNG(t), "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("hand-set the group front: %v", err)
 	}
 
@@ -309,7 +309,7 @@ func TestAlbumArtReuseIgnoresForce(t *testing.T) {
 	}
 	alPID := model.PID(scalarStr(t, roDB(t, dbPath), "SELECT pid FROM album WHERE title='Wish You Were Here'"))
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, alPID, model.ArtRoleFront, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("clear the album front: %v", err)
 	}
 
@@ -440,7 +440,7 @@ func TestForcedGroupFetchIsUnconditionalForAHandSetFront(t *testing.T) {
 	}
 	rgPID := model.PID(scalarStr(t, roDB(t, dbPath), "SELECT pid FROM release_group WHERE title='Wish You Were Here'"))
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, rgPID, model.ArtRoleFront, otherPNG(t), "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("hand-set the group front: %v", err)
 	}
 

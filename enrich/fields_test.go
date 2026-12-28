@@ -172,11 +172,11 @@ func TestTrackFieldsRespectsLocksAndFilledValues(t *testing.T) {
 
 	// A curated isrc, locked, plus a composer the scan would have written.
 	if err := st.EditItemFields(ctx, pid, map[string]string{"isrc": "USRC17607839"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("lock the isrc: %v", err)
 	}
 	if err := st.EditItemFields(ctx, pid, map[string]string{"composer": "Gilmour"},
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("set the composer: %v", err)
 	}
 
@@ -529,7 +529,7 @@ func TestAlbumFieldsRespectsLocks(t *testing.T) {
 
 	// A locked-empty year on one member. It carries no value, so the vacancy test still
 	// passes and only the lock probe keeps the fill off it.
-	if err := st.LockField(ctx, pidB, "year"); err != nil {
+	if err := st.LockFields(ctx, pidB, model.Attribution{}, "year"); err != nil {
 		t.Fatalf("lock the year: %v", err)
 	}
 	mock := albumFieldsMock(t, map[string]string{"label": "Harvest", "year": "1975"}, nil)
@@ -608,7 +608,7 @@ func TestAlbumFieldsFillsAnAlbumWhoseMembersLostTheirYear(t *testing.T) {
 	seedTrackRelease(t, st, lib.ID, "/lib/b.mp3", "ess-b", "Two", "Pink Floyd", "Wish You Were Here", relMBID, 0)
 	db := roDB(t, dbPath)
 	if err := st.EditItemFields(ctx, pidA, map[string]string{"year": ""},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("clear the year: %v", err)
 	}
 	if got := scalarStr(t, db, "SELECT COALESCE(CAST(year AS TEXT),'') FROM album"); got != "" {

@@ -727,7 +727,7 @@ func TestGroupRefreshLeavesTheAuxProvidersToTheBackfill(t *testing.T) {
 	rgPID := model.PID(scalarStr(t, roDB(t, dbPath), "SELECT pid FROM release_group"))
 	for _, role := range append([]model.ArtRole{model.ArtRoleFront}, model.AuxArtRoles()...) {
 		if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, rgPID, role, pngBytes(t), "png",
-			model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+			model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 			t.Fatalf("set %s: %v", role, err)
 		}
 	}

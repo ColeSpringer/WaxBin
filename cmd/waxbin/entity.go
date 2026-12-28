@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -36,13 +37,14 @@ func newEntityCmd(g *globals) *cobra.Command {
 			"Album fields: sort, mbid, barcode, label, catalog_number, media, country.\n" +
 			"`entity rename` is the other verb: those fields never key an entity, while a " +
 			"rename moves the key itself. Renamable types: album, release_group, artist.\n" +
+			"`entity lock` and `entity unlock` lock and unlock those fields as they stand.\n" +
 			"`entity info` reads those three plus genre and series.\n" +
 			"Star-able types (star/rate/state/stars/ratings): artist, release_group, album, genre.\n" +
 			"`entity folds` and `entity unfold` list and forget the keys folded into an " +
 			"entity: artist, release_group, album, genre, series.",
 	}
 	cmd.AddCommand(
-		newEntityEditCmd(g), newEntityRenameCmd(g), newEntityShowCmd(g), newEntityInfoCmd(g),
+		newEntityEditCmd(g), newEntityLockCmd(g, true), newEntityLockCmd(g, false), newEntityRenameCmd(g), newEntityShowCmd(g), newEntityInfoCmd(g),
 		newEntityListCmd(g),
 		newEntityStarCmd(g), newEntityRateCmd(g), newEntityStateCmd(g), newEntityStarsCmd(g), newEntityRatingsCmd(g),
 		newEntityFoldsCmd(g), newEntityUnfoldCmd(g),
@@ -231,6 +233,72 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")
 	f.BoolVar(&force, "force", false, "override a locked entity field")
 	f.BoolVar(&writeBack, "write-back", false, "also fan the values across the entity's member files' on-disk tags")
+	return cmd
+}
+
+// newEntityLockCmd builds `entity lock` or `entity unlock`, which leave the values alone.
+func newEntityLockCmd(g *globals, lock bool) *cobra.Command {
+	var holder lockHolder
+	verb, past := "lock", "locked"
+	short := "Lock an entity's fields as they stand"
+	long := "Locks fields of an artist, a release group or an album without editing them, so an " +
+		"enrichment pass leaves them alone and `entity edit` needs --force. The fields are " +
+		"those `entity edit` takes. A field with no value is held empty, and a sort with no " +
+		"override at the spelling the entity sorts by now. A lock on an album's or a release " +
+		"group's mbid holds its songs too (see `entity edit --help`). `enrich --write-tags` " +
+		"leaves a locked value out of the files; `entity edit --write-back --force` with the " +
+		"same value puts it there. The lock is recorded as yours, over one that stood there " +
+		"already, and `entity show` names it beside where the value came from. For the artwork, " +
+		"use `waxbin art lock --type <entity>`."
+	if !lock {
+		verb, past = "unlock", "unlocked"
+		short = "Clear locks on an entity's fields"
+		long = "Clears the lock on fields of an artist, a release group or an album and leaves their " +
+			"values as they are, but for a sort only the lock held, which goes by the files again. " +
+			"An enrichment pass may write them again, and looks up the ones that have no value. " +
+			"For the artwork, use `waxbin art unlock --type <entity>`."
+	}
+	cmd := &cobra.Command{
+		Use:   verb + " <type> <pid> <field>...",
+		Short: short,
+		Long:  long,
+		Args:  cobra.MinimumNArgs(3),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			et, pid, fields := model.MergeEntity(args[0]), model.PID(args[1]), args[2:]
+			if !model.EntityEditable(et) {
+				return waxerr.New(waxerr.CodeInvalid, "entity "+verb, fmt.Sprintf("unknown or non-editable entity type %q (want artist, release_group, or album)", args[0]))
+			}
+			opts, err := holder.options("entity " + verb)
+			if err != nil {
+				return err
+			}
+			m, _, err := g.openMutator(cmd)
+			if err != nil {
+				return err
+			}
+			defer m.Close()
+			if lock {
+				err = m.LockEntity(ctx(cmd), et, pid, opts, fields...)
+			} else {
+				err = m.UnlockEntity(ctx(cmd), et, pid, fields...)
+			}
+			if err != nil {
+				if slices.Contains(fields, "art") && waxerr.Is(err, waxerr.CodeInvalid) {
+					return withHint(err, fmt.Sprintf("use `waxbin art %s %s --type %s`", verb, pid, et))
+				}
+				return err
+			}
+			return reply(cmd, g, struct {
+				Type   string    `json:"type"`
+				PID    model.PID `json:"pid"`
+				Fields []string  `json:"fields"`
+				Locked bool      `json:"locked"`
+			}{string(et), pid, fields, lock}, fmt.Sprintf("%s %s on %s %s\n", past, strings.Join(fields, ", "), et, pid))
+		},
+	}
+	if lock {
+		holder.flags(cmd)
+	}
 	return cmd
 }
 
@@ -528,10 +596,13 @@ func newEntityShowCmd(g *globals) *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(out(cmd), 0, 2, 2, ' ', 0)
-			fmt.Fprintln(tw, "FIELD\tSOURCE\tLOCKED\tVALUE")
+			fmt.Fprintln(tw, "FIELD\tSOURCE\tLOCKED BY\tVALUE")
 			for _, r := range rows {
-				fmt.Fprintf(tw, "%s\t%s\t%t\t%s\n",
-					r.Field, attribution(r.Source, r.Provider, ""), r.Locked, r.Value)
+				lock := "-"
+				if r.Locked {
+					lock = attribution(r.LockSource, r.LockProvider, "")
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Field, attribution(r.Source, r.Provider, ""), lock, r.Value)
 			}
 			return tw.Flush()
 		},
@@ -969,18 +1040,21 @@ func toEntityPageView(p *read.EntityPage) entityPageView {
 
 // entityCurationView is the JSON shape for an entity_curation row.
 type entityCurationView struct {
-	Field    string `json:"field"`
-	Source   string `json:"source"`
-	Provider string `json:"provider,omitempty"`
-	Locked   bool   `json:"locked"`
-	Value    string `json:"value"`
+	Field        string `json:"field"`
+	Source       string `json:"source"`
+	Provider     string `json:"provider,omitempty"`
+	Locked       bool   `json:"locked"`
+	LockSource   string `json:"lockSource,omitempty"`
+	LockProvider string `json:"lockProvider,omitempty"`
+	Value        string `json:"value"`
 }
 
 func entityCurationViews(rows []model.EntityCuration) []entityCurationView {
 	out := make([]entityCurationView, len(rows))
 	for i, r := range rows {
 		out[i] = entityCurationView{
-			Field: r.Field, Source: string(r.Source), Provider: r.Provider, Locked: r.Locked, Value: r.Value,
+			Field: r.Field, Source: string(r.Source), Provider: r.Provider, Locked: r.Locked,
+			LockSource: string(r.LockSource), LockProvider: r.LockProvider, Value: r.Value,
 		}
 	}
 	return out

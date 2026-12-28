@@ -283,7 +283,7 @@ func TestARecordingIDWrittenBackKeepsTheItem(t *testing.T) {
 	if err := lib.SetItemArt(ctx, pid, model.ArtRoleFront, coverPNG(t), waxbin.ArtEditOptions{Lock: model.LockOff}); err != nil {
 		t.Fatal(err)
 	}
-	if err := lib.SetLyrics(ctx, pid, &model.Lyrics{Unsynced: "la la"}, model.LockOn, false); err != nil {
+	if err := lib.SetLyrics(ctx, pid, &model.Lyrics{Unsynced: "la la"}, model.LockOn.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := lib.Playback().SetStar(ctx, "", pid, true, nil); err != nil {

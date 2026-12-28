@@ -28,6 +28,8 @@ type RenameOptions struct {
 	// moved credit's own credit.<role> lock. The default locks both, so an artist rename
 	// leaves every item whose credit it rewrote needing Force to have that role set again.
 	Lock model.LockChange
+	// LockBy is whose lock a LockOn sets, nil for the edit's own.
+	LockBy *model.Attribution
 	// Force overrides a locked keying field, or a locked credit role, on a member.
 	Force bool
 	// Source is where the values came from; empty records a user edit.
@@ -98,7 +100,7 @@ func (o RenameOptions) Attribution() model.Attribution {
 func (l *Library) RenameEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID,
 	fields map[string]string, opts RenameOptions) (*model.EntityRenameReport, error) {
 	rep, err := l.store.RenameEntity(ctx, entityType, entityPID, fields,
-		opts.Attribution(), opts.Lock, opts.Force)
+		opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force)
 	if err != nil {
 		return nil, err
 	}

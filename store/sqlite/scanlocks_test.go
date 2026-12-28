@@ -53,7 +53,7 @@ func TestScanForcePreservesLockedBPM(t *testing.T) {
 	putTrack(t, st, lib.ID, orig)
 	pid := itemPID(t, st)
 
-	if err := st.EditItemField(ctx, pid, "bpm", "128", model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "bpm", "128", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit bpm: %v", err)
 	}
 
@@ -97,7 +97,7 @@ func TestScanForcePreservesLockedTrackFields(t *testing.T) {
 
 	// Curate a rename, re-artist, re-genre, and an identifier; all locked.
 	edits := map[string]string{"title": "Renamed", "artist": "Beta", "genre": "Jazz", "isrc": "USRC17607839"}
-	if err := st.EditItemFields(ctx, pid, edits, model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if err := st.EditItemFields(ctx, pid, edits, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 
@@ -164,7 +164,7 @@ func TestScanForcePreservesLockedCredits(t *testing.T) {
 	}
 	putTrack(t, st, lib.ID, orig)
 	tpid := itemPID(t, st)
-	if _, _, err := st.SetItemCredits(ctx, tpid, model.RoleComposer, []string{"Curated Composer"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, tpid, model.RoleComposer, []string{"Curated Composer"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
 		t.Fatalf("set composer credit: %v", err)
 	}
 	forced := orig
@@ -190,7 +190,7 @@ func TestScanForcePreservesLockedCredits(t *testing.T) {
 	if err := st.rdb().QueryRowContext(ctx, "SELECT pid FROM playable_item WHERE kind='book' LIMIT 1").Scan(&bpid); err != nil {
 		t.Fatalf("book pid: %v", err)
 	}
-	if _, _, err := st.SetItemCredits(ctx, model.PID(bpid), model.RoleTranslator, []string{"Terry Translator"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, model.PID(bpid), model.RoleTranslator, []string{"Terry Translator"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
 		t.Fatalf("set translator credit: %v", err)
 	}
 	rescanBookForce(t, st, lib.ID, "be1", "bc2")
@@ -226,7 +226,7 @@ func TestScanForcePreservesLockedBookFields(t *testing.T) {
 	bpid := model.PID(pid)
 
 	if err := st.EditItemFields(ctx, bpid, map[string]string{"author": "Mary Writer", "publisher": "Recorded Books"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit book: %v", err)
 	}
 
@@ -357,7 +357,7 @@ func TestForcedRescanRederivesUnlockedEditedField(t *testing.T) {
 		title: "Song", artist: "Alpha", albumArt: "Alpha", album: "One", genre: "Hip-Hop/Rap",
 	}
 	pid := putTrack(t, st, lib.ID, spec).ItemPID
-	if err := st.EditItemField(ctx, pid, "genre", "Hip Hop", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "genre", "Hip Hop", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 	seq, _ := st.LatestChangeSeq(ctx)
@@ -394,7 +394,7 @@ func TestForcedRescanKeepsWrittenBackEdit(t *testing.T) {
 	}
 	first := putTrack(t, st, lib.ID, spec)
 	pid := first.ItemPID
-	if err := st.EditItemField(ctx, pid, "genre", "Hip Hop", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "genre", "Hip Hop", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 	// The write-back rewrote the file and recorded its new state, as writeBackFiles does.
@@ -443,7 +443,7 @@ func TestForcedRescanHealsStaleProvenance(t *testing.T) {
 		title: "Song", artist: "Alpha", albumArt: "Alpha", album: "One", genre: "Hip-Hop/Rap",
 	}
 	pid := putTrack(t, st, lib.ID, spec).ItemPID
-	if err := st.EditItemField(ctx, pid, "genre", "Hip Hop", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "genre", "Hip Hop", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 	if _, err := st.wdb().ExecContext(ctx, `UPDATE track SET genre = 'Hip-Hop/Rap'
@@ -514,7 +514,7 @@ func TestForcedRescanClearsCatalogOnlyComposerCredit(t *testing.T) {
 	}
 	pid := putTrack(t, st, lib.ID, spec).ItemPID
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Curated Composer"},
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false, false); err != nil {
 		t.Fatalf("set composer credit: %v", err)
 	}
 	seq, _ := st.LatestChangeSeq(ctx)
@@ -557,7 +557,7 @@ func TestForcedRescanRederivesBookTitle(t *testing.T) {
 		title: "The Book", author: "Jane Author", narrators: []string{"Ned Narrator"},
 	}
 	pid := putBook(t, st, lib.ID, spec).ItemPID
-	if err := st.EditItemField(ctx, pid, "title", "Edited Title", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "title", "Edited Title", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit title: %v", err)
 	}
 	seq, _ := st.LatestChangeSeq(ctx)
@@ -603,7 +603,7 @@ func TestIgnoreLocksRescanKeepsLockDropsValue(t *testing.T) {
 		t.Fatalf("put: %v", err)
 	}
 	pid := res.ItemPID
-	if err := st.EditItemField(ctx, pid, "genre", "Jazz", user, model.LockOn, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "genre", "Jazz", user, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 	if _, _, err := setTag(ctx, st, pid, "MOOD", []string{"chill"}, user, model.LockOn, false); err != nil {
@@ -652,7 +652,7 @@ func TestScanForcePreservesLockedTotals(t *testing.T) {
 		t.Fatalf("put: %v", err)
 	}
 	if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{"track_total": "10", "disc_total": "2"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("edit totals: %v", err)
 	}
 	in.PreserveLocks = true
@@ -683,7 +683,7 @@ func TestScanForceKeepsLockedNumberPastTheFileTotal(t *testing.T) {
 		t.Fatalf("put: %v", err)
 	}
 	if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{"track_no": "7", "disc_no": "2"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("renumber: %v", err)
 	}
 	in.PreserveLocks = true
@@ -709,13 +709,13 @@ func TestBookScanSettlesOwedRows(t *testing.T) {
 	spec := bookSpec{path: "/lib/Author/Book/book.m4b", essence: "be1", content: "bc1",
 		title: "The Book", author: "Jane Author", narrators: []string{"Ned Narrator"}}
 	pid := putBook(t, st, lib.ID, spec).ItemPID
-	if err := st.EditItemField(ctx, pid, "narrator", "Other Reader", user, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "narrator", "Other Reader", user, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit narrator: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "publisher", "House", user, model.LockOn, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "publisher", "House", user, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("edit publisher: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "title", "Edited Title", user, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "title", "Edited Title", user, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit title: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM file_diagnostic WHERE code = 'tag_write_owed'"); n != 3 {
@@ -757,10 +757,10 @@ func TestContentChangedBookRescanRetiresReDerivedProvenance(t *testing.T) {
 	if err := st.rdb().QueryRowContext(ctx, "SELECT narrator FROM book WHERE item_id = ?", itemID).Scan(&fileNarrator); err != nil {
 		t.Fatalf("narrator: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "narrator", "Other Reader", user, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "narrator", "Other Reader", user, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit narrator: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "subtitle", "Kept", user, model.LockOn, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "subtitle", "Kept", user, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("edit subtitle: %v", err)
 	}
 	if err := st.ApplyItemFields(ctx, model.ItemFieldsEnrichment{
@@ -815,10 +815,10 @@ func TestForcedRescanRederivesBookFields(t *testing.T) {
 	spec := bookSpec{path: "/lib/Author/Book/book.m4b", essence: "be1", content: "bc1",
 		title: "The Book", author: "Jane Author", narrators: []string{"Ned Narrator"}, series: "Saga"}
 	pid := putBook(t, st, lib.ID, spec).ItemPID
-	if err := st.EditItemField(ctx, pid, "series", "Other Saga", user, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "series", "Other Saga", user, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit series: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "subtitle", "Kept", user, model.LockOn, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "subtitle", "Kept", user, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("edit subtitle: %v", err)
 	}
 	seq, _ := st.LatestChangeSeq(ctx)
@@ -856,7 +856,7 @@ func TestBookScanSettlesOwedLockedFieldTheFileAgreesWith(t *testing.T) {
 	spec := bookSpec{path: "/lib/Author/Book/book.m4b", essence: "be1", content: "bc1",
 		title: "The Book", author: "Jane Author", narrators: []string{"Ned Narrator"}, series: "Saga"}
 	pid := putBook(t, st, lib.ID, spec).ItemPID
-	if err := st.EditItemField(ctx, pid, "series", "Other Saga", user, model.LockOn, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "series", "Other Saga", user, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("edit series: %v", err)
 	}
 	spec.preserveLocks = true
@@ -948,7 +948,7 @@ func TestNonPrimaryBookPartKeepsOwedRowsItsFileStillLacks(t *testing.T) {
 		title: "The Book", author: "Jane Author", position: 2}
 	pid := putBook(t, st, lib.ID, one).ItemPID
 	partTwo := putBook(t, st, lib.ID, two).FilePID
-	if err := st.EditItemField(ctx, pid, "series", "Curated Saga", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "series", "Curated Saga", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit series: %v", err)
 	}
 
@@ -1136,7 +1136,7 @@ func TestKeptEnrichmentFillStaysOwed(t *testing.T) {
 	book := bookSpec{path: "/lib/Author/Book/book.m4b", essence: "be1", content: "bc1",
 		title: "The Book", author: "Jane Author"}
 	bookPID := putBook(t, st, lib.ID, book).ItemPID
-	if err := st.EditItemField(ctx, bookPID, "publisher", "Tor", fill, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, bookPID, "publisher", "Tor", fill, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("fill publisher: %v", err)
 	}
 	book.content, book.preserveLocks = "bc2", true
@@ -1150,7 +1150,7 @@ func TestKeptEnrichmentFillStaysOwed(t *testing.T) {
 	track := trackSpec{path: "/lib/A/One/01.flac", essence: "e1", content: "c1",
 		title: "Song", artist: "Alpha", albumArt: "Alpha", album: "One"}
 	trackPID := putTrack(t, st, lib.ID, track).ItemPID
-	if err := st.EditItemField(ctx, trackPID, "bpm", "120", fill, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, trackPID, "bpm", "120", fill, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("fill bpm: %v", err)
 	}
 	forcedRescan(t, st, lib.ID, track)
@@ -1240,7 +1240,7 @@ func TestEnrichmentCreditsSurviveASilentRescan(t *testing.T) {
 	fill := model.Attribution{Source: model.SourceEnrichment, Provider: "mb"}
 	track := trackSpec{path: "/lib/A/One/01.flac", essence: "e1", content: "c1", title: "Song", artist: "Alpha", albumArt: "Alpha", album: "One"}
 	tpid := putTrack(t, st, lib.ID, track).ItemPID
-	if _, _, err := st.SetItemCredits(ctx, tpid, model.RoleComposer, []string{"Roger Waters"}, fill, model.LockUnchanged, false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, tpid, model.RoleComposer, []string{"Roger Waters"}, fill, model.LockUnchanged.By(nil), false, false); err != nil {
 		t.Fatalf("credit composer: %v", err)
 	}
 	if res := forcedRescan(t, st, lib.ID, track); res.MetadataChanged {
@@ -1256,7 +1256,7 @@ func TestEnrichmentCreditsSurviveASilentRescan(t *testing.T) {
 
 	book := bookSpec{path: "/lib/Author/Book/book.m4b", essence: "be1", content: "bc1", title: "The Book", author: "Jane Author"}
 	bpid := putBook(t, st, lib.ID, book).ItemPID
-	if _, _, err := st.SetItemCredits(ctx, bpid, model.RoleNarrator, []string{"Ned Narrator"}, fill, model.LockUnchanged, false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, bpid, model.RoleNarrator, []string{"Ned Narrator"}, fill, model.LockUnchanged.By(nil), false, false); err != nil {
 		t.Fatalf("credit narrator: %v", err)
 	}
 	book.content, book.preserveLocks = "bc2", true
@@ -1282,7 +1282,7 @@ func TestFillGivesWayToALaterEdit(t *testing.T) {
 		t.Fatalf("fill composer: %v", err)
 	}
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Roger Waters", "David Gilmour"},
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false, false); err != nil {
 		t.Fatalf("credit composers: %v", err)
 	}
 	forcedRescan(t, st, lib.ID, spec)
@@ -1316,7 +1316,7 @@ func TestFillBeatsAFallbackGuess(t *testing.T) {
 		t.Fatalf("put: %v", err)
 	}
 	if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{"title": "Provider Title", "track_no": "3"},
-		model.Attribution{Source: model.SourceEnrichment, Provider: "mb"}, model.LockUnchanged, false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "mb"}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 	in.PreserveLocks = true
@@ -1340,7 +1340,7 @@ func TestFillGivesWayToAZeroTheFileStates(t *testing.T) {
 	spec := trackSpec{path: "/lib/A/One/01.flac", essence: "e1", content: "c1", title: "Song", artist: "Alpha", albumArt: "Alpha", album: "One"}
 	pid := putTrack(t, st, lib.ID, spec).ItemPID
 	if err := st.EditItemFields(ctx, pid, map[string]string{"comment": "Provider note", "track_total": "10"},
-		model.Attribution{Source: model.SourceEnrichment, Provider: "mb"}, model.LockUnchanged, false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "mb"}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 	in := trackSpecInput(lib.ID, spec)
@@ -1417,7 +1417,7 @@ func TestNormalizedFillSurvivesASilentRescan(t *testing.T) {
 		t.Fatalf("fill composer: %v", err)
 	}
 	if err := st.EditItemField(ctx, pid, "composer", "Roger Waters", model.Attribution{Source: model.SourceNormalize},
-		model.LockUnchanged, false); err != nil {
+		model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
 	forcedRescan(t, st, lib.ID, spec)
@@ -1440,7 +1440,7 @@ func TestLockedFillUnderIgnoreLocks(t *testing.T) {
 		Fields: map[string]string{"bpm": "120"}}); err != nil {
 		t.Fatalf("fill bpm: %v", err)
 	}
-	if err := st.LockField(ctx, pid, "bpm"); err != nil {
+	if err := st.LockFields(ctx, pid, model.Attribution{}, "bpm"); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 	spec.content = "c2"
@@ -1527,7 +1527,7 @@ func TestALockedRecreditTakesNoIDFromTheFile(t *testing.T) {
 			putTrack(t, st, lib.ID, file)
 			item := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item"))
 			if err := st.EditItemFields(ctx, item, map[string]string{"artist": c.to, "album_artist": c.to},
-				model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+				model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
 				t.Fatalf("re-credit: %v", err)
 			}
 			file.content = "c1b"

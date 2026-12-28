@@ -52,36 +52,36 @@ func TestEditComposerSortMatrix(t *testing.T) {
 
 	// An explicit edit stores the literal spelling and folds the key from it; the lock
 	// is what keeps it against a file that says otherwise.
-	if err := st.EditItemField(ctx, pid, "composer_sort", "Writer, The", user, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer_sort", "Writer, The", user, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit composer_sort: %v", err)
 	}
 	want("explicit spelling", "Writer", "Writer, The", "writer, the")
 
 	// Editing the locked sort itself without force is refused.
-	if err := st.EditItemField(ctx, pid, "composer_sort", "X", user, model.LockOf(false), false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if err := st.EditItemField(ctx, pid, "composer_sort", "X", user, model.LockOf(false).By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("edit locked composer_sort = %v, want CodeLocked", err)
 	}
 
 	// A composer edit drops the spelling, but the locked one survives it.
-	if err := st.EditItemField(ctx, pid, "composer", "New Name", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer", "New Name", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("edit composer over locked sort: %v", err)
 	}
 	want("composer edit over a locked spelling", "New Name", "Writer, The", "writer, the")
 
 	// Unlocked, the composer edit drops the spelling and the key follows the composer.
-	if err := st.UnlockField(ctx, pid, "composer_sort"); err != nil {
+	if err := st.UnlockFields(ctx, pid, "composer_sort"); err != nil {
 		t.Fatalf("unlock: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "composer", "Third Name", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer", "Third Name", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("edit composer unlocked: %v", err)
 	}
 	want("unlocked composer edit", "Third Name", "", model.SortKey("Third Name"))
 
 	// Clearing the spelling folds the key from the composer again.
-	if err := st.EditItemField(ctx, pid, "composer_sort", "Custom Order", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer_sort", "Custom Order", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set literal: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "composer_sort", "", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer_sort", "", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("clear composer_sort: %v", err)
 	}
 	want("cleared spelling", "Third Name", "", model.SortKey("Third Name"))
@@ -90,7 +90,7 @@ func TestEditComposerSortMatrix(t *testing.T) {
 	// spelling wins over the drop.
 	if err := st.EditItemFields(ctx, pid, map[string]string{
 		"composer": "Fourth Name", "composer_sort": "Fourth, The",
-	}, user, model.LockOf(false), false); err != nil {
+	}, user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("combined edit: %v", err)
 	}
 	want("combined edit", "Fourth Name", "Fourth, The", "fourth, the")
@@ -98,7 +98,7 @@ func TestEditComposerSortMatrix(t *testing.T) {
 	// Clearing the composer and its spelling leaves no key.
 	if err := st.EditItemFields(ctx, pid, map[string]string{
 		"composer": "", "composer_sort": "",
-	}, user, model.LockOf(false), false); err != nil {
+	}, user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("clear both: %v", err)
 	}
 	want("cleared composer", "", "", "")
@@ -122,31 +122,31 @@ func TestEditAuthorSortMatrix(t *testing.T) {
 	}
 	want("scanned", "Jane Author", "", model.SortKey("Jane Author"))
 
-	if err := st.EditItemField(ctx, pid, "author_sort", "Author, Jane", user, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "author_sort", "Author, Jane", user, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit author_sort: %v", err)
 	}
 	want("explicit spelling", "Jane Author", "Author, Jane", "author, jane")
 
 	// An author edit drops the spelling, but the locked one survives.
-	if err := st.EditItemField(ctx, pid, "author", "John Writer", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "author", "John Writer", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("edit author over locked sort: %v", err)
 	}
 	want("author edit over a locked spelling", "John Writer", "Author, Jane", "author, jane")
 
 	// Unlocked, the author edit drops the spelling and the key follows the author.
-	if err := st.UnlockField(ctx, pid, "author_sort"); err != nil {
+	if err := st.UnlockFields(ctx, pid, "author_sort"); err != nil {
 		t.Fatalf("unlock: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "author", "Third Writer", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "author", "Third Writer", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("edit author unlocked: %v", err)
 	}
 	want("unlocked author edit", "Third Writer", "", model.SortKey("Third Writer"))
 
 	// Clearing the spelling folds the key from the author again.
-	if err := st.EditItemField(ctx, pid, "author_sort", "Custom", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "author_sort", "Custom", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set literal: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "author_sort", "", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "author_sort", "", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("clear author_sort: %v", err)
 	}
 	want("cleared spelling", "Third Writer", "", model.SortKey("Third Writer"))
@@ -166,7 +166,7 @@ func TestCreditEditRespectsSortLocks(t *testing.T) {
 	ctx := context.Background()
 
 	// Unlocked: the credit edit drops the spelling and the key follows the new display.
-	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Anna Arranger"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Anna Arranger"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
 		t.Fatalf("set composer credit: %v", err)
 	}
 	comp, sort, key := trackComposerRow(t, st, pid)
@@ -175,10 +175,10 @@ func TestCreditEditRespectsSortLocks(t *testing.T) {
 	}
 
 	// Locked: the credit edit updates the display but the curated sort survives.
-	if err := st.EditItemField(ctx, pid, "composer_sort", "Arranger, Anna", model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer_sort", "Arranger, Anna", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("lock composer_sort: %v", err)
 	}
-	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Bob Builder"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Bob Builder"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
 		t.Fatalf("credit edit over locked sort: %v", err)
 	}
 	comp, sort, key = trackComposerRow(t, st, pid)
@@ -188,10 +188,10 @@ func TestCreditEditRespectsSortLocks(t *testing.T) {
 
 	// The book author credit follows the same rule.
 	stB, bookPID := bookEditFixture(t)
-	if err := stB.EditItemField(ctx, bookPID, "author_sort", "Author, Jane", model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if err := stB.EditItemField(ctx, bookPID, "author_sort", "Author, Jane", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("lock author_sort: %v", err)
 	}
-	if _, _, err := stB.SetItemCredits(ctx, bookPID, model.RoleAuthor, []string{"New Author"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), false, false); err != nil {
+	if _, _, err := stB.SetItemCredits(ctx, bookPID, model.RoleAuthor, []string{"New Author"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
 		t.Fatalf("author credit over locked sort: %v", err)
 	}
 	author, aSort, aKey := bookAuthorRow(t, stB, bookPID)
@@ -231,7 +231,7 @@ func TestScanPreservesLockedSortNames(t *testing.T) {
 	ctx := context.Background()
 
 	// Lock a curated spelling, then force-rescan a file stating another.
-	if err := st.EditItemField(ctx, pid, "composer_sort", "Writer, The", model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer_sort", "Writer, The", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit composer_sort: %v", err)
 	}
 	rescanTrackWithComposer(t, st, lib1ID(t, st), "/lib/Alpha/One/01.flac", "e1", "c2", "Disk Composer", "Composer, Disk", true)
@@ -249,7 +249,7 @@ func TestScanPreservesLockedSortNames(t *testing.T) {
 	// name cannot land next to the curated one. Fresh fixture: only the composer is
 	// locked here, never the sort.
 	st2, pid2 := editFixture(t)
-	if err := st2.EditItemField(ctx, pid2, "composer", "Curated Composer", model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if err := st2.EditItemField(ctx, pid2, "composer", "Curated Composer", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit composer: %v", err)
 	}
 	rescanTrackWithComposer(t, st2, lib1ID(t, st2), "/lib/Alpha/One/01.flac", "e1", "c4", "Disk Composer", "Composer, Disk", true)

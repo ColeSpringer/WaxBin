@@ -134,7 +134,7 @@ func TestRefreshSortKeysUsesCuratedOverride(t *testing.T) {
 	})
 	artistPID := storedKey(t, st, "SELECT pid FROM artist WHERE name = 'Édith Piaf'")
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, model.PID(artistPID),
-		map[string]string{"sort": "Piaf, Édith"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+		map[string]string{"sort": "Piaf, Édith"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("curate sort: %v", err)
 	}
 	// A curated key is not drift, because the column holds SortKey(override).
@@ -180,10 +180,10 @@ func TestSortKeysAreRecomputedFromSpellings(t *testing.T) {
 		author: "Haruki Murakami", authorSort: "Murakami, Haruki ٢",
 	}).ItemPID
 	user := model.Attribution{Source: model.SourceUser}
-	if err := st.EditItemField(ctx, bk, "author_sort", "Murakami, Haruki ٢", user, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, bk, "author_sort", "Murakami, Haruki ٢", user, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.EditItemField(ctx, locked, "composer_sort", "Dvořák, Antonín", user, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, locked, "composer_sort", "Dvořák, Antonín", user, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
@@ -435,7 +435,7 @@ func TestMergeAppliesInheritedSortOverride(t *testing.T) {
 	loser := storedKey(t, st, "SELECT pid FROM artist WHERE name = 'Piaf'")
 
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, model.PID(loser),
-		map[string]string{"sort": "Piaf, Edith"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+		map[string]string{"sort": "Piaf, Edith"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.MergeEntity(ctx, model.MergeArtist, model.PID(survivor), model.PID(loser)); err != nil {

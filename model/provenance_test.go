@@ -119,13 +119,13 @@ func TestFieldProvenanceJSONStaysFlat(t *testing.T) {
 	if err := json.Unmarshal(b, &flat); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"ItemPID", "Field", "Source", "Provider", "SourceURL", "Locked", "Value", "UpdatedAt"} {
+	for _, k := range []string{"ItemPID", "Field", "Source", "Provider", "SourceURL", "Locked", "LockSource", "LockProvider", "Value", "UpdatedAt"} {
 		if _, ok := flat[k]; !ok {
 			t.Errorf("key %q is missing from %s", k, b)
 		}
 	}
-	if len(flat) != 8 {
-		t.Errorf("json has %d keys, want the 8 flat ones: %s", len(flat), b)
+	if len(flat) != 10 {
+		t.Errorf("json has %d keys, want the 10 flat ones: %s", len(flat), b)
 	}
 }
 

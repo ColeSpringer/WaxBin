@@ -104,7 +104,7 @@ func TestArtistArtBackfillQueuesAnEmptyAuxSlot(t *testing.T) {
 	seedTrack(t, st, lib.ID, "/lib/a.mp3", "ess-a", "Shine On", "Pink Floyd", "Wish You Were Here")
 	pid := model.PID(scalarStr(t, roDB(t, dbPath), "SELECT pid FROM artist WHERE name='Pink Floyd'"))
 	if _, err := st.SetEntityArt(ctx, model.ArtArtist, pid, model.ArtRoleFront, pngBytes(t), "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set the artist's front: %v", err)
 	}
 	held := artistArtHash(t, dbPath, "front")
@@ -155,7 +155,7 @@ func TestArtistArtBackfillSkipsALockedArtist(t *testing.T) {
 		t.Fatalf("identity run: %v", err)
 	}
 	artistPID := model.PID(scalarStr(t, roDB(t, dbPath), "SELECT pid FROM artist WHERE name = 'Pink Floyd'"))
-	if _, err := st.SetArtLock(ctx, model.ArtArtist, artistPID, model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtArtist, artistPID, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatalf("lock the artist art: %v", err)
 	}
 
@@ -192,7 +192,7 @@ func TestArtistArtBackfillDropsARoleHeldEmptyByItsLock(t *testing.T) {
 		t.Fatalf("identity run: %v", err)
 	}
 	artistPID := model.PID(scalarStr(t, roDB(t, dbPath), "SELECT pid FROM artist WHERE name = 'Pink Floyd'"))
-	if _, err := st.SetArtLock(ctx, model.ArtArtist, artistPID, model.ArtRoleBackground, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtArtist, artistPID, model.ArtRoleBackground, true, model.Attribution{}); err != nil {
 		t.Fatalf("lock the background role: %v", err)
 	}
 

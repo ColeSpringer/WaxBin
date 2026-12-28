@@ -98,10 +98,10 @@ func TestYearInReview(t *testing.T) {
 	// genre hold, here and in the catalog's own stats.
 	portrait, tile := testPNG(t, 40, 40), testPNG(t, 41, 41)
 	user := model.Attribution{Source: model.SourceUser}
-	if _, err := st.SetEntityArt(ctx, model.ArtArtist, yr.TopArtists[0].EntityPID, model.ArtRoleFront, portrait.Data, "", user, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtArtist, yr.TopArtists[0].EntityPID, model.ArtRoleFront, portrait.Data, "", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.SetEntityArt(ctx, model.ArtGenre, yr.TopGenres[0].EntityPID, model.ArtRoleFront, tile.Data, "", user, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtGenre, yr.TopGenres[0].EntityPID, model.ArtRoleFront, tile.Data, "", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if yr, err = st.YearInReview(ctx, "", 2025, 10); err != nil {

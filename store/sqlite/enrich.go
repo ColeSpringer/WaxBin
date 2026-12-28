@@ -474,6 +474,9 @@ func (s *Store) ApplyArtistEnrichment(ctx context.Context, in model.ArtistEnrich
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if wroteMBID {
+			if err := foundTx(ctx, tx, model.MergeArtist, in.ArtistID, "mbid", normMBID(in.MBID), enrichProviderMusicBrainz); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 			if err := artistMBIDLandedTx(ctx, tx, in.ArtistID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -640,7 +643,11 @@ func (s *Store) ApplyReleaseGroupEnrichment(ctx context.Context, in model.Releas
 				if err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
-				typeChanged = n > 0
+				if typeChanged = n > 0; typeChanged {
+					if err := foundTx(ctx, tx, model.MergeReleaseGroup, in.ReleaseGroupID, "type", in.Type, enrichProviderMusicBrainz); err != nil {
+						return waxerr.Wrap(waxerr.CodeIO, op, err)
+					}
+				}
 			}
 		}
 		aff := newAffectedRollups()
@@ -714,8 +721,7 @@ func enrichedIDLandedTx(ctx context.Context, tx *sql.Tx, r sql.Result, et model.
 	if n, err := r.RowsAffected(); err != nil || n == 0 {
 		return false, err
 	}
-	return true, upsertEntityCurationTx(ctx, tx, string(et), id, "mbid",
-		model.Attribution{Source: model.SourceEnrichment, Provider: provider}, mbid, model.LockUnchanged, nowNS())
+	return true, foundTx(ctx, tx, et, id, "mbid", mbid, provider)
 }
 
 // groupArtNeededPredicate selects the release groups the group-art backfill should ask
@@ -2263,8 +2269,8 @@ const enrichmentLabelRowJoin = `lab.entity_type = 'album' AND lab.entity_id = al
 	  AND lab.source = 'enrichment' AND lab.locked = 0 AND lab.value = al.label`
 
 // enrichedIDJoins joins an album alias al to its release group rg and to the curation
-// rows enrichment recorded with their ids, aid and gid, while each row still names the
-// id its entity holds (a merge can leave a loser's row on a survivor holding another).
+// rows enrichment recorded with their ids, aid and gid, while each row names the id its
+// entity holds.
 // An album id the edition tier decided is left out: that tier can pick a wrong sibling
 // (enrich/release.go), and in the files the guess would reach every other tool. A user
 // who trusts it sets the same id with an entity edit and write-back, which makes it theirs.
@@ -2596,7 +2602,7 @@ func (s *Store) ApplyItemFields(ctx context.Context, in model.ItemFieldsEnrichme
 			affected := newAffectedRollups()
 			attr := model.Attribution{Source: model.SourceEnrichment, Provider: provider}
 			e := editEntry{pid: in.PID, itemID: in.ItemID, kind: kind, fields: fields, norm: norm}
-			if _, err := applyItemEditTx(ctx, tx, s.log, e, attr, model.LockUnchanged, op, affected); err != nil {
+			if _, err := applyItemEditTx(ctx, tx, s.log, e, attr, model.LockUnchanged.By(nil), op, affected); err != nil {
 				return err
 			}
 			// applyItemEditTx stamps one attribution across the batch, and two providers
@@ -2609,7 +2615,7 @@ func (s *Store) ApplyItemFields(ctx context.Context, in model.ItemFieldsEnrichme
 					continue
 				}
 				fa := model.Attribution{Source: model.SourceEnrichment, Provider: p}
-				if err := upsertEditProvenanceTx(ctx, tx, in.ItemID, f, fa, norm[f], model.LockUnchanged, now); err != nil {
+				if err := upsertEditProvenanceTx(ctx, tx, in.ItemID, f, fa, norm[f], model.LockUnchanged.By(nil), now); err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 			}
@@ -2853,9 +2859,7 @@ func (s *Store) ApplyAlbumFields(ctx context.Context, in model.AlbumFieldsEnrich
 				if lp == "" {
 					lp = provider
 				}
-				if err := upsertEntityCurationTx(ctx, tx, string(model.MergeAlbum), in.AlbumID, "label",
-					model.Attribution{Source: model.SourceEnrichment, Provider: lp}, v,
-					model.LockUnchanged, nowNS()); err != nil {
+				if err := foundTx(ctx, tx, model.MergeAlbum, in.AlbumID, "label", v, lp); err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 				wrote = true
@@ -2921,7 +2925,7 @@ func (s *Store) applyAlbumYearTx(ctx context.Context, tx *sql.Tx, in model.Album
 		yp = provider
 	}
 	attr := model.Attribution{Source: model.SourceEnrichment, Provider: yp}
-	_, err = applyEditEntriesTx(ctx, tx, s.log, entries, attr, model.LockUnchanged, false, op)
+	_, err = applyEditEntriesTx(ctx, tx, s.log, entries, attr, model.LockUnchanged.By(nil), false, op)
 	return err
 }
 

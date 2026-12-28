@@ -135,7 +135,7 @@ func TestAlbumYearFromEnrichmentStays(t *testing.T) {
 	for n := 1; n <= 2; n++ {
 		pids = append(pids, putTrack(t, st, lib.ID, yearTrack(n, 0, "/lib/AP/Venice", "Venice")).ItemPID)
 	}
-	if err := st.LockField(ctx, pids[0], "year"); err != nil {
+	if err := st.LockFields(ctx, pids[0], model.Attribution{}, "year"); err != nil {
 		t.Fatalf("lock year: %v", err)
 	}
 	seq, _ := st.LatestChangeSeq(ctx)
@@ -150,7 +150,7 @@ func TestAlbumYearFromEnrichmentStays(t *testing.T) {
 		t.Errorf("album updates for the fill = %d, want 1", n)
 	}
 
-	if err := st.EditItemField(ctx, pids[0], "genre", "Soul", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, pids[0], "genre", "Soul", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 	again := yearTrack(2, 0, "/lib/AP/Venice", "Venice")
@@ -165,7 +165,7 @@ func TestAlbumYearFromEnrichmentStays(t *testing.T) {
 
 	for n := 1; n <= 2; n++ {
 		res := putTrack(t, st, lib.ID, yearTrack(n, 0, "/lib/AP/Locked", "Locked"))
-		if err := st.LockField(ctx, res.ItemPID, "year"); err != nil {
+		if err := st.LockFields(ctx, res.ItemPID, model.Attribution{}, "year"); err != nil {
 			t.Fatalf("lock year: %v", err)
 		}
 	}
@@ -345,7 +345,7 @@ func TestAlbumYearClearsWithItsMembers(t *testing.T) {
 	}
 
 	kept := putTrack(t, st, lib.ID, yearTrack(1, 1999, "/lib/AP/Venice", "Venice"))
-	if err := st.EditItemField(ctx, kept.ItemPID, "year", "", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, kept.ItemPID, "year", "", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("clear the year: %v", err)
 	}
 	if got := albumYearOf(t, st, "Venice"); got != "" {

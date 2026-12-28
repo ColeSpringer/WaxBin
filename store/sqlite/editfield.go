@@ -83,7 +83,7 @@ func editableFieldsForKind(kind string) map[string]bool {
 
 // EditItemField edits one metadata field on an item. It is EditItemFields with a
 // single-entry map; see there for the full contract.
-func (s *Store) EditItemField(ctx context.Context, itemPID model.PID, field, value string, attr model.Attribution, lock model.LockChange, force bool) error {
+func (s *Store) EditItemField(ctx context.Context, itemPID model.PID, field, value string, attr model.Attribution, lock model.LockWrite, force bool) error {
 	return s.EditItemFields(ctx, itemPID, map[string]string{field: value}, attr, lock, force)
 }
 
@@ -144,13 +144,13 @@ func normalizeEdits(edits map[string]string, op string) ([]string, map[string]st
 // rollup row instead of being deleted here, which db verify reads as clean (its
 // rollup query LEFT JOINs from the entity, so every entity has a row). The standing
 // orphan-GC pass removes it later, so the edit needs no in-transaction GC.
-func (s *Store) EditItemFields(ctx context.Context, itemPID model.PID, edits map[string]string, attr model.Attribution, lock model.LockChange, force bool) error {
+func (s *Store) EditItemFields(ctx context.Context, itemPID model.PID, edits map[string]string, attr model.Attribution, lock model.LockWrite, force bool) error {
 	const op = "store.EditItemFields"
 	attr, err := checkFieldAttribution(attr, op)
 	if err != nil {
 		return err
 	}
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return err
 	}
 	// Validate every field name and normalize every value up front so a bad field
@@ -183,7 +183,7 @@ func (s *Store) EditItemFields(ctx context.Context, itemPID model.PID, edits map
 // owe records each value an entry changed as owed to the item's files
 // (model.DiagTagWriteOwed). The edit surfaces set it; the album fields walk does not,
 // since enrichment tracks what it owes the files on its own (enrich_settled_at).
-func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []editEntry, attr model.Attribution, lock model.LockChange, owe bool, op string) ([]model.PID, error) {
+func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []editEntry, attr model.Attribution, lock model.LockWrite, owe bool, op string) ([]model.PID, error) {
 	var before []map[string]string
 	if owe {
 		var err error
@@ -334,7 +334,7 @@ func validateEditTargetTx(ctx context.Context, tx *sql.Tx, itemID int64, kind st
 // row per field, and emits one item change delta. It does NOT call maintainRollupsTx.
 // It returns the totals it cleared beside a renumbered track's number, which the edit
 // changed as surely as the fields it names.
-func applyItemEditTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry, attr model.Attribution, lock model.LockChange, op string, affected *affectedRollups) ([]string, error) {
+func applyItemEditTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry, attr model.Attribution, lock model.LockWrite, op string, affected *affectedRollups) ([]string, error) {
 	var cleared []string
 	var kept map[string]bool
 	var err error
@@ -359,15 +359,20 @@ func applyItemEditTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry, a
 		if err := upsertEditProvenanceTx(ctx, tx, e.itemID, f, attr, e.norm[f], lock, now); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		if err := supersedeTwinTx(ctx, tx, e.itemID, f, lock, kept[f], affected); err != nil {
+		if err := supersedeTwinTx(ctx, tx, e.itemID, f, attr, lock, kept[f], affected); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if lock.Change == model.LockOff && e.norm[f] == "" {
+			if err := emptyUnlockedItemTx(ctx, tx, e.itemID, e.kind, f); err != nil {
+				return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 		}
 	}
 	// A total the edit cleared beside a number is recorded as the edit's, but never
 	// locked by it: the next edit sets that total without force, and a locked number
 	// keeps it clear on a rescan by the same rule (overlayStoredTrackTx).
 	for _, f := range cleared {
-		if err := upsertEditProvenanceTx(ctx, tx, e.itemID, f, attr, "", model.LockUnchanged, now); err != nil {
+		if err := upsertEditProvenanceTx(ctx, tx, e.itemID, f, attr, "", model.LockUnchanged.By(nil), now); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
@@ -458,7 +463,7 @@ func editFieldValuesTx(ctx context.Context, tx *sql.Tx, itemID int64, kind strin
 // CodeLocked unless force is set; with skipLocked the locked item is skipped (and
 // reported) instead of failing the batch. The touched entities' rollups are
 // recomputed once over the union of every edited item. Duplicate pids are collapsed.
-func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits map[string]string, attr model.Attribution, lock model.LockChange, force, skipLocked bool) (model.BatchEditResult, error) {
+func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits map[string]string, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (model.BatchEditResult, error) {
 	const op = "store.EditManyFields"
 	var res model.BatchEditResult
 	if len(itemPIDs) == 0 {
@@ -468,7 +473,7 @@ func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits 
 	if err != nil {
 		return res, err
 	}
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return res, err
 	}
 	fields, norm, err := normalizeEdits(edits, op)
@@ -521,7 +526,7 @@ func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits 
 // CodeLocked unless force is set; with skipLocked the locked item is skipped and
 // reported instead. A duplicate pid is CodeInvalid, since two maps for one item
 // are a caller bug rather than something to merge.
-func (s *Store) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit, attr model.Attribution, lock model.LockChange, force, skipLocked bool) (model.BatchEditResult, error) {
+func (s *Store) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (model.BatchEditResult, error) {
 	const op = "store.EditItemsFields"
 	var res model.BatchEditResult
 	if len(edits) == 0 {
@@ -531,7 +536,7 @@ func (s *Store) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit
 	if err != nil {
 		return res, err
 	}
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return res, err
 	}
 	// Validate and normalize every entry before the transaction opens, so a bad
@@ -748,6 +753,9 @@ func refileTrackTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, fr
 // one the album goes on answering by a fold (staysFoldedTx). Both keys are taken under the
 // file's one path, so a folder an organize moved it out of, which the album's key goes on naming
 // while any of it is still there, is no reason to leave.
+//
+// One that leaves an album whose locked id had set aside what its file names (setAsideIDsTx) goes
+// where the file says, as the next read of it would take it.
 func editKeepsAlbumTx(ctx context.Context, tx *sql.Tx, itemID int64, from filing, now *model.Track, place trackPlace) (bool, error) {
 	now.MBReleaseID, now.MBReleaseGroupID = "", ""
 	title := identity.MatchKey(now.Album)
@@ -786,12 +794,24 @@ func editKeepsAlbumTx(ctx context.Context, tx *sql.Tx, itemID int64, from filing
 		return false, err
 	}
 	holder, err := keyHolderTx(ctx, tx, model.MergeAlbum, to.album, al.id)
-	if err != nil || holder != "" || respelled {
-		return respelled && holder == "", err
-	}
-	// Names its own album answers to by a fold, as a rename that merged it there leaves them.
-	if mine, err := entityByFoldTx(ctx, tx, model.MergeAlbum, to.album, 0); err != nil || mine.id == al.id && al.id != 0 {
+	if err != nil || holder == "" && respelled {
 		return err == nil, err
+	}
+	if holder == "" {
+		// Names its own album answers to by a fold, as a rename that merged it there leaves them.
+		if mine, err := entityByFoldTx(ctx, tx, model.MergeAlbum, to.album, 0); err != nil || mine.id == al.id && al.id != 0 {
+			return err == nil, err
+		}
+	}
+	if title == from.title {
+		aside, err := setAsideIDsTx(ctx, tx, itemID, al.id, place)
+		if err != nil || aside != (model.ReleaseIDs{}) {
+			now.MBReleaseID, now.MBReleaseGroupID = aside.Release, aside.Group
+			return false, err
+		}
+	}
+	if holder != "" {
+		return false, nil
 	}
 	into, err := identifiedAlbumNamedTx(ctx, tx, named.album)
 	if err != nil || into == nil {
@@ -1509,30 +1529,64 @@ func currentItemGenresTx(ctx context.Context, tx *sql.Tx, itemID int64) ([]strin
 }
 
 // upsertEditProvenanceTx writes an edit's provenance row with the caller's attribution,
-// the curated value, and the lock the caller asked for. LockUnchanged leaves the stored
-// lock exactly as it stands, which is what stops a write that formed no lock intent from
-// rewriting one it never read; a fresh row inserts unlocked. The provider is stored NULL
-// when empty so the table stays sparse.
-func upsertEditProvenanceTx(ctx context.Context, tx *sql.Tx, itemID int64, field string, attr model.Attribution, value string, lock model.LockChange, now int64) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, locked, value, provider, updated_at)
-		VALUES (?,?,?,?,?,?,?)
+// the curated value, and the lock the caller asked for, held by whoever lock names.
+// LockUnchanged leaves the stored lock and its holder exactly as they stand, which is what
+// stops a write that formed no lock intent from rewriting one it never read; a fresh row
+// inserts unlocked. The provider is stored NULL when empty so the table stays sparse.
+func upsertEditProvenanceTx(ctx context.Context, tx *sql.Tx, itemID int64, field string, attr model.Attribution, value string, lock model.LockWrite, now int64) error {
+	on, source, provider := lockColumns(lock, attr)
+	_, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, value, provider, updated_at, locked, lock_source, lock_provider)
+		VALUES (?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(item_id, field) DO UPDATE SET
-			source=excluded.source,
-			locked=CASE WHEN ? THEN excluded.locked ELSE locked END,
-			value=excluded.value,
-			provider=excluded.provider, updated_at=excluded.updated_at`,
-		itemID, field, string(attr.Source), boolInt(lock == model.LockOn), value, nullStr(attr.Provider), now,
-		boolInt(lock != model.LockUnchanged))
+			source=excluded.source, value=excluded.value,
+			provider=excluded.provider, updated_at=excluded.updated_at`+lockUpsert(lock),
+		itemID, field, string(attr.Source), value, nullStr(attr.Provider), now, on, source, provider)
 	return err
 }
 
-// checkLockChange refuses a lock instruction outside the closed vocabulary, the way an
-// unknown art role is refused.
-func checkLockChange(lock model.LockChange, op string) error {
-	if !lock.Valid() {
-		return waxerr.New(waxerr.CodeInvalid, op, "unknown lock instruction: "+string(lock))
+// lockColumns are a row's locked, lock_source and lock_provider as a write made by own sets
+// them.
+func lockColumns(lock model.LockWrite, own model.Attribution) (locked int, source, provider any) {
+	if lock.Change != model.LockOn {
+		return 0, nil, nil
 	}
-	return nil
+	by := lock.Holder(own)
+	return 1, string(by.Source), nullStr(by.Provider)
+}
+
+// lockUpsert is the part of a provenance upsert that writes the three over a standing row,
+// empty for a write that leaves the lock alone.
+func lockUpsert(lock model.LockWrite) string {
+	if lock.Change == model.LockUnchanged {
+		return ""
+	}
+	return ", locked=excluded.locked, lock_source=excluded.lock_source, lock_provider=excluded.lock_provider"
+}
+
+// checkLockWrite refuses a lock instruction outside the closed vocabulary, the way an
+// unknown art role is refused, and a holder no lock can name.
+func checkLockWrite(lock model.LockWrite, op string) error {
+	if !lock.Change.Valid() {
+		return waxerr.New(waxerr.CodeInvalid, op, "unknown lock instruction: "+string(lock.Change))
+	}
+	if lock.By == nil {
+		return nil
+	}
+	_, err := checkLockHolder(*lock.By, op)
+	return err
+}
+
+// checkLockHolder returns whose lock by names, a person's where it names nobody. Any source
+// may hold one, since an edit's lock is its own by default and a cover can come from any.
+func checkLockHolder(by model.Attribution, op string) (model.Attribution, error) {
+	by = by.OrUser()
+	if err := checkAttribution(by, by.Valid, op); err != nil {
+		return by, err
+	}
+	if by.SourceURL != "" {
+		return by, waxerr.New(waxerr.CodeInvalid, op, "a lock records no fetch URL: "+by.SourceURL)
+	}
+	return by, nil
 }
 
 // itemIDKindByPIDTx resolves an item pid to its rowid and kind inside a transaction.

@@ -53,7 +53,7 @@ func TestAFolderPictureLeavesAChosenOne(t *testing.T) {
 	}
 	lock := func(name string) {
 		t.Helper()
-		if _, err := st.SetArtLock(ctx, model.ArtArtist, pid(name), model.ArtRoleFront, true); err != nil {
+		if _, err := st.SetArtLock(ctx, model.ArtArtist, pid(name), model.ArtRoleFront, true, model.Attribution{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -134,7 +134,7 @@ func TestAFolderPictureTakesOverAFetchedOne(t *testing.T) {
 		t.Errorf("a second clear = %t (err %v), want nothing to do", cleared, err)
 	}
 	// Once a person cleared the folder's picture and another was fetched, that one stands.
-	if _, err := st.SetEntityArt(ctx, model.ArtArtist, pid("Same"), model.ArtRoleFront, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOff, true); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtArtist, pid("Same"), model.ArtRoleFront, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), true); err != nil {
 		t.Fatal(err)
 	}
 	fetch("Same")
@@ -158,7 +158,7 @@ func TestAMergeCarriesTheFolderPicturesFile(t *testing.T) {
 	folderPicture(t, st, lib, id("Kept"), model.ArtRoleBackground, "Kept/fanart.jpg", "kept wide")
 	folderPicture(t, st, lib, id("Gone"), model.ArtRoleFront, "Gone/folder.jpg", "gone")
 	folderPicture(t, st, lib, id("Gone"), model.ArtRoleBackground, "Gone/fanart.jpg", "gone wide")
-	if _, err := st.SetEntityArt(ctx, model.ArtArtist, pid("Kept"), model.ArtRoleFront, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOff, true); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtArtist, pid("Kept"), model.ArtRoleFront, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), true); err != nil {
 		t.Fatal(err)
 	}
 	kept := id("Kept")

@@ -119,7 +119,7 @@ func TestServeProxiedSetTagWriteBack(t *testing.T) {
 		return fm.Tags.Custom["MOOD"]
 	}
 
-	res, err := c.SetTags(ctx, pid, []model.TagEdit{{Key: "mood", Values: []string{"calm"}}}, model.Attribution{}, model.LockOn, false, true)
+	res, err := c.SetTags(ctx, pid, []model.TagEdit{{Key: "mood", Values: []string{"calm"}}}, model.Attribution{}, model.LockOn.By(nil), false, true)
 	if err != nil || len(res.Tags) != 1 || res.Tags[0].Key != "MOOD" || res.Tags[0].Stored != 1 || len(res.WriteBackFailures) != 0 {
 		t.Fatalf("proxied set = %+v (err %v), want MOOD stored and written", res, err)
 	}
@@ -128,7 +128,7 @@ func TestServeProxiedSetTagWriteBack(t *testing.T) {
 	}
 
 	setReadOnly(t, ctx, lib, libraryPIDFor(t, ctx, lib, root), true)
-	res, err = c.SetTags(ctx, pid, []model.TagEdit{{Key: "MOOD", Values: []string{"tense"}}}, model.Attribution{}, model.LockOn, true, true)
+	res, err = c.SetTags(ctx, pid, []model.TagEdit{{Key: "MOOD", Values: []string{"tense"}}}, model.Attribution{}, model.LockOn.By(nil), true, true)
 	if err != nil || len(res.Tags) != 1 || res.Tags[0].Stored != 1 || len(res.WriteBackFailures) != 1 || res.WriteBackFailures[0].Path != src {
 		t.Fatalf("proxied set in a read-only library = %+v (err %v), want the file's refusal in the result", res, err)
 	}
@@ -158,7 +158,7 @@ func TestServeProxiedSetTags(t *testing.T) {
 	mb := model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}
 
 	res, err := c.SetTags(ctx, pid, []model.TagEdit{{Key: "mood", Values: []string{"calm"}}, {Key: "style", Values: []string{"lofi"}}},
-		mb, model.LockOn, false, true)
+		mb, model.LockOn.By(nil), false, true)
 	if err != nil || res.Written != 1 || len(res.WriteBackFailures) != 0 ||
 		!slices.Equal(res.Tags, []proxy.StoredTag{{Key: "MOOD", Stored: 1}, {Key: "STYLE", Stored: 1}}) {
 		t.Fatalf("proxied set = %+v (err %v), want both keys stored and one rewrite", res, err)
@@ -178,11 +178,11 @@ func TestServeProxiedSetTags(t *testing.T) {
 	}
 
 	res, err = c.SetTags(ctx, pid, []model.TagEdit{{Key: "TCMP", Values: []string{"1"}}, {Key: "MOOD"}},
-		model.Attribution{}, model.LockOn, true, true)
+		model.Attribution{}, model.LockOn.By(nil), true, true)
 	if err != nil || len(res.WriteBackFailures) != 1 || res.WriteBackFailures[0].Key != "TCMP" || res.Written != 1 {
 		t.Fatalf("proxied set with a refused key = %+v (err %v), want TCMP named and MOOD's clear written", res, err)
 	}
-	if _, err := c.SetTags(ctx, pid, nil, model.Attribution{}, model.LockOn, false, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, err := c.SetTags(ctx, pid, nil, model.Attribution{}, model.LockOn.By(nil), false, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("an empty proxied batch = %v, want CodeInvalid", err)
 	}
 }
@@ -235,7 +235,7 @@ func TestServeProxiedMutations(t *testing.T) {
 
 	// A field edit succeeds through the proxy while the server holds the lock.
 	res, err := c.EditFields(ctx, pid, map[string]string{"artist": "New Artist"}, false,
-		model.Attribution{}, model.LockOn, false)
+		model.Attribution{}, model.LockOn.By(nil), false)
 	if err != nil {
 		t.Fatalf("proxied edit: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestServeProxiedMutations(t *testing.T) {
 	// fetched the value is the other half of the bug the art fields close, and a
 	// LockUnchanged write leaves the lock the first edit set.
 	if _, err := c.EditFields(ctx, pid, map[string]string{"comment": "fetched"}, false,
-		model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}, model.LockUnchanged, false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("proxied stamped edit: %v", err)
 	}
 	prov, err = c.Provenance(ctx, pid)
@@ -349,7 +349,7 @@ func TestServeProxiedCreditsBatch(t *testing.T) {
 		{ItemPID: string(p1), Role: string(model.RoleComposer), Names: []string{"New Composer"}},
 		{ItemPID: string(p2), Role: string(model.RoleArtist), Names: []string{"New Artist"}},
 	}
-	res, err := c.SetCreditsBatch(ctx, items, false, model.Attribution{}, model.LockOn, false, false)
+	res, err := c.SetCreditsBatch(ctx, items, false, model.Attribution{}, model.LockOn.By(nil), false, false)
 	if err != nil {
 		t.Fatalf("proxied credit batch: %v", err)
 	}
@@ -376,7 +376,7 @@ func TestServeProxiedCreditsBatch(t *testing.T) {
 
 	// A repeated pair is a caller bug, refused before any write.
 	if _, err := c.SetCreditsBatch(ctx, []proxy.ItemCreditsEdit{items[0], items[0]},
-		false, model.Attribution{}, model.LockOn, true, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+		false, model.Attribution{}, model.LockOn.By(nil), true, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("repeated pair = %v, want CodeInvalid", err)
 	}
 
@@ -385,10 +385,10 @@ func TestServeProxiedCreditsBatch(t *testing.T) {
 	relock := []proxy.ItemCreditsEdit{
 		{ItemPID: string(p1), Role: string(model.RoleArtist), Names: []string{"Another"}},
 	}
-	if _, err := c.SetCreditsBatch(ctx, relock, false, model.Attribution{}, model.LockOn, false, false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if _, err := c.SetCreditsBatch(ctx, relock, false, model.Attribution{}, model.LockOn.By(nil), false, false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("locked entry = %v, want CodeLocked", err)
 	}
-	res, err = c.SetCreditsBatch(ctx, relock, false, model.Attribution{}, model.LockOn, false, true)
+	res, err = c.SetCreditsBatch(ctx, relock, false, model.Attribution{}, model.LockOn.By(nil), false, true)
 	if err != nil {
 		t.Fatalf("proxied skip-locked batch: %v", err)
 	}
@@ -779,7 +779,7 @@ func TestServeProxiedPlaylistArt(t *testing.T) {
 	// Write-back is on to prove a playlist has no on-disk fan-out to fail at: there is
 	// no file behind a playlist, so the flag is a clean no-op rather than an error.
 	res, err := c.SetEntityArt(ctx, model.ArtPlaylist, pid, model.ArtRoleFront, cover, "",
-		model.Attribution{}, model.LockOff, false, true)
+		model.Attribution{}, model.LockOff.By(nil), false, true)
 	if err != nil {
 		t.Fatalf("proxied playlist art: %v", err)
 	}
@@ -821,7 +821,7 @@ func TestServeProxiedArtAttribution(t *testing.T) {
 	const url = "https://itunes.example/mosaic.png"
 	attr := model.Attribution{Source: model.SourceEnrichment, Provider: "itunes", SourceURL: url}
 	if _, err := c.SetEntityArt(ctx, model.ArtPlaylist, pid, model.ArtRoleFront, coverPNG(t), "",
-		attr, model.LockOn, false, false); err != nil {
+		attr, model.LockOn.By(nil), false, false); err != nil {
 		t.Fatalf("proxied stamped cover: %v", err)
 	}
 	roles, err := lib.ArtRoles(ctx, model.EntityRef{Type: model.ArtPlaylist, PID: pid})
@@ -836,7 +836,7 @@ func TestServeProxiedArtAttribution(t *testing.T) {
 	// A later write that says nothing about the lock leaves it standing, where before it
 	// had to read the lock and pass it back with force set.
 	if _, err := c.SetEntityArt(ctx, model.ArtPlaylist, pid, model.ArtRoleFront, coverPNG(t), "",
-		model.Attribution{}, model.LockUnchanged, true, false); err != nil {
+		model.Attribution{}, model.LockUnchanged.By(nil), true, false); err != nil {
 		t.Fatalf("proxied forced cover: %v", err)
 	}
 	locked, err := lib.ArtLocked(ctx, model.ArtPlaylist, pid, model.ArtRoleFront)
@@ -848,7 +848,7 @@ func TestServeProxiedArtAttribution(t *testing.T) {
 	// The client passes the value through untouched, so this is what a non-Go client
 	// sending nonsense looks like.
 	if _, err := c.SetEntityArt(ctx, model.ArtPlaylist, pid, model.ArtRoleFront, coverPNG(t), "",
-		model.Attribution{}, model.LockChange("yes"), true, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+		model.Attribution{}, model.LockChange("yes").By(nil), true, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("unknown wire lock = %v, want CodeInvalid", err)
 	}
 
@@ -869,13 +869,13 @@ func TestServeProxiedArtAttribution(t *testing.T) {
 		}
 		return false
 	}
-	if _, err := c.SetArtLock(ctx, model.ArtPlaylist, pid, model.ArtRoleBack, true); err != nil {
+	if _, err := c.SetArtLock(ctx, model.ArtPlaylist, pid, model.ArtRoleBack, true, model.Attribution{}); err != nil {
 		t.Fatalf("proxied back lock: %v", err)
 	}
 	if !hasBackLock() {
 		t.Error("the proxied back lock wrote no locked back slot")
 	}
-	if _, err := c.SetArtLock(ctx, model.ArtPlaylist, pid, model.ArtRoleBack, false); err != nil {
+	if _, err := c.SetArtLock(ctx, model.ArtPlaylist, pid, model.ArtRoleBack, false, model.Attribution{}); err != nil {
 		t.Fatalf("proxied back unlock: %v", err)
 	}
 	if hasBackLock() {
@@ -993,7 +993,7 @@ func TestServeProxiedArtFormatAndGeneratedSource(t *testing.T) {
 	exotic := append([]byte("\x00exotic"), make([]byte, 60)...)
 	if _, err := c.SetEntityArt(ctx, model.ArtPlaylist, pid, model.ArtRoleFront, exotic,
 		"image/jxl; charset=binary", model.Attribution{Source: model.SourceGenerated},
-		model.LockUnchanged, false, false); err != nil {
+		model.LockUnchanged.By(nil), false, false); err != nil {
 		t.Fatalf("proxied generated exotic cover: %v", err)
 	}
 	roles, err := lib.ArtRoles(ctx, model.EntityRef{Type: model.ArtPlaylist, PID: pid})
@@ -1008,7 +1008,7 @@ func TestServeProxiedArtFormatAndGeneratedSource(t *testing.T) {
 	// rather than the refusal having been dropped.
 	other := append([]byte("\x00exotic"), make([]byte, 61)...)
 	if _, err := c.SetEntityArt(ctx, model.ArtPlaylist, pid, model.ArtRoleBack, other, "",
-		model.Attribution{}, model.LockUnchanged, false, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+		model.Attribution{}, model.LockUnchanged.By(nil), false, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("unnamed unreadable cover over the wire = %v, want CodeInvalid", err)
 	}
 
@@ -1016,7 +1016,7 @@ func TestServeProxiedArtFormatAndGeneratedSource(t *testing.T) {
 	// store, so a handler wiring Format to the wrong params field would stay green.
 	track := itemPIDByTitle(t, ctx, lib, "Song")
 	if _, err := c.SetItemArt(ctx, track, model.ArtRoleBack, append([]byte("\x00exotic"), make([]byte, 62)...),
-		"jxl", model.Attribution{}, model.LockUnchanged, false, false); err != nil {
+		"jxl", model.Attribution{}, model.LockUnchanged.By(nil), false, false); err != nil {
 		t.Fatalf("proxied item cover with a format hint: %v", err)
 	}
 	itemRoles, err := lib.ArtRoles(ctx, model.EntityRef{Type: model.ArtTrack, PID: track})
@@ -1159,7 +1159,7 @@ func TestServeProxiedRefreshCover(t *testing.T) {
 	if got, err := lib.Podcasts().Get(ctx, show.PID); err != nil || got.ArtHash == show.ArtHash {
 		t.Fatalf("the server's show still draws %s (err %v)", got.ArtHash, err)
 	}
-	if _, err := lib.SetArtLock(ctx, model.ArtPodcast, show.PID, model.ArtRoleFront, true); err != nil {
+	if _, err := lib.SetArtLock(ctx, model.ArtPodcast, show.PID, model.ArtRoleFront, true, waxbin.LockOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.RefreshCover(ctx, show.PID); !waxerr.Is(err, waxerr.CodeLocked) {
@@ -1276,11 +1276,11 @@ func TestServeProxiedError(t *testing.T) {
 	c := dialWhenReady(t, sock)
 
 	// Lock the field, then a non-force edit of it must be refused with CodeLocked.
-	if err := c.Lock(ctx, pid, []string{"artist"}); err != nil {
+	if err := c.Lock(ctx, pid, model.Attribution{}, []string{"artist"}); err != nil {
 		t.Fatalf("proxied lock: %v", err)
 	}
 	_, err := c.EditFields(ctx, pid, map[string]string{"artist": "Nope"}, false,
-		model.Attribution{}, model.LockOff, false)
+		model.Attribution{}, model.LockOff.By(nil), false)
 	if !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("edit of a locked field = %v, want CodeLocked", err)
 	}
@@ -2117,7 +2117,7 @@ func TestServeProxiedRenameEntity(t *testing.T) {
 	c := dialWhenReady(t, sock)
 
 	res, err := c.RenameEntity(ctx, model.MergeAlbum, albumPID,
-		map[string]string{"album": "New Title"}, true, model.Attribution{}, model.LockUnchanged, false)
+		map[string]string{"album": "New Title"}, true, model.Attribution{}, model.LockUnchanged.By(nil), false)
 	if err != nil {
 		t.Fatalf("proxied rename: %v", err)
 	}
@@ -2166,7 +2166,7 @@ func TestServeProxiedRenameNamesItsMerges(t *testing.T) {
 	c := dialWhenReady(t, sock)
 
 	res, err := c.RenameEntity(ctx, model.MergeAlbum, model.PID(wrong),
-		map[string]string{"album": "Right"}, false, model.Attribution{}, model.LockUnchanged, false)
+		map[string]string{"album": "Right"}, false, model.Attribution{}, model.LockUnchanged.By(nil), false)
 	if err != nil {
 		t.Fatalf("proxied rename: %v", err)
 	}
@@ -2201,7 +2201,7 @@ func TestServeProxiedEditEntityNamesMovedAlbums(t *testing.T) {
 	c := dialWhenReady(t, sock)
 
 	res, err := c.EditEntity(ctx, model.MergeReleaseGroup, model.PID(group), map[string]string{"mbid": ""},
-		false, model.Attribution{Source: model.SourceUser}, model.LockOn, false)
+		false, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false)
 	if err != nil {
 		t.Fatalf("proxied clear: %v", err)
 	}
@@ -2225,7 +2225,7 @@ func TestServeProxiedArtistIDSaysWhatItWrote(t *testing.T) {
 	openServed(t, ctx, db, root, sock)
 	c := dialWhenReady(t, sock)
 	res, err := c.EditEntity(ctx, model.MergeArtist, artistPIDByName(t, ctx, db, "Alpha"), map[string]string{"mbid": gammaMBID},
-		true, model.Attribution{Source: model.SourceUser}, model.LockOn, false)
+		true, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false)
 	if err != nil {
 		t.Fatalf("proxied edit: %v", err)
 	}
@@ -2261,7 +2261,7 @@ func TestServeAcquisitionCuration(t *testing.T) {
 	}
 	if _, err := c.SetAcquisition(ctx, pid, model.AcquisitionInput{
 		SourceType: model.SourceManual, SourceURL: "https://right.test/y",
-	}, model.LockOn, false, false); err != nil {
+	}, model.LockOn.By(nil), false, false); err != nil {
 		t.Fatalf("proxied set_acquisition: %v", err)
 	}
 	a, err := lib.Acquisition(ctx, pid)
@@ -2275,14 +2275,14 @@ func TestServeAcquisitionCuration(t *testing.T) {
 	// The lock came back over the wire, so an unforced correction is refused with the
 	// same code a local one would give.
 	if _, err := c.SetAcquisition(ctx, pid, model.AcquisitionInput{SourceType: model.SourceRSS},
-		model.LockUnchanged, false, false); !waxerr.Is(err, waxerr.CodeLocked) {
+		model.LockUnchanged.By(nil), false, false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("proxied set over a lock = %v, want CodeLocked", err)
 	}
-	if _, err := c.ClearAcquisition(ctx, pid, model.LockUnchanged, false, false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if _, err := c.ClearAcquisition(ctx, pid, model.LockUnchanged.By(nil), false, false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("proxied clear over a lock = %v, want CodeLocked", err)
 	}
 
-	if _, err := c.ClearAcquisition(ctx, pid, model.LockUnchanged, true, false); err != nil {
+	if _, err := c.ClearAcquisition(ctx, pid, model.LockUnchanged.By(nil), true, false); err != nil {
 		t.Fatalf("proxied forced clear: %v", err)
 	}
 	if _, err := lib.Acquisition(ctx, pid); !waxerr.Is(err, waxerr.CodeNotFound) {
@@ -2757,5 +2757,151 @@ func TestServeProxiedBookParts(t *testing.T) {
 	}
 	if _, err := c.RunBookParts(ctx, proxy.BookPartsParams{Changes: []proxy.BookPartParams{{FilePID: string(file), BookPID: string(file)}}}); !waxerr.Is(err, waxerr.CodeNotFound) {
 		t.Errorf("a change naming no item = %v, want CodeNotFound", err)
+	}
+}
+
+// TestServeCarriesWhoseLockItIs: each call that can lock takes the holder it names across the
+// socket, and one that names nobody records its own.
+func TestServeCarriesWhoseLockItIs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	sock := testsock.Path(t)
+	writeFile(t, filepath.Join(root, "song.mp3"), testaudio.BuildMP3("Song", "Alpha", "Album", 1))
+	writeFile(t, filepath.Join(root, "tome.mp3"), testaudio.BuildMP3WithAudio("Tome", "Beta", "Tome", 1, testaudio.AudioWithSeed(9)))
+	lib := openServed(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root, sock)
+	song := itemPIDByTitle(t, ctx, lib, "Song")
+	book := itemPIDByTitle(t, ctx, lib, "Tome")
+	if _, err := lib.SetItemKind(ctx, []model.PID{book}, model.KindBook, waxbin.KindOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := lib.Get(ctx, song)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := dialWhenReady(t, sock)
+
+	service := model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}
+	user := model.Attribution{Source: model.SourceUser}
+	png := coverPNG(t)
+	type call struct {
+		name string
+		do   func(lock model.LockWrite, by model.Attribution) error
+		item model.PID         // whose field the lock is on
+		et   model.MergeEntity // or the entity's
+		pid  model.PID
+		on   string
+	}
+	for _, k := range []call{
+		{name: "edit_fields", item: song, on: "title", do: func(l model.LockWrite, _ model.Attribution) error {
+			_, err := c.EditFields(ctx, song, map[string]string{"title": "Song"}, false, user, l, true)
+			return err
+		}},
+		{name: "edit_many_fields", item: song, on: "year", do: func(l model.LockWrite, _ model.Attribution) error {
+			_, err := c.EditManyFields(ctx, []model.PID{song}, map[string]string{"year": "2001"}, false, user, l, true, false)
+			return err
+		}},
+		{name: "edit_batch", item: song, on: "comment", do: func(l model.LockWrite, _ model.Attribution) error {
+			_, err := c.EditBatch(ctx, []proxy.ItemFieldsEdit{{ItemPID: string(song), Fields: map[string]string{"comment": "x"}}}, false, user, l, true, false)
+			return err
+		}},
+		{name: "set_credits", item: song, on: "credit.composer", do: func(l model.LockWrite, _ model.Attribution) error {
+			_, err := c.SetCredits(ctx, song, "composer", []string{"Gamma"}, false, user, l, true, false)
+			return err
+		}},
+		{name: "set_credits_batch", item: song, on: "credit.producer", do: func(l model.LockWrite, _ model.Attribution) error {
+			_, err := c.SetCreditsBatch(ctx, []proxy.ItemCreditsEdit{{ItemPID: string(song), Role: "producer", Names: []string{"Gamma"}}}, false, user, l, true, false)
+			return err
+		}},
+		{name: "set_lyrics", item: song, on: "lyrics", do: func(l model.LockWrite, _ model.Attribution) error {
+			return c.SetLyrics(ctx, song, &model.Lyrics{Unsynced: "la"}, l, true)
+		}},
+		{name: "set_chapters", item: book, on: "chapters", do: func(l model.LockWrite, _ model.Attribution) error {
+			return c.SetChapters(ctx, book, []model.Chapter{{Title: "One"}}, l, true)
+		}},
+		{name: "set_item_art", item: song, on: "art", do: func(l model.LockWrite, _ model.Attribution) error {
+			_, err := c.SetItemArt(ctx, song, model.ArtRoleFront, png, "", user, l, true, false)
+			return err
+		}},
+		{name: "set_tags", item: song, on: "tag.MOOD", do: func(l model.LockWrite, _ model.Attribution) error {
+			_, err := c.SetTags(ctx, song, []model.TagEdit{{Key: "MOOD", Values: []string{"calm"}}}, user, l, true, false)
+			return err
+		}},
+		{name: "set_acquisition", item: song, on: "acquisition", do: func(l model.LockWrite, _ model.Attribution) error {
+			_, err := c.SetAcquisition(ctx, song, model.AcquisitionInput{SourceType: model.SourceManual}, l, true, false)
+			return err
+		}},
+		{name: "clear_acquisition", item: book, on: "acquisition", do: func(l model.LockWrite, _ model.Attribution) error {
+			if _, err := c.SetAcquisition(ctx, book, model.AcquisitionInput{SourceType: model.SourceManual}, model.LockOff.By(nil), true, false); err != nil {
+				return err
+			}
+			_, err := c.ClearAcquisition(ctx, book, l, true, false)
+			return err
+		}},
+		{name: "rename_entity", item: song, on: "album", do: func(l model.LockWrite, _ model.Attribution) error {
+			_, err := c.RenameEntity(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"album": "Album"}, false, user, l, true)
+			return err
+		}},
+		{name: "lock", item: song, on: "isrc", do: func(_ model.LockWrite, by model.Attribution) error {
+			return c.Lock(ctx, song, by, []string{"isrc"})
+		}},
+		{name: "set_art_lock", item: song, on: "art.back", do: func(_ model.LockWrite, by model.Attribution) error {
+			_, err := c.SetArtLock(ctx, model.ArtTrack, song, model.ArtRoleBack, true, by)
+			return err
+		}},
+		{name: "set_entity_art", et: model.MergeArtist, pid: v.ArtistPID, on: "art", do: func(l model.LockWrite, _ model.Attribution) error {
+			_, err := c.SetEntityArt(ctx, model.ArtArtist, v.ArtistPID, model.ArtRoleFront, png, "", user, l, true, false)
+			return err
+		}},
+		{name: "edit_entity", et: model.MergeArtist, pid: v.ArtistPID, on: "sort", do: func(l model.LockWrite, _ model.Attribution) error {
+			_, err := c.EditEntity(ctx, model.MergeArtist, v.ArtistPID, map[string]string{"sort": "A"}, false, user, l, true)
+			return err
+		}},
+		{name: "lock_entity", et: model.MergeArtist, pid: v.ArtistPID, on: "mbid", do: func(_ model.LockWrite, by model.Attribution) error {
+			return c.LockEntity(ctx, model.MergeArtist, v.ArtistPID, by, []string{"mbid"})
+		}},
+	} {
+		holder := func() model.Attribution {
+			t.Helper()
+			if k.et != "" {
+				rows, err := lib.EntityCuration(ctx, k.et, k.pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, r := range rows {
+					if r.Field == k.on && r.Locked {
+						return model.Attribution{Source: r.LockSource, Provider: r.LockProvider}
+					}
+				}
+				return model.Attribution{}
+			}
+			rows, err := lib.Provenance(ctx, k.item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range rows {
+				if r.Field == k.on && r.Locked {
+					return model.Attribution{Source: r.LockSource, Provider: r.LockProvider}
+				}
+			}
+			return model.Attribution{}
+		}
+		if err := k.do(model.LockOn.By(&service), service); err != nil {
+			t.Errorf("%s: %v", k.name, err)
+		} else if got := holder(); got != service {
+			t.Errorf("%s: the lock is %+v's, want the service's it named", k.name, got)
+		}
+		if err := k.do(model.LockOn.By(nil), model.Attribution{}); err != nil {
+			t.Errorf("%s: %v", k.name, err)
+		} else if got := holder(); got != user {
+			t.Errorf("%s: the lock is %+v's, want the person's who made the call", k.name, got)
+		}
+	}
+	if err := c.UnlockEntity(ctx, model.MergeArtist, v.ArtistPID, []string{"mbid"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := lib.EntityCuration(ctx, model.MergeArtist, v.ArtistPID)
+	if err != nil || slices.ContainsFunc(rows, func(r model.EntityCuration) bool { return r.Field == "mbid" }) {
+		t.Errorf("rows after unlock_entity = %+v (err %v), want the id's gone", rows, err)
 	}
 }

@@ -566,8 +566,7 @@ func (was albumIDs) moved(is albumIDs) idSet {
 }
 
 // userIDSetOn is true when a user set the id the entity of type typ, whose row is aliased
-// alias, holds, or locked it, whoever set it. A merge can leave a loser's row naming another id on
-// a survivor whose id came from its files, and that row says nothing of the survivor's id.
+// alias, holds, or locked it, whoever set it.
 func userIDSetOn(typ, alias string) string {
 	return `EXISTS (SELECT 1 FROM entity_curation ec WHERE ec.entity_type = '` + typ + `' AND ec.entity_id = ` + alias +
 		`.id AND ec.field = 'mbid' AND (ec.value = ` + alias + `.mbid COLLATE NOCASE AND (ec.source = 'user' OR ec.locked = 1)
@@ -1347,7 +1346,8 @@ func adoptEntityByMBIDTx(ctx context.Context, tx *sql.Tx, log logger, table, key
 
 // fillEntityFieldTx fills one empty entity column and reports whether it wrote. The
 // lock keeps a curated value, including a deliberately empty one the WHERE clause
-// alone would refill. table and column are caller constants, never caller text.
+// alone would refill. An unlocked row says who emptied the column, so it goes with the
+// fill. table and column are caller constants, never caller text.
 func fillEntityFieldTx(ctx context.Context, tx *sql.Tx, entityType model.MergeEntity,
 	table, column string, id int64, value string) (bool, error) {
 	if value == "" {
@@ -1363,8 +1363,12 @@ func fillEntityFieldTx(ctx context.Context, tx *sql.Tx, entityType model.MergeEn
 	if err != nil {
 		return false, err
 	}
-	n, err := r.RowsAffected()
-	return n > 0, err
+	if n, err := r.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	_, err = tx.ExecContext(ctx, "DELETE FROM entity_curation WHERE entity_type = ? AND entity_id = ? AND field = ? AND locked = 0",
+		string(entityType), id, column)
+	return true, err
 }
 
 // fillAlbumIdentifiersTx tops up an existing album's release identifiers and the two

@@ -47,8 +47,10 @@ import (
 // out (a client reads none owed); and a detach that would leave the member on its album,
 // which an older server answered as done, is refused. On 27 run_enrich carries exclude,
 // which an older server would drop and then enrich what the caller asked to leave out;
-// refresh_cover is an added method.
-const ProtocolVersion = 27
+// refresh_cover is an added method. On 28 lock and set_art_lock carry by, and every edit that
+// can lock carries lockBy, whose lock it is: an older server would drop either and record
+// somebody else's; lock_entity and unlock_entity are added methods.
+const ProtocolVersion = 28
 
 // ReasonUnknownMethod is a server's refusal of a method it does not have, which is how a
 // client meets a server built before the method was added.
@@ -83,6 +85,8 @@ const (
 	MethodSetTags           = "set_tags"
 	MethodLock              = "lock"
 	MethodUnlock            = "unlock"
+	MethodLockEntity        = "lock_entity"
+	MethodUnlockEntity      = "unlock_entity"
 	MethodCreateUser        = "create_user"
 	MethodUsers             = "users"
 	MethodMerge             = "merge"
@@ -212,7 +216,7 @@ func fromWireError(we *wireError) error {
 // EditFieldsParams is the edit_fields request payload. Source and Provider record where
 // the values came from, so a client that fetched them is not stored as having typed
 // them; an empty Source means a user edit. Lock is a model.LockChange, whose empty value
-// leaves the stored lock alone.
+// leaves the stored lock alone, and LockBy names whose lock it sets.
 type EditFieldsParams struct {
 	ItemPID   string            `json:"itemPid"`
 	Edits     map[string]string `json:"edits"`
@@ -220,6 +224,7 @@ type EditFieldsParams struct {
 	Source    string            `json:"source,omitempty"`
 	Provider  string            `json:"provider,omitempty"`
 	Lock      string            `json:"lock"`
+	LockBy    *LockHolder       `json:"lockBy,omitempty"`
 	Force     bool              `json:"force"`
 }
 
@@ -251,6 +256,7 @@ type EditManyFieldsParams struct {
 	Source     string            `json:"source,omitempty"`
 	Provider   string            `json:"provider,omitempty"`
 	Lock       string            `json:"lock"`
+	LockBy     *LockHolder       `json:"lockBy,omitempty"`
 	Force      bool              `json:"force"`
 	SkipLocked bool              `json:"skipLocked"`
 }
@@ -281,6 +287,7 @@ type EditBatchParams struct {
 	Source     string           `json:"source,omitempty"`
 	Provider   string           `json:"provider,omitempty"`
 	Lock       string           `json:"lock"`
+	LockBy     *LockHolder      `json:"lockBy,omitempty"`
 	Force      bool             `json:"force"`
 	SkipLocked bool             `json:"skipLocked"`
 }
@@ -288,15 +295,16 @@ type EditBatchParams struct {
 // SetCreditsParams is the set_credits request payload. Source, Provider, Lock and
 // SkipLocked carry the same meaning as on EditFieldsParams.
 type SetCreditsParams struct {
-	ItemPID    string   `json:"itemPid"`
-	Role       string   `json:"role"`
-	Names      []string `json:"names,omitempty"`
-	WriteBack  bool     `json:"writeBack"`
-	Source     string   `json:"source,omitempty"`
-	Provider   string   `json:"provider,omitempty"`
-	Lock       string   `json:"lock"`
-	Force      bool     `json:"force"`
-	SkipLocked bool     `json:"skipLocked"`
+	ItemPID    string      `json:"itemPid"`
+	Role       string      `json:"role"`
+	Names      []string    `json:"names,omitempty"`
+	WriteBack  bool        `json:"writeBack"`
+	Source     string      `json:"source,omitempty"`
+	Provider   string      `json:"provider,omitempty"`
+	Lock       string      `json:"lock"`
+	LockBy     *LockHolder `json:"lockBy,omitempty"`
+	Force      bool        `json:"force"`
+	SkipLocked bool        `json:"skipLocked"`
 }
 
 // SetCreditsResult is the set_credits response payload: the number of contributors
@@ -325,6 +333,7 @@ type SetCreditsBatchParams struct {
 	Source     string            `json:"source,omitempty"`
 	Provider   string            `json:"provider,omitempty"`
 	Lock       string            `json:"lock"`
+	LockBy     *LockHolder       `json:"lockBy,omitempty"`
 	Force      bool              `json:"force"`
 	SkipLocked bool              `json:"skipLocked"`
 }
@@ -348,6 +357,7 @@ type SetLyricsParams struct {
 	ItemPID string        `json:"itemPid"`
 	Lyrics  *model.Lyrics `json:"lyrics,omitempty"`
 	Lock    string        `json:"lock"`
+	LockBy  *LockHolder   `json:"lockBy,omitempty"`
 	Force   bool          `json:"force"`
 }
 
@@ -357,6 +367,7 @@ type SetChaptersParams struct {
 	ItemPID  string          `json:"itemPid"`
 	Chapters []model.Chapter `json:"chapters,omitempty"`
 	Lock     string          `json:"lock"`
+	LockBy   *LockHolder     `json:"lockBy,omitempty"`
 	Force    bool            `json:"force"`
 }
 
@@ -371,16 +382,17 @@ type SetChaptersParams struct {
 // alone; it governs the curation lock the named role owns, the item's "art" field for
 // the front cover and "art.<role>" for an auxiliary one.
 type SetItemArtParams struct {
-	ItemPID   string `json:"itemPid"`
-	Role      string `json:"role,omitempty"`
-	Data      []byte `json:"data,omitempty"`
-	Source    string `json:"source,omitempty"`
-	Provider  string `json:"provider,omitempty"`
-	SourceURL string `json:"sourceUrl,omitempty"`
-	Format    string `json:"format,omitempty"`
-	Lock      string `json:"lock"`
-	Force     bool   `json:"force"`
-	WriteBack bool   `json:"writeBack"`
+	ItemPID   string      `json:"itemPid"`
+	Role      string      `json:"role,omitempty"`
+	Data      []byte      `json:"data,omitempty"`
+	Source    string      `json:"source,omitempty"`
+	Provider  string      `json:"provider,omitempty"`
+	SourceURL string      `json:"sourceUrl,omitempty"`
+	Format    string      `json:"format,omitempty"`
+	Lock      string      `json:"lock"`
+	LockBy    *LockHolder `json:"lockBy,omitempty"`
+	Force     bool        `json:"force"`
+	WriteBack bool        `json:"writeBack"`
 }
 
 // SetItemArtResult is the set_item_art response payload. A committed cover edit whose
@@ -396,17 +408,18 @@ type SetItemArtResult struct {
 // SetItemArtParams' do for an item. Source, Provider, SourceURL and Format carry the
 // same meaning there too.
 type SetEntityArtParams struct {
-	EntityType string `json:"entityType"`
-	EntityPID  string `json:"entityPid"`
-	Role       string `json:"role"`
-	Data       []byte `json:"data,omitempty"`
-	Source     string `json:"source,omitempty"`
-	Provider   string `json:"provider,omitempty"`
-	SourceURL  string `json:"sourceUrl,omitempty"`
-	Format     string `json:"format,omitempty"`
-	Lock       string `json:"lock"`
-	Force      bool   `json:"force"`
-	WriteBack  bool   `json:"writeBack"`
+	EntityType string      `json:"entityType"`
+	EntityPID  string      `json:"entityPid"`
+	Role       string      `json:"role"`
+	Data       []byte      `json:"data,omitempty"`
+	Source     string      `json:"source,omitempty"`
+	Provider   string      `json:"provider,omitempty"`
+	SourceURL  string      `json:"sourceUrl,omitempty"`
+	Format     string      `json:"format,omitempty"`
+	Lock       string      `json:"lock"`
+	LockBy     *LockHolder `json:"lockBy,omitempty"`
+	Force      bool        `json:"force"`
+	WriteBack  bool        `json:"writeBack"`
 }
 
 // SetEntityArtResult is the set_entity_art response payload: the member files an album
@@ -426,10 +439,11 @@ type SetEntityArtResult struct {
 // refused instead of aliased: one lock, one home, and an alias would hide that the
 // front lock does the second job.
 type SetArtLockParams struct {
-	EntityType string `json:"entityType"`
-	EntityPID  string `json:"entityPid"`
-	Role       string `json:"role,omitempty"`
-	Lock       bool   `json:"lock"`
+	EntityType string      `json:"entityType"`
+	EntityPID  string      `json:"entityPid"`
+	Role       string      `json:"role,omitempty"`
+	Lock       bool        `json:"lock"`
+	By         *LockHolder `json:"by,omitempty"`
 }
 
 // SetArtLockResult is the set_art_lock response payload: what the call actually did.
@@ -466,13 +480,14 @@ type SetArtPlaceholderResult struct {
 // edit with no values clears its tag. Source, Provider and Lock carry the same meaning as
 // on EditFieldsParams.
 type SetTagsParams struct {
-	ItemPID   string    `json:"itemPid"`
-	Edits     []TagEdit `json:"edits"`
-	Source    string    `json:"source,omitempty"`
-	Provider  string    `json:"provider,omitempty"`
-	Lock      string    `json:"lock"`
-	Force     bool      `json:"force"`
-	WriteBack bool      `json:"writeBack"`
+	ItemPID   string      `json:"itemPid"`
+	Edits     []TagEdit   `json:"edits"`
+	Source    string      `json:"source,omitempty"`
+	Provider  string      `json:"provider,omitempty"`
+	Lock      string      `json:"lock"`
+	LockBy    *LockHolder `json:"lockBy,omitempty"`
+	Force     bool        `json:"force"`
+	WriteBack bool        `json:"writeBack"`
 }
 
 // TagEdit is one custom tag's new values in a set_tags request.
@@ -509,6 +524,7 @@ type EditEntityParams struct {
 	Source     string            `json:"source,omitempty"`
 	Provider   string            `json:"provider,omitempty"`
 	Lock       string            `json:"lock"`
+	LockBy     *LockHolder       `json:"lockBy,omitempty"`
 	Force      bool              `json:"force"`
 	WriteBack  bool              `json:"writeBack"`
 }
@@ -554,6 +570,7 @@ type RenameEntityParams struct {
 	Source     string            `json:"source,omitempty"`
 	Provider   string            `json:"provider,omitempty"`
 	Lock       string            `json:"lock"`
+	LockBy     *LockHolder       `json:"lockBy,omitempty"`
 	Force      bool              `json:"force"`
 	WriteBack  bool              `json:"writeBack"`
 }
@@ -614,17 +631,18 @@ type DetachResult struct {
 // sentinel rather than an absence to elide. Lock carries no omitempty either, so "" is an
 // explicit LockUnchanged rather than a field the server has to guess at.
 type SetAcquisitionParams struct {
-	ItemPID         string `json:"itemPid"`
-	SourceType      string `json:"sourceType"`
-	SourceURL       string `json:"sourceUrl"`
-	SourceID        string `json:"sourceId"`
-	Provider        string `json:"provider"`
-	ProviderVersion string `json:"providerVersion"`
-	AcquiredAt      int64  `json:"acquiredAt,string"`
-	OptionsJSON     string `json:"options"`
-	Lock            string `json:"lock"`
-	Force           bool   `json:"force"`
-	WriteBack       bool   `json:"writeBack"`
+	ItemPID         string      `json:"itemPid"`
+	SourceType      string      `json:"sourceType"`
+	SourceURL       string      `json:"sourceUrl"`
+	SourceID        string      `json:"sourceId"`
+	Provider        string      `json:"provider"`
+	ProviderVersion string      `json:"providerVersion"`
+	AcquiredAt      int64       `json:"acquiredAt,string"`
+	OptionsJSON     string      `json:"options"`
+	Lock            string      `json:"lock"`
+	LockBy          *LockHolder `json:"lockBy,omitempty"`
+	Force           bool        `json:"force"`
+	WriteBack       bool        `json:"writeBack"`
 }
 
 // ClearAcquisitionParams is the clear_acquisition request payload. An empty Lock is
@@ -632,10 +650,11 @@ type SetAcquisitionParams struct {
 // clear survive the next scan of a file that still carries the tags it came from;
 // "unlock" is the explicit opt-out. With WriteBack the tags leave the file too.
 type ClearAcquisitionParams struct {
-	ItemPID   string `json:"itemPid"`
-	Lock      string `json:"lock"`
-	Force     bool   `json:"force"`
-	WriteBack bool   `json:"writeBack"`
+	ItemPID   string      `json:"itemPid"`
+	Lock      string      `json:"lock"`
+	LockBy    *LockHolder `json:"lockBy,omitempty"`
+	Force     bool        `json:"force"`
+	WriteBack bool        `json:"writeBack"`
 }
 
 // AcquisitionResult is the response payload shared by both acquisition curation verbs:
@@ -646,10 +665,64 @@ type AcquisitionResult struct {
 	WriteBackFailures []WriteBackFailure `json:"writeBackFailures,omitempty"`
 }
 
-// FieldsParams is the lock / unlock request payload.
+// LockHolder is whose a lock is on the wire. A request that leaves it out sets the edit's own
+// lock, or on lock, lock_entity and set_art_lock a person's.
+type LockHolder struct {
+	Source    string `json:"source,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	SourceURL string `json:"sourceUrl,omitempty"`
+}
+
+func lockHolder(by *model.Attribution) *LockHolder {
+	if by == nil {
+		return nil
+	}
+	return &LockHolder{Source: string(by.Source), Provider: by.Provider, SourceURL: by.SourceURL}
+}
+
+// namedHolder leaves a holder that names nobody off a frame that means a person by that.
+func namedHolder(by model.Attribution) *LockHolder {
+	if by == (model.Attribution{}) {
+		return nil
+	}
+	return lockHolder(&by)
+}
+
+// Attribution is the holder a request names, nil where it names none.
+func (h *LockHolder) Attribution() *model.Attribution {
+	if h == nil {
+		return nil
+	}
+	return &model.Attribution{Source: model.ProvenanceSource(h.Source), Provider: h.Provider, SourceURL: h.SourceURL}
+}
+
+// LockParams is the lock request payload.
+type LockParams struct {
+	ItemPID string      `json:"itemPid"`
+	Fields  []string    `json:"fields"`
+	By      *LockHolder `json:"by,omitempty"`
+}
+
+// FieldsParams is the unlock request payload.
 type FieldsParams struct {
 	ItemPID string   `json:"itemPid"`
 	Fields  []string `json:"fields"`
+}
+
+// LockEntityParams is the lock_entity request payload: fields of an artist, a release group
+// or an album to lock without an edit of their values.
+type LockEntityParams struct {
+	EntityType string      `json:"entityType"`
+	EntityPID  string      `json:"entityPid"`
+	Fields     []string    `json:"fields"`
+	By         *LockHolder `json:"by,omitempty"`
+}
+
+// EntityFieldsParams is the unlock_entity request payload.
+type EntityFieldsParams struct {
+	EntityType string   `json:"entityType"`
+	EntityPID  string   `json:"entityPid"`
+	Fields     []string `json:"fields"`
 }
 
 // CreateUserParams is the create_user request payload.

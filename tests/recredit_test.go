@@ -106,6 +106,12 @@ func TestAReviewRevertLeavesTheMatchBehind(t *testing.T) {
 			if err := lib.EditFields(ctx, item, map[string]string{"artist": "Some Band"}, waxbin.EditOptions{Lock: model.LockOn, Force: true, WriteBack: true}); err != nil {
 				t.Fatalf("credit the band again: %v", err)
 			}
+			if c.to == "My Upload" {
+				rows, err := lib.EntityCuration(ctx, model.MergeArtist, artistPIDByName(t, ctx, db, "Some Band"))
+				if err != nil || len(rows) != 1 || rows[0].Provider != "musicbrainz" {
+					t.Errorf("Some Band's id is told of by %+v (err %v), want the match that gave it", rows, err)
+				}
+			}
 			for _, want := range c.back {
 				if got := artistIDs(t, ctx, db, "Some Band")["Some Band"]; got != want {
 					t.Errorf("Some Band's id = %q, want %q", got, want)

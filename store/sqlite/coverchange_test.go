@@ -128,13 +128,13 @@ func TestACoverlessScanKeepsWhatTheDiskNeverGave(t *testing.T) {
 			want := scanned.Hash
 			if tc.set != "" {
 				chosen := testPNG(t, 41, 41)
-				if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, chosen.Data, "", model.Attribution{Source: tc.set}, model.LockOf(false), false); err != nil {
+				if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, chosen.Data, "", model.Attribution{Source: tc.set}, model.LockOf(false).By(nil), false); err != nil {
 					t.Fatalf("SetItemArt: %v", err)
 				}
 				want = chosen.Hash
 			}
 			if tc.lock {
-				if _, err := st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleFront, true); err != nil {
+				if _, err := st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 					t.Fatalf("SetArtLock: %v", err)
 				}
 			}
@@ -692,7 +692,7 @@ func TestAnEnrichmentAlbumCoverYieldsToAMembersOwn(t *testing.T) {
 				t.Fatalf("fill the album: %v", err)
 			}
 			if tc.lock {
-				if _, err := st.SetArtLock(ctx, model.ArtAlbum, album, model.ArtRoleFront, true); err != nil {
+				if _, err := st.SetArtLock(ctx, model.ArtAlbum, album, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -867,7 +867,7 @@ func TestACoverTheDiskDidNotGiveOutlastsItsFiles(t *testing.T) {
 		lastFile bool
 	}{
 		{name: "locked", prepare: func(t *testing.T, st *Store, item model.PID) string {
-			if _, err := st.SetArtLock(context.Background(), model.ArtTrack, item, model.ArtRoleFront, true); err != nil {
+			if _, err := st.SetArtLock(context.Background(), model.ArtTrack, item, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 				t.Fatal(err)
 			}
 			return ""
@@ -875,7 +875,7 @@ func TestACoverTheDiskDidNotGiveOutlastsItsFiles(t *testing.T) {
 		{name: "set by a user", prepare: func(t *testing.T, st *Store, item model.PID) string {
 			chosen := testPNG(t, 42, 42)
 			if _, err := st.SetItemArt(context.Background(), item, model.ArtRoleFront, chosen.Data, "",
-				model.Attribution{Source: model.SourceUser}, model.LockOff, false); err != nil {
+				model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
 				t.Fatal(err)
 			}
 			return chosen.Hash
@@ -1067,7 +1067,7 @@ func TestACoverWrittenIntoAFileBecomesItsItems(t *testing.T) {
 	// A cover a user chose for the item is not the file's to replace.
 	chosen := testPNG(t, 42, 42)
 	if _, err := st.SetItemArt(ctx, mp3.ItemPID, model.ArtRoleFront, chosen.Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := st.UpdateFileStateIfUnchanged(ctx, model.FileStateUpdate{
@@ -1093,14 +1093,14 @@ func TestADiskCoverIsTheFirstStatedOne(t *testing.T) {
 	old, now := testPNG(t, 40, 40), testPNG(t, 41, 41)
 	flac := mustScan(t, st, put("song.flac", "flac", 900000, old))
 	mustScan(t, st, put("song.mp3", "mp3", 320000, old))
-	if _, err := st.SetArtLock(ctx, model.ArtTrack, flac.ItemPID, model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtTrack, flac.ItemPID, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatal(err)
 	}
 	mustScan(t, st, put("song.flac", "flac", 900000, now))
 	if got := frontHash(t, st, model.ArtTrack, flac.ItemPID); got != old.Hash {
 		t.Fatalf("front = %q under the lock, want the old cover held", got)
 	}
-	if _, err := st.SetArtLock(ctx, model.ArtTrack, flac.ItemPID, model.ArtRoleFront, false); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtTrack, flac.ItemPID, model.ArtRoleFront, false, model.Attribution{}); err != nil {
 		t.Fatal(err)
 	}
 	if res := mustScan(t, st, put("song.mp3", "mp3", 320000, old)); !res.SidecarsChanged {
@@ -1137,7 +1137,7 @@ func coverWrittenBackKeepsItsName(t *testing.T, attr model.Attribution) {
 	flac := mustScan(t, st, flacIn)
 	mp3 := mustScan(t, st, put("song.mp3", "mp3", 320000, old))
 	if _, err := st.SetItemArt(ctx, flac.ItemPID, model.ArtRoleFront, chosen.Data, "",
-		attr, model.LockOff, false); err != nil {
+		attr, model.LockOff.By(nil), false); err != nil {
 		t.Fatalf("SetItemArt: %v", err)
 	}
 	owed := func(file model.PID) int {
@@ -1225,7 +1225,7 @@ func TestAWriteNeverReplacesACoverTheDiskDidNotGive(t *testing.T) {
 	in := put("song.mp3", "mp3", 320000, old)
 	mp3 := mustScan(t, st, in)
 	if _, err := st.SetItemArt(ctx, mp3.ItemPID, model.ArtRoleFront, chosen.Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOff, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
 		t.Fatalf("SetItemArt: %v", err)
 	}
 	if ok, err := st.UpdateFileStateIfUnchanged(ctx, model.FileStateUpdate{
@@ -1310,7 +1310,7 @@ func TestAFolderCoverAnswersToTheScansLocks(t *testing.T) {
 		in := put("song.mp3", "mp3", 320000, nil)
 		in.NoCover = false
 		mp3 := mustScan(t, st, in)
-		if _, err := st.SetArtLock(ctx, model.ArtTrack, mp3.ItemPID, model.ArtRoleFront, true); err != nil {
+		if _, err := st.SetArtLock(ctx, model.ArtTrack, mp3.ItemPID, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 			t.Fatal(err)
 		}
 		changed, err := st.PutFolderCover(ctx, model.FolderCoverInput{FilePID: mp3.FilePID, Cover: model.FileCover{Art: beside}, PreserveLocks: preserve})
@@ -1367,13 +1367,13 @@ func TestVerifyCountsAndSettlesACoverAdrift(t *testing.T) {
 		t.Fatalf("audit drift = %+v (err %v), want the one cover", drift, err)
 	}
 	// A lock holds the cover as it is, and the check does not count what the rule leaves.
-	if _, err := st.SetArtLock(ctx, model.ArtTrack, mp3.ItemPID, model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtTrack, mp3.ItemPID, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatal(err)
 	}
 	if rep, err := st.VerifyDerived(ctx); err != nil || rep.CoverDrift != 0 {
 		t.Fatalf("verify = %+v (err %v), want a locked cover left out", rep, err)
 	}
-	if _, err := st.SetArtLock(ctx, model.ArtTrack, mp3.ItemPID, model.ArtRoleFront, false); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtTrack, mp3.ItemPID, model.ArtRoleFront, false, model.Attribution{}); err != nil {
 		t.Fatal(err)
 	}
 	seq, err := st.LatestChangeSeq(ctx)

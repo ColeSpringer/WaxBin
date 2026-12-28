@@ -3,13 +3,15 @@ package main
 import (
 	"fmt"
 
+	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
 	"github.com/spf13/cobra"
 )
 
 func newLockCmd(g *globals) *cobra.Command {
-	return &cobra.Command{
+	var holder lockHolder
+	cmd := &cobra.Command{
 		Use:   "lock <pid> <field>...",
 		Short: "Lock item fields against enrichment and organize writes",
 		Long: "Locks one or more of an item's fields so enrichment and organize leave them " +
@@ -20,21 +22,30 @@ func newLockCmd(g *globals) *cobra.Command {
 			"overlap is deliberate: an item's art locks have one home. \"kind\" pins whether " +
 			"the item is a track or a book, so a scan keeps that kind whatever the library or " +
 			"the file's tags say; `scan --force --ignore-locks` re-derives it, and drops the " +
-			"lock when the kind changes. `waxbin kind` changes an item's kind and locks it.",
+			"lock when the kind changes. `waxbin kind` changes an item's kind and locks it.\n\n" +
+			"The lock is recorded as yours, over one that stood there already, and `provenance` " +
+			"names it beside where the value came from. A name that is not a field of the item " +
+			"locks none of them.",
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := holder.options("lock")
+			if err != nil {
+				return err
+			}
 			m, _, err := g.openMutator(cmd)
 			if err != nil {
 				return err
 			}
 			defer m.Close()
 			pid := model.PID(args[0])
-			if err := m.Lock(ctx(cmd), pid, args[1:]...); err != nil {
+			if err := m.Lock(ctx(cmd), pid, opts, args[1:]...); err != nil {
 				return err
 			}
 			return reportProvenance(cmd, g, m, pid)
 		},
 	}
+	holder.flags(cmd)
+	return cmd
 }
 
 func newUnlockCmd(g *globals) *cobra.Command {
@@ -80,13 +91,15 @@ func newProvenanceCmd(g *globals) *cobra.Command {
 }
 
 type provRow struct {
-	Field     string `json:"field"`
-	Source    string `json:"source"`
-	Locked    bool   `json:"locked"`
-	Value     string `json:"value,omitempty"`
-	Provider  string `json:"provider,omitempty"`
-	SourceURL string `json:"sourceUrl,omitempty"`
-	Updated   int64  `json:"updatedAt,string"` // unix ns; a string, see playStateView
+	Field        string `json:"field"`
+	Source       string `json:"source"`
+	Locked       bool   `json:"locked"`
+	LockSource   string `json:"lockSource,omitempty"`
+	LockProvider string `json:"lockProvider,omitempty"`
+	Value        string `json:"value,omitempty"`
+	Provider     string `json:"provider,omitempty"`
+	SourceURL    string `json:"sourceUrl,omitempty"`
+	Updated      int64  `json:"updatedAt,string"` // unix ns; a string, see playStateView
 }
 
 // reportProvenance prints an item's provenance rows, including the "art" row the
@@ -104,6 +117,7 @@ func reportProvenance(cmd *cobra.Command, g *globals, lib provenanceReader, pid 
 		for _, r := range rows {
 			out = append(out, provRow{
 				Field: r.Field, Source: string(r.Source), Locked: r.Locked,
+				LockSource: string(r.LockSource), LockProvider: r.LockProvider,
 				Value: r.Value, Provider: r.Provider, SourceURL: r.SourceURL, Updated: r.UpdatedAt,
 			})
 		}
@@ -120,7 +134,7 @@ func reportProvenance(cmd *cobra.Command, g *globals, lib provenanceReader, pid 
 	for _, r := range rows {
 		lock := ""
 		if r.Locked {
-			lock = " [locked]"
+			lock = " [locked by " + attribution(r.LockSource, r.LockProvider, "") + "]"
 		}
 		src := attribution(r.Source, r.Provider, r.SourceURL)
 		if r.Value != "" {
@@ -137,7 +151,21 @@ func reportProvenance(cmd *cobra.Command, g *globals, lib provenanceReader, pid 
 const (
 	artSourceList    = "tag|sidecar|user|enrichment|feed|generated"
 	lyricsSourceList = "tag|sidecar|user|enrichment"
+	lockSourceList   = "tag|user|enrichment|organize|normalize|sidecar|feed|generated"
 )
+
+// lockHolder is the flags of a lock command naming whose lock it sets, a person's by default.
+type lockHolder struct{ source, provider string }
+
+func (h *lockHolder) flags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&h.source, "source", "", "whose lock it is: "+lockSourceList+" (default user)")
+	cmd.Flags().StringVar(&h.provider, "provider", "", "with --source enrichment, the service whose value it holds")
+}
+
+func (h *lockHolder) options(op string) (waxbin.LockOptions, error) {
+	by, err := parseAttribution(op, h.source, h.provider, "", model.Attribution.Valid, lockSourceList)
+	return waxbin.LockOptions{By: by}, err
+}
 
 // keepLockUsage is the --keep-lock help text, phrased once for the seven commands that
 // carry it. The --force note matters: a locked field refuses the write itself, so

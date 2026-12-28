@@ -264,6 +264,8 @@ func TestEveryCommandAnswersJSON(t *testing.T) {
 		{args: []string{"entity", "star", "artist", p(fx.artist)}},
 		{args: []string{"entity", "rate", "artist", p(fx.artist), "80"}},
 		{args: []string{"entity", "edit", "artist", p(fx.artist), "--set", "sort=Artist, The"}},
+		{args: []string{"entity", "lock", "artist", p(fx.artist), "mbid"}},
+		{args: []string{"entity", "unlock", "artist", p(fx.artist), "mbid"}},
 		{args: []string{"entity", "rename", "album", p(fx.album), "--set", "album=Album Renamed"}},
 		{args: []string{"edit", p(fx.one), "--set", "comment=hello"}},
 		{args: []string{"edit", "--artist", "Artist", "--set", "genre=Rock", "--dry-run"}},

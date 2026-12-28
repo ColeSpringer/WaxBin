@@ -75,7 +75,7 @@ func TestBookAdoptsByEditionColumn(t *testing.T) {
 		title: "The Hobbit", author: "J.R.R. Tolkien", durationMS: 1000, position: 1,
 	})
 	if err := st.EditItemField(ctx, first.ItemPID, "edition", "75th Anniversary Edition",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("edit edition: %v", err)
 	}
 
@@ -113,7 +113,7 @@ func TestAdoptedBookPartSeesTheLockOverlay(t *testing.T) {
 		title: "The Hobbit", author: "J.R.R. Tolkien", durationMS: 1000, position: 1,
 	})
 	if err := st.EditItemField(ctx, first.ItemPID, "title", "The Hobbit (Unabridged)",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("edit title: %v", err)
 	}
 	setBookASIN(t, st, first.ItemPID, "B00XASIN")

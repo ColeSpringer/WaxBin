@@ -15,7 +15,7 @@ import (
 // setTag sets one custom tag through SetItemTags, returning its key as stored and how many
 // values it holds.
 func setTag(ctx context.Context, st *Store, pid model.PID, key string, values []string, attr model.Attribution, lock model.LockChange, force bool) (string, int, error) {
-	res, err := st.SetItemTags(ctx, pid, []model.TagEdit{{Key: key, Values: values}}, attr, lock, force)
+	res, err := st.SetItemTags(ctx, pid, []model.TagEdit{{Key: key, Values: values}}, attr, lock.By(nil), force)
 	if err != nil {
 		return "", 0, err
 	}
@@ -265,8 +265,8 @@ func TestScanDropsALockedRowUnderANewlyReservedKey(t *testing.T) {
 		if err := writeItemTagTx(ctx, tx, itemID, "MEDIA", []string{"CD"}); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, locked, updated_at)
-			VALUES (?, 'tag.MEDIA', 'user', 1, ?)`, itemID, nowNS())
+		_, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, locked, lock_source, updated_at)
+			VALUES (?, 'tag.MEDIA', 'user', 1, 'user', ?)`, itemID, nowNS())
 		return err
 	})
 	if err != nil {
@@ -283,7 +283,7 @@ func TestScanDropsALockedRowUnderANewlyReservedKey(t *testing.T) {
 		t.Errorf("locked tag.MEDIA survived the sync as %v; a reserved key has no custom-tag surface", got)
 	}
 	// The lock row goes with the values. IsCuratableField refuses a reserved tag.<KEY>,
-	// so a surviving row would be unreachable by SetItemTags and UnlockField alike.
+	// so a surviving row would be unreachable by SetItemTags and UnlockFields alike.
 	var orphans int
 	if err := st.rdb().QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM field_provenance WHERE item_id=? AND field='tag.MEDIA'", itemID).
@@ -293,7 +293,7 @@ func TestScanDropsALockedRowUnderANewlyReservedKey(t *testing.T) {
 	if orphans != 0 {
 		t.Errorf("tag.MEDIA provenance rows = %d, want 0 (nothing could remove them)", orphans)
 	}
-	if err := st.UnlockField(ctx, pid, "tag.MEDIA"); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if err := st.UnlockFields(ctx, pid, "tag.MEDIA"); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("unlocking a reserved key should be CodeInvalid, got %v", err)
 	}
 	if got := tagValues(t, st, pid, "MOOD"); len(got) != 1 || got[0] != "chill" {
@@ -372,8 +372,8 @@ func TestScanRetiresTheFoldedWireSpellings(t *testing.T) {
 			if err := writeItemTagTx(ctx, tx, itemID, key, []string{"legacy"}); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, locked, updated_at)
-				VALUES (?, ?, 'user', ?, ?)`, itemID, model.TagLockField(key), locked, nowNS()); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, locked, lock_source, updated_at)
+				VALUES (?1, ?2, 'user', ?3, CASE WHEN ?3 THEN 'user' END, ?4)`, itemID, model.TagLockField(key), locked, nowNS()); err != nil {
 				return err
 			}
 		}
@@ -433,8 +433,8 @@ func TestVerifyReclaimsUnreachableReservedTagProvenance(t *testing.T) {
 		t.Fatalf("resolve item: %v", err)
 	}
 	err := st.writeTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, locked, updated_at)
-			VALUES (?, 'tag.PUBLISHER', 'user', 1, ?)`, itemID, nowNS())
+		_, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, locked, lock_source, updated_at)
+			VALUES (?, 'tag.PUBLISHER', 'user', 1, 'user', ?)`, itemID, nowNS())
 		return err
 	})
 	if err != nil {
@@ -531,8 +531,8 @@ func TestVerifyReclaimsStrandedTagKeys(t *testing.T) {
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, locked, updated_at)
-			VALUES (?, 'tag.ODD~KEY', 'user', 1, ?)`, itemID, nowNS())
+		_, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, locked, lock_source, updated_at)
+			VALUES (?, 'tag.ODD~KEY', 'user', 1, 'user', ?)`, itemID, nowNS())
 		return err
 	})
 	if err != nil {
@@ -793,7 +793,7 @@ func TestSetItemTagsWritesEveryKeyInOneDelta(t *testing.T) {
 	mb := model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}
 	got, err := st.SetItemTags(ctx, pid, []model.TagEdit{
 		{Key: "mood", Values: []string{"calm", " bright "}}, {Key: "occasion"}, {Key: "Style", Values: []string{"lofi"}},
-	}, mb, model.LockOn, false)
+	}, mb, model.LockOn.By(nil), false)
 	if err != nil {
 		t.Fatalf("set tags: %v", err)
 	}
@@ -860,7 +860,7 @@ func TestSetItemTagsRefusesTheWholeBatch(t *testing.T) {
 		{"a key given twice", []model.TagEdit{{Key: "MOOD", Values: []string{"x"}}, {Key: "mood", Values: []string{"y"}}}, waxerr.CodeInvalid},
 		{"no keys", nil, waxerr.CodeInvalid},
 	} {
-		if _, err := st.SetItemTags(ctx, pid, c.edits, user, model.LockOn, false); !waxerr.Is(err, c.code) {
+		if _, err := st.SetItemTags(ctx, pid, c.edits, user, model.LockOn.By(nil), false); !waxerr.Is(err, c.code) {
 			t.Errorf("%s: err = %v, want %s", c.name, err, c.code)
 		}
 		if v := tagValues(t, st, pid, "MOOD"); v != nil {
@@ -882,7 +882,7 @@ func TestSetItemTagsRefusesAValueNoFileCanHold(t *testing.T) {
 	pid := putTrackCustom(t, st, lib.ID, "/lib/1.flac", "e1", "c1", "One", nil, true).ItemPID
 	for _, bad := range []string{"a\x00b", "caf\xe9"} {
 		_, err := st.SetItemTags(ctx, pid, []model.TagEdit{{Key: "MOOD", Values: []string{"calm"}}, {Key: "STYLE", Values: []string{"ok", bad}}},
-			model.Attribution{Source: model.SourceUser}, model.LockOn, false)
+			model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false)
 		if !waxerr.Is(err, waxerr.CodeInvalid) {
 			t.Errorf("value %q: err = %v, want CodeInvalid", bad, err)
 		}

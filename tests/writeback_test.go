@@ -2324,7 +2324,7 @@ func TestEditTitleWriteBackClearsStaleTitleSort(t *testing.T) {
 		}
 		pid := itemPIDByTitle(t, ctx, lib, "Old")
 		if locked {
-			if err := lib.Lock(ctx, pid, "title_sort"); err != nil {
+			if err := lib.Lock(ctx, pid, waxbin.LockOptions{}, "title_sort"); err != nil {
 				t.Fatalf("lock the title sort: %v", err)
 			}
 		}

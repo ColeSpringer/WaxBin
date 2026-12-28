@@ -24,7 +24,7 @@ func TestKindLockRefusedOnAVirtualTrack(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("virtual tracks = %d, want 2", len(items))
 	}
-	if err := st.LockField(ctx, items[0].PID, model.KindLockField); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if err := st.LockFields(ctx, items[0].PID, model.Attribution{}, model.KindLockField); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("kind lock on a virtual track = %v, want refused", err)
 	}
 }

@@ -76,7 +76,7 @@ func TestSetLyricsStoresLinesInTimeOrder(t *testing.T) {
 	pid := itemPIDByTitle(t, ctx, lib, "Song")
 	sent := []model.SyncedLine{{TimeMS: 2000, Text: "c"}, {TimeMS: 500, Text: "a"}, {TimeMS: 2000, Text: "d"}, {TimeMS: 900, Text: "b"}}
 	lines := slices.Clone(sent)
-	if err := lib.SetLyrics(ctx, pid, &model.Lyrics{Synced: lines}, model.LockUnchanged, false); err != nil {
+	if err := lib.SetLyrics(ctx, pid, &model.Lyrics{Synced: lines}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	ly, err := lib.Lyrics(ctx, pid)

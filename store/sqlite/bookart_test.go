@@ -24,11 +24,11 @@ func TestABooksArtIsItsOwnCover(t *testing.T) {
 	}).ItemPID
 	user := model.Attribution{Source: model.SourceUser}
 	author := model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = ?", "Ursula K. Le Guin"))
-	if _, err := st.SetEntityArt(ctx, model.ArtArtist, author, model.ArtRoleFront, tinyPNG(t), "", user, model.LockUnchanged, false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtArtist, author, model.ArtRoleFront, tinyPNG(t), "", user, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("set the author's picture: %v", err)
 	}
 	genre := model.PID(scalarStr(t, st, "SELECT pid FROM genre WHERE name = ?", "Science Fiction"))
-	if _, err := st.SetEntityArt(ctx, model.ArtGenre, genre, model.ArtRoleFront, testPNG(t, 5, 5).Data, "", user, model.LockUnchanged, false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtGenre, genre, model.ArtRoleFront, testPNG(t, 5, 5).Data, "", user, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("set the genre's picture: %v", err)
 	}
 
@@ -47,7 +47,7 @@ func TestABooksArtIsItsOwnCover(t *testing.T) {
 		t.Error("missing_art does not list the coverless book")
 	}
 
-	if _, err := st.SetItemArt(ctx, book, model.ArtRoleFront, testPNG(t, 7, 7).Data, "", user, model.LockUnchanged, false); err != nil {
+	if _, err := st.SetItemArt(ctx, book, model.ArtRoleFront, testPNG(t, 7, 7).Data, "", user, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("set the book's cover: %v", err)
 	}
 	prov, err = st.ArtProvenance(ctx, bookRef, model.ArtRoleFront)

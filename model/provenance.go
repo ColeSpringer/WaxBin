@@ -170,6 +170,24 @@ func (c LockChange) Valid() bool {
 	}
 }
 
+// By is c as a write carries it: the lock by names, or the write's own where by is nil.
+func (c LockChange) By(by *Attribution) LockWrite { return LockWrite{Change: c, By: by} }
+
+// LockWrite is the lock half of a curation write: what it does to the stored lock and,
+// where it sets one, whose lock that is.
+type LockWrite struct {
+	Change LockChange
+	By     *Attribution // nil is the write's own attribution
+}
+
+// Holder is whose lock a LockOn sets on a write made by own.
+func (w LockWrite) Holder(own Attribution) Attribution {
+	if w.By != nil {
+		return w.By.OrUser()
+	}
+	return own.OrUser()
+}
+
 // ParseLockChange parses a lock instruction at an input boundary (a CLI flag, a proxy
 // frame), mirroring ParseArtRole. The empty string means LockUnchanged, so a caller
 // that sends nothing leaves the lock alone.
@@ -380,7 +398,12 @@ type FieldProvenance struct {
 	ItemPID PID
 	Field   string
 	Attribution
-	Locked    bool
-	Value     string
-	UpdatedAt int64 // unix nanoseconds
+	Locked bool
+	// LockSource and LockProvider are whose lock it is, empty on an unlocked field: the
+	// value's own where an edit locked what it set, and a person's or another's where the
+	// lock came later.
+	LockSource   ProvenanceSource
+	LockProvider string
+	Value        string
+	UpdatedAt    int64 // unix nanoseconds
 }

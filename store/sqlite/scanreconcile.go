@@ -416,12 +416,18 @@ func carryAlbumTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, igno
 			return err
 		}
 	}
+	// A key that moved with its folder is the album's own. Songs that came to another title or
+	// release joined the album that has it.
+	title, basis := dest.title, mergeByItems
+	if !restated && strings.TrimSuffix(prior.key, albumKeyFolder(prior.key)) == strings.TrimSuffix(dest.key, albumKeyFolder(dest.key)) {
+		basis = mergeByEntity
+	}
 	if stands {
 		// The destination keeps its identity and absorbs the drained row. This is also the
 		// answer to files moving into a folder that already holds a release: without it the
 		// old row's curation would be dropped on the floor rather than merged.
 		if _, err := mergeEntityTx(ctx, tx, model.MergeAlbum, "album",
-			model.PID(dest.pid), model.PID(prior.pid), mergeByEntity); err != nil {
+			model.PID(dest.pid), model.PID(prior.pid), basis); err != nil {
 			return err
 		}
 		if err := rejoinFoldersTx(ctx, tx, model.PID(dest.pid), prior.key, dest.key); err != nil {
@@ -462,8 +468,7 @@ func carryAlbumTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, igno
 	// its key was found under has that of whichever song was read first, which may be one
 	// merged into it or one of several titles a release holds together. The songs say what it
 	// is called once none of them states the title it has (titleFollowsFilesTx).
-	title := dest.title
-	if restated || strings.TrimSuffix(prior.key, albumKeyFolder(prior.key)) == strings.TrimSuffix(dest.key, albumKeyFolder(dest.key)) {
+	if restated || basis == mergeByEntity {
 		title = prior.title
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -651,7 +656,7 @@ func foldDrainedReleaseGroupTx(ctx context.Context, tx *sql.Tx, prior, dest *rek
 	}
 	if !fresh {
 		if _, err := mergeEntityTx(ctx, tx, model.MergeReleaseGroup, "release_group",
-			model.PID(destGroup.pid), model.PID(priorGroup.pid), mergeByEntity); err != nil {
+			model.PID(destGroup.pid), model.PID(priorGroup.pid), mergeByItems); err != nil {
 			return err
 		}
 		if restated {
@@ -838,17 +843,20 @@ func refiledTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, prior, des
 }
 
 // destinationStandsTx reports whether the row a carry lands on keeps its pid and takes the
-// other in: one somebody curated does, and where nobody curated either, the one more of the
-// songs were on before any went from the other to it (noteRefiledTx), the older of two that
-// had as many. So a move or a retag in place keeps the entity it was, onto a row a scan has
+// other in: one somebody curated does, and against a curated one so does one the pass found
+// values for. Where nobody curated either, it is the one more of the songs were on before any
+// went from the other to it (noteRefiledTx), the older of two that had as many. So a move or a retag in place keeps the entity it was, onto a row a scan has
 // just made for it, while a few stray tracks joining an album leave the album its.
 func destinationStandsTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, dest, prior int64) (bool, error) {
-	curated, err := hasAttachmentsTx(ctx, tx, et, dest)
+	curated, err := hasAttachmentsTx(ctx, tx, et, dest, false)
 	if err != nil || curated {
 		return curated, err
 	}
-	if curated, err = hasAttachmentsTx(ctx, tx, et, prior); err != nil || curated {
-		return false, err
+	if curated, err = hasAttachmentsTx(ctx, tx, et, prior, false); err != nil || curated {
+		if err != nil {
+			return false, err
+		}
+		return hasAttachmentsTx(ctx, tx, et, dest, true)
 	}
 	songs := "SELECT COUNT(*) FROM track t " + liveMembers + " WHERE t.album_id = "
 	if et == model.MergeReleaseGroup {
@@ -868,16 +876,16 @@ func destinationStandsTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, 
 // hasAttachmentsTx reports whether an album or a release group carries anything a re-key must
 // not displace: mapped art, curation rows (locks included), or a user's play state. Those
 // three are the user-visible attachments, and they are polymorphic with no foreign key,
-// so nothing else moves them for us.
+// so nothing else moves them for us. What the pass found counts where found is set.
 //
 // Enrichment markers are deliberately not consulted. mergeEntityTx unions or refreshes
 // them either way, and a marker alone is not worth keeping a row alive for.
-func hasAttachmentsTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64) (bool, error) {
+func hasAttachmentsTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64, found bool) (bool, error) {
 	var n int
 	err := tx.QueryRowContext(ctx, `SELECT
 		  (SELECT COUNT(*) FROM art_map WHERE entity_type=?1 AND entity_id=?2)
-		+ (SELECT COUNT(*) FROM entity_curation WHERE entity_type=?1 AND entity_id=?2)
+		+ (SELECT COUNT(*) FROM entity_curation WHERE entity_type=?1 AND entity_id=?2 AND (found = 0 OR locked = 1 OR ?3))
 		+ (SELECT COUNT(*) FROM entity_play_state WHERE entity_type=?1 AND entity_id=?2)`,
-		string(et), id).Scan(&n)
+		string(et), id, found).Scan(&n)
 	return n > 0, err
 }

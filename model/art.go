@@ -186,13 +186,17 @@ type ArtRoleInfo struct {
 	UpdatedAt  int64 // unix nanoseconds
 	Locked     bool
 	RoleLocked bool
+	// LockSource and LockProvider are whose lock holds the role: the slot's own pin where it
+	// has one, else the whole-artwork pin. Empty where neither stands.
+	LockSource   ProvenanceSource
+	LockProvider string
 }
 
 // ArtLockChange is what one SetArtLock call did, so a caller can say whether anything
 // moved rather than reporting the request back as if it were the outcome.
 //
-// Changed is false when the slot's own pin already said what was asked, which the call
-// treats as a no-op down to the change delta. StillLocked is the effective lock AFTER
+// Changed is false when the slot's own pin already said what was asked, by whom included,
+// which the call treats as a no-op down to the change delta. StillLocked is the effective lock AFTER
 // the call: an unlock of one auxiliary role leaves it true when the entity's whole "art"
 // pin is standing, since that one gates every role and releasing the role's own pin
 // opens nothing. For the front the two pins are one field, so an unlock that changed

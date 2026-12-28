@@ -18,7 +18,7 @@ func TestOwedRowsAreNoWritersRows(t *testing.T) {
 		path: "/lib/A/One/01.flac", essence: "e1", content: "c1",
 		title: "Song", artist: "Alpha", albumArt: "Alpha", album: "One",
 	})
-	if err := st.EditItemField(ctx, res.ItemPID, "genre", "Jazz", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, res.ItemPID, "genre", "Jazz", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	if owed, err := owedKeysOf(ctx, st, res.FilePID); err != nil || len(owed) != 1 {

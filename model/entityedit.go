@@ -249,6 +249,9 @@ type EntityCuration struct {
 	Source     ProvenanceSource
 	Provider   string // enrichment provider id (empty for a tag or user edit)
 	Locked     bool
-	Value      string
-	UpdatedAt  int64 // unix nanoseconds
+	// LockSource and LockProvider are whose lock it is, as on FieldProvenance.
+	LockSource   ProvenanceSource
+	LockProvider string
+	Value        string
+	UpdatedAt    int64 // unix nanoseconds
 }

@@ -86,11 +86,11 @@ func (a *Action) hold(code HoldCode, reason string) {
 	a.Skip, a.Code, a.Reason = true, code, reason
 }
 
-// TagField is one metadata field the organize tag-write will set on disk and stamp
-// with organize provenance. Field is the model metadata-field key (for lock and
-// provenance); Key is the on-disk tag key; Value is the value to write. Substitute marks
-// a value that is organize's own spelling and not the catalog's (a compilation's
-// "Various Artists"), so writing it pays no edit the catalog holds for the field. Names are
+// TagField is one metadata field the organize tag-write will set on disk. Field is the
+// model metadata-field key (for lock and provenance); Key is the on-disk tag key; Value is
+// the value to write. Substitute marks a value that is organize's own spelling and not the
+// catalog's (a compilation's "Various Artists"), so writing it pays no edit the catalog
+// holds for the field, and organize is recorded as where it came from. Names are
 // the artists Value shows where it is a list no split of it gives, each written by name.
 type TagField struct {
 	Field      string
@@ -1573,8 +1573,9 @@ func (o *Organizer) creditLists(ctx context.Context, a *Action, names []string) 
 
 // settleRetag records what a re-tag of a file, read as f before it, did, by file and so
 // wherever the move after it leaves the file: the new size/mtime/content_hash, only if the
-// stored size/mtime still match f's (optimistic concurrency), and for each field written
-// organize as the source of its value and nothing owed any more.
+// stored size/mtime still match f's (optimistic concurrency), organize as the source of a
+// value of its own (TagField.Substitute), and nothing owed any more of the others, which the
+// catalog holds already with whatever it says of where they came from.
 func (o *Organizer) settleRetag(ctx context.Context, a *Action, f *model.File, retag *meta.WriteResult) {
 	if retag.Changed {
 		if _, err := o.cat.UpdateFileStateIfUnchanged(ctx, model.FileStateUpdate{
@@ -1592,18 +1593,15 @@ func (o *Organizer) settleRetag(ctx context.Context, a *Action, f *model.File, r
 	var landed []string
 	for _, tf := range a.TagFields {
 		if slices.ContainsFunc(retag.Warnings, func(w model.TagWriteWarning) bool { return w.Unrepresented && w.Key == tf.Key }) {
-			// The value did not land, so stamping organize provenance would name
-			// organize as the source of a value the file does not hold. That source is
-			// read by `waxbin provenance <pid>`, and skipping the stamp keeps the
-			// display truthful. It gates nothing else, since enrichment never reads
-			// source and never writes these fields.
+			// The value did not land, so the file is still owed it, and organize is the
+			// source of nothing.
 			continue
 		}
 		if !tf.Substitute {
 			landed = append(landed, tf.Field)
+			continue
 		}
-		// A cleared total names no value organize set, so it leaves no stamp.
-		if !retag.Changed || tf.Value == "" {
+		if !retag.Changed {
 			continue
 		}
 		if err := o.cat.SetFieldProvenance(ctx, a.ItemPID, tf.Field, model.Attribution{Source: model.SourceOrganize}, tf.Value, false); err != nil {

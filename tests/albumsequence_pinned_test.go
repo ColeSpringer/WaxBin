@@ -432,3 +432,36 @@ func TestAlbumSequenceMovedUnderALockWithAStripOwed(t *testing.T) {
 		{Kind: "rename folder", Songs: []string{"f2-0"}, Value: "Two h1"},
 	})
 }
+
+// TestAlbumSequenceASongLeavesAnAlbumLockedWithNoID: another program gave an album's files a release
+// while its id was locked as none. A song of it that is credited to somebody else leaves, and is
+// on the release its file names.
+func TestAlbumSequenceASongLeavesAnAlbumLockedWithNoID(t *testing.T) {
+	t.Parallel()
+	runSequence(t, "waxbin-native", true, []seqFile{
+		{Folder: "f1", Title: "f1-0", Artists: []string{"Tyler, The Creator"}, Album: "Two", Release: rel01},
+		{Folder: "f1", Title: "f1-1", Artists: []string{"Tyler, The Creator"}, Album: "Two", Release: rel01},
+	}, []seqStep{
+		{Kind: "album id", Songs: []string{"f1-1"}},
+		{Kind: "tag", Songs: []string{"f1-0", "f1-1"}, Release: rel02},
+		{Kind: "credit", Songs: []string{"f1-1"}, Field: "artist", Values: []string{"The X", "Beta"}},
+	})
+}
+
+// TestAlbumSequenceDetachedAfterItsAlbumWasOrganized: a song whose file names a release group alone was
+// merged into an album, organized and detached. The group id, which led it there by a fold that
+// went with it, comes off the file.
+func TestAlbumSequenceDetachedAfterItsAlbumWasOrganized(t *testing.T) {
+	t.Parallel()
+	runSequence(t, "by-artist", false, []seqFile{
+		{Folder: "f0", Title: "f0-0", Artists: []string{"AC/DC"}, AlbumArtist: "AC/DC", Album: "One", Group: grp00},
+		{Folder: "f1", Title: "f1-0", Artists: []string{"X"}, AlbumArtist: "Tyler, The Creator", Album: "Hits", Release: rel01},
+		{Folder: "f2", Title: "f2-0", Artists: []string{"X"}, Album: "One", Group: grp02},
+	}, []seqStep{
+		{Kind: "merge album", Songs: []string{"f0-0", "f2-0"}},
+		{Kind: "album id", Songs: []string{"f0-0"}, Release: rel01},
+		{Kind: "detach", Songs: []string{"f1-0"}},
+		{Kind: "organize"},
+		{Kind: "detach", Songs: []string{"f0-0"}},
+	})
+}

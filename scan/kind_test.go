@@ -359,7 +359,7 @@ func TestFastPathReadsATrackInAnAudiobookLibrary(t *testing.T) {
 			song = it.PID
 		}
 	}
-	if err := st.LockField(ctx, song, model.KindLockField); err != nil {
+	if err := st.LockFields(ctx, song, model.Attribution{}, model.KindLockField); err != nil {
 		t.Fatalf("lock kind: %v", err)
 	}
 	lib, err := st.EnsureLibrary(ctx, &model.Library{Root: lib.Root, DisplayRoot: lib.DisplayRoot, Mode: lib.Mode,

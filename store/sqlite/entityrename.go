@@ -67,7 +67,7 @@ var renameKeyFields = map[model.MergeEntity]map[string]bool{
 // carry no album_artist of their own moves the group anchor underneath it, and the report
 // says so through MovedAlbums.
 func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID,
-	fields map[string]string, attr model.Attribution, lock model.LockChange, force bool) (*model.EntityRenameReport, error) {
+	fields map[string]string, attr model.Attribution, lock model.LockWrite, force bool) (*model.EntityRenameReport, error) {
 	const op = "store.RenameEntity"
 	vocab, ok := renameKeyFields[entityType]
 	if !ok {
@@ -114,7 +114,7 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 	if err != nil {
 		return nil, err
 	}
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return nil, err
 	}
 
@@ -194,7 +194,7 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		basis := mergeByEntity
-		if lock == model.LockOn {
+		if lock.Change == model.LockOn {
 			basis = mergeAsAlias
 		}
 		affected := newAffectedRollups()

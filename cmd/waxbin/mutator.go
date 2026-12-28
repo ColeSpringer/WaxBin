@@ -39,7 +39,7 @@ func (m *mutator) Close() error {
 
 func (m *mutator) EditFields(ctx context.Context, pid model.PID, edits map[string]string, opts waxbin.EditOptions) error {
 	if m.px != nil {
-		res, err := m.px.EditFields(ctx, pid, edits, opts.WriteBack, opts.Attribution(), opts.Lock, opts.Force)
+		res, err := m.px.EditFields(ctx, pid, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force)
 		if err != nil {
 			return err
 		}
@@ -50,7 +50,7 @@ func (m *mutator) EditFields(ctx context.Context, pid model.PID, edits map[strin
 
 func (m *mutator) EditManyFields(ctx context.Context, pids []model.PID, edits map[string]string, opts waxbin.EditOptions) (*waxbin.BatchEditResult, error) {
 	if m.px != nil {
-		res, err := m.px.EditManyFields(ctx, pids, edits, opts.WriteBack, opts.Attribution(), opts.Lock, opts.Force, opts.SkipLocked)
+		res, err := m.px.EditManyFields(ctx, pids, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
 		if err != nil {
 			return nil, err
 		}
@@ -69,7 +69,7 @@ func (m *mutator) EditItemsFields(ctx context.Context, edits []model.ItemFieldEd
 			items[i] = proxy.ItemFieldsEdit{ItemPID: string(e.ItemPID), Fields: e.Fields}
 			fieldsByPID[string(e.ItemPID)] = e.Fields
 		}
-		res, err := m.px.EditBatch(ctx, items, opts.WriteBack, opts.Attribution(), opts.Lock, opts.Force, opts.SkipLocked)
+		res, err := m.px.EditBatch(ctx, items, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
 		if err != nil {
 			return nil, err
 		}
@@ -85,7 +85,7 @@ func (m *mutator) EditItemsFields(ctx context.Context, edits []model.ItemFieldEd
 func (m *mutator) SetCredits(ctx context.Context, pid model.PID, role model.ContributorRole, names []string, opts waxbin.CreditEditOptions) (int, bool, error) {
 	if m.px != nil {
 		res, err := m.px.SetCredits(ctx, pid, string(role), names,
-			opts.WriteBack, opts.Attribution(), opts.Lock, opts.Force, opts.SkipLocked)
+			opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
 		if err != nil {
 			return 0, false, err
 		}
@@ -100,7 +100,7 @@ func (m *mutator) SetCreditsBatch(ctx context.Context, edits []model.ItemCreditE
 		for i, e := range edits {
 			items[i] = proxy.ItemCreditsEdit{ItemPID: string(e.ItemPID), Role: string(e.Role), Names: e.Names}
 		}
-		res, err := m.px.SetCreditsBatch(ctx, items, opts.WriteBack, opts.Attribution(), opts.Lock, opts.Force, opts.SkipLocked)
+		res, err := m.px.SetCreditsBatch(ctx, items, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
 		if err != nil {
 			return nil, err
 		}
@@ -179,14 +179,14 @@ func toCreditEdits(items []proxy.ItemCreditsEdit) []model.ItemCreditEdit {
 	return out
 }
 
-func (m *mutator) SetLyrics(ctx context.Context, pid model.PID, ly *model.Lyrics, lock model.LockChange, force bool) error {
+func (m *mutator) SetLyrics(ctx context.Context, pid model.PID, ly *model.Lyrics, lock model.LockWrite, force bool) error {
 	if m.px != nil {
 		return m.px.SetLyrics(ctx, pid, ly, lock, force)
 	}
 	return m.lib.SetLyrics(ctx, pid, ly, lock, force)
 }
 
-func (m *mutator) SetChapters(ctx context.Context, pid model.PID, chapters []model.Chapter, lock model.LockChange, force bool) error {
+func (m *mutator) SetChapters(ctx context.Context, pid model.PID, chapters []model.Chapter, lock model.LockWrite, force bool) error {
 	if m.px != nil {
 		return m.px.SetChapters(ctx, pid, chapters, lock, force)
 	}
@@ -195,7 +195,7 @@ func (m *mutator) SetChapters(ctx context.Context, pid model.PID, chapters []mod
 
 func (m *mutator) SetItemArt(ctx context.Context, pid model.PID, role model.ArtRole, data []byte, opts waxbin.ArtEditOptions) error {
 	if m.px != nil {
-		res, err := m.px.SetItemArt(ctx, pid, role, data, opts.Format, opts.Attribution(), opts.Lock, opts.Force, opts.WriteBack)
+		res, err := m.px.SetItemArt(ctx, pid, role, data, opts.Format, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.WriteBack)
 		if err != nil {
 			return err
 		}
@@ -207,7 +207,7 @@ func (m *mutator) SetItemArt(ctx context.Context, pid model.PID, role model.ArtR
 func (m *mutator) SetEntityArt(ctx context.Context, entityType model.ArtEntity, entityPID model.PID, role model.ArtRole, data []byte, opts waxbin.ArtEditOptions) error {
 	if m.px != nil {
 		res, err := m.px.SetEntityArt(ctx, entityType, entityPID, role, data, opts.Format,
-			opts.Attribution(), opts.Lock, opts.Force, opts.WriteBack)
+			opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.WriteBack)
 		if err != nil {
 			return err
 		}
@@ -216,11 +216,11 @@ func (m *mutator) SetEntityArt(ctx context.Context, entityType model.ArtEntity, 
 	return m.lib.SetEntityArt(ctx, entityType, entityPID, role, data, opts)
 }
 
-func (m *mutator) SetArtLock(ctx context.Context, entityType model.ArtEntity, entityPID model.PID, role model.ArtRole, lock bool) (model.ArtLockChange, error) {
+func (m *mutator) SetArtLock(ctx context.Context, entityType model.ArtEntity, entityPID model.PID, role model.ArtRole, lock bool, opts waxbin.LockOptions) (model.ArtLockChange, error) {
 	if m.px != nil {
-		return m.px.SetArtLock(ctx, entityType, entityPID, role, lock)
+		return m.px.SetArtLock(ctx, entityType, entityPID, role, lock, opts.By)
 	}
-	return m.lib.SetArtLock(ctx, entityType, entityPID, role, lock)
+	return m.lib.SetArtLock(ctx, entityType, entityPID, role, lock, opts)
 }
 
 func (m *mutator) SetArtPlaceholder(ctx context.Context, hash string, on bool) (bool, error) {
@@ -232,7 +232,7 @@ func (m *mutator) SetArtPlaceholder(ctx context.Context, hash string, on bool) (
 
 func (m *mutator) EditEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, edits map[string]string, opts waxbin.EntityEditOptions) (*model.EntityEditReport, error) {
 	if m.px != nil {
-		res, err := m.px.EditEntity(ctx, entityType, entityPID, edits, opts.WriteBack, opts.Attribution(), opts.Lock, opts.Force)
+		res, err := m.px.EditEntity(ctx, entityType, entityPID, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force)
 		if err != nil {
 			return nil, err
 		}
@@ -249,7 +249,7 @@ func (m *mutator) RenameEntity(ctx context.Context, entityType model.MergeEntity
 	fields map[string]string, opts waxbin.RenameOptions) (*model.EntityRenameReport, error) {
 	if m.px != nil {
 		res, err := m.px.RenameEntity(ctx, entityType, entityPID, fields, opts.WriteBack,
-			opts.Attribution(), opts.Lock, opts.Force)
+			opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force)
 		if err != nil {
 			return nil, err
 		}
@@ -281,7 +281,7 @@ func (m *mutator) Detach(ctx context.Context, itemPID model.PID, opts waxbin.Det
 
 func (m *mutator) SetAcquisition(ctx context.Context, itemPID model.PID, in model.AcquisitionInput, opts waxbin.AcquisitionEditOptions) error {
 	if m.px != nil {
-		res, err := m.px.SetAcquisition(ctx, itemPID, in, opts.Lock, opts.Force, opts.WriteBack)
+		res, err := m.px.SetAcquisition(ctx, itemPID, in, opts.Lock.By(opts.LockBy), opts.Force, opts.WriteBack)
 		if err != nil {
 			return err
 		}
@@ -292,7 +292,7 @@ func (m *mutator) SetAcquisition(ctx context.Context, itemPID model.PID, in mode
 
 func (m *mutator) ClearAcquisition(ctx context.Context, itemPID model.PID, opts waxbin.AcquisitionEditOptions) error {
 	if m.px != nil {
-		res, err := m.px.ClearAcquisition(ctx, itemPID, opts.Lock, opts.Force, opts.WriteBack)
+		res, err := m.px.ClearAcquisition(ctx, itemPID, opts.Lock.By(opts.LockBy), opts.Force, opts.WriteBack)
 		if err != nil {
 			return err
 		}
@@ -303,7 +303,7 @@ func (m *mutator) ClearAcquisition(ctx context.Context, itemPID model.PID, opts 
 
 func (m *mutator) SetItemTags(ctx context.Context, itemPID model.PID, edits []model.TagEdit, opts waxbin.TagEditOptions) (waxbin.TagsResult, error) {
 	if m.px != nil {
-		res, err := m.px.SetTags(ctx, itemPID, edits, opts.Attribution(), opts.Lock, opts.Force, opts.WriteBack)
+		res, err := m.px.SetTags(ctx, itemPID, edits, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.WriteBack)
 		if err != nil {
 			return waxbin.TagsResult{}, err
 		}
@@ -323,11 +323,11 @@ func (m *mutator) Provenance(ctx context.Context, pid model.PID) ([]model.FieldP
 	return m.lib.Provenance(ctx, pid)
 }
 
-func (m *mutator) Lock(ctx context.Context, pid model.PID, fields ...string) error {
+func (m *mutator) Lock(ctx context.Context, pid model.PID, opts waxbin.LockOptions, fields ...string) error {
 	if m.px != nil {
-		return m.px.Lock(ctx, pid, fields)
+		return m.px.Lock(ctx, pid, opts.By, fields)
 	}
-	return m.lib.Lock(ctx, pid, fields...)
+	return m.lib.Lock(ctx, pid, opts, fields...)
 }
 
 func (m *mutator) Unlock(ctx context.Context, pid model.PID, fields ...string) error {
@@ -335,6 +335,20 @@ func (m *mutator) Unlock(ctx context.Context, pid model.PID, fields ...string) e
 		return m.px.Unlock(ctx, pid, fields)
 	}
 	return m.lib.Unlock(ctx, pid, fields...)
+}
+
+func (m *mutator) LockEntity(ctx context.Context, et model.MergeEntity, pid model.PID, opts waxbin.LockOptions, fields ...string) error {
+	if m.px != nil {
+		return m.px.LockEntity(ctx, et, pid, opts.By, fields)
+	}
+	return m.lib.LockEntity(ctx, et, pid, opts, fields...)
+}
+
+func (m *mutator) UnlockEntity(ctx context.Context, et model.MergeEntity, pid model.PID, fields ...string) error {
+	if m.px != nil {
+		return m.px.UnlockEntity(ctx, et, pid, fields)
+	}
+	return m.lib.UnlockEntity(ctx, et, pid, fields...)
 }
 
 func (m *mutator) Users(ctx context.Context) ([]*model.User, error) {

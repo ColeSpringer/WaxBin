@@ -612,8 +612,8 @@ func foldItemTagsTx(ctx context.Context, tx *sql.Tx, loser, survivor int64, kind
 		if err := writeItemTagTx(ctx, tx, survivor, key, vs); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, provider, locked, value, updated_at)
-			SELECT ?, field, source, provider, locked, value, updated_at FROM field_provenance WHERE item_id = ? AND field = ?`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, provider, locked, value, updated_at, lock_source, lock_provider)
+			SELECT ?, field, source, provider, locked, value, updated_at, lock_source, lock_provider FROM field_provenance WHERE item_id = ? AND field = ?`,
 			survivor, loser, model.TagLockField(key)); err != nil {
 			return err
 		}

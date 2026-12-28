@@ -99,7 +99,7 @@ func newLyricsSetCmd(g *globals) *cobra.Command {
 				return err
 			}
 			defer m.Close()
-			if err := m.SetLyrics(ctx(cmd), model.PID(args[0]), ly, lockChange(noLock, keepLock), force); err != nil {
+			if err := m.SetLyrics(ctx(cmd), model.PID(args[0]), ly, lockChange(noLock, keepLock).By(nil), force); err != nil {
 				return err
 			}
 			if len(dropped) > 0 {

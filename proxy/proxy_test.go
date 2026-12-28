@@ -88,7 +88,7 @@ func TestRoundTripAndResultPayload(t *testing.T) {
 	ctx := context.Background()
 
 	editAttr := model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}
-	res, err := c.EditFields(ctx, "item1", map[string]string{"artist": "New"}, true, editAttr, model.LockOn, false)
+	res, err := c.EditFields(ctx, "item1", map[string]string{"artist": "New"}, true, editAttr, model.LockOn.By(nil), false)
 	if err != nil {
 		t.Fatalf("edit: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestEditBatchRoundTrip(t *testing.T) {
 	res, err := c.EditBatch(context.Background(), []proxy.ItemFieldsEdit{
 		{ItemPID: "i1", Fields: map[string]string{"title": "Opener"}},
 		{ItemPID: "i2", Fields: map[string]string{"track_no": "9"}},
-	}, true, model.Attribution{}, model.LockOn, false, true)
+	}, true, model.Attribution{}, model.LockOn.By(nil), false, true)
 	if err != nil {
 		t.Fatalf("edit batch: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestCurationRoundTrip(t *testing.T) {
 	c := dial(t, startServer(t, handlers, nil))
 	ctx := context.Background()
 
-	res, err := c.SetCredits(ctx, "i1", "producer", []string{"A", "B"}, true, model.Attribution{}, model.LockOn, false, false)
+	res, err := c.SetCredits(ctx, "i1", "producer", []string{"A", "B"}, true, model.Attribution{}, model.LockOn.By(nil), false, false)
 	if err != nil {
 		t.Fatalf("set credits: %v", err)
 	}
@@ -237,7 +237,7 @@ func TestCurationRoundTrip(t *testing.T) {
 	}
 	// skipLocked rides the request and the skipped answer rides the result, the two
 	// scalar fields the version-15 protocol added.
-	skipRes, err := c.SetCredits(ctx, "i1", "producer", []string{"A", "B"}, false, model.Attribution{}, model.LockOn, false, true)
+	skipRes, err := c.SetCredits(ctx, "i1", "producer", []string{"A", "B"}, false, model.Attribution{}, model.LockOn.By(nil), false, true)
 	if err != nil {
 		t.Fatalf("skip-locked set credits: %v", err)
 	}
@@ -246,7 +246,7 @@ func TestCurationRoundTrip(t *testing.T) {
 	}
 
 	ly := &model.Lyrics{Synced: []model.SyncedLine{{TimeMS: 10, Text: "hi"}}}
-	if err := c.SetLyrics(ctx, "i1", ly, model.LockOn, false); err != nil {
+	if err := c.SetLyrics(ctx, "i1", ly, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("set lyrics: %v", err)
 	}
 	if gotLyrics == nil || len(gotLyrics.Synced) != 1 || gotLyrics.Synced[0].Text != "hi" {
@@ -256,7 +256,7 @@ func TestCurationRoundTrip(t *testing.T) {
 	artAttr := model.Attribution{
 		Source: model.SourceEnrichment, Provider: "itunes", SourceURL: "https://itunes.example/c.png",
 	}
-	if _, err := c.SetItemArt(ctx, "i1", model.ArtRoleBack, []byte{1, 2, 3, 4}, "image/tiff", artAttr, model.LockOn, false, false); err != nil {
+	if _, err := c.SetItemArt(ctx, "i1", model.ArtRoleBack, []byte{1, 2, 3, 4}, "image/tiff", artAttr, model.LockOn.By(nil), false, false); err != nil {
 		t.Fatalf("set item art: %v", err)
 	}
 	if len(gotArt) != 4 || gotArt[0] != 1 {
@@ -265,13 +265,13 @@ func TestCurationRoundTrip(t *testing.T) {
 
 	// Unstamped and lock-unchanged: the wire carries the caller's silence as silence.
 	if _, err := c.SetEntityArt(ctx, model.ArtAlbum, "a1", model.ArtRoleFront, []byte{9}, "bmp",
-		model.Attribution{}, model.LockUnchanged, false, false); err != nil {
+		model.Attribution{}, model.LockUnchanged.By(nil), false, false); err != nil {
 		t.Fatalf("set entity art: %v", err)
 	}
 
 	// The unlock direction is the one that matters, since it is the way out of a cleared
 	// and locked cover, and its result is what tells the caller whether the slot opened.
-	change, err := c.SetArtLock(ctx, model.ArtPodcast, "pod1", model.ArtRoleFront, false)
+	change, err := c.SetArtLock(ctx, model.ArtPodcast, "pod1", model.ArtRoleFront, false, model.Attribution{})
 	if err != nil {
 		t.Fatalf("set art lock: %v", err)
 	}
@@ -279,10 +279,10 @@ func TestCurationRoundTrip(t *testing.T) {
 		t.Errorf("unlock result = %+v, want the handler's no-change-still-locked answer", change)
 	}
 	// An auxiliary role names itself; the front cover does not, in either spelling.
-	if _, err := c.SetArtLock(ctx, model.ArtPodcast, "pod1", model.ArtRoleBack, true); err != nil {
+	if _, err := c.SetArtLock(ctx, model.ArtPodcast, "pod1", model.ArtRoleBack, true, model.Attribution{}); err != nil {
 		t.Fatalf("set art lock (back): %v", err)
 	}
-	if _, err := c.SetArtLock(ctx, model.ArtPodcast, "pod1", "", true); err != nil {
+	if _, err := c.SetArtLock(ctx, model.ArtPodcast, "pod1", "", true, model.Attribution{}); err != nil {
 		t.Fatalf("set art lock (empty role): %v", err)
 	}
 	if want := []string{"", "back", ""}; !slices.Equal(gotLockRoles, want) {
@@ -306,7 +306,7 @@ func TestEditEntityRoundTrip(t *testing.T) {
 	c := dial(t, startServer(t, handlers, nil))
 
 	res, err := c.EditEntity(context.Background(), model.MergeAlbum, "al-1",
-		map[string]string{"mbid": ""}, false, model.Attribution{Source: model.SourceUser}, model.LockOn, false)
+		map[string]string{"mbid": ""}, false, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false)
 	if err != nil {
 		t.Fatalf("edit entity: %v", err)
 	}
@@ -352,7 +352,7 @@ func TestRenameEntityRoundTrip(t *testing.T) {
 
 	res, err := c.RenameEntity(context.Background(), model.MergeArtist, "ar-1",
 		map[string]string{"name": "Alpha Prime"}, true,
-		model.Attribution{Source: model.SourceUser}, model.LockOn, false)
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false)
 	if err != nil {
 		t.Fatalf("rename entity: %v", err)
 	}
@@ -519,7 +519,7 @@ func TestErrorCodePreserved(t *testing.T) {
 		},
 	}
 	c := dial(t, startServer(t, handlers, nil))
-	err := c.Lock(context.Background(), "item1", []string{"artist"})
+	err := c.Lock(context.Background(), "item1", model.Attribution{}, []string{"artist"})
 	if !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("err = %v (code %s), want CodeLocked", err, waxerr.CodeOf(err))
 	}
@@ -638,7 +638,7 @@ func TestMaintenancePausesAndResumes(t *testing.T) {
 		t.Fatalf("begins = %d, want 1", b)
 	}
 	// A normal method is refused while paused, and the handler must not run.
-	if err := c.Lock(ctx, "item1", []string{"artist"}); !waxerr.Is(err, waxerr.CodeConflict) {
+	if err := c.Lock(ctx, "item1", model.Attribution{}, []string{"artist"}); !waxerr.Is(err, waxerr.CodeConflict) {
 		t.Fatalf("lock during maintenance = %v, want CodeConflict", err)
 	}
 	if called.Load() {
@@ -652,7 +652,7 @@ func TestMaintenancePausesAndResumes(t *testing.T) {
 		t.Fatalf("ends = %d, want 1", e)
 	}
 	// Service is restored.
-	if err := c.Lock(ctx, "item1", []string{"artist"}); err != nil {
+	if err := c.Lock(ctx, "item1", model.Attribution{}, []string{"artist"}); err != nil {
 		t.Fatalf("lock after maintenance: %v", err)
 	}
 	if !called.Load() {
@@ -921,7 +921,7 @@ func TestCallHonorsContextCancel(t *testing.T) {
 	go func() { time.Sleep(100 * time.Millisecond); cancel() }()
 
 	done := make(chan error, 1)
-	go func() { done <- c.Lock(ctx, "x", []string{"a"}) }()
+	go func() { done <- c.Lock(ctx, "x", model.Attribution{}, []string{"a"}) }()
 	select {
 	case err := <-done:
 		if !waxerr.Is(err, waxerr.CodeCanceled) {
@@ -999,7 +999,7 @@ func TestAcquisitionRoundTrip(t *testing.T) {
 	res, err := c.SetAcquisition(ctx, "i1", model.AcquisitionInput{
 		SourceType: model.SourceManual, SourceURL: "https://right.test/y",
 		AcquiredAt: 1_700_000_000_000_000_000,
-	}, model.LockOn, true, true)
+	}, model.LockOn.By(nil), true, true)
 	if err != nil {
 		t.Fatalf("set_acquisition: %v", err)
 	}
@@ -1023,7 +1023,7 @@ func TestAcquisitionRoundTrip(t *testing.T) {
 		t.Errorf("write-back failures = %v, want the one the handler reported", res.WriteBackFailures)
 	}
 
-	if _, err := c.ClearAcquisition(ctx, "i2", model.LockUnchanged, false, false); err != nil {
+	if _, err := c.ClearAcquisition(ctx, "i2", model.LockUnchanged.By(nil), false, false); err != nil {
 		t.Fatalf("clear_acquisition: %v", err)
 	}
 	if clearP.ItemPID != "i2" || clearP.Lock != "" || clearP.Force || clearP.WriteBack {
@@ -1197,7 +1197,7 @@ func TestCanceledPartialWriteRetiresTheConnection(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { <-started; cancel() }()
-	if err := cl.Lock(ctx, "i1", huge); !waxerr.Is(err, waxerr.CodeCanceled) {
+	if err := cl.Lock(ctx, "i1", model.Attribution{}, huge); !waxerr.Is(err, waxerr.CodeCanceled) {
 		t.Fatalf("canceled oversized call = %v (code %s), want CodeCanceled", err, waxerr.CodeOf(err))
 	}
 

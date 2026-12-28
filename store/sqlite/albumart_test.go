@@ -51,7 +51,7 @@ func TestAlbumsNeedingArtHalves(t *testing.T) {
 	pid := func(title string) model.PID {
 		return model.PID(scalarQueryStr(t, db, "SELECT pid FROM album WHERE title=?", title))
 	}
-	if _, err := st.SetArtLock(ctx, model.ArtAlbum, pid("WholeLocked"), model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtAlbum, pid("WholeLocked"), model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 	mark := func(title string, front, aux bool) {

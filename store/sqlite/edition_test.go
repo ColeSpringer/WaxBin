@@ -147,7 +147,7 @@ func TestEditionColumnLockSurvivesBothWriters(t *testing.T) {
 	pid := scalarQueryStr(t, db, "SELECT pid FROM album WHERE title='Locked'")
 	// Locked deliberately empty, so only the lock probe keeps it.
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, model.PID(pid),
-		map[string]string{"media": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+		map[string]string{"media": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("lock media: %v", err)
 	}
 	editionTrack(t, st, lib.ID, "ess-a", "Locked", 2, model.Track{Media: "CD", Country: "GB"})
@@ -304,7 +304,7 @@ func TestEntityEditClearsAnUnmatchedAlbumMarker(t *testing.T) {
 
 	editedPID := scalarQueryStr(t, db, "SELECT pid FROM album WHERE title='Edited'")
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, model.PID(editedPID),
-		map[string]string{"barcode": "0075992739429"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+		map[string]string{"barcode": "0075992739429"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("edit barcode: %v", err)
 	}
 	if n, _, _ := markerRows(t, db, editedID); n != 0 {
@@ -313,7 +313,7 @@ func TestEntityEditClearsAnUnmatchedAlbumMarker(t *testing.T) {
 
 	untouchedPID := scalarQueryStr(t, db, "SELECT pid FROM album WHERE title='Untouched'")
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, model.PID(untouchedPID),
-		map[string]string{"label": "Harvest"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+		map[string]string{"label": "Harvest"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("edit label: %v", err)
 	}
 	if n, _, _ := markerRows(t, db, untouchedID); n != 1 {
@@ -337,7 +337,7 @@ func TestEntityEditNormalizesCountry(t *testing.T) {
 	pid := model.PID(scalarQueryStr(t, db, "SELECT pid FROM album WHERE title='Untidy'"))
 
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, pid,
-		map[string]string{"country": "usa", "media": "2xCD"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+		map[string]string{"country": "usa", "media": "2xCD"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	media, country := albumColumns(t, db, "Untidy")
@@ -349,7 +349,7 @@ func TestEntityEditNormalizesCountry(t *testing.T) {
 	}
 
 	_, err := st.EditEntityFields(ctx, model.MergeAlbum, pid,
-		map[string]string{"country": "US & Europe"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), false)
+		map[string]string{"country": "US & Europe"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false)
 	if err == nil {
 		t.Fatal("editing country to a multi-value list should be refused")
 	}
@@ -519,7 +519,7 @@ func TestAlbumArtDoesNotOverwriteACuratedCover(t *testing.T) {
 
 	editionTrack(t, st, lib.ID, "ess-a", "Curated", 1, model.Track{Media: "CD"})
 	pid := model.PID(scalarQueryStr(t, db, "SELECT pid FROM album WHERE title='Curated'"))
-	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, pid, model.ArtRoleFront, pngFixture(), "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, pid, model.ArtRoleFront, pngFixture(), "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("SetEntityArt: %v", err)
 	}
 	before := scalarQueryStr(t, db, `SELECT am.source_hash FROM art_map am
@@ -565,7 +565,7 @@ func TestClearingAnAlbumMBIDUndoesTheMatch(t *testing.T) {
 	}
 
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, model.PID(pid),
-		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), true); err != nil {
+		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), true); err != nil {
 		t.Fatalf("clear mbid: %v", err)
 	}
 	if n, _, _ := markerRows(t, db, id); n != 0 {
@@ -611,7 +611,7 @@ func TestUndoTakesTheMatchedCoverWithIt(t *testing.T) {
 	}
 
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, model.PID(pid),
-		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), true); err != nil {
+		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), true); err != nil {
 		t.Fatalf("clear mbid: %v", err)
 	}
 	if n := scalarQueryInt(t, db,
@@ -684,7 +684,7 @@ func TestUndoTakesATaggedAlbumsCoverToo(t *testing.T) {
 	}
 
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, pid,
-		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), true); err != nil {
+		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), true); err != nil {
 		t.Fatalf("clear mbid: %v", err)
 	}
 	if n := scalarQueryInt(t, db,
@@ -717,7 +717,7 @@ func TestUndoTakesTheCoverWhenOneEditAlsoFillsABarcode(t *testing.T) {
 	// One call, both edits: the barcode is release-match evidence and the mbid is the undo.
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, pid,
 		map[string]string{"mbid": "", "barcode": "0075992739429"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false), true); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), true); err != nil {
 		t.Fatalf("clear mbid and set barcode: %v", err)
 	}
 	if n := scalarQueryInt(t, db,
@@ -794,7 +794,7 @@ func TestUndoSurvivesAMarkerAnotherWriterDropped(t *testing.T) {
 	}
 
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, pid,
-		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), true); err != nil {
+		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), true); err != nil {
 		t.Fatalf("clear mbid: %v", err)
 	}
 	if n := scalarQueryInt(t, db,
@@ -818,7 +818,7 @@ func TestUndoKeepsACuratedCover(t *testing.T) {
 	pid := model.PID(scalarQueryStr(t, db, "SELECT pid FROM album WHERE title='Curated'"))
 	setEntityMBID(t, st, model.MergeAlbum, string(pid), relTestOneMBID, false)
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, pid, model.ArtRoleFront, pngFixture(), "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("SetEntityArt: %v", err)
 	}
 	before := scalarQueryStr(t, db,
@@ -833,7 +833,7 @@ func TestUndoKeepsACuratedCover(t *testing.T) {
 	}
 
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, pid,
-		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(false), true); err != nil {
+		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), true); err != nil {
 		t.Fatalf("clear mbid: %v", err)
 	}
 	after := scalarQueryStr(t, db,

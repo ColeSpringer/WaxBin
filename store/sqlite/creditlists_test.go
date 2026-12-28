@@ -183,12 +183,12 @@ func TestCreditArtists(t *testing.T) {
 	if _, err := st.MergeEntity(ctx, model.MergeArtist, pid("X"), pid("The X")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, pid("Alpha"), map[string]string{"name": "Omega"}, userAttr, model.LockUnchanged, false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, pid("Alpha"), map[string]string{"name": "Omega"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	edit := func(name, id string, lock model.LockChange, attr model.Attribution) {
 		t.Helper()
-		if _, err := st.EditEntityFields(ctx, model.MergeArtist, pid(name), map[string]string{"mbid": id}, attr, lock, false); err != nil {
+		if _, err := st.EditEntityFields(ctx, model.MergeArtist, pid(name), map[string]string{"mbid": id}, attr, lock.By(nil), false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -227,13 +227,13 @@ func TestCreditArtists(t *testing.T) {
 	want[1].Keys = []string{"omega"}
 	check("with a new artist of the old name")
 	// Nor does a name say who the artist is once an edit credits all of their songs to another.
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, pid("Beta"), map[string]string{"name": "Beth"}, userAttr, model.LockUnchanged, false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, pid("Beta"), map[string]string{"name": "Beth"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	names[2], want[2] = "Beth", model.CreditArtist{Name: "Beth", Keys: []string{"beta", "beth"}, MBID: betaID}
 	check("with Beta renamed")
 	song := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'Beta4'"))
-	if err := st.EditItemFields(ctx, song, map[string]string{"artist": "Psi"}, userAttr, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemFields(ctx, song, map[string]string{"artist": "Psi"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	names[2], want[2] = "Psi", model.CreditArtist{Name: "Psi", Keys: []string{"psi"}}
@@ -253,7 +253,7 @@ func TestAWrittenCreditGivesItsArtistsTheirIDs(t *testing.T) {
 	held.mbArtists = []string{gammaID, betaID}
 	putTrack(t, st, lib.ID, held)
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = 'Beta'"))
-	if _, err := st.EditEntityFields(ctx, model.MergeArtist, pid, map[string]string{"mbid": ""}, userAttr, model.LockOn, false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeArtist, pid, map[string]string{"mbid": ""}, userAttr, model.LockOn.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	head := scalarInt(t, st, "SELECT MAX(seq) FROM change_log")
@@ -298,7 +298,7 @@ func TestTheListOfNamesIsTheCatalogsToo(t *testing.T) {
 		}
 	}
 	// A person's own words for the tag are owed to the file until the file has others.
-	if _, err := st.SetItemTags(ctx, res.ItemPID, []model.TagEdit{{Key: "ARTISTS", Values: []string{"Alpha!"}}}, userAttr, model.LockOff, false); err != nil {
+	if _, err := st.SetItemTags(ctx, res.ItemPID, []model.TagEdit{{Key: "ARTISTS", Values: []string{"Alpha!"}}}, userAttr, model.LockOff.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	head := scalarInt(t, st, "SELECT MAX(seq) FROM change_log")
@@ -371,7 +371,7 @@ func artistIDStore(t *testing.T) (*Store, *model.Library, map[string]trackSpec, 
 
 func setArtistID(t *testing.T, st *Store, artist model.PID, id string) *model.EntityEditReport {
 	t.Helper()
-	rep, err := st.EditEntityFields(context.Background(), model.MergeArtist, artist, map[string]string{"mbid": id}, userAttr, model.LockUnchanged, false)
+	rep, err := st.EditEntityFields(context.Background(), model.MergeArtist, artist, map[string]string{"mbid": id}, userAttr, model.LockUnchanged.By(nil), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func TestACreditEditDropsAnOwedArtistID(t *testing.T) {
 		t.Fatal("the song owes nothing; the test's premise is gone")
 	}
 	item := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'album1'"))
-	if _, _, err := st.SetItemCredits(context.Background(), item, model.RoleArtist, []string{"Delta"}, userAttr, model.LockOff, false, false); err != nil {
+	if _, _, err := st.SetItemCredits(context.Background(), item, model.RoleArtist, []string{"Delta"}, userAttr, model.LockOff.By(nil), false, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := owedArtistIDs(t, st)[path]; got != betaID+"|"+idStale {
@@ -515,7 +515,7 @@ func TestALockedAuthorTakesNoOtherAuthorsID(t *testing.T) {
 	st, lib := entityFixture(t)
 	part := bookSpec{path: "/lib/book/1.m4b", essence: "eb", content: "cb", title: "Book", author: "Alpha"}
 	book := putBook(t, st, lib.ID, part).ItemPID
-	if err := st.EditItemField(ctx, book, "author", "Zeta", userAttr, model.LockOn, false); err != nil {
+	if err := st.EditItemField(ctx, book, "author", "Zeta", userAttr, model.LockOn.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	in := bookSpecInput(lib.ID, part)
@@ -552,7 +552,7 @@ func TestAWriteOrAReadPaysAnOwedArtistID(t *testing.T) {
 	if got := owedArtistIDs(t, st); !reflect.DeepEqual(got, want) {
 		t.Errorf("owed %v, want %v", got, want)
 	}
-	if err := st.EditItemField(context.Background(), model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'untagged1'")), "artist", "Delta", userAttr, model.LockOff, false); err != nil {
+	if err := st.EditItemField(context.Background(), model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'untagged1'")), "artist", "Delta", userAttr, model.LockOff.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	delete(want, songs["untagged"].path)
@@ -621,7 +621,7 @@ func TestAnOwedArtistIDNamesWhoSetIt(t *testing.T) {
 	service := model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}
 	set := func(artist, id string, attr model.Attribution) {
 		t.Helper()
-		if _, err := st.EditEntityFields(ctx, model.MergeArtist, entityPID(t, st, "artist", artist), map[string]string{"mbid": id}, attr, model.LockUnchanged, true); err != nil {
+		if _, err := st.EditEntityFields(ctx, model.MergeArtist, entityPID(t, st, "artist", artist), map[string]string{"mbid": id}, attr, model.LockUnchanged.By(nil), true); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -32,7 +32,7 @@ func TestLockUnlockKeepsProvenanceSparse(t *testing.T) {
 		t.Fatalf("provenance rows = %d, want 0 for a tag-only item", n)
 	}
 
-	if err := st.LockField(ctx, pid, "title"); err != nil {
+	if err := st.LockFields(ctx, pid, model.Attribution{}, "title"); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 	locked, err := st.IsFieldLocked(ctx, pid, "title")
@@ -44,7 +44,7 @@ func TestLockUnlockKeepsProvenanceSparse(t *testing.T) {
 	}
 
 	// Unlocking a tag-sourced field with no curated value removes the row.
-	if err := st.UnlockField(ctx, pid, "title"); err != nil {
+	if err := st.UnlockFields(ctx, pid, "title"); err != nil {
 		t.Fatalf("unlock: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM field_provenance"); n != 0 {
@@ -62,7 +62,7 @@ func TestRedundantLockUnlockSilent(t *testing.T) {
 	pid := itemPID(t, st)
 
 	seq0, _ := st.LatestChangeSeq(ctx)
-	if err := st.UnlockField(ctx, pid, "title"); err != nil { // never locked -> no-op
+	if err := st.UnlockFields(ctx, pid, "title"); err != nil { // never locked -> no-op
 		t.Fatal(err)
 	}
 	if seq, _ := st.LatestChangeSeq(ctx); seq != seq0 {
@@ -70,14 +70,14 @@ func TestRedundantLockUnlockSilent(t *testing.T) {
 	}
 
 	// A real lock emits one delta; re-locking the same field is silent.
-	if err := st.LockField(ctx, pid, "title"); err != nil {
+	if err := st.LockFields(ctx, pid, model.Attribution{}, "title"); err != nil {
 		t.Fatal(err)
 	}
 	seq1, _ := st.LatestChangeSeq(ctx)
 	if seq1 == seq0 {
 		t.Error("a real lock should emit a delta")
 	}
-	if err := st.LockField(ctx, pid, "title"); err != nil { // already locked -> no-op
+	if err := st.LockFields(ctx, pid, model.Attribution{}, "title"); err != nil { // already locked -> no-op
 		t.Fatal(err)
 	}
 	if seq, _ := st.LatestChangeSeq(ctx); seq != seq1 {
@@ -89,7 +89,7 @@ func TestLockRejectsUnknownField(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	putTrack(t, st, lib.ID, trackSpec{path: "/lib/a/1.flac", essence: "e1", content: "c1", title: "S", artist: "X", album: "A"})
-	err := st.LockField(context.Background(), itemPID(t, st), "definitely_not_a_field")
+	err := st.LockFields(context.Background(), itemPID(t, st), model.Attribution{}, "definitely_not_a_field")
 	if !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("want CodeInvalid for an unknown field, got %v", err)
 	}
@@ -107,7 +107,7 @@ func TestSetFieldProvenanceRespectsLock(t *testing.T) {
 	if err := st.SetFieldProvenance(ctx, pid, "artist", model.Attribution{Source: model.SourceUser}, "Curated Artist", false); err != nil {
 		t.Fatalf("set user provenance: %v", err)
 	}
-	if err := st.LockField(ctx, pid, "artist"); err != nil {
+	if err := st.LockFields(ctx, pid, model.Attribution{}, "artist"); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 
@@ -127,7 +127,7 @@ func TestSetFieldProvenanceRespectsLock(t *testing.T) {
 	}
 
 	// Unlocking leaves the curated value in place (the row is not pure-lock).
-	if err := st.UnlockField(ctx, pid, "artist"); err != nil {
+	if err := st.UnlockFields(ctx, pid, "artist"); err != nil {
 		t.Fatalf("unlock: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM field_provenance WHERE value='Curated Artist'"); n != 1 {
@@ -158,7 +158,7 @@ func TestProvenanceCascadesWithItem(t *testing.T) {
 	// provenance row must cascade away with it.
 	spec := trackSpec{path: "/lib/a/1.mp3", essence: "e1", content: "c1", title: "First", artist: "A", album: "Alp"}
 	putTrack(t, st, lib.ID, spec)
-	if err := st.LockField(ctx, itemPID(t, st), "title"); err != nil {
+	if err := st.LockFields(ctx, itemPID(t, st), model.Attribution{}, "title"); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 	spec.essence, spec.content, spec.title = "e2", "c2", "Second"
@@ -182,7 +182,7 @@ func TestSetFieldProvenanceReattributesWholly(t *testing.T) {
 		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, "Jazz", false); err != nil {
 		t.Fatalf("enrichment provenance: %v", err)
 	}
-	if err := st.LockField(ctx, pid, "genre"); err != nil {
+	if err := st.LockFields(ctx, pid, model.Attribution{}, "genre"); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 	// An organize write-back over it: a stale provider on an organize row would be the

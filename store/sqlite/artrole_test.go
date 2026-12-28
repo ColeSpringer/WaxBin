@@ -21,7 +21,7 @@ func TestArtRolesIndependentSetAndClear(t *testing.T) {
 	front, back := testPNG(t, 40, 40), testPNG(t, 41, 41)
 	pid := putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", front)
 
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set back: %v", err)
 	}
 
@@ -48,7 +48,7 @@ func TestArtRolesIndependentSetAndClear(t *testing.T) {
 	}
 
 	// Clearing one role leaves the other intact.
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("clear back: %v", err)
 	}
 	if _, err := st.ResolveArt(ctx, model.EntityRef{Type: model.ArtTrack, PID: pid}, model.ArtRoleBack, 0); !waxerr.Is(err, waxerr.CodeNotFound) {
@@ -66,7 +66,7 @@ func TestScanPreservesNonFrontRoles(t *testing.T) {
 	coverA, coverB, back := testPNG(t, 40, 40), testPNG(t, 42, 42), testPNG(t, 41, 41)
 	pid := putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", coverA)
 
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set back: %v", err)
 	}
 	// A rescan with a DIFFERENT front cover replaces front and must not touch back.
@@ -93,7 +93,7 @@ func TestChainIgnoresNonFrontRows(t *testing.T) {
 	// Track 1 carries the album's only front cover; track 2 gets only a back image.
 	putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", albumCover)
 	pid2 := putWithCover(t, st, lib.ID, "/lib/al/2.flac", "e2", nil)
-	if _, err := st.SetItemArt(ctx, pid2, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid2, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set back: %v", err)
 	}
 
@@ -120,7 +120,7 @@ func TestNonFrontResolvesOwnLevelOnly(t *testing.T) {
 	ctx := context.Background()
 	back := testPNG(t, 41, 41)
 	pid := putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", nil)
-	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, albumPID(t, st), model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, albumPID(t, st), model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set album back: %v", err)
 	}
 
@@ -135,10 +135,10 @@ func TestNonFrontResolvesOwnLevelOnly(t *testing.T) {
 
 	// The reverse direction: with the album's own back cleared and a back on the
 	// member track instead, the album must not derive it.
-	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, albumPID(t, st), model.ArtRoleBack, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, albumPID(t, st), model.ArtRoleBack, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("clear album back: %v", err)
 	}
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set track back: %v", err)
 	}
 	if _, err := st.ResolveArt(ctx, model.EntityRef{Type: model.ArtAlbum, PID: albumPID(t, st)}, model.ArtRoleBack, 0); !waxerr.Is(err, waxerr.CodeNotFound) {
@@ -177,7 +177,7 @@ func TestResolveArtLevelDerivedMatrix(t *testing.T) {
 	}
 
 	// A durable album cover flips Derived off (and wins over the track-derived one).
-	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, alb, model.ArtRoleFront, albumCover.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, alb, model.ArtRoleFront, albumCover.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set album front: %v", err)
 	}
 	ba, err = st.ResolveArt(ctx, model.EntityRef{Type: model.ArtAlbum, PID: alb}, model.ArtRoleFront, 0)
@@ -199,10 +199,10 @@ func TestSetArtUnknownRoleRejected(t *testing.T) {
 	img := testPNG(t, 40, 40)
 	pid := putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", nil)
 
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRole("portrait"), img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRole("portrait"), img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("item art with unknown role = %v, want CodeInvalid", err)
 	}
-	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, albumPID(t, st), model.ArtRole("artist"), img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, albumPID(t, st), model.ArtRole("artist"), img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("entity art with unknown role = %v, want CodeInvalid (the vocabulary is closed now)", err)
 	}
 	if _, err := st.ResolveArt(ctx, model.EntityRef{Type: model.ArtTrack, PID: pid}, model.ArtRole("nope"), 0); !waxerr.Is(err, waxerr.CodeInvalid) {
@@ -210,13 +210,13 @@ func TestSetArtUnknownRoleRejected(t *testing.T) {
 	}
 
 	// The front lock gates only the front slot: with art locked, a back set works.
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("set+lock front: %v", err)
 	}
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Errorf("back set under a front lock = %v, want allowed (the lock guards the scanned slot only)", err)
 	}
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Errorf("front set under lock = %v, want CodeLocked", err)
 	}
 }
@@ -235,10 +235,10 @@ func TestALockedSlotSaysWhichSlot(t *testing.T) {
 		model.ArtRoleFront: "art is locked (use force to override): album " + string(album),
 		model.ArtRoleBack:  "art is locked (use force to override): album " + string(album) + ", role back",
 	} {
-		if _, err := st.SetEntityArt(ctx, model.ArtAlbum, album, role, img.Data, "", user, model.LockOf(true), false); err != nil {
+		if _, err := st.SetEntityArt(ctx, model.ArtAlbum, album, role, img.Data, "", user, model.LockOf(true).By(nil), false); err != nil {
 			t.Fatalf("set+lock %s: %v", role, err)
 		}
-		_, err := st.SetEntityArt(ctx, model.ArtAlbum, album, role, img.Data, "", user, model.LockOf(true), false)
+		_, err := st.SetEntityArt(ctx, model.ArtAlbum, album, role, img.Data, "", user, model.LockOf(true).By(nil), false)
 		if !waxerr.Is(err, waxerr.CodeLocked) || !strings.HasSuffix(err.Error(), ": "+want) {
 			t.Errorf("%s set under its lock = %v, want CodeLocked saying %q", role, err, want)
 		}
@@ -256,7 +256,7 @@ func TestEntityArtSlotKindMismatchRejected(t *testing.T) {
 	img := testPNG(t, 40, 40)
 	track := putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", nil)
 
-	if _, err := st.SetEntityArt(ctx, model.ArtEpisode, track, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, err := st.SetEntityArt(ctx, model.ArtEpisode, track, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("episode art on a track pid = %v, want CodeInvalid", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM art_map WHERE entity_type = 'episode'"); n != 0 {
@@ -268,11 +268,11 @@ func TestEntityArtSlotKindMismatchRejected(t *testing.T) {
 		t.Fatalf("UpsertFeed: %v", err)
 	}
 	ep := episodeByTitle(t, st, feed.PodcastPID, "Alpha").PID
-	if _, err := st.SetEntityArt(ctx, model.ArtTrack, ep, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, err := st.SetEntityArt(ctx, model.ArtTrack, ep, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("track art on an episode pid = %v, want CodeInvalid", err)
 	}
 	// The matching slot still works: an episode's own cover is a real, resolvable row.
-	if _, err := st.SetEntityArt(ctx, model.ArtEpisode, ep, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtEpisode, ep, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("episode art on an episode pid: %v", err)
 	}
 	blob, err := st.ResolveArt(ctx, model.EntityRef{Type: model.ArtEpisode, PID: ep}, model.ArtRoleFront, 0)
@@ -330,10 +330,10 @@ func TestRemovePodcastDropsArtRows(t *testing.T) {
 		t.Fatalf("UpsertFeed: %v", err)
 	}
 	ep := episodeByTitle(t, st, feed.PodcastPID, "Alpha").PID
-	if _, err := st.SetEntityArt(ctx, model.ArtPodcast, feed.PodcastPID, model.ArtRoleFront, feedArt.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPodcast, feed.PodcastPID, model.ArtRoleFront, feedArt.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set podcast art: %v", err)
 	}
-	if _, err := st.SetEntityArt(ctx, model.ArtEpisode, ep, model.ArtRoleFront, epArt.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtEpisode, ep, model.ArtRoleFront, epArt.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set episode art: %v", err)
 	}
 
@@ -364,7 +364,7 @@ func TestGCArtMultiRole(t *testing.T) {
 	ctx := context.Background()
 	front, back := testPNG(t, 40, 40), testPNG(t, 41, 41)
 	pid := putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", front)
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set back: %v", err)
 	}
 
@@ -453,10 +453,10 @@ func TestArtRolesReportsCoverlessLock(t *testing.T) {
 	img := testPNG(t, 44, 44)
 
 	// Set then clear, the journey that produces the state, keeping the default lock.
-	if _, err := st.SetEntityArt(ctx, model.ArtPodcast, feed.PodcastPID, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPodcast, feed.PodcastPID, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("set podcast front: %v", err)
 	}
-	if _, err := st.SetEntityArt(ctx, model.ArtPodcast, feed.PodcastPID, model.ArtRoleFront, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true), true); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPodcast, feed.PodcastPID, model.ArtRoleFront, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true); err != nil {
 		t.Fatalf("clear podcast front: %v", err)
 	}
 
@@ -511,10 +511,10 @@ func TestArtRolesCoverlessLockKeepsRoleOrder(t *testing.T) {
 	ctx := context.Background()
 	pl := newPlaylist(t, st, "Ordered")
 	back := testPNG(t, 45, 45)
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set playlist back: %v", err)
 	}
-	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatalf("lock playlist front: %v", err)
 	}
 	roles, err := st.ArtRoles(ctx, model.EntityRef{Type: model.ArtPlaylist, PID: pl})
@@ -530,7 +530,7 @@ func TestArtRolesCoverlessLockKeepsRoleOrder(t *testing.T) {
 	}
 	// The back row's lock is the entity's, not one of its own, so releasing the front
 	// lock releases it too.
-	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, false); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, false, model.Attribution{}); err != nil {
 		t.Fatalf("unlock playlist front: %v", err)
 	}
 	roles, err = st.ArtRoles(ctx, model.EntityRef{Type: model.ArtPlaylist, PID: pl})
@@ -552,19 +552,19 @@ func TestSetArtLockRoundTrip(t *testing.T) {
 	pl := newPlaylist(t, st, "Locked")
 	img := testPNG(t, 46, 46)
 
-	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("set under a lock = %v, want CodeLocked", err)
 	}
-	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, false); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, false, model.Attribution{}); err != nil {
 		t.Fatalf("unlock: %v", err)
 	}
 	if locked, err := st.ArtLocked(ctx, model.ArtPlaylist, pl, model.ArtRoleFront); err != nil || locked {
 		t.Fatalf("ArtLocked after unlock = %v (err %v), want false", locked, err)
 	}
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, img.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set after unlock (no force): %v", err)
 	}
 }
@@ -577,7 +577,7 @@ func TestSetArtLockSharesTheItemArtLockRow(t *testing.T) {
 	ctx := context.Background()
 	pid := putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", testPNG(t, 40, 40))
 
-	if _, err := st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatalf("art lock: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM field_provenance WHERE field='art' AND locked=1"); n != 1 {
@@ -600,7 +600,7 @@ func TestSetArtLockSharesTheItemArtLockRow(t *testing.T) {
 	if !sawLockedArt {
 		t.Errorf("provenance = %+v, want a locked art row", rows)
 	}
-	if err := st.UnlockField(ctx, pid, "art"); err != nil {
+	if err := st.UnlockFields(ctx, pid, "art"); err != nil {
 		t.Fatalf("unlock field: %v", err)
 	}
 	if locked, err := st.ArtLocked(ctx, model.ArtTrack, pid, model.ArtRoleFront); err != nil || locked {
@@ -614,7 +614,7 @@ func TestSetArtLockSharesTheItemArtLockRow(t *testing.T) {
 	}
 }
 
-// SetArtLock is idempotent, the way LockField/UnlockField already are. Without the
+// SetArtLock is idempotent, the way LockFields/UnlockFields already are. Without the
 // guard, unlocking a never-locked entity writes nothing and still publishes an update,
 // sending every ChangesSince tailer to re-fetch for no change.
 func TestSetArtLockEmitsNoDeltaWhenAlreadyInState(t *testing.T) {
@@ -624,21 +624,21 @@ func TestSetArtLockEmitsNoDeltaWhenAlreadyInState(t *testing.T) {
 	pl := newPlaylist(t, st, "Quiet")
 
 	seq := latestSeq(t, st)
-	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, false); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, false, model.Attribution{}); err != nil {
 		t.Fatalf("unlock a never-locked playlist: %v", err)
 	}
 	if got := latestSeq(t, st); got != seq {
 		t.Errorf("redundant unlock advanced the change log %d -> %d", seq, got)
 	}
 
-	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 	locked := latestSeq(t, st)
 	if locked == seq {
 		t.Fatal("a real lock emitted no delta")
 	}
-	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatalf("re-lock: %v", err)
 	}
 	if got := latestSeq(t, st); got != locked {
@@ -658,7 +658,7 @@ func TestArtSetCarriesTheCallersAttribution(t *testing.T) {
 
 	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, testPNG(t, 42, 42).Data, "",
 		model.Attribution{Source: model.SourceEnrichment, Provider: "itunes", SourceURL: url},
-		model.LockOf(true), false); err != nil {
+		model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("set stamped cover: %v", err)
 	}
 	roles, err := st.ArtRoles(ctx, model.EntityRef{Type: model.ArtTrack, PID: pid})
@@ -672,7 +672,7 @@ func TestArtSetCarriesTheCallersAttribution(t *testing.T) {
 
 	// A set that names no origin is still a user set.
 	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, testPNG(t, 43, 43).Data, "",
-		model.Attribution{}, model.LockOf(true), true); err != nil {
+		model.Attribution{}, model.LockOf(true).By(nil), true); err != nil {
 		t.Fatalf("set unstamped cover: %v", err)
 	}
 	roles, err = st.ArtRoles(ctx, model.EntityRef{Type: model.ArtTrack, PID: pid})
@@ -694,11 +694,11 @@ func TestArtWriteLeavesAnUnreadLockAlone(t *testing.T) {
 	ctx := context.Background()
 	pid := putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", testPNG(t, 40, 40))
 
-	if _, err := st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 	// A clear that says nothing about the lock leaves it standing.
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, nil, "", model.Attribution{}, model.LockUnchanged, true); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, nil, "", model.Attribution{}, model.LockUnchanged.By(nil), true); err != nil {
 		t.Fatalf("clear keeping the lock: %v", err)
 	}
 	if locked, err := st.ArtLocked(ctx, model.ArtTrack, pid, model.ArtRoleFront); err != nil || !locked {
@@ -707,7 +707,7 @@ func TestArtWriteLeavesAnUnreadLockAlone(t *testing.T) {
 	// So does a forced set: force skips the lock check for that one write and nothing
 	// more.
 	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, testPNG(t, 44, 44).Data, "",
-		model.Attribution{}, model.LockUnchanged, true); err != nil {
+		model.Attribution{}, model.LockUnchanged.By(nil), true); err != nil {
 		t.Fatalf("forced set: %v", err)
 	}
 	if locked, err := st.ArtLocked(ctx, model.ArtTrack, pid, model.ArtRoleFront); err != nil || !locked {
@@ -715,7 +715,7 @@ func TestArtWriteLeavesAnUnreadLockAlone(t *testing.T) {
 	}
 	// An explicit unlock still releases it.
 	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, testPNG(t, 45, 45).Data, "",
-		model.Attribution{}, model.LockOff, true); err != nil {
+		model.Attribution{}, model.LockOff.By(nil), true); err != nil {
 		t.Fatalf("unlocking set: %v", err)
 	}
 	if locked, err := st.ArtLocked(ctx, model.ArtTrack, pid, model.ArtRoleFront); err != nil || locked {
@@ -734,7 +734,7 @@ func TestCoverlessLockReportsTheWritesAttribution(t *testing.T) {
 	al := albumPID(t, st)
 
 	attr := model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, nil, "", attr, model.LockOn, false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, nil, "", attr, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("clear and lock item cover: %v", err)
 	}
 	roles, err := st.ArtRoles(ctx, model.EntityRef{Type: model.ArtTrack, PID: pid})
@@ -747,7 +747,7 @@ func TestCoverlessLockReportsTheWritesAttribution(t *testing.T) {
 	}
 
 	// The entity-scoped table answers the same way.
-	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, al, model.ArtRoleFront, nil, "", attr, model.LockOn, false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, al, model.ArtRoleFront, nil, "", attr, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("clear and lock album cover: %v", err)
 	}
 	roles, err = st.ArtRoles(ctx, model.EntityRef{Type: model.ArtAlbum, PID: al})
@@ -779,7 +779,7 @@ func TestArtProvenanceAgreesWithResolveArt(t *testing.T) {
 	pid2 := putWithCover(t, st, lib.ID, "/lib/al/2.flac", "e2", nil)
 	alb := albumPID(t, st)
 	if _, err := st.SetItemArt(ctx, pid1, model.ArtRoleBack, backCover.Data, "",
-		model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}, model.LockOff, false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}, model.LockOff.By(nil), false); err != nil {
 		t.Fatalf("set back: %v", err)
 	}
 
@@ -813,7 +813,7 @@ func TestArtProvenanceAgreesWithResolveArt(t *testing.T) {
 	agrees("derived album", model.EntityRef{Type: model.ArtAlbum, PID: alb}, model.ArtRoleFront)
 
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, alb, model.ArtRoleFront, albumCover.Data, "",
-		model.Attribution{}, model.LockOff, false); err != nil {
+		model.Attribution{}, model.LockOff.By(nil), false); err != nil {
 		t.Fatalf("set album front: %v", err)
 	}
 	agrees("durable album", model.EntityRef{Type: model.ArtAlbum, PID: alb}, model.ArtRoleFront)
@@ -883,13 +883,13 @@ func TestArtWriteRefusesAnUnstorableAttribution(t *testing.T) {
 		{"organize, which never makes a picture", model.Attribution{Source: model.SourceOrganize}},
 	} {
 		// A clear and a set are refused alike.
-		if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, nil, "", tc.attr, model.LockOn, true); !waxerr.Is(err, waxerr.CodeInvalid) {
+		if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, nil, "", tc.attr, model.LockOn.By(nil), true); !waxerr.Is(err, waxerr.CodeInvalid) {
 			t.Errorf("item clear with %s = %v, want CodeInvalid", tc.what, err)
 		}
-		if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, img.Data, "", tc.attr, model.LockOn, true); !waxerr.Is(err, waxerr.CodeInvalid) {
+		if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, img.Data, "", tc.attr, model.LockOn.By(nil), true); !waxerr.Is(err, waxerr.CodeInvalid) {
 			t.Errorf("item set with %s = %v, want CodeInvalid", tc.what, err)
 		}
-		if _, err := st.SetEntityArt(ctx, model.ArtAlbum, al, model.ArtRoleFront, nil, "", tc.attr, model.LockOn, true); !waxerr.Is(err, waxerr.CodeInvalid) {
+		if _, err := st.SetEntityArt(ctx, model.ArtAlbum, al, model.ArtRoleFront, nil, "", tc.attr, model.LockOn.By(nil), true); !waxerr.Is(err, waxerr.CodeInvalid) {
 			t.Errorf("entity clear with %s = %v, want CodeInvalid", tc.what, err)
 		}
 	}
@@ -990,11 +990,11 @@ func TestAuxClearRecordsRoleLockAndBlocksFill(t *testing.T) {
 	pl := newPlaylist(t, st, "Aux")
 	back := testPNG(t, 41, 41)
 
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set back: %v", err)
 	}
 	// The clear locks by default, which is what holds the slot empty.
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("clear back: %v", err)
 	}
 	if n := scalarInt(t, st,
@@ -1014,7 +1014,7 @@ func TestAuxClearRecordsRoleLockAndBlocksFill(t *testing.T) {
 	}
 
 	// Releasing the role's lock opens it again, with no effect on the rest.
-	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, false); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, false, model.Attribution{}); err != nil {
 		t.Fatalf("unlock back: %v", err)
 	}
 	fillAux(t, st, model.ArtPlaylist, pl, map[model.ArtRole]*model.ArtImage{
@@ -1035,7 +1035,7 @@ func TestWholeArtLockStillGatesAuxFills(t *testing.T) {
 	ctx := context.Background()
 	pl := newPlaylist(t, st, "Whole")
 
-	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatalf("lock front: %v", err)
 	}
 	fillAux(t, st, model.ArtPlaylist, pl, map[model.ArtRole]*model.ArtImage{
@@ -1059,11 +1059,11 @@ func TestArtRolesReportsLockedEmptyAuxRole(t *testing.T) {
 	pl := newPlaylist(t, st, "Vacancy")
 	front := testPNG(t, 40, 40)
 
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, front.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, front.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatalf("set front: %v", err)
 	}
 	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, nil, "",
-		model.Attribution{Source: model.SourceEnrichment, Provider: "mock"}, model.LockOf(true), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "mock"}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("clear-and-lock back: %v", err)
 	}
 
@@ -1105,7 +1105,7 @@ func TestItemArtRoleLockIsItemScoped(t *testing.T) {
 	pid := putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", testPNG(t, 40, 40))
 
 	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, testPNG(t, 41, 41).Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("set back: %v", err)
 	}
 	if n := scalarInt(t, st, `SELECT COUNT(*) FROM field_provenance fp
@@ -1119,7 +1119,7 @@ func TestItemArtRoleLockIsItemScoped(t *testing.T) {
 	// Both write surfaces refuse against that one row, and the entity-typed reader
 	// finds it.
 	if _, err := st.SetEntityArt(ctx, model.ArtTrack, pid, model.ArtRoleBack, testPNG(t, 42, 42).Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); !waxerr.Is(err, waxerr.CodeLocked) {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Errorf("SetEntityArt on a locked back = %v, want CodeLocked", err)
 	}
 	if locked, err := st.ArtLocked(ctx, model.ArtTrack, pid, model.ArtRoleBack); err != nil || !locked {
@@ -1129,7 +1129,7 @@ func TestItemArtRoleLockIsItemScoped(t *testing.T) {
 		t.Errorf("ArtLocked(front) = %v (err %v), want false", locked, err)
 	}
 	// And `unlock <pid> art.back` releases the same row.
-	if err := st.UnlockField(ctx, pid, "art.back"); err != nil {
+	if err := st.UnlockFields(ctx, pid, "art.back"); err != nil {
 		t.Fatalf("unlock art.back: %v", err)
 	}
 	if locked, err := st.ArtLocked(ctx, model.ArtTrack, pid, model.ArtRoleBack); err != nil || locked {
@@ -1150,11 +1150,11 @@ func TestArtLockedReportsTheEffectiveLock(t *testing.T) {
 	filled := putWithCover(t, st, lib.ID, "/lib/al/2.flac", "e2", testPNG(t, 42, 42))
 
 	if _, err := st.SetItemArt(ctx, filled, model.ArtRoleBack, testPNG(t, 43, 43).Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("set back: %v", err)
 	}
 	for _, pid := range []model.PID{held, filled} {
-		if err := st.LockField(ctx, pid, "art"); err != nil {
+		if err := st.LockFields(ctx, pid, model.Attribution{}, "art"); err != nil {
 			t.Fatalf("lock art on %s: %v", pid, err)
 		}
 	}
@@ -1199,7 +1199,7 @@ func TestArtLockedReportsTheEffectiveLock(t *testing.T) {
 
 	// The whole lock never refused a hand-set auxiliary image, and still does not.
 	if _, err := st.SetItemArt(ctx, held, model.ArtRoleBack, testPNG(t, 44, 44).Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Errorf("hand-set back under the whole lock = %v, want it allowed", err)
 	}
 	assertVerifyClean(t, st)
@@ -1216,7 +1216,7 @@ func TestGenericUnlockDropsArtRoleLockRow(t *testing.T) {
 	pid := putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", testPNG(t, 40, 40))
 
 	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, testPNG(t, 41, 41).Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("set back: %v", err)
 	}
 	const rowQ = `SELECT COUNT(*) FROM field_provenance fp
@@ -1231,7 +1231,7 @@ func TestGenericUnlockDropsArtRoleLockRow(t *testing.T) {
 		t.Fatalf("art.back source = %q, want the setter's own; a tag row would not exercise this", src)
 	}
 
-	if err := st.UnlockField(ctx, pid, "art.back"); err != nil {
+	if err := st.UnlockFields(ctx, pid, "art.back"); err != nil {
 		t.Fatalf("unlock art.back: %v", err)
 	}
 	if n := scalarInt(t, st, rowQ, string(pid)); n != 0 {
@@ -1253,7 +1253,7 @@ func TestGenericLockAcceptsArtRoleField(t *testing.T) {
 	}).ItemPID
 
 	for _, pid := range []model.PID{track, book} {
-		if err := st.LockField(ctx, pid, "art.back"); err != nil {
+		if err := st.LockFields(ctx, pid, model.Attribution{}, "art.back"); err != nil {
 			t.Fatalf("lock art.back on %s: %v", pid, err)
 		}
 		if locked, err := st.ArtLocked(ctx, model.ArtTrack, pid, model.ArtRoleBack); err != nil || !locked {
@@ -1261,10 +1261,10 @@ func TestGenericLockAcceptsArtRoleField(t *testing.T) {
 		}
 	}
 	// There is no art.front: one lock, one home, and "art" is that home.
-	if err := st.LockField(ctx, track, "art.front"); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if err := st.LockFields(ctx, track, model.Attribution{}, "art.front"); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("lock art.front = %v, want CodeInvalid", err)
 	}
-	if err := st.LockField(ctx, track, "art.sleeve"); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if err := st.LockFields(ctx, track, model.Attribution{}, "art.sleeve"); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("lock art.sleeve = %v, want CodeInvalid", err)
 	}
 	assertVerifyClean(t, st)
@@ -1281,39 +1281,39 @@ func TestSetArtLockReportsWhatItDid(t *testing.T) {
 	pid := putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", testPNG(t, 40, 40))
 
 	// The role's own pin, with nothing else standing: unlocking it opens the slot.
-	got, err := st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleBack, true)
+	got, err := st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleBack, true, model.Attribution{})
 	if err != nil || !got.Changed || !got.StillLocked {
 		t.Fatalf("lock back = %+v (err %v), want a change leaving it locked", got, err)
 	}
-	got, err = st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleBack, false)
+	got, err = st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleBack, false, model.Attribution{})
 	if err != nil || !got.Changed || got.StillLocked {
 		t.Fatalf("unlock back = %+v (err %v), want a change that opened the slot", got, err)
 	}
 	// Again, with nothing to release: no change, still open.
-	got, err = st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleBack, false)
+	got, err = st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleBack, false, model.Attribution{})
 	if err != nil || got.Changed || got.StillLocked {
 		t.Fatalf("second unlock = %+v (err %v), want no change and an open slot", got, err)
 	}
 
 	// The whole-entity pin: now unlocking the role changes nothing AND leaves the slot
 	// shut, which is the case the plain past-tense line used to misreport.
-	if _, err := st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleFront, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleFront, true, model.Attribution{}); err != nil {
 		t.Fatalf("lock the whole art: %v", err)
 	}
-	got, err = st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleBack, false)
+	got, err = st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleBack, false, model.Attribution{})
 	if err != nil || got.Changed || !got.StillLocked {
 		t.Fatalf("unlock back under the whole pin = %+v (err %v), want no change and a still-locked slot", got, err)
 	}
 	// A role that does own a pin under the whole one: the pin goes, the slot does not open.
-	if _, err := st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleDisc, true); err != nil {
+	if _, err := st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleDisc, true, model.Attribution{}); err != nil {
 		t.Fatalf("lock disc: %v", err)
 	}
-	got, err = st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleDisc, false)
+	got, err = st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleDisc, false, model.Attribution{})
 	if err != nil || !got.Changed || !got.StillLocked {
 		t.Fatalf("unlock disc under the whole pin = %+v (err %v), want a change leaving it locked", got, err)
 	}
 	// Releasing the whole pin opens what is left.
-	got, err = st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleFront, false)
+	got, err = st.SetArtLock(ctx, model.ArtTrack, pid, model.ArtRoleFront, false, model.Attribution{})
 	if err != nil || !got.Changed || got.StillLocked {
 		t.Fatalf("unlock the whole art = %+v (err %v), want a change that opened it", got, err)
 	}

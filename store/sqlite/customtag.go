@@ -35,7 +35,7 @@ import (
 //
 // A change to a key's values is owed to the item's files (model.DiagTagWriteOwed) until a
 // write-back lands it, except under a key a tag write would land on another field.
-func (s *Store) SetItemTags(ctx context.Context, itemPID model.PID, edits []model.TagEdit, attr model.Attribution, lock model.LockChange, force bool) ([]model.StoredTag, error) {
+func (s *Store) SetItemTags(ctx context.Context, itemPID model.PID, edits []model.TagEdit, attr model.Attribution, lock model.LockWrite, force bool) ([]model.StoredTag, error) {
 	const op = "store.SetItemTags"
 	if len(edits) == 0 {
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "no tags to set")
@@ -81,7 +81,7 @@ func (s *Store) SetItemTags(ctx context.Context, itemPID model.PID, edits []mode
 	if err != nil {
 		return nil, err
 	}
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return nil, err
 	}
 
@@ -278,7 +278,7 @@ func syncItemTagsTx(ctx context.Context, tx *sql.Tx, itemID int64, scanned map[s
 	for k, row := range tagFields {
 		// A reserved key's provenance row goes whether or not it was locked.
 		// IsCuratableField refuses a reserved tag.<KEY> field, so once the values are gone
-		// neither SetItemTags nor UnlockField can reach the row and it would sit there
+		// neither SetItemTags nor UnlockFields can reach the row and it would sit there
 		// unremovable except by raw SQL.
 		if model.IsReservedTagKey(k) {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM field_provenance WHERE item_id=? AND field=?",
@@ -402,7 +402,7 @@ func reservedTagProvenanceQuery(verb string) (string, []any) {
 
 // GCReservedTagProvenance deletes the "tag.<KEY>" provenance rows whose key WaxBin has
 // since reserved, returning how many went. Reserving a key makes its rows unreachable:
-// SetItemTags and UnlockField both refuse a reserved field, and syncItemTagsTx sweeps
+// SetItemTags and UnlockFields both refuse a reserved field, and syncItemTagsTx sweeps
 // them on the next scan only for an item that has custom tags on either side, since its
 // fast path returns first. That fast path's one indexed probe per plain file is worth
 // keeping, so the stranded rows are reclaimed here instead, under `db verify --fix`.

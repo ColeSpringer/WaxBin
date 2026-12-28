@@ -1055,7 +1055,7 @@ func TestEqualStartChaptersCollapse(t *testing.T) {
 			t.Errorf("chapter %d = %q [%d, %d), want %q [%d, %d)", i, chs[i].Title, chs[i].StartMS, chs[i].EndMS, w.Title, w.StartMS, w.EndMS)
 		}
 	}
-	if err := st.SetItemChapters(ctx, r.ItemPID, chs, model.LockUnchanged, false); err != nil {
+	if err := st.SetItemChapters(ctx, r.ItemPID, chs, model.LockUnchanged.By(nil), false); err != nil {
 		t.Errorf("round trip through SetItemChapters: %v", err)
 	}
 }
@@ -2238,7 +2238,7 @@ func TestTheFourLengthDefinitionsAgree(t *testing.T) {
 	}
 	// Setting the chapters back as read stores each where the read placed it, so the
 	// split maps against the same timeline.
-	if err := st.SetItemChapters(ctx, r.ItemPID, d.Chapters, model.LockUnchanged, false); err != nil {
+	if err := st.SetItemChapters(ctx, r.ItemPID, d.Chapters, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("set chapters: %v", err)
 	}
 	again, err := st.BookByPID(ctx, r.ItemPID)
@@ -2398,7 +2398,7 @@ func TestGenreAndLibraryTotalsCountABookAsItsTimeline(t *testing.T) {
 	}
 	chs := slices.Clone(d.Chapters)
 	chs[len(chs)-1].EndMS = 4500
-	if err := st.SetItemChapters(ctx, book, chs, model.LockUnchanged, false); err != nil {
+	if err := st.SetItemChapters(ctx, book, chs, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("set chapters: %v", err)
 	}
 	agree(4500)
@@ -2494,7 +2494,7 @@ func TestEditingOneOfABooksPeopleKeepsAMergedOnes(t *testing.T) {
 			composer := "Ann & The Cy"
 			if rename {
 				composer = "Anne & The Cy"
-				if _, _, err := st.SetItemCredits(ctx, track, model.RoleComposer, people, userAttr, model.LockUnchanged, false, false); err != nil {
+				if _, _, err := st.SetItemCredits(ctx, track, model.RoleComposer, people, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -2505,12 +2505,12 @@ func TestEditingOneOfABooksPeopleKeepsAMergedOnes(t *testing.T) {
 			ann := entityPID(t, st, "artist", "Ann")
 			var err error
 			if rename {
-				_, err = st.RenameEntity(ctx, model.MergeArtist, ann, map[string]string{"name": "Anne"}, userAttr, model.LockUnchanged, false)
+				_, err = st.RenameEntity(ctx, model.MergeArtist, ann, map[string]string{"name": "Anne"}, userAttr, model.LockUnchanged.By(nil), false)
 			} else {
 				_, err = st.EditItemsFields(ctx, []model.ItemFieldEdit{
 					{ItemPID: book, Fields: map[string]string{"author": "Anne, The Cy", "narrator": "Anne, The Cy"}},
 					{ItemPID: track, Fields: map[string]string{"artist": "Anne, The Cy"}},
-				}, userAttr, model.LockUnchanged, false, false)
+				}, userAttr, model.LockUnchanged.By(nil), false, false)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -2548,10 +2548,10 @@ func TestAnEditOfABooksSecondAuthorRenamesNobodyElse(t *testing.T) {
 	if _, err := st.MergeEntity(ctx, model.MergeArtist, cy, entityPID(t, st, "artist", "The Cy")); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.EditItemField(ctx, solo, "artist", "Somebody", userAttr, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, solo, "artist", "Somebody", userAttr, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.EditItemField(ctx, book, "author", "The Cy, Anne", userAttr, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, book, "author", "The Cy, Anne", userAttr, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if got := entityPID(t, st, "artist", "Cy"); got != cy {

@@ -172,7 +172,7 @@ func TestSetItemKindHonoursAKindLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	lib, pid, _, _ := librivoxTrack(t, ctx)
-	if err := lib.Lock(ctx, pid, model.KindLockField); err != nil {
+	if err := lib.Lock(ctx, pid, waxbin.LockOptions{}, model.KindLockField); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 	if _, err := lib.SetItemKind(ctx, []model.PID{pid}, model.KindBook, waxbin.KindOptions{}); !waxerr.Is(err, waxerr.CodeLocked) ||

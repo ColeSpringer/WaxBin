@@ -266,7 +266,7 @@ func TestAssignBookPartsRefusals(t *testing.T) {
 	}
 	scanLib(t, ctx, lib)
 	pinned := itemPIDByTitle(t, ctx, lib, "Pinned")
-	if err := lib.Lock(ctx, pinned, model.KindLockField); err != nil {
+	if err := lib.Lock(ctx, pinned, waxbin.LockOptions{}, model.KindLockField); err != nil {
 		t.Fatal(err)
 	}
 	goneFile := fileAt(t, lib, gone)

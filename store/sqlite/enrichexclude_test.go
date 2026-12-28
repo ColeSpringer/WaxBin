@@ -459,7 +459,7 @@ func TestCoverageCountsWhatAPassWalks(t *testing.T) {
 	exclusionTrack(t, st, lib.ID, "dl", "ess-dl", "Song", "Shared Band", "Song - Single", exclDownloadGroup, "111", 1, unofficialTags)
 	check("the download's artist retagged away", nil, figures{3, 3, 2, 2, 2, 2, 7})
 	real := model.PID(scalarQueryStr(t, db, "SELECT pid FROM playable_item WHERE title = 'Real Book'"))
-	if err := st.EditItemField(ctx, real, "mbid", "", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, real, "mbid", "", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	check("a book's release id cleared", nil, figures{3, 3, 2, 2, 1, 1, 6})
@@ -560,11 +560,11 @@ func TestABooksNewReleaseIDIsAskedAbout(t *testing.T) {
 	check("retagged with another id", 0, second)
 	answer(false)
 	check("not found", 1)
-	if err := st.EditItemField(ctx, pid, "subtitle", "A Novel", model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "subtitle", "A Novel", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	check("another field edited", 1)
-	if err := st.EditItemField(ctx, pid, "mbid", third, model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, pid, "mbid", third, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	check("given another id by hand", 0, third)
@@ -676,11 +676,11 @@ func TestAnIDThatLandsReopensTheFieldsLookup(t *testing.T) {
 			return c.st.ApplyAlbumReleaseMatch(ctx, model.AlbumReleaseMatch{AlbumID: c.album, PID: c.albumPID})
 		}, func(c *catalog) int { return c.albums() }, false},
 		{"an album given its id", func(c *catalog) error {
-			_, err := c.st.EditEntityFields(ctx, model.MergeAlbum, c.albumPID, map[string]string{"mbid": release}, user, model.LockUnchanged, false)
+			_, err := c.st.EditEntityFields(ctx, model.MergeAlbum, c.albumPID, map[string]string{"mbid": release}, user, model.LockUnchanged.By(nil), false)
 			return err
 		}, func(c *catalog) int { return c.albums() }, true},
 		{"an album given a barcode", func(c *catalog) error {
-			_, err := c.st.EditEntityFields(ctx, model.MergeAlbum, c.albumPID, map[string]string{"barcode": "0075992739429"}, user, model.LockUnchanged, false)
+			_, err := c.st.EditEntityFields(ctx, model.MergeAlbum, c.albumPID, map[string]string{"barcode": "0075992739429"}, user, model.LockUnchanged.By(nil), false)
 			return err
 		}, func(c *catalog) int { return c.albums() }, true},
 		{"an album retagged with a catalog number", func(c *catalog) error {
@@ -715,10 +715,10 @@ func TestAnIDThatLandsReopensTheFieldsLookup(t *testing.T) {
 			return c.st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: c.book, PID: c.bkPID, Matched: true, Publisher: "House"})
 		}, func(c *catalog) int { return c.bks() }, false},
 		{"a book given an ASIN", func(c *catalog) error {
-			return c.st.EditItemField(ctx, c.bkPID, "asin", "B000000001", user, model.LockUnchanged, false)
+			return c.st.EditItemField(ctx, c.bkPID, "asin", "B000000001", user, model.LockUnchanged.By(nil), false)
 		}, func(c *catalog) int { return c.bks() }, true},
 		{"a book given a subtitle", func(c *catalog) error {
-			return c.st.EditItemField(ctx, c.bkPID, "subtitle", "A Novel", user, model.LockUnchanged, false)
+			return c.st.EditItemField(ctx, c.bkPID, "subtitle", "A Novel", user, model.LockUnchanged.By(nil), false)
 		}, func(c *catalog) int { return c.bks() }, false},
 		{"a song retagged with an ISRC", func(c *catalog) error {
 			return retag(c, func(tr *model.Track) { tr.ISRC = "USRC17607839" })

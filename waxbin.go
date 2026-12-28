@@ -2246,26 +2246,42 @@ func (l *Library) UnfoldEntity(ctx context.Context, entityType model.MergeEntity
 	return l.store.UnfoldEntity(ctx, entityType, keys...)
 }
 
-// Lock marks item fields as protected from enrichment and organize tag
-// write-back. Unknown fields are rejected.
-func (l *Library) Lock(ctx context.Context, pid model.PID, fields ...string) error {
-	for _, f := range fields {
-		if err := l.store.LockField(ctx, pid, f); err != nil {
-			return err
-		}
-	}
-	return nil
+// LockOptions says whose a lock is. The zero value is a person's.
+type LockOptions struct {
+	// By is who the lock is recorded as set by (FieldProvenance.LockSource). A host putting
+	// back a lock it took off names who held it.
+	By model.Attribution
+}
+
+// Lock marks item fields as protected from enrichment and organize tag write-back, all of
+// them or, where one is not a field of the item, none. A field locked already is recorded
+// as locked by opts.By from then on.
+func (l *Library) Lock(ctx context.Context, pid model.PID, opts LockOptions, fields ...string) error {
+	return l.store.LockFields(ctx, pid, opts.By, fields...)
 }
 
 // Unlock clears the lock on each field, dropping rows that no longer carry any
-// curated state so provenance stays sparse.
+// curated state so provenance stays sparse. A field that holds no value is looked up again by
+// the next enrichment pass.
 func (l *Library) Unlock(ctx context.Context, pid model.PID, fields ...string) error {
-	for _, f := range fields {
-		if err := l.store.UnlockField(ctx, pid, f); err != nil {
-			return err
-		}
-	}
-	return nil
+	return l.store.UnlockFields(ctx, pid, fields...)
+}
+
+// LockEntity locks fields of an artist, a release group or an album without editing them, as
+// Lock does an item's: an enrichment pass leaves them alone and an edit needs Force. The
+// fields are those EditEntity takes. A lock on an album's or a release group's mbid holds
+// its songs as well (EntityEditOptions.Lock), and a sort with no override holds the spelling
+// the entity sorts by now. As for an item, a pass writes no locked value
+// into the files: one it found and has not written yet takes an edit with WriteBack.
+func (l *Library) LockEntity(ctx context.Context, entityType model.MergeEntity, pid model.PID, opts LockOptions, fields ...string) error {
+	return l.store.LockEntityFields(ctx, entityType, pid, opts.By, fields...)
+}
+
+// UnlockEntity clears the lock on each field and leaves its value as it is, but for a sort the
+// lock alone held, which goes by the files again. A field that holds no value, or a group's
+// type still the "album" it started as, is looked up again by the next enrichment pass.
+func (l *Library) UnlockEntity(ctx context.Context, entityType model.MergeEntity, pid model.PID, fields ...string) error {
+	return l.store.UnlockEntityFields(ctx, entityType, pid, fields...)
 }
 
 // Provenance returns an item's field provenance: the non-default scalar fields, plus
@@ -2287,6 +2303,8 @@ type EditOptions struct {
 	// states LockOn by default; the zero value leaves the stored lock exactly as it
 	// stands, so a caller that formed no lock intent cannot clobber one it never read.
 	Lock model.LockChange
+	// LockBy is whose lock a LockOn sets, nil for the edit's own.
+	LockBy *model.Attribution
 	// Force overrides a lock for this one edit. Without it, editing a locked field
 	// returns CodeLocked. It skips the lock check and nothing else: the lock itself
 	// still follows Lock.
@@ -2382,7 +2400,7 @@ func (l *Library) EditFields(ctx context.Context, itemPID model.PID, edits map[s
 	if err != nil {
 		return err
 	}
-	if err := l.store.EditItemFields(ctx, itemPID, edits, opts.Attribution(), opts.Lock, opts.Force); err != nil {
+	if err := l.store.EditItemFields(ctx, itemPID, edits, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force); err != nil {
 		return err
 	}
 	if !opts.WriteBack {
@@ -2409,7 +2427,7 @@ func (l *Library) EditManyFields(ctx context.Context, itemPIDs []model.PID, edit
 	if err != nil {
 		return nil, err
 	}
-	res, err := l.store.EditManyFields(ctx, itemPIDs, edits, opts.Attribution(), opts.Lock, opts.Force, opts.SkipLocked)
+	res, err := l.store.EditManyFields(ctx, itemPIDs, edits, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
 	if err != nil {
 		return nil, err
 	}
@@ -2443,7 +2461,7 @@ func (l *Library) EditItemsFields(ctx context.Context, edits []model.ItemFieldEd
 	if err != nil {
 		return nil, err
 	}
-	res, err := l.store.EditItemsFields(ctx, edits, opts.Attribution(), opts.Lock, opts.Force, opts.SkipLocked)
+	res, err := l.store.EditItemsFields(ctx, edits, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
 	if err != nil {
 		return nil, err
 	}
@@ -5229,9 +5247,11 @@ func (l *Library) Acquisition(ctx context.Context, pid model.PID) (*model.Acquis
 // already carries a Provider, meaning the provider that acquired the item, and an
 // attribution Provider on the same call would mean the service that supplied the value.
 // Two meanings under one flag name on one command is worse than no attribution: the lock
-// row records model.SourceUser, the way SetArtLock does.
+// row's source is model.SourceUser.
 type AcquisitionEditOptions struct {
-	Lock      model.LockChange
+	Lock model.LockChange
+	// LockBy is whose lock a LockOn sets, nil for a person's.
+	LockBy    *model.Attribution
 	Force     bool
 	WriteBack bool
 }
@@ -5260,7 +5280,7 @@ func (l *Library) SetAcquisition(ctx context.Context, pid model.PID, in model.Ac
 			priorAt = prior.AcquiredAt
 		}
 	}
-	if err := l.store.SetAcquisition(ctx, pid, in, opts.Lock, opts.Force); err != nil {
+	if err := l.store.SetAcquisition(ctx, pid, in, opts.Lock.By(opts.LockBy), opts.Force); err != nil {
 		return err
 	}
 	if !opts.WriteBack {
@@ -5293,7 +5313,7 @@ func (l *Library) SetAcquisition(ctx context.Context, pid model.PID, in model.Ac
 // explicit opt-out. WriteBack is the other half: it strips the tags themselves, so the
 // origin stays gone with no lock holding it.
 func (l *Library) ClearAcquisition(ctx context.Context, pid model.PID, opts AcquisitionEditOptions) error {
-	if err := l.store.ClearAcquisition(ctx, pid, opts.Lock, opts.Force); err != nil {
+	if err := l.store.ClearAcquisition(ctx, pid, opts.Lock.By(opts.LockBy), opts.Force); err != nil {
 		return err
 	}
 	if !opts.WriteBack {

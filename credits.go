@@ -19,6 +19,8 @@ type CreditEditOptions struct {
 	// against enrichment and organize. The zero value leaves the stored lock alone;
 	// the CLI states LockOn or LockOff explicitly.
 	Lock model.LockChange
+	// LockBy is whose lock a LockOn sets, nil for the edit's own.
+	LockBy *model.Attribution
 	// Force overrides a locked credit role.
 	Force bool
 	// SkipLocked reports a locked credit instead of failing on it: a batch skips that
@@ -54,7 +56,7 @@ func (l *Library) Credits(ctx context.Context, itemPID model.PID) ([]model.Contr
 // role) as a set. It also reports whether opts.SkipLocked skipped a locked credit instead
 // of setting it; a skipped edit stores nothing, so nothing is written back either.
 func (l *Library) SetCredits(ctx context.Context, itemPID model.PID, role model.ContributorRole, names []string, opts CreditEditOptions) (int, bool, error) {
-	stored, skipped, err := l.store.SetItemCredits(ctx, itemPID, role, names, opts.Attribution(), opts.Lock, opts.Force, opts.SkipLocked)
+	stored, skipped, err := l.store.SetItemCredits(ctx, itemPID, role, names, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
 	if err != nil {
 		return 0, false, err
 	}
@@ -90,7 +92,7 @@ func (l *Library) SetCredits(ctx context.Context, itemPID model.PID, role model.
 // refused there and stays DB-only, which also means an in-place rename on those roles is
 // durable through the credit lock alone.
 func (l *Library) SetCreditsBatch(ctx context.Context, edits []model.ItemCreditEdit, opts CreditEditOptions) (*CreditBatchResult, error) {
-	res, err := l.store.SetItemCreditsBatch(ctx, edits, opts.Attribution(), opts.Lock, opts.Force, opts.SkipLocked)
+	res, err := l.store.SetItemCreditsBatch(ctx, edits, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
 	if err != nil {
 		return nil, err
 	}

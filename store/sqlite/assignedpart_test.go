@@ -94,7 +94,7 @@ func TestAnAssignedPrimaryKeepsTheBooksIdentity(t *testing.T) {
 	st, lib := entityFixture(t)
 	path := touchFile(t, filepath.Join(t.TempDir(), "a.mp3"))
 	first := putAssigned(t, st, lib.ID, bookSpec{path: path, essence: "e1", content: "c1", title: "Dune", author: "Frank Herbert"}, new(1))
-	if err := st.EditItemFields(ctx, first.ItemPID, map[string]string{"title": "Dune Messiah"}, model.Attribution{}, model.LockOff, false); err != nil {
+	if err := st.EditItemFields(ctx, first.ItemPID, map[string]string{"title": "Dune Messiah"}, model.Attribution{}, model.LockOff.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	in := bookSpecInput(lib.ID, bookSpec{path: path, essence: "e1", content: "c1b", title: "Wrong Book", author: "Someone Else",

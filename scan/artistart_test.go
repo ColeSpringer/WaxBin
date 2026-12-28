@@ -608,7 +608,7 @@ func (a *artistTree) credit(t *testing.T, folder, to string) {
 	}
 	for _, f := range st {
 		if err := a.st.EditItemFields(context.Background(), f.ItemPID, map[string]string{"artist": to, "album_artist": to},
-			model.Attribution{Source: model.SourceUser}, model.LockOn, true); err != nil {
+			model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), true); err != nil {
 			t.Fatalf("credit %s to %s: %v", folder, to, err)
 		}
 	}
@@ -648,7 +648,7 @@ func TestANameCarriedFromAnotherArtistNamesNoFolder(t *testing.T) {
 	a.picture(t, "Prince/folder.jpg", 20)
 	a.scan(t, "", 1)
 	if _, err := a.st.RenameEntity(context.Background(), model.MergeArtist, a.artist(t, "Prince").PID, map[string]string{"name": "The Artist"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	a.scan(t, "", 0)
@@ -671,7 +671,7 @@ func TestARemovedLibraryTakesItsPictures(t *testing.T) {
 	a.picture(t, "Queen/fanart.jpg", 30)
 	a.scan(t, "", 2)
 	b.scan(t, "", 0)
-	if _, err := a.st.SetArtLock(ctx, model.ArtArtist, a.artist(t, "Queen").PID, background, true); err != nil {
+	if _, err := a.st.SetArtLock(ctx, model.ArtArtist, a.artist(t, "Queen").PID, background, true, model.Attribution{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := a.st.RemoveLibrary(ctx, a.lib.PID, nil); err != nil {
@@ -749,7 +749,7 @@ func TestAPictureAPersonChoseStands(t *testing.T) {
 			raw, _ = os.ReadFile(f)
 		}
 		if _, err := a.st.SetEntityArt(ctx, model.ArtArtist, a.artist(t, name).PID, role, raw, "", model.Attribution{Source: model.SourceUser},
-			model.LockOf(lock), true); err != nil {
+			model.LockOf(lock).By(nil), true); err != nil {
 			t.Fatalf("set %s's %s: %v", name, role, err)
 		}
 	}
@@ -776,13 +776,13 @@ func TestAPictureAPersonChoseStands(t *testing.T) {
 	a.want(t, "Cleared", map[model.ArtRole]int{front: 20, background: 30})
 
 	// A lock on the folder's own picture keeps it when the file goes, until it is lifted.
-	if _, err := a.st.SetArtLock(ctx, model.ArtArtist, a.artist(t, "Cleared").PID, front, true); err != nil {
+	if _, err := a.st.SetArtLock(ctx, model.ArtArtist, a.artist(t, "Cleared").PID, front, true, model.Attribution{}); err != nil {
 		t.Fatal(err)
 	}
 	a.remove(t, "Cleared/folder.jpg")
 	a.scan(t, "", 0)
 	a.want(t, "Cleared", map[model.ArtRole]int{front: 20, background: 30})
-	if _, err := a.st.SetArtLock(ctx, model.ArtArtist, a.artist(t, "Cleared").PID, front, false); err != nil {
+	if _, err := a.st.SetArtLock(ctx, model.ArtArtist, a.artist(t, "Cleared").PID, front, false, model.Attribution{}); err != nil {
 		t.Fatal(err)
 	}
 	a.scan(t, "", 1)

@@ -3,12 +3,15 @@ package tests
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/colespringer/waxbin"
+	"github.com/colespringer/waxbin/config"
 	"github.com/colespringer/waxbin/internal/testaudio"
+	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/query"
 )
 
@@ -49,5 +52,66 @@ func TestOrganizePlansSettledAlbumYears(t *testing.T) {
 		if !strings.Contains(filepath.ToSlash(a.Dst), "A (2002)/") {
 			t.Errorf("%s planned to %s, want the album's settled year 2002", a.Src, a.Dst)
 		}
+	}
+}
+
+// TestOrganizeTagWriteLeavesTheSourceOfWhatItCopies: organize writes a corrected album artist and
+// the numbers into a file it moves. The correction stays the person's and the numbers the file's
+// own. Only a compilation's "Various Artists", which the catalog does not hold, is organize's.
+func TestOrganizeTagWriteLeavesTheSourceOfWhatItCopies(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name        string
+		compilation bool
+		want        map[string]string
+	}{
+		{"a corrected album artist", false, map[string]string{"album_artist": "user"}},
+		{"a compilation", true, map[string]string{"album_artist": "organize"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			root := t.TempDir()
+			spec := testaudio.MP3Spec{Title: "Song", Artist: "Alpha", AlbumArtist: "Alfa", Album: "A", Track: 1, TrackTotal: 9, Year: 2001,
+				Compilation: c.compilation, Audio: testaudio.AudioWithSeed(1)}
+			if c.compilation {
+				spec.AlbumArtist = ""
+			}
+			writeFile(t, filepath.Join(root, "in", "a.mp3"), testaudio.BuildMP3FromSpec(spec))
+			lib, err := openSeeded(t, ctx, waxbin.Options{
+				DBPath:   filepath.Join(t.TempDir(), "catalog.db"),
+				Profiles: []config.ProfileDef{{Name: "waxbin-native", TagWrite: true}},
+				Roots:    []config.Root{{Path: root, Mode: model.ModeManaged, Profile: "waxbin-native"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lib.Close() })
+			scanLib(t, ctx, lib)
+			item := itemPIDByTitle(t, ctx, lib, "Song")
+			if !c.compilation {
+				if err := lib.EditFields(ctx, item, map[string]string{"album_artist": "Alpha"}, waxbin.EditOptions{Lock: model.LockUnchanged}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			plan, err := lib.PlanOrganize(ctx, query.New(query.EntityItems).Build(), waxbin.OrganizeOptions{ProfileName: "waxbin-native"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep, err := lib.ApplyOrganize(ctx, plan); err != nil || rep.Moved != 1 {
+				t.Fatalf("organize: %+v (err %v), want the one file moved", rep, err)
+			}
+			rows, err := lib.Provenance(ctx, item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, r := range rows {
+				got[r.Field] = string(r.Source)
+			}
+			if !maps.Equal(got, c.want) {
+				t.Errorf("the item's rows name %v, want %v", got, c.want)
+			}
+		})
 	}
 }

@@ -1142,22 +1142,25 @@ func renameArtistTx(ctx context.Context, tx *sql.Tx, id int64, curName, curKey, 
 //
 // Where newKey is a name it left that way before, its items are credited back, and it is who
 // it was there. An id given since was for whoever they were credited to meanwhile, whoever
-// holds it, and gives way to the one the artist had. Its other names come back, but for one
-// that names another artist by now.
+// holds it, and gives way to the one the artist had, with the row saying who gave and who
+// locked that. Its other names come back, but for one that names another artist by now.
 func leaveIdentityTx(ctx context.Context, tx *sql.Tx, id int64, pid model.PID, curKey, newKey string) error {
 	var mbid string
 	var held bool
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(a.mbid, ''), "+idHeldByHand("artist", "a")+" FROM artist a WHERE a.id = ?", id).Scan(&mbid, &held); err != nil {
 		return err
 	}
-	var was struct{ mbid, folds, spellings string }
-	err := tx.QueryRowContext(ctx, "SELECT mbid, folds, spellings FROM artist_left WHERE artist_id = ? AND key = ?", id, newKey).
-		Scan(&was.mbid, &was.folds, &was.spellings)
+	var was struct{ mbid, curation, folds, spellings string }
+	err := tx.QueryRowContext(ctx, "SELECT mbid, curation, folds, spellings FROM artist_left WHERE artist_id = ? AND key = ?", id, newKey).
+		Scan(&was.mbid, &was.curation, &was.folds, &was.spellings)
 	back := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO artist_left(artist_id, key, mbid, folds, spellings) VALUES (?1, ?2, ?3,
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO artist_left(artist_id, key, mbid, curation, folds, spellings) VALUES (?1, ?2, ?3,
+			COALESCE((SELECT json_object('source', source, 'provider', provider, 'locked', locked, 'value', value, 'updated_at', updated_at,
+				'lock_source', lock_source, 'lock_provider', lock_provider, 'found', found)
+				FROM entity_curation WHERE entity_type = 'artist' AND entity_id = ?1 AND field = 'mbid'), ''),
 			(SELECT json_group_object(key, name) FROM entity_fold WHERE entity_type = 'artist' AND entity_pid = ?4),
 			(SELECT json_group_array(name) FROM artist_alias WHERE artist_id = ?1 AND source = ''))`,
 		id, curKey, mbid, string(pid)); err != nil {
@@ -1177,6 +1180,14 @@ func leaveIdentityTx(ctx context.Context, tx *sql.Tx, id int64, pid model.PID, c
 			if _, err := tx.ExecContext(ctx,
 				"DELETE FROM entity_curation WHERE entity_type = 'artist' AND entity_id = ? AND field = 'mbid'", id); err != nil {
 				return err
+			}
+			if was.curation != "" {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO entity_curation(entity_type, entity_id, field, source, provider, locked, value, updated_at,
+						lock_source, lock_provider, found)
+					SELECT 'artist', ?1, 'mbid', r ->> 'source', r ->> 'provider', r ->> 'locked', r ->> 'value', r ->> 'updated_at',
+						r ->> 'lock_source', r ->> 'lock_provider', r ->> 'found' FROM (SELECT ?2 AS r)`, id, was.curation); err != nil {
+					return err
+				}
 			}
 		}
 		if err := artistIDMovedTx(ctx, tx, id); err != nil {

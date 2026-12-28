@@ -351,8 +351,8 @@ func TestInjectedGenreProviderRespectsLock(t *testing.T) {
 	st, dbPath, lib := openStore(t)
 	locked := seedTrack(t, st, lib.ID, "/lib/a.mp3", "ess-a", "Shine On", "Pink Floyd", "Wish You Were Here")
 	seedTrack(t, st, lib.ID, "/lib/b.mp3", "ess-b", "Have a Cigar", "Pink Floyd", "Wish You Were Here")
-	if err := st.LockField(ctx, locked, "genre"); err != nil {
-		t.Fatalf("LockField: %v", err)
+	if err := st.LockFields(ctx, locked, model.Attribution{}, "genre"); err != nil {
+		t.Fatalf("LockFields: %v", err)
 	}
 
 	mb := mbMockGenres(t, `[]`)

@@ -495,8 +495,8 @@ func TestMergeCarriesRoleArtLocks(t *testing.T) {
 func seedRoleLock(t *testing.T, st *Store, entityType string, entityID int64, field string, locked bool) {
 	t.Helper()
 	if _, err := st.wdb().ExecContext(context.Background(),
-		`INSERT INTO entity_curation(entity_type, entity_id, field, source, locked, updated_at)
-		 VALUES (?,?,?,'user',?,1)`, entityType, entityID, field, boolInt(locked)); err != nil {
+		`INSERT INTO entity_curation(entity_type, entity_id, field, source, locked, lock_source, updated_at)
+		 VALUES (?1,?2,?3,'user',?4, CASE WHEN ?4 THEN 'user' END, 1)`, entityType, entityID, field, boolInt(locked)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1009,7 +1009,7 @@ func TestAMergeKeepsASpellingTheLoserKept(t *testing.T) {
 		t.Fatalf("merge Alpha: %v", err)
 	}
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, beta, map[string]string{"mbid": ""},
-		model.Attribution{Source: model.SourceUser}, model.LockOn, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("clear Beta's id: %v", err)
 	}
 	if got := artistAliasNames(t, st, betaID); !slices.Equal(got, []string{"Alfa", "Alpha"}) {
@@ -1024,12 +1024,12 @@ func TestAMergeKeepsASpellingTheLoserKept(t *testing.T) {
 // members did. A value the survivor's owner set or locked away stays.
 func TestAnAlbumMergeCarriesTheValuesItsRowsDescribe(t *testing.T) {
 	t.Parallel()
-	enriched := model.Attribution{Source: model.SourceEnrichment, Provider: "discogs"}
 	type side struct {
-		tag  string            // the LABEL its file states
-		set  *string           // an edit of the album's label
-		attr model.Attribution // who made it
-		lock model.LockChange
+		tag   string            // the LABEL its file states
+		found string            // the one the pass filled
+		set   *string           // an edit of the album's label
+		attr  model.Attribution // who made it
+		lock  model.LockChange
 	}
 	v := func(s string) *string { return &s }
 	for _, c := range []struct {
@@ -1052,10 +1052,14 @@ func TestAnAlbumMergeCarriesTheValuesItsRowsDescribe(t *testing.T) {
 			label: "", source: "user", locked: true, owed: true},
 		{name: "a label locked empty onto a file's", survivor: side{tag: "Harvest"}, loser: side{tag: "Harvst", set: v(""), attr: userAttr, lock: model.LockOn},
 			label: "Harvest"},
-		{name: "an enriched label onto none", loser: side{set: v("Harvest"), attr: enriched},
+		{name: "an enriched label onto none", loser: side{found: "Harvest"},
 			label: "Harvest", source: "enrichment", due: true},
-		{name: "an enriched label onto a file's", survivor: side{tag: "Harvest"}, loser: side{set: v("Capitol"), attr: enriched},
+		{name: "an enriched label onto a file's", survivor: side{tag: "Harvest"}, loser: side{found: "Capitol"},
 			label: "Harvest"},
+		{name: "a service's label a host set onto a file's", survivor: side{tag: "Harvst"}, loser: side{set: v("Harvest"), attr: otherAttr},
+			label: "Harvest", source: "enrichment", due: true},
+		{name: "a hand-set label onto an enriched one", survivor: side{found: "Capitol"}, loser: side{set: v("Harvest"), attr: userAttr, lock: model.LockOn},
+			label: "Harvest", source: "user", locked: true, owed: true},
 		{name: "two hand-set labels", survivor: side{set: v("Harvest"), attr: userAttr}, loser: side{set: v("Capitol"), attr: userAttr, lock: model.LockOn},
 			label: "Harvest", source: "user", locked: true, owed: true},
 	} {
@@ -1068,8 +1072,11 @@ func TestAnAlbumMergeCarriesTheValuesItsRowsDescribe(t *testing.T) {
 				spec.path, spec.label = "/lib/Animals "+n+"/1.flac", s.tag
 				res := putTrack(t, st, lib.ID, spec)
 				album := albumPIDByItem(t, st, res.ItemPID)
+				if s.found != "" {
+					findLabel(t, st, album, s.found)
+				}
 				if s.set != nil {
-					if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"label": *s.set}, s.attr, s.lock, false); err != nil {
+					if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"label": *s.set}, s.attr, s.lock.By(nil), false); err != nil {
 						t.Fatalf("set the label: %v", err)
 					}
 				}
@@ -1126,7 +1133,7 @@ func TestAnAlbumMergeCarriesEveryEditionValue(t *testing.T) {
 		albums, files = append(albums, albumPIDByItem(t, st, res.ItemPID)), append(files, res.FilePID)
 	}
 	set := map[string]string{"barcode": "0123456789012", "catalog_number": "SHVL 815", "country": "GB", "media": "CD", "sort": "Animals, The"}
-	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albums[1], set, userAttr, model.LockOn, false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albums[1], set, userAttr, model.LockOn.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.wdb().ExecContext(ctx, `INSERT INTO entity_enrichment(entity_type, entity_id, provider, matched, mbid, enriched_at)

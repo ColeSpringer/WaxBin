@@ -11,77 +11,178 @@ import (
 	"github.com/colespringer/waxbin/waxerr"
 )
 
-// LockField marks an item's field as protected from enrichment and organize
-// writes. It upserts a sparse field_provenance row, preserving any existing
-// source and value. Returns CodeNotFound for an unknown item and CodeInvalid for
-// a non-metadata field.
-func (s *Store) LockField(ctx context.Context, itemPID model.PID, field string) error {
-	return s.setLock(ctx, itemPID, field, true)
+// provKey names one provenance row, an item's field_provenance or an entity's
+// entity_curation one, for a write to its lock alone.
+type provKey struct {
+	table, cols string
+	vals        []any
 }
 
-// UnlockField clears a field's lock. If the row was only present to carry the
-// lock (tag-sourced, no curated value), it is removed so the table stays sparse.
-func (s *Store) UnlockField(ctx context.Context, itemPID model.PID, field string) error {
-	return s.setLock(ctx, itemPID, field, false)
+func itemFieldKey(itemID int64, field string) provKey {
+	return provKey{"field_provenance", "item_id, field", []any{itemID, field}}
 }
 
-func (s *Store) setLock(ctx context.Context, itemPID model.PID, field string, locked bool) error {
-	const op = "store.LockField"
-	if !model.IsCuratableField(field) {
-		return waxerr.New(waxerr.CodeInvalid, op, "not a lockable metadata field: "+field)
+func entityFieldKey(entityType string, entityID int64, field string) provKey {
+	return provKey{"entity_curation", "entity_type, entity_id, field", []any{entityType, entityID, field}}
+}
+
+// lockTx locks the row as by's and reports whether that changed it, which it does not where by
+// holds the lock already. A row that was not there names source; one that was keeps what it says
+// of its value, updated_at included, which is when the value was given (the tag writes go by it).
+func (k provKey) lockTx(ctx context.Context, tx *sql.Tx, source model.ProvenanceSource, by model.Attribution, now int64) (bool, error) {
+	args := append(slices.Clone(k.vals), string(source), now, string(by.Source), nullStr(by.Provider))
+	return changedTx(ctx, tx, "INSERT INTO "+k.table+"("+k.cols+`, source, updated_at, locked, lock_source, lock_provider)
+		VALUES (`+strings.Repeat("?,", len(k.vals))+`?,?,1,?,?) ON CONFLICT(`+k.cols+`) DO UPDATE SET
+			locked = 1, lock_source = excluded.lock_source, lock_provider = excluded.lock_provider
+		WHERE locked = 0 OR lock_source IS NOT excluded.lock_source OR lock_provider IS NOT excluded.lock_provider`, args...)
+}
+
+// unlockTx clears the row's lock and reports whether it had one.
+func (k provKey) unlockTx(ctx context.Context, tx *sql.Tx) (bool, error) {
+	return changedTx(ctx, tx, "UPDATE "+k.table+" SET locked = 0, lock_source = NULL, lock_provider = NULL WHERE locked = 1 AND ("+
+		k.cols+") = ("+strings.TrimSuffix(strings.Repeat("?,", len(k.vals)), ",")+")", k.vals...)
+}
+
+// changedTx runs a write and reports whether it touched a row.
+func changedTx(ctx context.Context, tx *sql.Tx, q string, args ...any) (bool, error) {
+	r, err := tx.ExecContext(ctx, q, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := r.RowsAffected()
+	return n > 0, err
+}
+
+// LockFields marks an item's fields as protected from enrichment and organize writes, as by's
+// (a person's where by names nobody), in one transaction: a field that is not the item's
+// refuses them all (CodeInvalid). The row's own source and value stay as they are. The last to
+// lock a field is the one recorded, on whichever of its two spellings is locked (lockSpellings),
+// and a call that changes nothing announces nothing.
+func (s *Store) LockFields(ctx context.Context, itemPID model.PID, by model.Attribution, fields ...string) error {
+	const op = "store.LockFields"
+	by, err := checkLockHolder(by, op)
+	if err != nil {
+		return err
+	}
+	return s.changeFieldLocks(ctx, itemPID, fields, true, op, func(tx *sql.Tx, itemID int64, _, field string, now int64) (bool, error) {
+		spellings := lockSpellings(field)
+		on, err := queryColumnTx[string](ctx, tx, "SELECT field FROM field_provenance WHERE item_id = ? AND locked = 1 AND field IN "+
+			placeholders(len(spellings)), append([]any{itemID}, anySlice(spellings)...)...)
+		if err != nil {
+			return false, err
+		}
+		if len(on) == 0 {
+			on = []string{field}
+		}
+		changed := false
+		for _, f := range on {
+			c, err := itemFieldKey(itemID, f).lockTx(ctx, tx, model.SourceTag, by, now)
+			if err != nil {
+				return false, err
+			}
+			changed = changed || c
+		}
+		return changed, nil
+	})
+}
+
+// UnlockFields clears the locks on an item's fields in one transaction, on both spellings of a
+// field that has two. A row that was only there to carry the lock goes (dropUnlockedRowTx), and
+// a field left empty is looked up again by the next pass (emptyUnlockedItemTx).
+func (s *Store) UnlockFields(ctx context.Context, itemPID model.PID, fields ...string) error {
+	return s.changeFieldLocks(ctx, itemPID, fields, false, "store.UnlockFields", func(tx *sql.Tx, itemID int64, kind, field string, now int64) (bool, error) {
+		changed := false
+		for _, f := range lockSpellings(field) {
+			c, err := itemFieldKey(itemID, f).unlockTx(ctx, tx)
+			if err != nil {
+				return false, err
+			}
+			if c {
+				if err := dropUnlockedRowTx(ctx, tx, itemID, f); err != nil {
+					return false, err
+				}
+			}
+			changed = changed || c
+		}
+		if !changed {
+			return false, nil
+		}
+		return true, emptyUnlockedItemTx(ctx, tx, itemID, kind, field)
+	})
+}
+
+// emptyUnlockedItemTx is emptyUnlockedTx for an item's field: the markers of the lookups that fill
+// it say they were answered while the lock refused the answer.
+func emptyUnlockedItemTx(ctx context.Context, tx *sql.Tx, itemID int64, kind, field string) error {
+	col := trackColumnOf(field)
+	table, of := map[string]string{string(model.KindTrack): "track", string(model.KindBook): "book"}[kind], ""
+	var markers []string
+	switch {
+	case field == "lyrics":
+		table, col, markers = "lyrics", "1", []string{enrichEntityLyrics}
+	case kind == string(model.KindTrack) && col == "genre":
+		markers, of = []string{model.EnrichReleaseGroupType}, "SELECT al.release_group_id FROM track t JOIN album al ON al.id = t.album_id WHERE t.item_id = ?1"
+	case kind == string(model.KindTrack) && col == "year":
+		markers, of = []string{enrichEntityAlbumFields}, "SELECT album_id FROM track WHERE item_id = ?1"
+	case kind == string(model.KindBook) && slices.Contains([]string{"asin", "isbn", "publisher"}, col):
+		markers = []string{enrichEntityFields, model.EnrichBookType}
+	case model.EnrichFillFields(model.Kind(kind))[col]:
+		markers = []string{enrichEntityFields}
+	default:
+		return nil
+	}
+	if of == "" {
+		of = "SELECT ?1"
+	}
+	for _, m := range markers {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM entity_enrichment WHERE entity_type = ?2 AND entity_id = ("+of+
+			") AND NOT EXISTS (SELECT 1 FROM "+table+" WHERE item_id = ?1 AND COALESCE("+col+", '') NOT IN ('', 0))", itemID, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// changeFieldLocks runs change over each of an item's fields in one transaction and announces
+// the item once if any of them moved.
+func (s *Store) changeFieldLocks(ctx context.Context, itemPID model.PID, fields []string, locking bool, op string,
+	change func(tx *sql.Tx, itemID int64, kind, field string, now int64) (bool, error)) error {
+	for _, f := range fields {
+		if !model.IsCuratableField(f) {
+			return waxerr.New(waxerr.CodeInvalid, op, "not a lockable metadata field: "+f)
+		}
 	}
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
 		itemID, kind, err := itemIDKindByPIDTx(ctx, tx, itemPID, op)
 		if err != nil {
 			return err
 		}
-		// Which fields are lockable depends on the kind. MetadataFields is the union of
-		// the track and book vocabularies, and credit.<role> is kind-specific too, so
-		// guard against locking a field that does not apply to this item's kind (author
-		// on a track, credit.narrator on a track). That would leave an inert junk
-		// provenance row, the very thing the whitelist exists to prevent.
-		if !curatableFieldForKind(kind, field) {
-			return waxerr.New(waxerr.CodeInvalid, op, "field "+field+" is not valid for a "+kind+" item")
-		}
-		// A cue track is a window of its rip file, whose kind the whole file decides.
-		if field == model.KindLockField && locked {
-			var windowed bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM item_file
-				WHERE item_id = ? AND role = 'primary' AND start_frames IS NOT NULL)`, itemID).Scan(&windowed); err != nil {
+		now, changed := nowNS(), false
+		for _, f := range fields {
+			// Which fields are lockable depends on the kind. MetadataFields is the union of
+			// the track and book vocabularies, and credit.<role> is kind-specific too, so a
+			// field of the other kind would leave an inert junk row.
+			if !curatableFieldForKind(kind, f) {
+				return waxerr.New(waxerr.CodeInvalid, op, "field "+f+" is not valid for a "+kind+" item")
+			}
+			// A cue track is a window of its rip file, whose kind the whole file decides.
+			if f == model.KindLockField && locking {
+				windowed, err := windowedTx(ctx, tx, itemID)
+				if err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+				if windowed {
+					return waxerr.New(waxerr.CodeInvalid, op, "a cue track's kind follows its rip file and cannot be locked")
+				}
+			}
+			c, err := change(tx, itemID, kind, f, now)
+			if err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if windowed {
-				return waxerr.New(waxerr.CodeInvalid, op, "a cue track's kind follows its rip file and cannot be locked")
-			}
+			changed = changed || c
 		}
-		// Idempotent: if the field is already in the desired lock state, do nothing
-		// and emit no delta, so a repeated lock or unlock publishes no spurious item
-		// change. A credit's twin counts, so locking a column already locked through the
-		// other spelling is a no-op, and unlocking it clears both.
-		if cur, err := fieldLockedTx(ctx, tx, itemID, field); err != nil {
-			return err
-		} else if cur == locked {
+		if !changed {
 			return nil
-		}
-		now := nowNS()
-		if locked {
-			// Upsert: a new row defaults to source='tag' (the value is still the tag's);
-			// an existing row keeps its source/value and only flips the lock bit.
-			if _, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, locked, updated_at)
-				VALUES (?,?,?,1,?) ON CONFLICT(item_id, field) DO UPDATE SET locked=1, updated_at=excluded.updated_at`,
-				itemID, field, string(model.SourceTag), now); err != nil {
-				return waxerr.Wrap(waxerr.CodeIO, op, err)
-			}
-			return appendChange(ctx, tx, "item", itemPID, model.OpUpdate)
-		}
-		for _, f := range lockSpellings(field) {
-			if _, err := tx.ExecContext(ctx, `UPDATE field_provenance SET locked=0, updated_at=?
-				WHERE item_id=? AND field=? AND locked=1`, now, itemID, f); err != nil {
-				return waxerr.Wrap(waxerr.CodeIO, op, err)
-			}
-			if err := dropUnlockedRowTx(ctx, tx, itemID, f); err != nil {
-				return waxerr.Wrap(waxerr.CodeIO, op, err)
-			}
 		}
 		return appendChange(ctx, tx, "item", itemPID, model.OpUpdate)
 	})
@@ -185,7 +286,7 @@ func (s *Store) SetFieldProvenance(ctx context.Context, itemPID model.PID, field
 		}
 		// The shared upsert with no lock instruction, which is what preserves the stored
 		// lock, and what carries the provider a bespoke statement here used to drop.
-		if err := upsertEditProvenanceTx(ctx, tx, itemID, field, attr, value, model.LockUnchanged, nowNS()); err != nil {
+		if err := upsertEditProvenanceTx(ctx, tx, itemID, field, attr, value, model.LockUnchanged.By(nil), nowNS()); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		return appendChange(ctx, tx, "item", itemPID, model.OpUpdate)
@@ -205,8 +306,8 @@ func (s *Store) SetFieldProvenance(ctx context.Context, itemPID model.PID, field
 // over the row, and when there is no row at all one is inserted in sort position. The
 // overlay is what makes them truthful when the artifact is present, because a lock row
 // only ever carries what its own write knew: a curation set records the attribution it
-// was given, while `waxbin lock <pid> art` goes through LockField and can only guess
-// "tag". Enrichment writes no provenance row for lyrics at all.
+// was given, while LockFields has only "tag" to say. Whose lock it is stays the row's own.
+// Enrichment writes no provenance row for lyrics at all.
 //
 // Only the item's own cover appears; art inherited from an album or artist is not the
 // item's field, matching has_art's semantics. Value stays empty on both overlaid rows,
@@ -217,8 +318,8 @@ func (s *Store) FieldProvenance(ctx context.Context, itemPID model.PID) ([]model
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.rdb().QueryContext(ctx, `SELECT fp.field, fp.source, fp.locked,
-		COALESCE(fp.value,''), COALESCE(fp.provider,''), fp.updated_at
+	rows, err := s.rdb().QueryContext(ctx, `SELECT fp.field, fp.source, fp.locked, COALESCE(fp.lock_source,''),
+		COALESCE(fp.lock_provider,''), COALESCE(fp.value,''), COALESCE(fp.provider,''), fp.updated_at
 		FROM field_provenance fp WHERE fp.item_id = ? ORDER BY fp.field`, itemID)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -226,15 +327,10 @@ func (s *Store) FieldProvenance(ctx context.Context, itemPID model.PID) ([]model
 	defer rows.Close()
 	var out []model.FieldProvenance
 	for rows.Next() {
-		var fp model.FieldProvenance
-		var source string
-		var locked int
-		if err := rows.Scan(&fp.Field, &source, &locked, &fp.Value, &fp.Provider, &fp.UpdatedAt); err != nil {
+		fp := model.FieldProvenance{ItemPID: itemPID}
+		if err := rows.Scan(&fp.Field, &fp.Source, &fp.Locked, &fp.LockSource, &fp.LockProvider, &fp.Value, &fp.Provider, &fp.UpdatedAt); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		fp.ItemPID = itemPID
-		fp.Source = model.ProvenanceSource(source)
-		fp.Locked = locked == 1
 		out = append(out, fp)
 	}
 	if err := rows.Err(); err != nil {
@@ -273,7 +369,7 @@ func (s *Store) overlayArtifact(ctx context.Context, itemPID model.PID, itemID i
 	at, found := slices.BinarySearchFunc(rows, field,
 		func(r model.FieldProvenance, f string) int { return strings.Compare(r.Field, f) })
 	if found {
-		fp.Locked = rows[at].Locked
+		fp.Locked, fp.LockSource, fp.LockProvider = rows[at].Locked, rows[at].LockSource, rows[at].LockProvider
 		rows[at] = fp
 		return rows, nil
 	}

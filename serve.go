@@ -207,6 +207,14 @@ func wireLock(op, lock string) (model.LockChange, error) {
 	return c, nil
 }
 
+// lockOptions is what a lock frame names as whose the lock is, a person's where it names nobody.
+func lockOptions(by *proxy.LockHolder) LockOptions {
+	if by == nil {
+		return LockOptions{}
+	}
+	return LockOptions{By: *by.Attribution()}
+}
+
 // writeBackResponse folds a mutation's outcome into a proxy response. A *WriteBackError
 // is a result rather than a transport error: the catalog change committed and only the
 // on-disk tags did not follow, so the failures travel in the response and the client
@@ -244,7 +252,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			}
 			editErr := l.EditFields(ctx, model.PID(p.ItemPID), p.Edits,
 				EditOptions{
-					WriteBack: p.WriteBack, Lock: lock, Force: p.Force,
+					WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force,
 					Source: model.ProvenanceSource(p.Source), Provider: p.Provider,
 				})
 			return writeBackResponse(editErr, func(f []proxy.WriteBackFailure) proxy.EditFieldsResult {
@@ -266,7 +274,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			}
 			res, err := l.EditManyFields(ctx, pids, p.Edits,
 				EditOptions{
-					WriteBack: p.WriteBack, Lock: lock, Force: p.Force, SkipLocked: p.SkipLocked,
+					WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force, SkipLocked: p.SkipLocked,
 					Source: model.ProvenanceSource(p.Source), Provider: p.Provider,
 				})
 			if err != nil {
@@ -289,7 +297,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			}
 			res, err := l.EditItemsFields(ctx, edits,
 				EditOptions{
-					WriteBack: p.WriteBack, Lock: lock, Force: p.Force, SkipLocked: p.SkipLocked,
+					WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force, SkipLocked: p.SkipLocked,
 					Source: model.ProvenanceSource(p.Source), Provider: p.Provider,
 				})
 			if err != nil {
@@ -308,7 +316,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			}
 			stored, skipped, editErr := l.SetCredits(ctx, model.PID(p.ItemPID), model.ContributorRole(p.Role), p.Names,
 				CreditEditOptions{
-					WriteBack: p.WriteBack, Lock: lock, Force: p.Force, SkipLocked: p.SkipLocked,
+					WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force, SkipLocked: p.SkipLocked,
 					Source: model.ProvenanceSource(p.Source), Provider: p.Provider,
 				})
 			return writeBackResponse(editErr, func(f []proxy.WriteBackFailure) proxy.SetCreditsResult {
@@ -332,7 +340,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			}
 			res, err := l.SetCreditsBatch(ctx, edits,
 				CreditEditOptions{
-					WriteBack: p.WriteBack, Lock: lock, Force: p.Force, SkipLocked: p.SkipLocked,
+					WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force, SkipLocked: p.SkipLocked,
 					Source: model.ProvenanceSource(p.Source), Provider: p.Provider,
 				})
 			if err != nil {
@@ -349,7 +357,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			if lockErr != nil {
 				return nil, lockErr
 			}
-			return nil, l.SetLyrics(ctx, model.PID(p.ItemPID), p.Lyrics, lock, p.Force)
+			return nil, l.SetLyrics(ctx, model.PID(p.ItemPID), p.Lyrics, lock.By(p.LockBy.Attribution()), p.Force)
 		},
 		proxy.MethodSetChapters: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			p, err := decodeParams[proxy.SetChaptersParams](raw)
@@ -360,7 +368,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			if lockErr != nil {
 				return nil, lockErr
 			}
-			return nil, l.SetChapters(ctx, model.PID(p.ItemPID), p.Chapters, lock, p.Force)
+			return nil, l.SetChapters(ctx, model.PID(p.ItemPID), p.Chapters, lock.By(p.LockBy.Attribution()), p.Force)
 		},
 		proxy.MethodSetItemArt: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			p, err := decodeParams[proxy.SetItemArtParams](raw)
@@ -378,7 +386,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 				return nil, lockErr
 			}
 			artErr := l.SetItemArt(ctx, model.PID(p.ItemPID), role, p.Data, ArtEditOptions{
-				WriteBack: p.WriteBack, Lock: lock, Force: p.Force,
+				WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force,
 				Source: model.ProvenanceSource(p.Source), Provider: p.Provider, SourceURL: p.SourceURL,
 				Format: p.Format,
 			})
@@ -400,7 +408,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 				return nil, lockErr
 			}
 			artErr := l.SetEntityArt(ctx, model.ArtEntity(p.EntityType), model.PID(p.EntityPID), role, p.Data, ArtEditOptions{
-				WriteBack: p.WriteBack, Lock: lock, Force: p.Force,
+				WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force,
 				Source: model.ProvenanceSource(p.Source), Provider: p.Provider, SourceURL: p.SourceURL,
 				Format: p.Format,
 			})
@@ -424,7 +432,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			if !ok {
 				return nil, waxerr.New(waxerr.CodeInvalid, "serve.set_art_lock", "unknown art role: "+p.Role)
 			}
-			change, err := l.SetArtLock(ctx, model.ArtEntity(p.EntityType), model.PID(p.EntityPID), role, p.Lock)
+			change, err := l.SetArtLock(ctx, model.ArtEntity(p.EntityType), model.PID(p.EntityPID), role, p.Lock, lockOptions(p.By))
 			if err != nil {
 				return nil, err
 			}
@@ -452,7 +460,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			}
 			rep, editErr := l.EditEntity(ctx, model.MergeEntity(p.EntityType), model.PID(p.EntityPID), p.Edits,
 				EntityEditOptions{
-					WriteBack: p.WriteBack, Lock: lock, Force: p.Force,
+					WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force,
 					Source: model.ProvenanceSource(p.Source), Provider: p.Provider,
 				})
 			out := proxy.EditEntityResult{}
@@ -476,7 +484,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			}
 			rep, renameErr := l.RenameEntity(ctx, model.MergeEntity(p.EntityType), model.PID(p.EntityPID), p.Fields,
 				RenameOptions{
-					WriteBack: p.WriteBack, Lock: lock, Force: p.Force,
+					WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force,
 					Source: model.ProvenanceSource(p.Source), Provider: p.Provider,
 				})
 			out := proxy.RenameEntityResult{}
@@ -515,7 +523,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 				SourceType: model.SourceType(p.SourceType), SourceURL: p.SourceURL,
 				SourceID: p.SourceID, Provider: p.Provider, ProviderVersion: p.ProviderVersion,
 				AcquiredAt: p.AcquiredAt, OptionsJSON: p.OptionsJSON,
-			}, AcquisitionEditOptions{Lock: lock, Force: p.Force, WriteBack: p.WriteBack})
+			}, AcquisitionEditOptions{Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force, WriteBack: p.WriteBack})
 			return writeBackResponse(setErr, func(f []proxy.WriteBackFailure) proxy.AcquisitionResult {
 				return proxy.AcquisitionResult{WriteBackFailures: f}
 			})
@@ -530,7 +538,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 				return nil, lockErr
 			}
 			clearErr := l.ClearAcquisition(ctx, model.PID(p.ItemPID),
-				AcquisitionEditOptions{Lock: lock, Force: p.Force, WriteBack: p.WriteBack})
+				AcquisitionEditOptions{Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force, WriteBack: p.WriteBack})
 			return writeBackResponse(clearErr, func(f []proxy.WriteBackFailure) proxy.AcquisitionResult {
 				return proxy.AcquisitionResult{WriteBackFailures: f}
 			})
@@ -549,7 +557,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 				edits[i] = model.TagEdit{Key: e.Key, Values: e.Values}
 			}
 			res, setErr := l.SetItemTags(ctx, model.PID(p.ItemPID), edits, TagEditOptions{
-				WriteBack: p.WriteBack, Lock: lock, Force: p.Force,
+				WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force,
 				Source: model.ProvenanceSource(p.Source), Provider: p.Provider,
 			})
 			return writeBackResponse(setErr, func(f []proxy.WriteBackFailure) proxy.SetTagsResult {
@@ -561,11 +569,11 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			})
 		},
 		proxy.MethodLock: func(ctx context.Context, raw json.RawMessage) (any, error) {
-			p, err := decodeParams[proxy.FieldsParams](raw)
+			p, err := decodeParams[proxy.LockParams](raw)
 			if err != nil {
 				return nil, err
 			}
-			return nil, l.Lock(ctx, model.PID(p.ItemPID), p.Fields...)
+			return nil, l.Lock(ctx, model.PID(p.ItemPID), lockOptions(p.By), p.Fields...)
 		},
 		proxy.MethodUnlock: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			p, err := decodeParams[proxy.FieldsParams](raw)
@@ -573,6 +581,20 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 				return nil, err
 			}
 			return nil, l.Unlock(ctx, model.PID(p.ItemPID), p.Fields...)
+		},
+		proxy.MethodLockEntity: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			p, err := decodeParams[proxy.LockEntityParams](raw)
+			if err != nil {
+				return nil, err
+			}
+			return nil, l.LockEntity(ctx, model.MergeEntity(p.EntityType), model.PID(p.EntityPID), lockOptions(p.By), p.Fields...)
+		},
+		proxy.MethodUnlockEntity: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			p, err := decodeParams[proxy.EntityFieldsParams](raw)
+			if err != nil {
+				return nil, err
+			}
+			return nil, l.UnlockEntity(ctx, model.MergeEntity(p.EntityType), model.PID(p.EntityPID), p.Fields...)
 		},
 		proxy.MethodCreateUser: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			p, err := decodeParams[proxy.CreateUserParams](raw)

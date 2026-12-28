@@ -276,7 +276,7 @@ func newChaptersSetCmd(g *globals) *cobra.Command {
 				return err
 			}
 			defer m.Close()
-			if err := m.SetChapters(ctx(cmd), model.PID(args[0]), chapters, lockChange(noLock, keepLock), force); err != nil {
+			if err := m.SetChapters(ctx(cmd), model.PID(args[0]), chapters, lockChange(noLock, keepLock).By(nil), force); err != nil {
 				return err
 			}
 			text := fmt.Sprintf("set %d user chapter(s) for %s\n", len(chapters), args[0])

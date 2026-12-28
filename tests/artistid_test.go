@@ -599,7 +599,7 @@ func TestAnIDForAJointArtist(t *testing.T) {
 		each := []string{"Alpha & Beta"}
 		if held {
 			each = []string{"Alpha", "Beta"}
-			if err := l.lib.Lock(ctx, itemPIDByTitle(t, ctx, l.lib, "Joint"), "tag.ARTISTS"); err != nil {
+			if err := l.lib.Lock(ctx, itemPIDByTitle(t, ctx, l.lib, "Joint"), waxbin.LockOptions{}, "tag.ARTISTS"); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1031,19 +1031,21 @@ func TestACopyOwesAnIDByItsOwnTags(t *testing.T) {
 	}
 }
 
-// TestAMergedArtistsFilesOweTheIDThatStays: two artists are merged. An id a person gave the one
-// that goes is owed by their songs no longer, where the other keeps its own from the files, and
-// is owed by the songs of both where it is the one that stays.
+// TestAMergedArtistsFilesOweTheIDThatStays: two artists are merged, and a person gave the one that
+// goes an id. It stays over none and over one from the files, and the songs of both owe it. Where
+// a person gave the other one too, that stays, and the songs whose files lack it owe that.
 func TestAMergedArtistsFilesOweTheIDThatStays(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, c := range []struct {
 		name string
 		ids  []string // of the artist that stays, as its one file lists them
+		hand bool     // and a person set it
 		want []string
 	}{
-		{"the other's", []string{alphaMBID}, nil},
-		{"the one given", nil, []string{"alfa", "alpha"}},
+		{"the other's", []string{alphaMBID}, true, []string{"alfa"}},
+		{"the one given", nil, false, []string{"alfa", "alpha"}},
+		{"the one given over the files'", []string{alphaMBID}, false, []string{"alfa", "alpha"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -1053,6 +1055,9 @@ func TestAMergedArtistsFilesOweTheIDThatStays(t *testing.T) {
 			l.lib = openManaged(t, ctx, l.db, l.root)
 			scanLib(t, ctx, l.lib)
 			l.setHere(t, ctx, "Alfa", gammaMBID)
+			if c.hand {
+				l.setHere(t, ctx, "Alpha", alphaMBID)
+			}
 			if got := l.owing(t, ctx); !slices.Equal(got, []string{"alfa"}) {
 				t.Fatalf("owing before the merge = %q, want the one song", got)
 			}

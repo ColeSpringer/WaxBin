@@ -199,7 +199,7 @@ func TestEveryLyricsWriterStoresLinesInTimeOrder(t *testing.T) {
 		},
 		"edit": func(t *testing.T, st *Store, libID int64, lines []model.SyncedLine) model.PID {
 			pid := putWithLyrics(t, st, libID, "c1", nil)
-			if err := st.SetItemLyrics(ctx, pid, &model.Lyrics{Synced: lines}, model.LockUnchanged, false); err != nil {
+			if err := st.SetItemLyrics(ctx, pid, &model.Lyrics{Synced: lines}, model.LockUnchanged.By(nil), false); err != nil {
 				t.Fatal(err)
 			}
 			return pid
@@ -241,7 +241,7 @@ func TestLyricsResentInAnotherOrderAreNotRewritten(t *testing.T) {
 	pid := putWithLyrics(t, st, lib.ID, "c1", nil)
 	set := func(lines ...model.SyncedLine) int64 {
 		t.Helper()
-		if err := st.SetItemLyrics(ctx, pid, &model.Lyrics{Synced: lines}, model.LockUnchanged, false); err != nil {
+		if err := st.SetItemLyrics(ctx, pid, &model.Lyrics{Synced: lines}, model.LockUnchanged.By(nil), false); err != nil {
 			t.Fatal(err)
 		}
 		got, err := st.LyricsByItem(ctx, pid)

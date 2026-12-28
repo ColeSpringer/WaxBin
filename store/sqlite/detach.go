@@ -324,11 +324,12 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
-		// So does one whose group's id leads back to the album all the same.
+		// So does one whose group's id leads back to the album all the same, or led there by a fold
+		// that went with the member and leads nowhere now: the next read would found a group on it.
 		for f, ids := range foldedGroup {
 			if led, err := albumByIDsTx(ctx, tx, ids, place); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
-			} else if led == nil || led.id != albumID.Int64 {
+			} else if led != nil && led.id != albumID.Int64 {
 				continue
 			}
 			if err := noteOwedStripTx(ctx, tx, []int64{f}, model.OwedReleaseGroupMBID, model.OwedStrip{All: true}, user); err != nil {

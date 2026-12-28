@@ -50,7 +50,7 @@ func (m *lockedAlbum) lock(t *testing.T, et model.MergeEntity, id string) {
 	if et == model.MergeReleaseGroup {
 		pid = model.PID(scalarStr(t, m.st, "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(m.album)))
 	}
-	if _, err := m.st.EditEntityFields(context.Background(), et, pid, map[string]string{"mbid": id}, userAttr, model.LockOn, true); err != nil {
+	if _, err := m.st.EditEntityFields(context.Background(), et, pid, map[string]string{"mbid": id}, userAttr, model.LockOn.By(nil), true); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -297,7 +297,7 @@ func TestALockedAlbumHoldsARip(t *testing.T) {
 	}
 	put("c1", "")
 	album := albumPIDByItem(t, st, ripTrackPIDs(t, st, path)[0])
-	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": lockedRelease}, userAttr, model.LockOn, false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": lockedRelease}, userAttr, model.LockOn.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	for _, content := range []string{"c2", "c3"} {
@@ -333,7 +333,7 @@ func TestAnEditLeavesALockedAlbumOnItsRelease(t *testing.T) {
 				if !all {
 					songs = m.pids[:1]
 				}
-				if _, err := m.st.EditManyFields(ctx, songs, map[string]string{"artist": "Alpha"}, userAttr, model.LockOn, false, false); err != nil {
+				if _, err := m.st.EditManyFields(ctx, songs, map[string]string{"artist": "Alpha"}, userAttr, model.LockOn.By(nil), false, false); err != nil {
 					t.Fatal(err)
 				}
 				// An album locked as none is its names', and one song of another artist is not its.
@@ -342,7 +342,7 @@ func TestAnEditLeavesALockedAlbumOnItsRelease(t *testing.T) {
 						t.Errorf("the artist edited: song %d is on %s, want %s", i+1, got, m.album)
 					}
 				}
-				if err := m.st.EditItemFields(ctx, m.pids[0], map[string]string{"album": "Two"}, userAttr, model.LockOn, false); err != nil {
+				if err := m.st.EditItemFields(ctx, m.pids[0], map[string]string{"album": "Two"}, userAttr, model.LockOn.By(nil), false); err != nil {
 					t.Fatal(err)
 				}
 				if got := albumPIDByItem(t, m.st, m.pids[0]); got == m.album {
@@ -369,7 +369,7 @@ func TestAnAlbumLockedAsNoReleaseKeepsSongsItsGroupHolds(t *testing.T) {
 		m.want(t, when, model.OwedAlbumMBID, model.OwedReleaseGroupMBID)
 		m.read(t, func(*trackSpec) {})
 	}
-	if _, err := m.st.EditManyFields(ctx, m.pids, map[string]string{"artist": "Alpha"}, userAttr, model.LockOn, false, false); err != nil {
+	if _, err := m.st.EditManyFields(ctx, m.pids, map[string]string{"artist": "Alpha"}, userAttr, model.LockOn.By(nil), false, false); err != nil {
 		t.Fatal(err)
 	}
 	for i, pid := range m.pids {
@@ -558,7 +558,7 @@ func TestALockedIDIsOwedWhoeverSetIt(t *testing.T) {
 			id := lockedRelease
 			if how == "matched" {
 				if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": id},
-					model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockOn, false); err != nil {
+					model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockOn.By(nil), false); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -671,7 +671,7 @@ func TestASongLockedToAnotherTitleStaysOffTheRelease(t *testing.T) {
 	m := newLockedAlbum(t, nil)
 	edit := func(i int, album string, lock model.LockChange) {
 		t.Helper()
-		if err := m.st.EditItemFields(ctx, m.pids[i], map[string]string{"album": album}, userAttr, lock, true); err != nil {
+		if err := m.st.EditItemFields(ctx, m.pids[i], map[string]string{"album": album}, userAttr, lock.By(nil), true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -837,7 +837,7 @@ func TestAnAlbumLockedAsNoneTakesNoID(t *testing.T) {
 						if et == model.MergeReleaseGroup {
 							pid = model.PID(scalarStr(t, m.st, "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(from)))
 						}
-						if _, err := m.st.EditEntityFields(ctx, et, pid, map[string]string{"mbid": id}, userAttr, model.LockUnchanged, false); err != nil {
+						if _, err := m.st.EditEntityFields(ctx, et, pid, map[string]string{"mbid": id}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -873,7 +873,7 @@ func TestADetachRefusedOnALockedAlbumSaysWhatTakesItOff(t *testing.T) {
 		t.Run(fmt.Sprintf("locked %v", locked), func(t *testing.T) {
 			t.Parallel()
 			m := newLockedAlbum(t, nil)
-			if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": lockedRelease}, userAttr, model.LockOf(locked), true); err != nil {
+			if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": lockedRelease}, userAttr, model.LockOf(locked).By(nil), true); err != nil {
 				t.Fatal(err)
 			}
 			_, err := m.st.DetachItemFromMBIDAlbum(ctx, m.pids[1], false)
@@ -881,7 +881,7 @@ func TestADetachRefusedOnALockedAlbumSaysWhatTakesItOff(t *testing.T) {
 				t.Fatalf("the detach = %v", err)
 			}
 			if locked {
-				if err := m.st.EditItemFields(ctx, m.pids[1], map[string]string{"album": "Two"}, userAttr, model.LockUnchanged, true); err != nil {
+				if err := m.st.EditItemFields(ctx, m.pids[1], map[string]string{"album": "Two"}, userAttr, model.LockUnchanged.By(nil), true); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -906,7 +906,7 @@ func TestAnUnfoldLeavesASongAnotherFoldHolds(t *testing.T) {
 	two.preserveLocks = true
 	pid := putTrack(t, m.st, m.lib.ID, two).ItemPID
 	from := albumPIDByItem(t, m.st, pid)
-	if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, from, map[string]string{"mbid": otherRelease}, model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged, false); err != nil {
+	if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, from, map[string]string{"mbid": otherRelease}, model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	two.mbRelease, two.content = otherRelease, "matched"
@@ -959,7 +959,7 @@ func TestALockedAlbumsSongsAreFoundByTheirNamesStill(t *testing.T) {
 	if got := folds(); got != was {
 		t.Errorf("the album's folds are %q, want %q", got, was)
 	}
-	if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": ""}, userAttr, model.LockOff, true); err != nil {
+	if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": ""}, userAttr, model.LockOff.By(nil), true); err != nil {
 		t.Fatal(err)
 	}
 	read("", "Bonus Tracks")
@@ -1003,7 +1003,7 @@ func TestAClearedLockedGroupKeepsItsSongs(t *testing.T) {
 			group := model.PID(scalarStr(t, st, "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(album)))
 			edit := func(id string) {
 				t.Helper()
-				if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": id}, userAttr, model.LockOn, true); err != nil {
+				if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": id}, userAttr, model.LockOn.By(nil), true); err != nil {
 					t.Fatal(err)
 				}
 			}

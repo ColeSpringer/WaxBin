@@ -53,9 +53,9 @@ func TestALockedAlbumArtistKeepsItsArtists(t *testing.T) {
 			album := albumPIDByItem(t, st, pid)
 			var err error
 			if credit {
-				_, _, err = st.SetItemCredits(ctx, pid, model.RoleAlbumArtist, []string{"Alpha", "Beta"}, userAttr, model.LockOn, false, false)
+				_, _, err = st.SetItemCredits(ctx, pid, model.RoleAlbumArtist, []string{"Alpha", "Beta"}, userAttr, model.LockOn.By(nil), false, false)
 			} else {
-				err = st.EditItemField(ctx, pid, "album_artist", "Alpha, Beta", userAttr, model.LockOn, false)
+				err = st.EditItemField(ctx, pid, "album_artist", "Alpha, Beta", userAttr, model.LockOn.By(nil), false)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -91,7 +91,7 @@ func TestRenameAnAlbumArtistInTheSecondPlace(t *testing.T) {
 			putTrack(t, st, lib.ID, xTrack("Beta", "Solo", "1"))
 			wantAlbumCredit(t, st, pid, c.shown, "Alpha", "Beta")
 			album, beta := albumPIDByItem(t, st, pid), entityPID(t, st, "artist", "Beta")
-			rep, err := st.RenameEntity(ctx, model.MergeArtist, beta, map[string]string{"name": "Delta"}, userAttr, model.LockUnchanged, false)
+			rep, err := st.RenameEntity(ctx, model.MergeArtist, beta, map[string]string{"name": "Delta"}, userAttr, model.LockUnchanged.By(nil), false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -119,7 +119,7 @@ func TestAnAlbumArtistElsewhereKeepsTheirName(t *testing.T) {
 	joint := putTrack(t, st, lib.ID, jointTrack("One", "1", "Alpha", "Beta")).ItemPID
 	solo := putTrack(t, st, lib.ID, xTrack("Beta", "Solo", "1")).ItemPID
 	beta := entityPID(t, st, "artist", "Beta")
-	if err := st.EditItemField(context.Background(), solo, "artist", "Gamma", userAttr, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(context.Background(), solo, "artist", "Gamma", userAttr, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	wantAlbumCredit(t, st, joint, "Alpha, Beta", "Alpha", "Beta")
@@ -144,7 +144,7 @@ func TestABatchEditOfOneAlbumArtistRenamesThem(t *testing.T) {
 	alpha, beta := entityPID(t, st, "artist", "Alpha"), entityPID(t, st, "artist", "Beta")
 	send := func(value string) {
 		t.Helper()
-		if _, err := st.EditManyFields(ctx, pids, map[string]string{"album_artist": value}, userAttr, model.LockUnchanged, false, false); err != nil {
+		if _, err := st.EditManyFields(ctx, pids, map[string]string{"album_artist": value}, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -184,7 +184,7 @@ func TestAWronglySplitAlbumArtistIsMadeOne(t *testing.T) {
 			}
 			album := albumPIDByItem(t, st, pids[0])
 			for e := range slices.Chunk(edits, map[bool]int{false: 1, true: 3}[batch]) {
-				if _, err := st.SetItemCreditsBatch(ctx, e, userAttr, model.LockUnchanged, false, false); err != nil {
+				if _, err := st.SetItemCreditsBatch(ctx, e, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -203,7 +203,7 @@ func TestAClearedAlbumArtistFilesUnderTheTracksArtist(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	pid := putTrack(t, st, lib.ID, jointTrack("One", "1", "Alpha", "Beta")).ItemPID
-	if err := st.EditItemField(context.Background(), pid, "album_artist", "", userAttr, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(context.Background(), pid, "album_artist", "", userAttr, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	wantAlbumCredit(t, st, pid, "")
@@ -238,7 +238,7 @@ func TestAnArtistCreditTakesTheAlbumItNamesAlong(t *testing.T) {
 			}
 			held := group()
 			for e := range slices.Chunk(edits, map[bool]int{false: 1, true: 3}[batch]) {
-				if _, err := st.SetItemCreditsBatch(ctx, e, userAttr, model.LockUnchanged, false, false); err != nil {
+				if _, err := st.SetItemCreditsBatch(ctx, e, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -293,7 +293,7 @@ func TestACreditBatchFilesATrackByAllItsCredits(t *testing.T) {
 				if !artistFirst {
 					slices.Reverse(edits)
 				}
-				if _, err := st.SetItemCreditsBatch(ctx, edits, userAttr, model.LockUnchanged, false, false); err != nil {
+				if _, err := st.SetItemCreditsBatch(ctx, edits, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
 					t.Fatal(err)
 				}
 				if got := scalarStr(t, st, `SELECT a.name FROM track t JOIN playable_item pi ON pi.id = t.item_id JOIN album al ON al.id = t.album_id

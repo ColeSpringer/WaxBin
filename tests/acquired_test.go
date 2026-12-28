@@ -900,7 +900,7 @@ func TestLockKindField(t *testing.T) {
 	}
 	for _, title := range []string{"Song", "Tome"} {
 		pid := itemPIDByTitle(t, ctx, lib, title)
-		if err := lib.Lock(ctx, pid, model.KindLockField); err != nil {
+		if err := lib.Lock(ctx, pid, waxbin.LockOptions{}, model.KindLockField); err != nil {
 			t.Fatalf("lock %s kind: %v", title, err)
 		}
 		if row := kindRow(t, ctx, lib, pid); row == nil || !row.Locked {

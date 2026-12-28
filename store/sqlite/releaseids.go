@@ -565,7 +565,7 @@ func restateIDTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64
 	if _, err := tx.ExecContext(ctx, "DELETE FROM entity_curation"+another+" AND locked = 0", string(et), id, mbid); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE entity_curation SET source = 'tag', provider = NULL, value = NULL, updated_at = ?"+another,
+	if _, err := tx.ExecContext(ctx, "UPDATE entity_curation SET source = 'tag', provider = NULL, value = NULL, found = 0, updated_at = ?"+another,
 		nowNS(), string(et), id, mbid); err != nil {
 		return err
 	}

@@ -319,7 +319,7 @@ func TestClearAcquisitionReturnsItemToLocal(t *testing.T) {
 		t.Fatalf("PutAcquisition: %v", err)
 	}
 	// LockOff keeps this test about the delete: the default lock has its own test.
-	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockOff, false); err != nil {
+	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockOff.By(nil), false); err != nil {
 		t.Fatalf("ClearAcquisition: %v", err)
 	}
 	if _, err := st.AcquisitionByItem(ctx, res.ItemPID); !waxerr.Is(err, waxerr.CodeNotFound) {
@@ -334,7 +334,7 @@ func TestClearAcquisitionReturnsItemToLocal(t *testing.T) {
 	}
 	// Clearing again is a no-op rather than an error, so a batch correction need not
 	// check first.
-	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockOff, false); err != nil {
+	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockOff.By(nil), false); err != nil {
 		t.Errorf("second ClearAcquisition: %v", err)
 	}
 }
@@ -403,7 +403,7 @@ func TestTagDerivedSourceIDSurvivesAProvider(t *testing.T) {
 // TestAcquisitionLockAppliesToEveryKind pins acquisition's place in the lock
 // vocabulary. It is the first static curation field that covers episodes, so all three
 // kinds are checked, and a lock the plain command set carries no attribution, so an
-// unlock drops it through setLock's ordinary tag-sourced sparse delete.
+// unlock drops it through UnlockFields' ordinary tag-sourced sparse delete.
 func TestAcquisitionLockAppliesToEveryKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -423,14 +423,14 @@ func TestAcquisitionLockAppliesToEveryKind(t *testing.T) {
 	ep := episodePID(t, st)
 
 	for name, pid := range map[string]model.PID{"track": track.ItemPID, "book": book.ItemPID, "episode": ep} {
-		if err := st.LockField(ctx, pid, "acquisition"); err != nil {
-			t.Fatalf("LockField on a %s: %v", name, err)
+		if err := st.LockFields(ctx, pid, model.Attribution{}, "acquisition"); err != nil {
+			t.Fatalf("LockFields on a %s: %v", name, err)
 		}
 		if locked, err := st.IsFieldLocked(ctx, pid, "acquisition"); err != nil || !locked {
 			t.Fatalf("%s acquisition locked = %v (err %v), want true", name, locked, err)
 		}
-		if err := st.UnlockField(ctx, pid, "acquisition"); err != nil {
-			t.Fatalf("UnlockField on a %s: %v", name, err)
+		if err := st.UnlockFields(ctx, pid, "acquisition"); err != nil {
+			t.Fatalf("UnlockFields on a %s: %v", name, err)
 		}
 		fields, err := st.FieldProvenance(ctx, pid)
 		if err != nil {
@@ -463,11 +463,11 @@ func TestAcquisitionLockSurvivesRescan(t *testing.T) {
 	}
 	// Locked through the plain lock command rather than the clear's default, so this
 	// pins the scan gate rather than the clear's lock rule.
-	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockOff, false); err != nil {
+	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockOff.By(nil), false); err != nil {
 		t.Fatalf("ClearAcquisition: %v", err)
 	}
-	if err := st.LockField(ctx, res.ItemPID, "acquisition"); err != nil {
-		t.Fatalf("LockField: %v", err)
+	if err := st.LockFields(ctx, res.ItemPID, model.Attribution{}, "acquisition"); err != nil {
+		t.Fatalf("LockFields: %v", err)
 	}
 
 	rescan := input(lib.ID, "/lib/a.mp3", "ess-a", "c-a", "Tagged")
@@ -509,8 +509,8 @@ func TestPutAcquisitionSkipsLockedItem(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PutAcquisition: %v", err)
 	}
-	if err := st.LockField(ctx, res.ItemPID, "acquisition"); err != nil {
-		t.Fatalf("LockField: %v", err)
+	if err := st.LockFields(ctx, res.ItemPID, model.Attribution{}, "acquisition"); err != nil {
+		t.Fatalf("LockFields: %v", err)
 	}
 	if err := st.PutAcquisition(ctx, res.ItemPID, model.AcquisitionInput{
 		SourceType: model.SourceYouTube, SourceURL: "https://wrong.test/y", Provider: "waxtap",
@@ -551,7 +551,7 @@ func TestSetAcquisitionIsAuthoritative(t *testing.T) {
 
 	// The correction: a mis-tagged rip is manual with nothing else known.
 	if err := st.SetAcquisition(ctx, res.ItemPID,
-		model.AcquisitionInput{SourceType: model.SourceManual}, model.LockUnchanged, false); err != nil {
+		model.AcquisitionInput{SourceType: model.SourceManual}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("SetAcquisition: %v", err)
 	}
 	a, err := st.AcquisitionByItem(ctx, res.ItemPID)
@@ -571,7 +571,7 @@ func TestSetAcquisitionIsAuthoritative(t *testing.T) {
 	// A non-zero stamp moves it, which putAcquisitionTx can never do.
 	if err := st.SetAcquisition(ctx, res.ItemPID,
 		model.AcquisitionInput{SourceType: model.SourceManual, AcquiredAt: 1_700_000_000_000_000_000},
-		model.LockUnchanged, false); err != nil {
+		model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("SetAcquisition with a stamp: %v", err)
 	}
 	if a, _ := st.AcquisitionByItem(ctx, res.ItemPID); a.AcquiredAt != 1_700_000_000_000_000_000 {
@@ -597,7 +597,7 @@ func TestSetAcquisitionRefusesLocalAndUnknown(t *testing.T) {
 	}
 	for _, st2 := range []model.SourceType{model.SourceLocal, "", "bandcamp"} {
 		err := st.SetAcquisition(ctx, res.ItemPID,
-			model.AcquisitionInput{SourceType: st2}, model.LockUnchanged, false)
+			model.AcquisitionInput{SourceType: st2}, model.LockUnchanged.By(nil), false)
 		if !waxerr.Is(err, waxerr.CodeInvalid) {
 			t.Errorf("SetAcquisition with type %q = %v, want CodeInvalid", st2, err)
 		}
@@ -616,18 +616,18 @@ func TestAcquisitionCurationRefusesALock(t *testing.T) {
 	}
 	if err := st.SetAcquisition(ctx, res.ItemPID,
 		model.AcquisitionInput{SourceType: model.SourceManual, SourceURL: "https://one.test"},
-		model.LockOn, false); err != nil {
+		model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("SetAcquisition: %v", err)
 	}
 	if err := st.SetAcquisition(ctx, res.ItemPID,
-		model.AcquisitionInput{SourceType: model.SourceRSS}, model.LockUnchanged, false); !waxerr.Is(err, waxerr.CodeLocked) {
+		model.AcquisitionInput{SourceType: model.SourceRSS}, model.LockUnchanged.By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Errorf("locked set = %v, want CodeLocked", err)
 	}
-	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockUnchanged, false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockUnchanged.By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Errorf("locked clear = %v, want CodeLocked", err)
 	}
 	if err := st.SetAcquisition(ctx, res.ItemPID,
-		model.AcquisitionInput{SourceType: model.SourceRSS}, model.LockUnchanged, true); err != nil {
+		model.AcquisitionInput{SourceType: model.SourceRSS}, model.LockUnchanged.By(nil), true); err != nil {
 		t.Fatalf("forced set: %v", err)
 	}
 	if a, _ := st.AcquisitionByItem(ctx, res.ItemPID); a.SourceType != model.SourceRSS {
@@ -656,7 +656,7 @@ func TestClearAcquisitionLocksByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PutScannedTrack: %v", err)
 	}
-	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockUnchanged, false); err != nil {
+	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("ClearAcquisition: %v", err)
 	}
 	if locked, _ := st.IsFieldLocked(ctx, res.ItemPID, "acquisition"); !locked {
@@ -674,7 +674,7 @@ func TestClearAcquisitionLocksByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PutScannedTrack: %v", err)
 	}
-	if err := st.ClearAcquisition(ctx, other.ItemPID, model.LockOff, false); err != nil {
+	if err := st.ClearAcquisition(ctx, other.ItemPID, model.LockOff.By(nil), false); err != nil {
 		t.Fatalf("unlocking clear: %v", err)
 	}
 	if locked, _ := st.IsFieldLocked(ctx, other.ItemPID, "acquisition"); locked {
@@ -702,7 +702,7 @@ func TestClearAcquisitionOfNothingEmitsNoDelta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LatestChangeSeq: %v", err)
 	}
-	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockOff, false); err != nil {
+	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockOff.By(nil), false); err != nil {
 		t.Fatalf("ClearAcquisition: %v", err)
 	}
 	after, err := st.LatestChangeSeq(ctx)
@@ -714,7 +714,7 @@ func TestClearAcquisitionOfNothingEmitsNoDelta(t *testing.T) {
 	}
 	// A clear that only sets the lock still publishes: the item's origin now reads
 	// differently to a delta-sync consumer, because it will not come back.
-	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockUnchanged, false); err != nil {
+	if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("locking clear: %v", err)
 	}
 	if seq, _ := st.LatestChangeSeq(ctx); seq == after {
@@ -742,7 +742,7 @@ func TestSetAcquisitionOverridesAnEpisodeShowSource(t *testing.T) {
 	}
 
 	if err := st.SetAcquisition(ctx, ep,
-		model.AcquisitionInput{SourceType: model.SourceManual}, model.LockOn, false); err != nil {
+		model.AcquisitionInput{SourceType: model.SourceManual}, model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("SetAcquisition on an episode: %v", err)
 	}
 	if v, _ := st.ItemByPID(ctx, ep); v.Source != model.SourceManual {
@@ -750,7 +750,7 @@ func TestSetAcquisitionOverridesAnEpisodeShowSource(t *testing.T) {
 	}
 
 	// Clearing returns it to the show's type, not to local.
-	if err := st.ClearAcquisition(ctx, ep, model.LockUnchanged, true); err != nil {
+	if err := st.ClearAcquisition(ctx, ep, model.LockUnchanged.By(nil), true); err != nil {
 		t.Fatalf("ClearAcquisition on an episode: %v", err)
 	}
 	if v, _ := st.ItemByPID(ctx, ep); v.Source != model.SourceRSS {
@@ -758,7 +758,7 @@ func TestSetAcquisitionOverridesAnEpisodeShowSource(t *testing.T) {
 	}
 }
 
-// TestUnlockKeepsCuratedAcquisitionProvenance: acquisition is not in setLock's
+// TestUnlockKeepsCuratedAcquisitionProvenance: acquisition is not in dropUnlockedRowTx's
 // sparse-delete exception, and must not be. The exception exists for art, whose real
 // attribution is re-reported from art_map, so dropping the row loses nothing. An
 // acquisition row's "this origin was hand-set" has no such overlay, and the origin it
@@ -773,11 +773,11 @@ func TestUnlockKeepsCuratedAcquisitionProvenance(t *testing.T) {
 	}
 	if err := st.SetAcquisition(ctx, res.ItemPID,
 		model.AcquisitionInput{SourceType: model.SourceManual, SourceURL: "https://right.test/y"},
-		model.LockOn, false); err != nil {
+		model.LockOn.By(nil), false); err != nil {
 		t.Fatalf("SetAcquisition: %v", err)
 	}
-	if err := st.UnlockField(ctx, res.ItemPID, "acquisition"); err != nil {
-		t.Fatalf("UnlockField: %v", err)
+	if err := st.UnlockFields(ctx, res.ItemPID, "acquisition"); err != nil {
+		t.Fatalf("UnlockFields: %v", err)
 	}
 	rows, err := st.FieldProvenance(ctx, res.ItemPID)
 	if err != nil {
@@ -815,7 +815,7 @@ func TestClearAcquisitionIsIdempotent(t *testing.T) {
 		t.Fatalf("PutScannedTrack: %v", err)
 	}
 	for i := range 3 {
-		if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockUnchanged, false); err != nil {
+		if err := st.ClearAcquisition(ctx, res.ItemPID, model.LockUnchanged.By(nil), false); err != nil {
 			t.Fatalf("clear %d: %v", i, err)
 		}
 	}
@@ -833,7 +833,7 @@ func TestClearAcquisitionIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LatestChangeSeq: %v", err)
 	}
-	if err := st.ClearAcquisition(ctx, other.ItemPID, model.LockOff, false); err != nil {
+	if err := st.ClearAcquisition(ctx, other.ItemPID, model.LockOff.By(nil), false); err != nil {
 		t.Fatalf("clear of a row-less item: %v", err)
 	}
 	if seq, _ := st.LatestChangeSeq(ctx); seq != before {

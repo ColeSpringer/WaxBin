@@ -41,13 +41,14 @@ CREATE INDEX artist_alias_artist ON artist_alias(artist_id);
 CREATE UNIQUE INDEX artist_alias_unique ON artist_alias(artist_id, name);
 
 -- Who an artist was under a name an edit credited all its items away from, which renames the
--- row: the MusicBrainz id it had, the names folded into it (a JSON object, name by key) and
--- the spellings kept on it (a JSON array). Its items credited back to that name make it that
--- artist again.
+-- row: the MusicBrainz id it had, that id's entity_curation row (a JSON object of its columns,
+-- '' for none), the names folded into it (a JSON object, name by key) and the spellings kept on
+-- it (a JSON array). Its items credited back to that name make it that artist again.
 CREATE TABLE artist_left (
   artist_id INTEGER NOT NULL REFERENCES artist(id) ON DELETE CASCADE,
   key       TEXT    NOT NULL,
   mbid      TEXT    NOT NULL,
+  curation  TEXT    NOT NULL,
   folds     TEXT    NOT NULL,
   spellings TEXT    NOT NULL,
   PRIMARY KEY (artist_id, key)

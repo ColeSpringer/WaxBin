@@ -74,7 +74,7 @@ func TestLyricsProvenanceRoundTrip(t *testing.T) {
 	// user: a curation edit that names no origin is recorded as a hand edit, and the
 	// provider that came with the words it replaces goes with them.
 	if err := st.SetItemLyrics(ctx, fetched, &model.Lyrics{Unsynced: "my words"},
-		model.LockOf(true), false); err != nil {
+		model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("SetItemLyrics: %v", err)
 	}
 	got, err = st.LyricsByItem(ctx, fetched)
@@ -86,7 +86,7 @@ func TestLyricsProvenanceRoundTrip(t *testing.T) {
 	// embedder that fetched the words record who fetched them.
 	if err := st.SetItemLyrics(ctx, fetched, &model.Lyrics{
 		Source: model.SourceEnrichment, Provider: "lrclib", Unsynced: "their words",
-	}, model.LockOf(true), true); err != nil {
+	}, model.LockOf(true).By(nil), true); err != nil {
 		t.Fatalf("SetItemLyrics stamped: %v", err)
 	}
 	got, err = st.LyricsByItem(ctx, fetched)
@@ -123,7 +123,7 @@ func TestUnchangedLyricsRescanWritesNothing(t *testing.T) {
 }
 
 // TestFieldProvenanceOverlaysLyrics: the lyrics row answers with the attribution the
-// lyrics table holds, not the one the lock writer invented. LockField records "tag" on
+// lyrics table holds, not the one the lock writer invented. LockFields records "tag" on
 // any field it locks, and enrichment records no provenance row at all.
 func TestFieldProvenanceOverlaysLyrics(t *testing.T) {
 	t.Parallel()
@@ -161,13 +161,13 @@ func TestFieldProvenanceOverlaysLyrics(t *testing.T) {
 
 	// Locking writes "tag" into field_provenance, which the overlay corrects while
 	// keeping the lock.
-	if err := st.LockField(ctx, pid, "lyrics"); err != nil {
-		t.Fatalf("LockField: %v", err)
+	if err := st.LockFields(ctx, pid, model.Attribution{}, "lyrics"); err != nil {
+		t.Fatalf("LockFields: %v", err)
 	}
 	if stored := scalarQueryStr(t, db, `SELECT fp.source FROM field_provenance fp
 		JOIN playable_item pi ON pi.id = fp.item_id WHERE pi.pid = ? AND fp.field = 'lyrics'`,
 		string(pid)); stored != "tag" {
-		t.Fatalf("lock row source = %q, want the tag LockField writes", stored)
+		t.Fatalf("lock row source = %q, want the tag LockFields writes", stored)
 	}
 	got, ok = row()
 	if !ok || got.Source != model.SourceEnrichment || got.Provider != "lrclib" || !got.Locked {
@@ -176,8 +176,8 @@ func TestFieldProvenanceOverlaysLyrics(t *testing.T) {
 
 	// A lock with no lyrics at all is a real state and survives on its own.
 	bare := putLyricTrack(t, st, lib.ID, "ess-b", "c2", nil)
-	if err := st.LockField(ctx, bare, "lyrics"); err != nil {
-		t.Fatalf("LockField bare: %v", err)
+	if err := st.LockFields(ctx, bare, model.Attribution{}, "lyrics"); err != nil {
+		t.Fatalf("LockFields bare: %v", err)
 	}
 	rows, err := st.FieldProvenance(ctx, bare)
 	if err != nil || len(rows) != 1 || rows[0].Field != "lyrics" || !rows[0].Locked {

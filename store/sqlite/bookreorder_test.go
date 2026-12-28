@@ -390,7 +390,7 @@ func TestAChapterEditThatShortensAPartMovesThePlacesAfterIt(t *testing.T) {
 	}
 
 	if err := st.SetItemChapters(ctx, book, []model.Chapter{{Title: "New one"}, {Title: "New two", StartMS: 30000},
-		{Title: "New three", StartMS: 100000}}, model.LockUnchanged, false); err != nil {
+		{Title: "New three", StartMS: 100000}}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("set chapters: %v", err)
 	}
 	d, err := st.BookByPID(ctx, book)
@@ -433,7 +433,7 @@ func TestSettingTheSameChaptersAgainChangesNothing(t *testing.T) {
 		durationMS: 60000, chapters: []model.Chapter{{Title: "One"}, {Title: "Two", FileStartMS: 30000}}}).ItemPID
 	list := []model.Chapter{{Title: "One"}, {Title: "Two", StartMS: 30000, EndMS: 90000}}
 	for i := range 3 {
-		if err := st.SetItemChapters(ctx, book, list, model.LockUnchanged, false); err != nil {
+		if err := st.SetItemChapters(ctx, book, list, model.LockUnchanged.By(nil), false); err != nil {
 			t.Fatalf("set %d: %v", i, err)
 		}
 		if d, err := st.BookByPID(ctx, book); err != nil || d.TotalDurationMS != 90000 || d.Item.DurationMS != 90000 {
@@ -444,7 +444,7 @@ func TestSettingTheSameChaptersAgainChangesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetItemChapters(ctx, book, d.Chapters, model.LockUnchanged, false); err != nil {
+	if err := st.SetItemChapters(ctx, book, d.Chapters, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("set back: %v", err)
 	}
 	again, err := st.BookByPID(ctx, book)
@@ -464,7 +464,7 @@ func TestATitleOnlyChapterEditMovesNoPlace(t *testing.T) {
 	book := putBook(t, st, lib.ID, bookSpec{path: "/lib/y/p2.mp3", essence: "iy2", content: "iyc2", title: "Retitled", author: "Auth",
 		position: 2, durationMS: 60000, chapters: []model.Chapter{{Title: "B"}}}).ItemPID
 	if err := st.SetItemChapters(ctx, book, []model.Chapter{{Title: "A"}, {Title: "B", StartMS: 60000, EndMS: 150000}},
-		model.LockUnchanged, false); err != nil {
+		model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SetProgress(ctx, "", book, 140000, nil); err != nil {
@@ -476,7 +476,7 @@ func TestATitleOnlyChapterEditMovesNoPlace(t *testing.T) {
 	}
 	chs := slices.Clone(d.Chapters)
 	chs[0].Title = "A, retitled"
-	if err := st.SetItemChapters(ctx, book, chs, model.LockUnchanged, false); err != nil {
+	if err := st.SetItemChapters(ctx, book, chs, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if again, err := st.BookByPID(ctx, book); err != nil || again.TotalDurationMS != 150000 {
@@ -520,7 +520,7 @@ func TestAnOverrunMiddlePartKeepsItsPlacesThroughALaterEdit(t *testing.T) {
 		}
 	}
 	chs := append(slices.Clone(d.Chapters), model.Chapter{Title: "C2", StartMS: 180000})
-	if err := st.SetItemChapters(ctx, book, chs, model.LockUnchanged, false); err != nil {
+	if err := st.SetItemChapters(ctx, book, chs, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("set chapters: %v", err)
 	}
 	after, err := st.BookByPID(ctx, book)
@@ -568,14 +568,14 @@ func TestAChapterAtTheEndOfTheBookSetsBackAsRead(t *testing.T) {
 	book := putBook(t, st, lib.ID, bookSpec{path: "/lib/e/end.m4b", essence: "ie1", content: "iec1", title: "Ends", author: "Auth",
 		durationMS: 60000, chapters: []model.Chapter{{Title: "One"}}}).ItemPID
 	if err := st.SetItemChapters(ctx, book, []model.Chapter{{Title: "One"}, {Title: "The end", StartMS: 60000}},
-		model.LockUnchanged, false); err != nil {
+		model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	d, err := st.BookByPID(ctx, book)
 	if err != nil || len(d.Chapters) != 2 || d.Chapters[1].StartMS != 60000 || d.Chapters[1].EndMS != 0 {
 		t.Fatalf("chapters = %+v (err %v), want The end at 60000, open", d.Chapters, err)
 	}
-	if err := st.SetItemChapters(ctx, book, d.Chapters, model.LockUnchanged, false); err != nil {
+	if err := st.SetItemChapters(ctx, book, d.Chapters, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("set back as read: %v", err)
 	}
 	if again, err := st.BookByPID(ctx, book); err != nil || !slices.Equal(again.Chapters, d.Chapters) || again.TotalDurationMS != 60000 {

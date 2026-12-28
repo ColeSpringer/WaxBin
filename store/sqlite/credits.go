@@ -61,7 +61,7 @@ func curatableFieldForKind(kind, field string) bool {
 // returns the names actually stored (trimmed, resolvable, de-duplicated by artist),
 // which is what the denorm column, provenance value, and any tag write-back reflect,
 // and whether skipLocked skipped the edit for a locked role instead of applying it.
-func (s *Store) SetItemCredits(ctx context.Context, itemPID model.PID, role model.ContributorRole, names []string, attr model.Attribution, lock model.LockChange, force, skipLocked bool) ([]string, bool, error) {
+func (s *Store) SetItemCredits(ctx context.Context, itemPID model.PID, role model.ContributorRole, names []string, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) ([]string, bool, error) {
 	const op = "store.SetItemCredits"
 	res, err := s.setItemCreditsBatch(ctx, op,
 		[]model.ItemCreditEdit{{ItemPID: itemPID, Role: role, Names: names}}, attr, lock, force, skipLocked)
@@ -107,7 +107,7 @@ func (s *Store) SetItemCredits(ctx context.Context, itemPID model.PID, role mode
 // A rename on a role with no round-trippable tag (a book translator or editor) is
 // durable through the credit lock alone: no write-back can mirror it, so an unlocked
 // forced rescan re-derives those credits from the file and forks the old spelling back.
-func (s *Store) SetItemCreditsBatch(ctx context.Context, edits []model.ItemCreditEdit, attr model.Attribution, lock model.LockChange, force, skipLocked bool) (model.CreditBatchResult, error) {
+func (s *Store) SetItemCreditsBatch(ctx context.Context, edits []model.ItemCreditEdit, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (model.CreditBatchResult, error) {
 	return s.setItemCreditsBatch(ctx, "store.SetItemCreditsBatch", edits, attr, lock, force, skipLocked)
 }
 
@@ -144,7 +144,7 @@ type itemRoleKey struct {
 
 // setItemCreditsBatch is the shared body behind both credit-edit surfaces, with op
 // naming the one the caller used so an error reads as coming from it.
-func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []model.ItemCreditEdit, attr model.Attribution, lock model.LockChange, force, skipLocked bool) (model.CreditBatchResult, error) {
+func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []model.ItemCreditEdit, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (model.CreditBatchResult, error) {
 	var res model.CreditBatchResult
 	if len(edits) == 0 {
 		return res, waxerr.New(waxerr.CodeInvalid, op, "no credits to set")
@@ -153,7 +153,7 @@ func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []mode
 	if err != nil {
 		return res, err
 	}
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return res, err
 	}
 	// Validate and clean every entry before the transaction opens, so a bad role or a
@@ -263,7 +263,7 @@ func cleanCreditNames(names []string) []string {
 // provenance, and the item delta. Touched artists land in the caller-supplied set,
 // which the caller recomputes once for the whole batch, so this does NOT call
 // maintainRollupsTx. It returns the names actually stored.
-func applyItemCreditsTx(ctx context.Context, tx *sql.Tx, e creditEntry, before creditState, attr model.Attribution, lock model.LockChange, affected *affectedRollups, op string) ([]string, error) {
+func applyItemCreditsTx(ctx context.Context, tx *sql.Tx, e creditEntry, before creditState, attr model.Attribution, lock model.LockWrite, affected *affectedRollups, op string) ([]string, error) {
 	// The artist role rewrites track.artist_id, and the outgoing artist need not be
 	// a prior contributor: a catalog scanned before credits existed has no
 	// RoleArtist rows, so its rollup would drift unrecomputed.
@@ -335,8 +335,13 @@ func applyItemCreditsTx(ctx context.Context, tx *sql.Tx, e creditEntry, before c
 		strings.Join(resolved, "; "), lock, nowNS()); err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	if err := supersedeTwinTx(ctx, tx, e.itemID, model.CreditField(e.role), lock, false, affected); err != nil {
+	if err := supersedeTwinTx(ctx, tx, e.itemID, model.CreditField(e.role), attr, lock, false, affected); err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	if lock.Change == model.LockOff && len(resolved) == 0 {
+		if err := emptyUnlockedItemTx(ctx, tx, e.itemID, e.kind, model.CreditField(e.role)); err != nil {
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 	}
 	return resolved, appendChange(ctx, tx, "item", e.pid, model.OpUpdate)
 }
@@ -567,23 +572,25 @@ var twinTable = map[string]string{"artist": "track", "album_artist": "track", "c
 // supersedeTwinTx settles a write through field, one spelling of a column it shares with
 // its twin. The twin's provenance row stops describing the column unless its value
 // reproduces what the write left there, so it is retired, as a scan's re-derive retires
-// it; its lock moves onto field's row unless the write set field's lock itself, so a
-// column locked through either spelling stays locked. A twin row that still describes
-// the column stays, and loses its lock when the write unlocked the column. A composer
+// it; its lock moves onto field's row with whoever set it unless the write set field's lock
+// itself, so a column locked through either spelling stays locked. A twin row that still
+// describes the column stays, and a lock it holds goes when the write unlocked the column
+// and is the write's when the write locked it. A composer
 // credit retired this way takes its contributor rows (and their names in the search row)
 // with it, since a track's composer list only ever comes from that credit
 // (settleRederivedTx); the other credits re-split with the plain edit that superseded
 // them. kept says the write set the column to the value it held, which retires nothing: a
 // credit naming the people the file's own text names leaves that text in the column.
-func supersedeTwinTx(ctx context.Context, tx *sql.Tx, itemID int64, field string, lock model.LockChange, kept bool, affected *affectedRollups) error {
+func supersedeTwinTx(ctx context.Context, tx *sql.Tx, itemID int64, field string, own model.Attribution, lock model.LockWrite, kept bool, affected *affectedRollups) error {
 	twin, ok := owedTwins[field]
 	if !ok {
 		return nil
 	}
 	var value sql.NullString
 	var locked bool
-	err := tx.QueryRowContext(ctx, "SELECT value, locked FROM field_provenance WHERE item_id = ? AND field = ?",
-		itemID, twin).Scan(&value, &locked)
+	var holder model.Attribution
+	err := tx.QueryRowContext(ctx, `SELECT value, locked, COALESCE(lock_source, ''), COALESCE(lock_provider, '')
+		FROM field_provenance WHERE item_id = ? AND field = ?`, itemID, twin).Scan(&value, &locked, &holder.Source, &holder.Provider)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -599,19 +606,25 @@ func supersedeTwinTx(ctx context.Context, tx *sql.Tx, itemID int64, field string
 		return err
 	}
 	if kept || value.Valid && twinReproduces(twin, value.String, column) {
-		if !locked || lock != model.LockOff {
+		if !locked {
 			return nil
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE field_provenance SET locked = 0, updated_at = ? WHERE item_id = ? AND field = ?",
-			nowNS(), itemID, twin)
+		var err error
+		switch lock.Change {
+		case model.LockOff:
+			_, err = itemFieldKey(itemID, twin).unlockTx(ctx, tx)
+		case model.LockOn:
+			_, err = itemFieldKey(itemID, twin).lockTx(ctx, tx, model.SourceTag, lock.Holder(own), nowNS())
+		}
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM field_provenance WHERE item_id = ? AND field = ?", itemID, twin); err != nil {
 		return err
 	}
-	if locked && lock == model.LockUnchanged {
-		if _, err := tx.ExecContext(ctx,
-			"UPDATE field_provenance SET locked = 1 WHERE item_id = ? AND field = ?", itemID, field); err != nil {
+	if locked && lock.Change == model.LockUnchanged {
+		if _, err := tx.ExecContext(ctx, `UPDATE field_provenance SET locked = 1, lock_source = ?3, lock_provider = ?4
+			WHERE item_id = ?1 AND field = ?2 AND locked = 0`,
+			itemID, field, string(holder.Source), nullStr(holder.Provider)); err != nil {
 			return err
 		}
 	}

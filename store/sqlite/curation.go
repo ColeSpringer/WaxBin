@@ -27,9 +27,9 @@ import (
 // fetched the words itself is not reported as having typed them. A caller that read the
 // lyrics, edited the text, and passes the same struct back is therefore stamping the
 // origin it read; clear Source to record a hand edit.
-func (s *Store) SetItemLyrics(ctx context.Context, itemPID model.PID, ly *model.Lyrics, lock model.LockChange, force bool) error {
+func (s *Store) SetItemLyrics(ctx context.Context, itemPID model.PID, ly *model.Lyrics, lock model.LockWrite, force bool) error {
 	const op = "store.SetItemLyrics"
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return err
 	}
 	// Up front, before the write transaction, so a caller error never takes the write
@@ -73,6 +73,11 @@ func (s *Store) SetItemLyrics(ctx context.Context, itemPID model.PID, ly *model.
 		if err := setCurationLockTx(ctx, tx, itemID, "lyrics", lyricsAttribution(want), lock); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
+		if lock.Change == model.LockOff {
+			if err := emptyUnlockedItemTx(ctx, tx, itemID, kind, "lyrics"); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
 		return appendChange(ctx, tx, "item", itemPID, model.OpUpdate)
 	})
 }
@@ -96,9 +101,9 @@ func (s *Store) SetItemLyrics(ctx context.Context, itemPID model.PID, ly *model.
 // longer covers. Legacy shape, single-file books only: a list whose
 // StartMS/EndMS are all zero with any File* offset set is read as file-relative
 // offsets, which mean the same thing there.
-func (s *Store) SetItemChapters(ctx context.Context, itemPID model.PID, chapters []model.Chapter, lock model.LockChange, force bool) error {
+func (s *Store) SetItemChapters(ctx context.Context, itemPID model.PID, chapters []model.Chapter, lock model.LockWrite, force bool) error {
 	const op = "store.SetItemChapters"
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return err
 	}
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
@@ -307,7 +312,7 @@ func splitBookChapters(ctx context.Context, tx *sql.Tx, itemID int64, parts []bo
 //
 // format is the caller's own name for the picture, used only when the bytes cannot name
 // themselves (see probeArtImage). It is ignored on a clear.
-func (s *Store) SetItemArt(ctx context.Context, itemPID model.PID, role model.ArtRole, raw []byte, format string, attr model.Attribution, lock model.LockChange, force bool) ([]byte, error) {
+func (s *Store) SetItemArt(ctx context.Context, itemPID model.PID, role model.ArtRole, raw []byte, format string, attr model.Attribution, lock model.LockWrite, force bool) ([]byte, error) {
 	const op = "store.SetItemArt"
 	if role == "" {
 		role = model.ArtRoleFront
@@ -315,7 +320,7 @@ func (s *Store) SetItemArt(ctx context.Context, itemPID model.PID, role model.Ar
 	if !role.Valid() {
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "unknown art role: "+string(role))
 	}
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return nil, err
 	}
 	// Up front, not left to the inner write: a clear carries no image for the art_map
@@ -382,7 +387,7 @@ func (s *Store) SetItemArt(ctx context.Context, itemPID model.PID, role model.Ar
 				}
 			}
 		}
-		if lock != model.LockUnchanged {
+		if lock.Change != model.LockUnchanged {
 			if err := setCurationLockTx(ctx, tx, itemID, lockField, attr, lock); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -452,7 +457,7 @@ func memberFrontClearedTx(ctx context.Context, tx *sql.Tx, itemID int64) error {
 //
 // format carries the same meaning it does on SetItemArt: the caller's own name for a
 // picture the bytes cannot name, ignored on a clear.
-func (s *Store) SetEntityArt(ctx context.Context, entityType model.ArtEntity, entityPID model.PID, role model.ArtRole, raw []byte, format string, attr model.Attribution, lock model.LockChange, force bool) ([]byte, error) {
+func (s *Store) SetEntityArt(ctx context.Context, entityType model.ArtEntity, entityPID model.PID, role model.ArtRole, raw []byte, format string, attr model.Attribution, lock model.LockWrite, force bool) ([]byte, error) {
 	const op = "store.SetEntityArt"
 	if !entityType.Valid() {
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "unknown art entity type: "+string(entityType))
@@ -463,7 +468,7 @@ func (s *Store) SetEntityArt(ctx context.Context, entityType model.ArtEntity, en
 	if !role.Valid() {
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "unknown art role: "+string(role))
 	}
-	if err := checkLockChange(lock, op); err != nil {
+	if err := checkLockWrite(lock, op); err != nil {
 		return nil, err
 	}
 	// See SetItemArt: the clear path has no image to carry the check.
@@ -524,7 +529,7 @@ func (s *Store) SetEntityArt(ctx context.Context, entityType model.ArtEntity, en
 		if err := album.announceFrontsTx(ctx, tx); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		if lock != model.LockUnchanged {
+		if lock.Change != model.LockUnchanged {
 			if err := setArtLockTx(ctx, tx, entityType, entityID, artRoleLockField(role), attr, lock); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -546,7 +551,7 @@ func (s *Store) SetEntityArt(ctx context.Context, entityType model.ArtEntity, en
 			// forced run. The other half's answer still stands.
 			var err error
 			switch {
-			case artRoleLockField(role) == "art" && lock == model.LockOff:
+			case artRoleLockField(role) == "art" && lock.Change == model.LockOff:
 				err = deleteArtBackfillMarkerTx(ctx, tx, entityType, entityID)
 			case !pic.present():
 				var blocked bool
@@ -632,6 +637,9 @@ func (s *Store) ArtLocked(ctx context.Context, entityType model.ArtEntity, pid m
 // alone. Callers at an input boundary refuse an explicitly spelled "front" and point
 // at the plain form, so there is one way to say it.
 //
+// by is whose lock it is, a person's where it names nobody. The last to lock a slot is the one
+// recorded, and a lock with no picture behind it names nobody as the picture's source (tag).
+//
 // It reports what the call did (model.ArtLockChange): whether the slot's own pin moved,
 // and whether the slot is still locked afterwards. The second is the one an unlock's
 // caller cannot work out for itself, since releasing one auxiliary role opens nothing
@@ -643,7 +651,7 @@ func (s *Store) ArtLocked(ctx context.Context, entityType model.ArtEntity, pid m
 // and unlike SetItemArt, it does not run the curatableFieldForKind check; that is
 // deliberate, not an oversight, since the art lock is keyed by art entity type rather
 // than by item kind.
-func (s *Store) SetArtLock(ctx context.Context, entityType model.ArtEntity, pid model.PID, role model.ArtRole, lock bool) (model.ArtLockChange, error) {
+func (s *Store) SetArtLock(ctx context.Context, entityType model.ArtEntity, pid model.PID, role model.ArtRole, lock bool, by model.Attribution) (model.ArtLockChange, error) {
 	const op = "store.SetArtLock"
 	var out model.ArtLockChange
 	if !entityType.Valid() {
@@ -655,17 +663,14 @@ func (s *Store) SetArtLock(ctx context.Context, entityType model.ArtEntity, pid 
 	if !role.Valid() {
 		return out, waxerr.New(waxerr.CodeInvalid, op, "unknown art role: "+string(role))
 	}
-	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+	by, err := checkLockHolder(by, op)
+	if err != nil {
+		return out, err
+	}
+	err = s.writeTx(ctx, func(tx *sql.Tx) error {
 		entityID, err := artEntityIDTx(ctx, tx, entityType, pid, op)
 		if err != nil {
 			return err
-		}
-		// Idempotent, the way LockField/UnlockField already are: unlocking an entity
-		// that was never locked writes nothing, so publishing an update delta for it
-		// would send every ChangesSince tailer to re-fetch for no change.
-		cur, err := artRoleLockedTx(ctx, tx, entityType, entityID, role)
-		if err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		// What the slot looks like to an automatic writer once this call is done, which
 		// on an unlock is the part the caller cannot work out from the request: releasing
@@ -683,15 +688,24 @@ func (s *Store) SetArtLock(ctx context.Context, entityType model.ArtEntity, pid 
 			out.StillLocked = blocked
 			return nil
 		}
-		if cur == lock {
-			return stillBlocked()
+		// Idempotent, the way LockFields and UnlockFields are: unlocking an entity that was
+		// never locked writes nothing, so publishing an update delta for it would send every
+		// ChangesSince tailer to re-fetch for no change.
+		field := artRoleLockField(role)
+		if lock {
+			key := entityFieldKey(string(entityType), entityID, field)
+			if artLockIsItemScoped(entityType) {
+				key = itemFieldKey(entityID, field)
+			}
+			out.Changed, err = key.lockTx(ctx, tx, model.SourceTag, by, nowNS())
+		} else if out.Changed, err = artRoleLockedTx(ctx, tx, entityType, entityID, role); err == nil && out.Changed {
+			err = setArtLockTx(ctx, tx, entityType, entityID, field, by, model.LockOff.By(nil))
 		}
-		out.Changed = true
-		// The lock is the write here, not an instruction accompanying one, so it carries the
-		// only attribution there is: a user asking for it.
-		if err := setArtLockTx(ctx, tx, entityType, entityID, artRoleLockField(role),
-			model.Attribution{Source: model.SourceUser}, model.LockOf(lock)); err != nil {
+		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if !out.Changed {
+			return stillBlocked()
 		}
 		// An art backfill's markers record that this entity's vacancies were asked about
 		// as of then, and an unlock changes that picture. Releasing the whole "art" lock
@@ -701,7 +715,7 @@ func (s *Store) SetArtLock(ctx context.Context, entityType model.ArtEntity, pid 
 		if !lock && (entityType == model.ArtReleaseGroup || entityType == model.ArtArtist ||
 			entityType == model.ArtAlbum) {
 			var err error
-			if artRoleLockField(role) == "art" {
+			if field == "art" {
 				err = deleteArtBackfillMarkerTx(ctx, tx, entityType, entityID)
 			} else {
 				var blocked bool
@@ -936,16 +950,17 @@ func probeArtImage(raw []byte, format string, attr model.Attribution) (*model.Ar
 // The row is not inert: with no artifact attached, ArtRoles reports the "art" row's
 // source as the front cover's, so a lock recorded here under an invented source would
 // be reported as fact.
-func setCurationLockTx(ctx context.Context, tx *sql.Tx, itemID int64, field string, attr model.Attribution, lock model.LockChange) error {
-	switch lock {
+func setCurationLockTx(ctx context.Context, tx *sql.Tx, itemID int64, field string, attr model.Attribution, lock model.LockWrite) error {
+	switch lock.Change {
 	case model.LockUnchanged:
 		return nil
 	case model.LockOn:
-		_, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, provider, locked, updated_at)
-			VALUES (?,?,?,?,1,?)
+		on, lockSource, lockProvider := lockColumns(lock, attr)
+		_, err := tx.ExecContext(ctx, `INSERT INTO field_provenance(item_id, field, source, provider, updated_at, locked, lock_source, lock_provider)
+			VALUES (?,?,?,?,?,?,?,?)
 			ON CONFLICT(item_id, field) DO UPDATE SET
-				source=excluded.source, provider=excluded.provider, locked=1, updated_at=excluded.updated_at`,
-			itemID, field, string(attr.Source), nullStr(attr.Provider), nowNS())
+				source=excluded.source, provider=excluded.provider, updated_at=excluded.updated_at`+lockUpsert(lock),
+			itemID, field, string(attr.Source), nullStr(attr.Provider), nowNS(), on, lockSource, lockProvider)
 		return err
 	}
 	_, err := tx.ExecContext(ctx,
@@ -1000,7 +1015,16 @@ func artRoleLockField(role model.ArtRole) string {
 type artLock struct {
 	Locked bool
 	model.Attribution
-	UpdatedAt int64
+	LockSource   model.ProvenanceSource
+	LockProvider string
+	UpdatedAt    int64
+}
+
+// artLockCols is an artLock's columns, in the order of its dests.
+const artLockCols = "locked, source, COALESCE(provider,''), COALESCE(lock_source,''), COALESCE(lock_provider,''), updated_at"
+
+func (l *artLock) dests() []any {
+	return []any{&l.Locked, &l.Source, &l.Provider, &l.LockSource, &l.LockProvider, &l.UpdatedAt}
 }
 
 // artLockTx reads one art curation field from whichever table governs the entity type
@@ -1010,20 +1034,14 @@ type artLock struct {
 // write that created it and reporting the source without it would reintroduce the
 // half-answer on exactly the read that makes a coverless lock visible.
 func artLockTx(ctx context.Context, q queryer, entityType model.ArtEntity, entityID int64, field string) (artLock, error) {
-	var (
-		out    artLock
-		locked int
-		source string
-		err    error
-	)
+	var out artLock
+	var err error
 	if artLockIsItemScoped(entityType) {
-		err = q.QueryRowContext(ctx,
-			"SELECT locked, source, COALESCE(provider,''), updated_at FROM field_provenance WHERE item_id=? AND field=?",
-			entityID, field).Scan(&locked, &source, &out.Provider, &out.UpdatedAt)
+		err = q.QueryRowContext(ctx, "SELECT "+artLockCols+" FROM field_provenance WHERE item_id=? AND field=?",
+			entityID, field).Scan(out.dests()...)
 	} else {
-		err = q.QueryRowContext(ctx,
-			"SELECT locked, source, COALESCE(provider,''), updated_at FROM entity_curation WHERE entity_type=? AND entity_id=? AND field=?",
-			string(entityType), entityID, field).Scan(&locked, &source, &out.Provider, &out.UpdatedAt)
+		err = q.QueryRowContext(ctx, "SELECT "+artLockCols+" FROM entity_curation WHERE entity_type=? AND entity_id=? AND field=?",
+			string(entityType), entityID, field).Scan(out.dests()...)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return artLock{}, nil
@@ -1031,7 +1049,6 @@ func artLockTx(ctx context.Context, q queryer, entityType model.ArtEntity, entit
 	if err != nil {
 		return artLock{}, err
 	}
-	out.Locked, out.Source = locked == 1, model.ProvenanceSource(source)
 	return out, nil
 }
 
@@ -1081,7 +1098,7 @@ func artLockedMessage(entityType model.ArtEntity, pid model.PID, role model.ArtR
 // setArtLockTx records one art curation lock in whichever table governs the entity
 // type, dropping a pure-lock row on unlock so both tables stay sparse and writing
 // nothing at all for LockUnchanged.
-func setArtLockTx(ctx context.Context, tx *sql.Tx, entityType model.ArtEntity, entityID int64, field string, attr model.Attribution, lock model.LockChange) error {
+func setArtLockTx(ctx context.Context, tx *sql.Tx, entityType model.ArtEntity, entityID int64, field string, attr model.Attribution, lock model.LockWrite) error {
 	if artLockIsItemScoped(entityType) {
 		return setCurationLockTx(ctx, tx, entityID, field, attr, lock)
 	}

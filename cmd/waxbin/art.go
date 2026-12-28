@@ -134,18 +134,20 @@ func newArtCmd(g *globals) *cobra.Command {
 }
 
 type artRoleView struct {
-	Role        string `json:"role"`
-	Format      string `json:"format,omitempty"`
-	Width       int    `json:"width,omitempty"`
-	Height      int    `json:"height,omitempty"`
-	SourceHash  string `json:"sourceHash,omitempty"`
-	Placeholder bool   `json:"placeholder,omitempty"`
-	Source      string `json:"source,omitempty"`
-	Provider    string `json:"provider,omitempty"`
-	SourceURL   string `json:"sourceUrl,omitempty"`
-	Updated     int64  `json:"updatedAt,string"` // unix ns; a string, see playStateView
-	Locked      bool   `json:"locked"`
-	RoleLocked  bool   `json:"roleLocked"`
+	Role         string `json:"role"`
+	Format       string `json:"format,omitempty"`
+	Width        int    `json:"width,omitempty"`
+	Height       int    `json:"height,omitempty"`
+	SourceHash   string `json:"sourceHash,omitempty"`
+	Placeholder  bool   `json:"placeholder,omitempty"`
+	Source       string `json:"source,omitempty"`
+	Provider     string `json:"provider,omitempty"`
+	SourceURL    string `json:"sourceUrl,omitempty"`
+	Updated      int64  `json:"updatedAt,string"` // unix ns; a string, see playStateView
+	Locked       bool   `json:"locked"`
+	RoleLocked   bool   `json:"roleLocked"`
+	LockSource   string `json:"lockSource,omitempty"`
+	LockProvider string `json:"lockProvider,omitempty"`
 }
 
 // artRoleViews renders the slots for --json. Everything but the role, the timestamp,
@@ -159,6 +161,7 @@ func artRoleViews(roles []model.ArtRoleInfo) []artRoleView {
 			SourceHash: r.SourceHash, Placeholder: r.Placeholder, Source: string(r.Source), Provider: r.Provider,
 			SourceURL: r.SourceURL, Updated: r.UpdatedAt,
 			Locked: r.Locked, RoleLocked: r.RoleLocked,
+			LockSource: string(r.LockSource), LockProvider: r.LockProvider,
 		}
 	}
 	return out
@@ -271,9 +274,9 @@ func newArtRolesCmd(g *globals) *cobra.Command {
 				lock := ""
 				switch {
 				case r.RoleLocked:
-					lock = " [locked]"
+					lock = " [locked by " + attribution(r.LockSource, r.LockProvider, "") + "]"
 				case r.Locked:
-					lock = " [locked by the front cover's lock]"
+					lock = " [locked by the front cover's lock, " + attribution(r.LockSource, r.LockProvider, "") + "]"
 				}
 				fmt.Fprintf(w, "%-11s %s %s%s\n",
 					r.Role, desc, attribution(r.Source, r.Provider, r.SourceURL), lock)
@@ -444,6 +447,7 @@ func artPinsStanding(cmd *cobra.Command, lib *waxbin.Library, et model.ArtEntity
 // cannot express (that one always writes the image slot too).
 func newArtLockCmd(g *globals, lock bool) *cobra.Command {
 	var entType, role string
+	var holder lockHolder
 	verb, past := "lock", "locked"
 	if !lock {
 		verb, past = "unlock", "unlocked"
@@ -474,6 +478,10 @@ func newArtLockCmd(g *globals, lock bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			opts, err := holder.options("art " + verb)
+			if err != nil {
+				return err
+			}
 			m, _, err := g.openMutator(cmd)
 			if err != nil {
 				return err
@@ -481,7 +489,7 @@ func newArtLockCmd(g *globals, lock bool) *cobra.Command {
 			defer m.Close()
 
 			pid := model.PID(args[0])
-			change, err := m.SetArtLock(ctx(cmd), et, pid, r, lock)
+			change, err := m.SetArtLock(ctx(cmd), et, pid, r, lock, opts)
 			if err != nil {
 				return err
 			}
@@ -498,6 +506,9 @@ func newArtLockCmd(g *globals, lock bool) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&entType, "type", "track", "entity type: "+artTypeList)
 	cmd.Flags().StringVar(&role, "role", "", "auxiliary role to "+verb+" alone: back|disc|booklet|background (default the front cover)")
+	if lock {
+		holder.flags(cmd)
+	}
 	return cmd
 }
 

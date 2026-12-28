@@ -24,7 +24,7 @@ func TestRebuildSearchIndexWritesNothingOnAFreshCatalog(t *testing.T) {
 		title: "That’s Life", artist: "Jay-Z", albumArt: "Jay-Z", album: "東京スパイス",
 		composer: "Shawn Carter", genre: "Hip-Hop"})
 	if _, _, err := st.SetItemCredits(ctx, tr.ItemPID, model.RoleProducer, []string{"Kanye West"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
 		t.Fatalf("set producer: %v", err)
 	}
 	putTrackCustom(t, st, lib.ID, "/lib/2.flac", "e2", "c2", "Tagged", map[string][]string{"MOOD": {"Calm"}}, false)
@@ -33,21 +33,21 @@ func TestRebuildSearchIndexWritesNothingOnAFreshCatalog(t *testing.T) {
 	scored := putTrack(t, st, lib.ID, trackSpec{path: "/lib/5.flac", essence: "e5", content: "c5",
 		title: "Scored", artist: "Orchestra", album: "Al"})
 	if _, _, err := st.SetItemCredits(ctx, scored.ItemPID, model.RoleComposer, []string{"Hans Zimmer"},
-		userAttr, model.LockOf(false), false, false); err != nil {
+		userAttr, model.LockOf(false).By(nil), false, false); err != nil {
 		t.Fatalf("set composer credit: %v", err)
 	}
-	if err := st.EditItemField(ctx, scored.ItemPID, "composer", "John Williams", userAttr, model.LockUnchanged, false); err != nil {
+	if err := st.EditItemField(ctx, scored.ItemPID, "composer", "John Williams", userAttr, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit composer: %v", err)
 	}
 	if _, _, err := st.SetItemCredits(ctx, tr.ItemPID, model.RoleComposer, []string{"Shawn Carter", "Pharrell"},
-		userAttr, model.LockUnchanged, false, false); err != nil {
+		userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
 		t.Fatalf("set composer credit over the tagged composer: %v", err)
 	}
 	book := putBook(t, st, lib.ID, bookSpec{path: "/lib/b/1.m4b", essence: "b1", content: "bc1",
 		title: "The Stand", author: "Stephen King", narrators: []string{"Grover Gardner"},
 		series: "Gunslinger", seq: "1", genres: []string{"Horror"}})
 	if err := st.EditItemField(ctx, book.ItemPID, "title", "The Stand (Uncut)",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit book title: %v", err)
 	}
 	// A series tagged in another case joins the series the first spelling made, one
@@ -57,7 +57,7 @@ func TestRebuildSearchIndexWritesNothingOnAFreshCatalog(t *testing.T) {
 	third := putBook(t, st, lib.ID, bookSpec{path: "/lib/b/3.m4b", essence: "b3", content: "bc3",
 		title: "The Waste Lands", author: "Stephen King", series: "Other", seq: "3"})
 	if err := st.EditItemField(ctx, third.ItemPID, "series", "GUNSLINGER",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
 		t.Fatalf("edit book series: %v", err)
 	}
 	putBook(t, st, lib.ID, bookSpec{path: "/lib/b/4.m4b", essence: "b4", content: "bc4",

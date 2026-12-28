@@ -54,7 +54,7 @@ func TestOneCreditTextForSeveralBooksNamesEachPersonInAll(t *testing.T) {
 		books = append(books, putBook(t, st, lib.ID, bookSpec{path: "/lib/b" + n + "/1.m4b", essence: "e" + n, content: "c" + n, title: "Book " + n, author: "Someone"}).ItemPID)
 	}
 	edits := map[string]string{"author": "Neil Gaiman & Terry Pratchett", "narrator": "Ann & Bob"}
-	if _, err := st.EditManyFields(ctx, books, edits, userAttr, model.LockUnchanged, false, false); err != nil {
+	if _, err := st.EditManyFields(ctx, books, edits, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
 		t.Fatal(err)
 	}
 	for i, book := range books {
@@ -75,7 +75,7 @@ func TestEditManyFieldsApplies(t *testing.T) {
 	ctx := context.Background()
 
 	res, err := st.EditManyFields(ctx, []model.PID{p1, p2, p1}, map[string]string{"genre": "Jazz"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false, false)
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false)
 	if err != nil {
 		t.Fatalf("batch: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestEditManyFieldsAtomicOnKindMismatch(t *testing.T) {
 		t.Fatalf("book pid: %v", err)
 	}
 	_, err := st.EditManyFields(ctx, []model.PID{model.PID(bpid), p1}, map[string]string{"publisher": "X"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false, false)
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false)
 	if !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("batch = %v, want CodeInvalid (publisher on a track)", err)
 	}
@@ -136,12 +136,12 @@ func TestEditManyFieldsSkipLocked(t *testing.T) {
 	ctx := context.Background()
 
 	// Lock genre on p1.
-	if err := st.EditItemField(ctx, p1, "genre", "Locked", model.Attribution{Source: model.SourceUser}, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, p1, "genre", "Locked", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 	// Without force, a batch touching genre would fail on p1; skip-locked skips it.
 	res, err := st.EditManyFields(ctx, []model.PID{p1, p2}, map[string]string{"genre": "Jazz"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false, true)
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, true)
 	if err != nil {
 		t.Fatalf("skip-locked batch: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestEditManyFieldsSkipLocked(t *testing.T) {
 
 	// Without skip-locked and without force, the same batch fails fast (atomic).
 	if _, err := st.EditManyFields(ctx, []model.PID{p1, p2}, map[string]string{"genre": "Pop"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true), false, false); !waxerr.Is(err, waxerr.CodeLocked) {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("locked batch = %v, want CodeLocked", err)
 	}
 }

@@ -502,7 +502,7 @@ func TestOrganizeTagWriteAndPIDStamp(t *testing.T) {
 	// Lock the composer field with a curated value to prove locks are respected. (We
 	// lock a field organize would not otherwise write, then also lock album_artist to
 	// prove the write skips it.)
-	if err := lib.store.LockField(ctx, itemPID, "album_artist"); err != nil {
+	if err := lib.store.LockFields(ctx, itemPID, model.Attribution{}, "album_artist"); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 

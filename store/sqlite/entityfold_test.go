@@ -288,7 +288,7 @@ func TestARenameHoldsThroughItsLocks(t *testing.T) {
 	putTrack(t, st, lib.ID, locked)
 	artist := entityPIDByName(t, st, "artist", "name", "Beatles")
 	album := model.PID(scalarStr(t, st, "SELECT pid FROM album"))
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, artist, map[string]string{"name": "The Beatles"}, user, model.LockOf(true), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, artist, map[string]string{"name": "The Beatles"}, user, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if got := foldKeys(t, st, model.MergeArtist); !reflect.DeepEqual(got, map[string]model.PID{"beatles": artist}) {
@@ -312,7 +312,7 @@ func TestARenameHoldsThroughItsLocks(t *testing.T) {
 	unlocked := trackSpec{path: "/lib/b/1.flac", essence: "e3", content: "c3", title: "Three", artist: "Fab Four", album: "Three", preserveLocks: true}
 	putTrack(t, st, lib.ID, unlocked)
 	if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPIDByName(t, st, "artist", "name", "Fab Four"),
-		map[string]string{"name": "Wings"}, user, model.LockOf(false), false); err != nil {
+		map[string]string{"name": "Wings"}, user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if got := foldKeys(t, st, model.MergeArtist); len(got) != 1 {
@@ -343,7 +343,7 @@ func TestARenameOntoAFoldedKeyMergesIntoItsEntity(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep, err := st.RenameEntity(ctx, model.MergeArtist, entityPIDByName(t, st, "artist", "name", "Fab Four"),
-		map[string]string{"name": "Beatles"}, user, model.LockOf(true), false)
+		map[string]string{"name": "Beatles"}, user, model.LockOf(true).By(nil), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +358,7 @@ func TestARenameOntoAFoldedKeyMergesIntoItsEntity(t *testing.T) {
 		t.Errorf("the renamed entity's member names %s, want the fold's %s", got, the)
 	}
 	// Forced past the lock the first rename left on its member.
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, the, map[string]string{"name": "Beatles"}, user, model.LockOf(true), true); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, the, map[string]string{"name": "Beatles"}, user, model.LockOf(true).By(nil), true); err != nil {
 		t.Fatal(err)
 	}
 	if got := scalarStr(t, st, "SELECT match_key FROM artist WHERE pid = ?", string(the)); got != "beatles" {
@@ -383,10 +383,10 @@ func TestAnEditCorrectingAnItemFoldsNothing(t *testing.T) {
 	user := model.Attribution{Source: model.SourceUser}
 	misfiled := putTrack(t, st, lib.ID, trackSpec{path: "/lib/a/1.flac", essence: "e1", content: "c1", title: "One", artist: "Prince", album: "Wrong"}).ItemPID
 	credited := putTrack(t, st, lib.ID, trackSpec{path: "/lib/b/1.flac", essence: "e2", content: "c2", title: "Two", artist: "Madonna", album: "Also Wrong"}).ItemPID
-	if err := st.EditItemField(ctx, misfiled, "artist", "The Artist", user, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, misfiled, "artist", "The Artist", user, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.SetItemCredits(ctx, credited, model.RoleArtist, []string{"Cyndi Lauper"}, user, model.LockOf(true), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, credited, model.RoleArtist, []string{"Cyndi Lauper"}, user, model.LockOf(true).By(nil), false, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := foldKeys(t, st, model.MergeArtist); len(got) != 0 {
@@ -483,7 +483,7 @@ func TestALockedRenameRecordsTheOldSpelling(t *testing.T) {
 	putTrack(t, st, lib.ID, trackSpec{path: "/lib/a/1.flac", essence: "e1", content: "c1", title: "One", artist: "Beatles", albumArt: "Beatles",
 		album: "One", trackNo: 1, preserveLocks: true})
 	artist := entityPIDByName(t, st, "artist", "name", "Beatles")
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, artist, map[string]string{"name": "The Beatles"}, user, model.LockOf(true), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, artist, map[string]string{"name": "The Beatles"}, user, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	page, err := st.EntityFolds(ctx, model.MergeArtist, "", 0)
@@ -491,7 +491,7 @@ func TestALockedRenameRecordsTheOldSpelling(t *testing.T) {
 		t.Fatalf("artist folds = %+v (err %v), want the old spelling kept beside the new name", page, err)
 	}
 	album := entityPIDByName(t, st, "album", "title", "One")
-	if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "Number One"}, user, model.LockOf(true), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "Number One"}, user, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	// The artist's rename re-keyed the album, folding the key it left, and the album's own

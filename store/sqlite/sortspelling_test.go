@@ -156,7 +156,7 @@ func TestSortSpellingEditsRefoldTheKey(t *testing.T) {
 		artist: "The Beatles", artistSort: "Beatles, The", album: "A",
 		composer: "Ludwig van Beethoven", composerSort: "Beethoven, Ludwig van",
 	}).ItemPID
-	if err := st.EditItemField(ctx, tr, "composer_sort", "van Beethoven, Ludwig", user, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, tr, "composer_sort", "van Beethoven, Ludwig", user, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, k := sortCols(t, st, tr, "track", "composer_sort", "composer_sort_key"); sp != "van Beethoven, Ludwig" || k != "van beethoven, ludwig" {
@@ -166,53 +166,53 @@ func TestSortSpellingEditsRefoldTheKey(t *testing.T) {
 		t.Errorf("view ComposerSort = %q (err %v), want the literal", v.ComposerSort, err)
 	}
 	// A composer edit leaves a locked spelling, and its key, alone.
-	if err := st.EditItemField(ctx, tr, "composer", "L. v. Beethoven", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, tr, "composer", "L. v. Beethoven", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, k := sortCols(t, st, tr, "track", "composer_sort", "composer_sort_key"); sp != "van Beethoven, Ludwig" || k != "van beethoven, ludwig" {
 		t.Errorf("locked composer sort after a composer edit = (%q, %q), want it kept", sp, k)
 	}
 	// Unlocked, a composer edit drops the spelling and the key follows the composer.
-	if err := st.UnlockField(ctx, tr, "composer_sort"); err != nil {
+	if err := st.UnlockFields(ctx, tr, "composer_sort"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.EditItemField(ctx, tr, "composer", "Franz Schubert", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, tr, "composer", "Franz Schubert", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, k := sortCols(t, st, tr, "track", "composer_sort", "composer_sort_key"); sp != "" || k != model.SortKey("Franz Schubert") {
 		t.Errorf("composer sort after an unlocked composer edit = (%q, %q), want no spelling and the composer's key", sp, k)
 	}
 	// Setting and then clearing a spelling: the key follows each.
-	if err := st.EditItemField(ctx, tr, "composer_sort", "Schubert, Franz", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, tr, "composer_sort", "Schubert, Franz", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if _, k := sortCols(t, st, tr, "track", "composer_sort", "composer_sort_key"); k != "schubert, franz" {
 		t.Errorf("composer sort key after a spelling edit = %q", k)
 	}
-	if err := st.EditItemField(ctx, tr, "composer_sort", "", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, tr, "composer_sort", "", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, k := sortCols(t, st, tr, "track", "composer_sort", "composer_sort_key"); sp != "" || k != model.SortKey("Franz Schubert") {
 		t.Errorf("cleared composer sort = (%q, %q), want no spelling and the composer's key", sp, k)
 	}
 	// An artist edit drops the stated artist spelling.
-	if err := st.EditItemField(ctx, tr, "artist", "The Rolling Stones", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, tr, "artist", "The Rolling Stones", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, k := sortCols(t, st, tr, "track", "artist_sort", "artist_sort_key"); sp != "" || k != model.SortKey("The Rolling Stones") {
 		t.Errorf("artist sort after an artist edit = (%q, %q), want no spelling and the artist's key", sp, k)
 	}
 	// A composer credit edit drops an unlocked spelling as the plain edit does.
-	if err := st.EditItemField(ctx, tr, "composer_sort", "Schubert, F.", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, tr, "composer_sort", "Schubert, F.", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.SetItemCredits(ctx, tr, model.RoleComposer, []string{"Clara Schumann"}, user, model.LockOf(false), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, tr, model.RoleComposer, []string{"Clara Schumann"}, user, model.LockOf(false).By(nil), false, false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, k := sortCols(t, st, tr, "track", "composer_sort", "composer_sort_key"); sp != "" || k != model.SortKey("Clara Schumann") {
 		t.Errorf("composer sort after a credit edit = (%q, %q), want no spelling and the credit's key", sp, k)
 	}
-	if _, _, err := st.SetItemCredits(ctx, tr, model.RoleArtist, []string{"The Who"}, user, model.LockOf(false), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, tr, model.RoleArtist, []string{"The Who"}, user, model.LockOf(false).By(nil), false, false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, k := sortCols(t, st, tr, "track", "artist_sort", "artist_sort_key"); sp != "" || k != model.SortKey("The Who") {
@@ -223,22 +223,22 @@ func TestSortSpellingEditsRefoldTheKey(t *testing.T) {
 		path: "/lib/b/1.m4b", essence: "be1", content: "bc1", title: "Dune",
 		author: "Frank Herbert", authorSort: "Herbert, Frank",
 	}).ItemPID
-	if err := st.EditItemField(ctx, bk, "author_sort", "HERBERT, Frank", user, model.LockOf(true), false); err != nil {
+	if err := st.EditItemField(ctx, bk, "author_sort", "HERBERT, Frank", user, model.LockOf(true).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, k := sortCols(t, st, bk, "book", "author_sort", "author_sort_key"); sp != "HERBERT, Frank" || k != "herbert, frank" {
 		t.Errorf("edited author sort = (%q, %q), want the literal and its key", sp, k)
 	}
-	if err := st.EditItemField(ctx, bk, "author", "Brian Herbert", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, bk, "author", "Brian Herbert", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, k := sortCols(t, st, bk, "book", "author_sort", "author_sort_key"); sp != "HERBERT, Frank" || k != "herbert, frank" {
 		t.Errorf("locked author sort after an author edit = (%q, %q), want it kept", sp, k)
 	}
-	if err := st.UnlockField(ctx, bk, "author_sort"); err != nil {
+	if err := st.UnlockFields(ctx, bk, "author_sort"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.SetItemCredits(ctx, bk, model.RoleAuthor, []string{"Kevin J. Anderson"}, user, model.LockOf(false), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, bk, model.RoleAuthor, []string{"Kevin J. Anderson"}, user, model.LockOf(false).By(nil), false, false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, k := sortCols(t, st, bk, "book", "author_sort", "author_sort_key"); sp != "" || k != model.SortKey("Kevin J. Anderson") {
@@ -280,10 +280,10 @@ func TestASortSpellingOutlivesANameSetToItself(t *testing.T) {
 		}
 	}
 	if err := st.EditItemFields(ctx, tr, map[string]string{"artist": "The Beatles", "composer": "Ludwig van Beethoven"},
-		user, model.LockOf(false), false); err != nil {
+		user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.EditItemField(ctx, book, "author", "Ursula K. Le Guin", user, model.LockOf(false), false); err != nil {
+	if err := st.EditItemField(ctx, book, "author", "Ursula K. Le Guin", user, model.LockOf(false).By(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	check("an edit to the same names")
@@ -296,7 +296,7 @@ func TestASortSpellingOutlivesANameSetToItself(t *testing.T) {
 		{tr, model.RoleComposer, []string{"Ludwig van Beethoven"}},
 		{book, model.RoleAuthor, []string{"Ursula K. Le Guin"}},
 	} {
-		if _, _, err := st.SetItemCredits(ctx, c.pid, c.role, c.names, user, model.LockOf(false), false, false); err != nil {
+		if _, _, err := st.SetItemCredits(ctx, c.pid, c.role, c.names, user, model.LockOf(false).By(nil), false, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -320,7 +320,7 @@ func TestCreditsSavedAgainKeepTheirDisplayAndSpelling(t *testing.T) {
 	}).ItemPID
 	set := func(role model.ContributorRole, names ...string) {
 		t.Helper()
-		if _, _, err := st.SetItemCredits(ctx, tr, role, names, user, model.LockOf(false), false, false); err != nil {
+		if _, _, err := st.SetItemCredits(ctx, tr, role, names, user, model.LockOf(false).By(nil), false, false); err != nil {
 			t.Fatal(err)
 		}
 	}
