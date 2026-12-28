@@ -228,19 +228,20 @@ type EntityRenameReport struct {
 	CreditEdits []ItemCreditEdit
 }
 
-// DetachReport records a per-member detach: the track pulled off an album keyed on a
-// MusicBrainz release id, the album it left, and the album and release group it landed
-// on. The two new pids are empty when the member's own tags carry no grouping evidence
-// beyond the release id, which leaves it ungrouped exactly as a scan of those tags
-// would. OldAlbumPID is empty when the member sat off any id already and the call only
+// DetachReport records a per-member detach: the track pulled off an album that a MusicBrainz
+// id tied it to, the album it left, and the album and release group it landed
+// on. Both are the same album where the track was its only one and took it along, or where its own
+// names have a track that was put there on it still. The two new pids are empty when the member's
+// own tags carry no grouping evidence beyond the release id, which leaves it ungrouped exactly as a
+// scan of those tags would. OldAlbumPID is empty when the member sat off any id already and the call only
 // stripped what its files still owed; the new pids then name where it sits.
 //
-// StripsOwed is how many of the member's files still owe the strip of a release id once
-// the call is done, write-back included: a file naming an id of the album or release group
-// it left, or one an earlier clear's strip is owed on. A file naming none owes nothing, so
-// the detach stands across a rescan without a write-back. ValuesOwed is how many still hold a
-// value enrichment wrote in them by the id of an album the member is off
-// (EntityEditReport.ValuesOwed). Library.Detach fills both.
+// StripsOwed is how many of the member's files, and of those of songs put on an album that it took
+// along, still owe the strip of a release id once the call is done, write-back included: a file
+// naming an id of the album or release group it left, or one an earlier clear's strip is owed on.
+// A file naming none owes nothing, so the detach stands across a rescan without a write-back.
+// ValuesOwed is how many still hold a value enrichment wrote in them by the id of an album the
+// member is off (EntityEditReport.ValuesOwed). Library.Detach fills both.
 type DetachReport struct {
 	ItemPID            PID
 	OldAlbumPID        PID

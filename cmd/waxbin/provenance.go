@@ -108,6 +108,12 @@ type provRow struct {
 // provenanceReader, so it works with a directly-opened Library or a proxied mutator
 // alike.
 func reportProvenance(cmd *cobra.Command, g *globals, lib provenanceReader, pid model.PID) error {
+	return reportProvenanceOn(cmd, g, lib, pid, nil)
+}
+
+// reportProvenanceOn is reportProvenance for an edit that put the item on an album or took it off one:
+// the JSON names the album it is on now, empty for none.
+func reportProvenanceOn(cmd *cobra.Command, g *globals, lib provenanceReader, pid model.PID, album *model.PID) error {
 	rows, err := lib.Provenance(ctx(cmd), pid)
 	if err != nil {
 		return err
@@ -122,9 +128,10 @@ func reportProvenance(cmd *cobra.Command, g *globals, lib provenanceReader, pid 
 			})
 		}
 		return printJSON(cmd, struct {
-			PID  model.PID `json:"pid"`
-			Rows []provRow `json:"provenance"`
-		}{pid, out})
+			PID      model.PID  `json:"pid"`
+			AlbumPID *model.PID `json:"albumPid,omitempty"`
+			Rows     []provRow  `json:"provenance"`
+		}{pid, album, out})
 	}
 	w := out(cmd)
 	if len(rows) == 0 {

@@ -844,24 +844,25 @@ func showMember(sc searchScope) (member string, args []any, ok bool) {
 }
 
 // firstItem renders col of the first of an entity's items the narrowing keeps, the rows
-// of from that where picks in itemID order, or ” with none. Reading it under the
+// of from that where picks in that order, or an empty string with none. Reading it under the
 // narrowing keeps a subtitle from naming an artist or an author out of an item the
 // search was told to leave out.
-func firstItem(col, from, itemID, where, narrow string) string {
+func firstItem(col, from, itemID, order, where, narrow string) string {
 	return `COALESCE((SELECT ` + col + ` FROM ` + from + ` JOIN playable_item pi ON pi.id = ` + itemID + narrow + `
-			WHERE ` + where + ` ORDER BY ` + itemID + ` LIMIT 1), '')`
+			WHERE ` + where + ` ORDER BY ` + order + ` LIMIT 1), '')`
 }
 
 // albumSubtitle renders an album's artist for a hit found by the album itself rather
-// than through one of its tracks, as a track hit renders it.
+// than through one of its tracks, as a track hit renders it. A track somebody put on the album is no
+// word for that while the album has another.
 func albumSubtitle(narrow string) string {
-	return firstItem("COALESCE(NULLIF(t.album_artist,''), t.artist)", "track t", "t.item_id", "t.album_id = al.id", narrow)
+	return firstItem("COALESCE(NULLIF(t.album_artist,''), t.artist)", "track t", "t.item_id", "t.album_held, t.item_id", "t.album_id = al.id", narrow)
 }
 
 // seriesAuthorsQ reads the author of each series of a bound pid array, binding the
 // narrowing's args first.
 func seriesAuthorsQ(narrow string) string {
-	return `SELECT ser.pid, ` + firstItem("bk.author", "book bk", "bk.item_id", "bk.series_id = ser.id", narrow) + `
+	return `SELECT ser.pid, ` + firstItem("bk.author", "book bk", "bk.item_id", "bk.item_id", "bk.series_id = ser.id", narrow) + `
 		FROM series ser WHERE ser.pid IN ` + inArray
 }
 

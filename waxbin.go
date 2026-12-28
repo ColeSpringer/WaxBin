@@ -2214,7 +2214,9 @@ func (l *Library) YearInReview(ctx context.Context, userPID model.PID, year, top
 // release group, so a file still spelled the loser's way, or naming that id, resolves to the
 // survivor (MergeReport.Folds, EntityFolds), and an album filed under either artist's
 // spelling answers to both. The songs of a merged album stay with it through a move, a rename
-// and another artist, and leave it for an album title that is neither theirs nor its own. It
+// and another artist, and leave it for an album title that is neither theirs nor its own. Files
+// on the one album then that name no release owe the ids the others name, which a catalog built
+// from the files anew would part them by. It
 // repairs audit's duplicate-entity findings, and is the seam enrichment uses to unify two
 // heuristic rows that resolve to one MBID.
 func (l *Library) Merge(ctx context.Context, entityType model.MergeEntity, survivorPID, loserPID model.PID) (*model.MergeReport, error) {
@@ -2325,6 +2327,11 @@ type EditOptions struct {
 	// SkipLocked applies only to a multi-item batch: a locked item is skipped and
 	// reported rather than failing the whole batch. Ignored by a single-item edit.
 	SkipLocked bool
+	// Album is the album a track goes on, or that it goes off, in the same transaction as the
+	// fields. An edit that says so needs no fields. In a per-item batch it is for the entries that
+	// name none of their own (model.ItemFieldEdit.Album). Off without WriteBack leaves a file that
+	// names the release to take the track back at a later scan (ReleaseStripsOwed).
+	Album model.AlbumTarget
 }
 
 // Attribution is the store-side value Source and Provider describe. Every option struct
@@ -2372,6 +2379,11 @@ func (l *Library) EditField(ctx context.Context, itemPID model.PID, field, value
 // narrators, shows as its names joined by commas, and text that still holds one of them is
 // read as that list edited: "Alpha, Beta" to "Alpha, Gamma" replaces Beta alone.
 //
+// opts.Album puts a track on an album by its pid, or takes it off the one it is on, in the same
+// transaction as the fields, or with none (model.AlbumTarget). With write-back the track's files
+// then take the release and release group ids the album's own files name, or lose those that lead
+// back to the album it is off. Without it they are owed.
+//
 // Another album title takes a track to that album. The MusicBrainz release its file is tagged
 // with holds it through any other edit, and not through that one: the file is owed the strip of
 // those ids, which the write of the title carries. One that names the album those ids lead to,
@@ -2403,13 +2415,16 @@ func (l *Library) EditFields(ctx context.Context, itemPID model.PID, edits map[s
 	if err != nil {
 		return err
 	}
-	if err := l.store.EditItemFields(ctx, itemPID, edits, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force); err != nil {
+	if opts.Album.Named() {
+		_, err = l.store.EditItemsFields(ctx, []model.ItemFieldEdit{{ItemPID: itemPID, Fields: edits, Album: opts.Album}},
+			opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, false)
+	} else {
+		err = l.store.EditItemFields(ctx, itemPID, edits, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force)
+	}
+	if err != nil || !opts.WriteBack {
 		return err
 	}
-	if !opts.WriteBack {
-		return nil
-	}
-	return l.writeBackFields(ctx, itemPID, edits, prior)
+	return l.writeBackFields(ctx, itemPID, edits, prior, opts.Album)
 }
 
 // EditManyFields applies the same field edits to several items in one atomic
@@ -2430,7 +2445,21 @@ func (l *Library) EditManyFields(ctx context.Context, itemPIDs []model.PID, edit
 	if err != nil {
 		return nil, err
 	}
-	res, err := l.store.EditManyFields(ctx, itemPIDs, edits, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
+	var res model.BatchEditResult
+	if opts.Album.Named() && len(itemPIDs) > 0 {
+		// One entry an item, however often it is named.
+		var once []model.ItemFieldEdit
+		seen := make(map[model.PID]bool, len(each))
+		for _, e := range each {
+			if !seen[e.ItemPID] {
+				seen[e.ItemPID], e.Album = true, opts.Album
+				once = append(once, e)
+			}
+		}
+		res, err = l.store.EditItemsFields(ctx, once, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
+	} else {
+		res, err = l.store.EditManyFields(ctx, itemPIDs, edits, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -2439,7 +2468,7 @@ func (l *Library) EditManyFields(ctx context.Context, itemPIDs []model.PID, edit
 		return out, nil
 	}
 	return out, l.batchWriteBack(out, func(pid model.PID) error {
-		return l.writeBackFields(ctx, pid, edits, prior)
+		return l.writeBackFields(ctx, pid, edits, prior, opts.Album)
 	})
 }
 
@@ -2460,6 +2489,14 @@ func (l *Library) EditManyFields(ctx context.Context, itemPIDs []model.PID, edit
 // them to one of its merged names is no credit to anybody else, and the artist takes the name
 // and keeps the rest. RenameEntity renames the artist itself instead, and keeps its identity.
 func (l *Library) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit, opts EditOptions) (*BatchEditResult, error) {
+	if opts.Album.Named() {
+		edits = slices.Clone(edits)
+		for i := range edits {
+			if !edits[i].Album.Named() {
+				edits[i].Album = opts.Album
+			}
+		}
+	}
 	prior, err := l.priorTitles(ctx, opts.WriteBack, edits)
 	if err != nil {
 		return nil, err
@@ -2469,15 +2506,15 @@ func (l *Library) EditItemsFields(ctx context.Context, edits []model.ItemFieldEd
 		return nil, err
 	}
 	out := &BatchEditResult{Edited: res.Edited, Skipped: res.Skipped}
-	fieldsByPID := make(map[model.PID]map[string]string, len(edits))
+	byPID := make(map[model.PID]model.ItemFieldEdit, len(edits))
 	for _, e := range edits {
-		fieldsByPID[e.ItemPID] = e.Fields
+		byPID[e.ItemPID] = e
 	}
 	if !opts.WriteBack {
 		return out, nil
 	}
 	return out, l.batchWriteBack(out, func(pid model.PID) error {
-		return l.writeBackFields(ctx, pid, fieldsByPID[pid], prior)
+		return l.writeBackFields(ctx, pid, byPID[pid].Fields, prior, byPID[pid].Album)
 	})
 }
 
@@ -2908,8 +2945,9 @@ func coverAfterWrite(covers *scan.Covers, roots map[int64]string, file *model.Fi
 // audiobook tags the scanner reads back (bookTagEditsForFields) across all of its parts,
 // because a book's title and author are the key its parts group by and writing them to
 // one part alone would split the book on rescan. An episode is refused.
-// prior holds the titles the items had before the edit (priorTitles).
-func (l *Library) writeBackFields(ctx context.Context, itemPID model.PID, edits map[string]string, prior map[model.PID]string) error {
+// prior holds the titles the items had before the edit (priorTitles), and album what the edit said
+// of the item's.
+func (l *Library) writeBackFields(ctx context.Context, itemPID model.PID, edits map[string]string, prior map[model.PID]string, album model.AlbumTarget) error {
 	// The catalog stored the title trimmed, so a title padded with space is the same one.
 	var kept []string
 	if t, ok := edits["title"]; ok {
@@ -2917,7 +2955,7 @@ func (l *Library) writeBackFields(ctx context.Context, itemPID model.PID, edits 
 			kept = append(kept, "title")
 		}
 	}
-	return l.writeBackItemEdits(ctx, "waxbin.EditFields", itemPID, edits, nil, kept, true)
+	return l.writeBackItemEdits(ctx, "waxbin.EditFields", itemPID, edits, nil, kept, true, album)
 }
 
 // writeBackItemEdits mirrors one item's committed field edits and credit edits into its
@@ -2928,9 +2966,10 @@ func (l *Library) writeBackFields(ctx context.Context, itemPID model.PID, edits 
 // kept names display fields the caller found unchanged, whose sort tags stay. itemEdit is an
 // item or credit edit, for which an item without a file is a write that did not happen. The
 // lists a file keeps beside an artist or album artist, or a book's author, go with whom the
-// edit credits (creditLists).
+// edit credits (creditLists). album is what the edit said of a track's album: one it was put on
+// lends the file the ids its own files name, and what leads to one it is off comes off the file.
 func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID model.PID,
-	edits map[string]string, roles []creditRoleEdit, kept []string, itemEdit bool) error {
+	edits map[string]string, roles []creditRoleEdit, kept []string, itemEdit bool, album model.AlbumTarget) error {
 	// The reported edit map is both halves: a caller reading it back has to see every
 	// value the pass meant to write, whichever surface produced it.
 	all := make(map[string]string, len(edits)+len(roles))
@@ -2971,6 +3010,7 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 	// refusals are the roles no tag can carry; settles are the owed fields a landed write
 	// pays (model.DiagTagWriteOwed).
 	var refusals, settles []string
+	var ids model.ReleaseIDs // those the album the track was put on lends its file
 	switch item.Kind {
 	case model.KindTrack:
 		lists := map[string][]string{}
@@ -3019,6 +3059,24 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 					return writeBackSetupFailure(itemPID, all, err)
 				}
 				credited = append(credited, c)
+			}
+		}
+		if album.On != "" {
+			if ids, err = l.store.AlbumFileIDs(ctx, itemPID); err != nil {
+				return writeBackSetupFailure(itemPID, all, err)
+			}
+			for _, id := range []struct{ value, holds, key, owed string }{
+				{ids.Release, item.AlbumMBID, albumIDTagKey, model.OwedAlbumMBID}, {ids.Group, item.ReleaseGroupMBID, groupIDTagKey, model.OwedReleaseGroupMBID},
+			} {
+				if id.value == "" {
+					continue
+				}
+				tagEdits = append(tagEdits, meta.TagEdit{Key: id.key, Values: []string{id.value}})
+				// Where the album was given another since its files were written, that is owed still, as
+				// by the rest of them.
+				if id.holds == "" || strings.EqualFold(id.value, id.holds) {
+					settles = append(settles, id.owed)
+				}
 			}
 		}
 	case model.KindBook:
@@ -3091,7 +3149,7 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 		return nil
 	}
 	wbErr := &WriteBackError{ItemPID: itemPID, Edits: all}
-	if len(tagEdits) == 0 {
+	if len(tagEdits) == 0 && !album.Named() {
 		// Nothing to write, so the refusals are the whole outcome and stamp their own
 		// drift. With a write to follow they instead ride into it, since that write
 		// replaces the file's edit-origin diagnostics wholesale.
@@ -3116,13 +3174,21 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 	// enrichment wrote by them. So does another release id of a book's.
 	var strips []string
 	reanchor := bookIdentityEdited(edits)
-	if _, ok := edits["album"]; ok && item.Kind == model.KindTrack {
+	if _, ok := edits["album"]; (ok || album.Named()) && item.Kind == model.KindTrack {
 		strips = slices.Concat(releaseIDsOwed, foundValuesOwed)
 	} else if _, ok := edits["mbid"]; ok && item.Kind == model.KindBook {
 		strips = model.BookReleaseFields()
 		reanchor = reanchor || l.stripsOwed(ctx, files, nil, "asin", "isbn") > 0
 	}
 	cut := l.stripOwed(ctx, op, files, strips, tagEdits, credited, refusals, settles, wbErr)
+	if album.Off && cut == nil {
+		// An album taken off its release with its only song took those put on it along.
+		guests, err := l.store.GuestFiles(ctx, itemPID)
+		if err != nil {
+			return writeBackSetupFailure(itemPID, all, err)
+		}
+		cut = l.stripOwed(ctx, op, guests, strips, nil, nil, nil, nil, wbErr)
+	}
 	ctx = context.WithoutCancel(ctx) // what follows from the files written is due after a cancel too
 
 	// A book's title and author are its identity anchor, so writing them to disk would
@@ -3138,6 +3204,19 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 	if v, ok := edits["mbid"]; ok && item.Kind == model.KindTrack && wbErr.landed[item.FilePID] {
 		if _, err := l.store.RekeyTrack(ctx, itemPID, strings.TrimSpace(v)); err != nil {
 			l.log.Warn("track identity re-key", "item", itemPID, "err", err)
+		}
+	}
+	// An id the album has from enrichment is one its next tag write need not put there.
+	for _, id := range []struct {
+		et             model.MergeEntity
+		pid            model.PID
+		written, holds string
+	}{{model.MergeAlbum, item.AlbumPID, ids.Release, item.AlbumMBID}, {model.MergeReleaseGroup, item.ReleaseGroupPID, ids.Group, item.ReleaseGroupMBID}} {
+		if id.written == "" || !strings.EqualFold(id.written, id.holds) {
+			continue
+		}
+		if err := l.store.SettleEntityIDWrite(ctx, id.et, id.pid, wbErr.landedOf(files)); err != nil {
+			l.log.Warn("release id settle", "item", itemPID, "err", err)
 		}
 	}
 	if cut != nil {

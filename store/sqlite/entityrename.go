@@ -144,6 +144,9 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 			if err == nil {
 				targets, err = renameTargetsFor(members, fields, op)
 			}
+			if err == nil {
+				targets, err = guestsKeepNamesTx(ctx, tx, targets)
+			}
 		}
 		if err != nil {
 			return err
@@ -818,6 +821,46 @@ func renameTargetsFor(members []model.PID, fields map[string]string, op string) 
 	out := make([]editEntry, 0, len(members))
 	for _, pid := range members {
 		out = append(out, editEntry{pid: pid, fields: names, norm: norm})
+	}
+	return out, nil
+}
+
+// guestsKeepNamesTx takes out of the rename of an album what a song put on it goes by of its own: a
+// guest (guestTrack) is given the new title, or album artist, where it has the one that the album or
+// a song of its own has.
+func guestsKeepNamesTx(ctx context.Context, tx *sql.Tx, targets []editEntry) ([]editEntry, error) {
+	out := targets[:0]
+	for _, e := range targets {
+		var album int64
+		var title, artist string
+		err := tx.QueryRowContext(ctx, `SELECT t.album_id, t.album, t.album_artist FROM playable_item pi JOIN track t ON t.item_id = pi.id
+			WHERE pi.pid = ? AND `+guestTrack, string(e.pid)).Scan(&album, &title, &artist)
+		if errors.Is(err, sql.ErrNoRows) {
+			out = append(out, e)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		alike := func(q, name string, key func(string) string) (bool, error) {
+			names, err := queryColumnTx[string](ctx, tx, q, album)
+			return slices.ContainsFunc(names, func(n string) bool { return key(n) == key(name) }), err
+		}
+		const own = " FROM track WHERE album_id = ?1 AND album_held = 0"
+		titled, err := alike("SELECT title FROM album WHERE id = ?1 UNION SELECT album"+own, title, identity.TitleKey)
+		if err != nil {
+			return nil, err
+		}
+		credited, err := alike("SELECT DISTINCT album_artist"+own, artist, identity.NameKey)
+		if err != nil {
+			return nil, err
+		}
+		e.fields = slices.DeleteFunc(slices.Clone(e.fields), func(f string) bool { return f == "album" && !titled || f == "album_artist" && !credited })
+		e.norm = maps.Clone(e.norm)
+		maps.DeleteFunc(e.norm, func(f, _ string) bool { return !slices.Contains(e.fields, f) })
+		if len(e.fields) > 0 {
+			out = append(out, e)
+		}
 	}
 	return out, nil
 }

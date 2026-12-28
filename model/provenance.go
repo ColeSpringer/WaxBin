@@ -363,11 +363,39 @@ type BatchEditResult struct {
 
 // ItemFieldEdit pairs one item with its own field-edit map, for the per-item-map
 // batch edit (EditItemsFields): each item in the batch gets different values,
-// where EditManyFields applies one map to every item.
+// where EditManyFields applies one map to every item. Album says which album a track goes on
+// with the edit, and an entry that names one, or none, needs no fields.
 type ItemFieldEdit struct {
 	ItemPID PID
 	Fields  map[string]string
+	Album   AlbumTarget
 }
+
+// AlbumTarget is the album an item edit files a track on. The zero value leaves that to the
+// track's names, its folder and the MusicBrainz ids in its file, as any other edit does.
+//
+// On puts the track on the album it names and holds it there: the track stays when its file is
+// read again, moved, organized, or trashed and restored, whatever its names say, and goes along
+// when the album is merged. It is a guest there: while the album has a song of its own, the album
+// takes no title, year or other value from it. An album title that is neither the track's nor the
+// album's takes it off again, and so does another program that writes another release into its file.
+// A track that its own names or ids have on that album already goes on being one of its own songs.
+//
+// Off takes the track off the album it is held on, or that a MusicBrainz id ties it to, and files
+// it by its names and folder, which may be on the same album where they are that album's own, or a
+// merge made them so. The album keeps its ids and its other songs, unless the track is the only one
+// of its own: then it gives its ids up and goes along, as with Library.Detach.
+//
+// A file that names the album's release names it still, unless the edit writes to it, and the track is
+// back there once a scan resolves it again, after a retag, a move or by force
+// (Library.ReleaseStripsOwed).
+type AlbumTarget struct {
+	On  PID
+	Off bool
+}
+
+// Named reports whether the target says anything.
+func (t AlbumTarget) Named() bool { return t.On != "" || t.Off }
 
 // ItemCreditEdit is one entry of a batch credit edit: the item, the contributor role
 // being replaced, and the names to credit in it. A batch identifies an entry by the

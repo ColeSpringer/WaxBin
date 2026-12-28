@@ -149,6 +149,17 @@ func reconcileAlbumRekeyTx(ctx context.Context, tx *sql.Tx, priorAlbumID, newAlb
 	return carryDrainedTx(ctx, tx, priorAlbumID, newAlbumID, priorPath, fileID, own, ignoreLocks, affected)
 }
 
+// followedTx is reconcileAlbumRekeyTx for a song somebody had put on the album prior, which its file has
+// come to take to dest. It takes the album along only as the last to follow songs of it there.
+func followedTx(ctx context.Context, tx *sql.Tx, prior, dest int64, priorPath string, fileID int64, ignoreLocks bool, affected *affectedRollups) error {
+	var last bool
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT songs FROM album_refiled WHERE prior_id = ?1 AND dest_id = ?2), 0) > 1
+		AND NOT EXISTS(SELECT 1 FROM track WHERE album_id = ?1)`, prior, dest).Scan(&last); err != nil || !last {
+		return err
+	}
+	return carryDrainedTx(ctx, tx, prior, dest, priorPath, fileID, false, ignoreLocks, affected)
+}
+
 // carryDrainedTx is reconcileAlbumRekeyTx once the song is counted.
 func carryDrainedTx(ctx context.Context, tx *sql.Tx, priorAlbumID, newAlbumID int64, priorPath string, fileID int64, own, ignoreLocks bool, affected *affectedRollups) error {
 	var members int
@@ -167,6 +178,14 @@ func carryDrainedTx(ctx context.Context, tx *sql.Tx, priorAlbumID, newAlbumID in
 	if members != 0 {
 		if gone, err := ownSongsGoneTx(ctx, tx, prior, dest, own); err != nil || !gone {
 			return err
+		}
+		// They joined an album that had songs already. The ones somebody put on this one stay on it.
+		if holds, err := holdsSongsTx(ctx, tx, prior.id); err != nil {
+			return err
+		} else if holds {
+			if had, _, err := songsBeforeTx(ctx, tx, model.MergeAlbum, dest.id, prior.id); err != nil || had > 0 {
+				return err
+			}
 		}
 	}
 	// An mbid-keyed album carries no folder segment and survives a move or a retag of its
@@ -220,7 +239,7 @@ func releaseTakenTx(ctx context.Context, tx *sql.Tx, log logger, key string, pri
 	}
 	var songs []int64
 	if err := eachRowTx(ctx, tx, `SELECT t.item_id, t.album FROM track t JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary'
-		JOIN file f ON f.id = jf.file_id WHERE t.album_id = ? AND f.release_mbid = ? AND (? OR EXISTS (SELECT 1 FROM field_provenance p
+		JOIN file f ON f.id = jf.file_id WHERE t.album_id = ? AND t.album_held = 0 AND f.release_mbid = ? AND (? OR EXISTS (SELECT 1 FROM field_provenance p
 			WHERE p.item_id = t.item_id AND p.field = 'album' AND p.locked = 1)) ORDER BY t.item_id`,
 		[]any{prior, strings.TrimPrefix(key, mbidKeyPrefix), fold.id == prior},
 		func(song int64, title []byte) {
@@ -311,17 +330,18 @@ func ownSongsGoneTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, ow
 	if !own && !moved && !recredited {
 		return false, nil
 	}
-	// A song is on an album by something other than its key through a fold, or through the id
-	// the album holds, which its file names.
-	var folds bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM entity_fold WHERE entity_type = 'album' AND entity_pid = ?)", prior.pid).Scan(&folds); err != nil ||
-		!folds && strings.TrimSpace(prior.mbid.String) == "" {
+	// A song is on an album by something other than its key through a fold, through the id
+	// the album holds, which its file names, or because somebody put it there.
+	var folds, held bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM entity_fold WHERE entity_type = 'album' AND entity_pid = ?1),
+		EXISTS(SELECT 1 FROM track WHERE album_id = ?2 AND album_held = 1)`, prior.pid, prior.id).Scan(&folds, &held); err != nil ||
+		!folds && !held && strings.TrimSpace(prior.mbid.String) == "" {
 		return false, err
 	}
 	// One song of each folder, names and release ids answers for the rest.
 	songs, err := func() ([]int64, error) {
 		rows, err := tx.QueryContext(ctx, `SELECT t.item_id, t.album, t.artist, t.album_artist, f.release_mbid, f.release_group_mbid, t.compilation, f.path FROM track t `+liveMembers+`
-			JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id WHERE t.album_id = ?`, prior.id)
+			JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id WHERE t.album_id = ? AND t.album_held = 0`, prior.id)
 		if err != nil {
 			return nil, err
 		}
@@ -813,7 +833,7 @@ func noteRegroupedTx(ctx context.Context, tx *sql.Tx, album, prior, dest int64) 
 		return nil
 	}
 	var songs int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM track t "+liveMembers+" WHERE t.album_id = ?", album).Scan(&songs); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM track t "+liveMembers+" WHERE t.album_held = 0 AND t.album_id = ?", album).Scan(&songs); err != nil {
 		return err
 	}
 	for range songs {
@@ -860,19 +880,27 @@ func destinationStandsTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, 
 		}
 		return hasAttachmentsTx(ctx, tx, et, dest, true)
 	}
-	songs := "SELECT COUNT(*) FROM track t " + liveMembers + " WHERE t.album_id = "
-	if et == model.MergeReleaseGroup {
-		songs = "SELECT COUNT(*) FROM album al JOIN track t ON t.album_id = al.id " + liveMembers + " WHERE al.release_group_id = "
-	}
-	var there, left, came int
-	if err := tx.QueryRowContext(ctx, "SELECT ("+songs+"?1), ("+songs+"?2), COALESCE((SELECT songs FROM "+string(et)+"_refiled WHERE prior_id = ?2 AND dest_id = ?1), 0)",
-		dest, prior).Scan(&there, &left, &came); err != nil {
+	own, had, err := songsBeforeTx(ctx, tx, et, dest, prior)
+	if err != nil {
 		return false, err
 	}
-	if had, own := left+came, there-came; own != had {
+	if own != had {
 		return own > had, nil
 	}
 	return dest < prior, nil
+}
+
+// songsBeforeTx counts the songs dest and prior had before any went from prior to dest (noteRefiledTx),
+// less those held on them.
+func songsBeforeTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, dest, prior int64) (own, had int, err error) {
+	songs := "SELECT COUNT(*) FROM track t " + liveMembers + " WHERE t.album_held = 0 AND t.album_id = "
+	if et == model.MergeReleaseGroup {
+		songs = "SELECT COUNT(*) FROM album al JOIN track t ON t.album_id = al.id " + liveMembers + " WHERE t.album_held = 0 AND al.release_group_id = "
+	}
+	var there, left, came int
+	err = tx.QueryRowContext(ctx, "SELECT ("+songs+"?1), ("+songs+"?2), COALESCE((SELECT songs FROM "+string(et)+"_refiled WHERE prior_id = ?2 AND dest_id = ?1), 0)",
+		dest, prior).Scan(&there, &left, &came)
+	return there - came, left + came, err
 }
 
 // hasAttachmentsTx reports whether an album or a release group carries anything a re-key must

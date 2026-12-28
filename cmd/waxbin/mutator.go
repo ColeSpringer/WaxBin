@@ -39,7 +39,7 @@ func (m *mutator) Close() error {
 
 func (m *mutator) EditFields(ctx context.Context, pid model.PID, edits map[string]string, opts waxbin.EditOptions) error {
 	if m.px != nil {
-		res, err := m.px.EditFields(ctx, pid, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force)
+		res, err := m.px.EditFields(ctx, pid, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.Album)
 		if err != nil {
 			return err
 		}
@@ -50,7 +50,7 @@ func (m *mutator) EditFields(ctx context.Context, pid model.PID, edits map[strin
 
 func (m *mutator) EditManyFields(ctx context.Context, pids []model.PID, edits map[string]string, opts waxbin.EditOptions) (*waxbin.BatchEditResult, error) {
 	if m.px != nil {
-		res, err := m.px.EditManyFields(ctx, pids, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
+		res, err := m.px.EditManyFields(ctx, pids, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked, opts.Album)
 		if err != nil {
 			return nil, err
 		}
@@ -66,7 +66,10 @@ func (m *mutator) EditItemsFields(ctx context.Context, edits []model.ItemFieldEd
 		items := make([]proxy.ItemFieldsEdit, len(edits))
 		fieldsByPID := make(map[string]map[string]string, len(edits))
 		for i, e := range edits {
-			items[i] = proxy.ItemFieldsEdit{ItemPID: string(e.ItemPID), Fields: e.Fields}
+			if !e.Album.Named() {
+				e.Album = opts.Album
+			}
+			items[i] = proxy.ItemFieldsEdit{ItemPID: string(e.ItemPID), Fields: e.Fields, Album: proxy.NewAlbumTarget(e.Album)}
 			fieldsByPID[string(e.ItemPID)] = e.Fields
 		}
 		res, err := m.px.EditBatch(ctx, items, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)

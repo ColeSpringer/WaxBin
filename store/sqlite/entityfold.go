@@ -190,10 +190,11 @@ func (s namingSong) spelling() foldSpelling {
 }
 
 // namingSongsTx reads the songs of an album whose files name a release or a release group, one for
-// each of those and each folder. A file owed the strip of an id is no word for it.
+// each of those and each folder. A file owed the strip of an id is no word for it, nor is that of a
+// track held on the album.
 func namingSongsTx(ctx context.Context, tx *sql.Tx, album model.PID) ([]namingSong, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT f.release_mbid, f.release_group_mbid, t.album, f.path, l.root, l.id FROM album al
-		JOIN track t ON t.album_id = al.id JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary'
+		JOIN track t ON t.album_id = al.id AND t.album_held = 0 JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary'
 		JOIN file f ON f.id = jf.file_id JOIN library l ON l.id = f.library_id
 		WHERE al.pid = ? AND (f.release_mbid <> '' OR f.release_group_mbid <> '') AND NOT EXISTS (SELECT 1 FROM file_diagnostic d
 			WHERE d.file_id = f.id AND d.origin = ? AND d.code = ? AND d.tag_key IN (?, ?) AND d.strip <> '')
@@ -394,7 +395,8 @@ func settleClearedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, song
 	for _, song := range songs {
 		var album int64
 		var pid, title string
-		err := tx.QueryRowContext(ctx, "SELECT al.id, al.pid, al.title FROM track t JOIN album al ON al.id = t.album_id WHERE t.item_id = ?", song).Scan(&album, &pid, &title)
+		var held bool
+		err := tx.QueryRowContext(ctx, "SELECT al.id, al.pid, al.title, t.album_held FROM track t JOIN album al ON al.id = t.album_id WHERE t.item_id = ?", song).Scan(&album, &pid, &title, &held)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -402,6 +404,9 @@ func settleClearedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, song
 			return err
 		}
 		albums[album] = true
+		if held {
+			continue
+		}
 		ids, err := statedReleaseIDsTx(ctx, tx, song)
 		if err != nil {
 			return err
@@ -458,12 +463,12 @@ type foldSong struct {
 	owes  bool
 }
 
-// foldSongsTx reads the songs of an album that have a file.
+// foldSongsTx reads the songs of an album that have a file, less those held there, which no fold is for.
 func foldSongsTx(ctx context.Context, tx *sql.Tx, albumID int64) ([]foldSong, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT t.item_id, t.album, f.release_mbid, f.release_group_mbid, f.path, EXISTS (SELECT 1 FROM file_diagnostic d
 			WHERE d.file_id = f.id AND d.origin = ? AND d.code = ? AND d.tag_key IN (?, ?) AND d.strip <> '')
 		FROM track t `+liveMembers+` JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id
-		WHERE t.album_id = ? ORDER BY t.item_id`,
+		WHERE t.album_id = ? AND t.album_held = 0 ORDER BY t.item_id`,
 		string(model.OriginEdit), string(model.DiagTagWriteOwed), model.OwedAlbumMBID, model.OwedReleaseGroupMBID, albumID)
 	if err != nil {
 		return nil, err
@@ -496,7 +501,9 @@ func (s foldSong) makesTx(ctx context.Context, tx *sql.Tx, key string) (bool, er
 		if err != nil {
 			return false, err
 		}
-		groups = append(groups, view.Group)
+		if view.Release == "" {
+			groups = append(groups, view.Group)
+		}
 	}
 	for _, id := range slices.Compact(groups) {
 		if id == "" {
@@ -766,7 +773,7 @@ func albumFoldFolderTx(ctx context.Context, tx *sql.Tx, albumID int64, sp foldSp
 	err := tx.QueryRowContext(ctx, `SELECT f.path, l.root, l.id FROM track t `+liveMembers+`
 		JOIN item_file itf ON itf.item_id = t.item_id AND itf.role = 'primary'
 		JOIN file f ON f.id = itf.file_id JOIN library l ON l.id = f.library_id
-		WHERE t.album_id = ? ORDER BY t.disc_no, t.track_no, t.item_id LIMIT 1`, albumID).Scan(&path, &root, &libID)
+		WHERE t.album_id = ? ORDER BY t.album_held, t.disc_no, t.track_no, t.item_id LIMIT 1`, albumID).Scan(&path, &root, &libID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return sp, nil
@@ -959,7 +966,7 @@ func (s *Store) UnfoldEntity(ctx context.Context, et model.MergeEntity, keys ...
 // unfoldLockedTx files the songs of an album whose id is locked by their tags, where a fold of one
 // of keys, forgotten now, led them there. One that something else leads there as well stays.
 func unfoldLockedTx(ctx context.Context, tx *sql.Tx, log logger, album int64, keys map[string]bool) error {
-	songs, err := queryInt64sTx(ctx, tx, "SELECT t.item_id FROM track t "+liveMembers+" WHERE t.album_id = ? ORDER BY t.item_id", album)
+	songs, err := queryInt64sTx(ctx, tx, "SELECT t.item_id FROM track t "+liveMembers+" WHERE t.album_id = ? AND t.album_held = 0 ORDER BY t.item_id", album)
 	if err != nil {
 		return err
 	}

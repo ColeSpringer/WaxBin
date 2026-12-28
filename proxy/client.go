@@ -252,11 +252,12 @@ func (c *Client) Ping(ctx context.Context) error {
 // EditFields proxies a catalog field edit. A committed edit whose write-back
 // partially failed returns a non-nil result with the failed files; the transport
 // error stays nil, matching the local semantics where the catalog edit stands.
-func (c *Client) EditFields(ctx context.Context, itemPID model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force bool) (*EditFieldsResult, error) {
+func (c *Client) EditFields(ctx context.Context, itemPID model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force bool, album model.AlbumTarget) (*EditFieldsResult, error) {
 	var res EditFieldsResult
 	err := c.call(ctx, MethodEditFields, EditFieldsParams{
 		ItemPID: string(itemPID), Edits: edits, WriteBack: writeBack,
 		Source: string(attr.Source), Provider: attr.Provider, Lock: string(lock.Change), LockBy: lockHolder(lock.By), Force: force,
+		Album: NewAlbumTarget(album),
 	}, &res)
 	if err != nil {
 		return nil, err
@@ -267,14 +268,14 @@ func (c *Client) EditFields(ctx context.Context, itemPID model.PID, edits map[st
 // EditManyFields proxies a multi-item catalog field edit. The catalog batch is
 // atomic; per-item write-back failures come back in the result rather than as a
 // transport error, matching the local semantics.
-func (c *Client) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (*EditManyFieldsResult, error) {
+func (c *Client) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force, skipLocked bool, album model.AlbumTarget) (*EditManyFieldsResult, error) {
 	pids := make([]string, len(itemPIDs))
 	for i, p := range itemPIDs {
 		pids[i] = string(p)
 	}
 	var res EditManyFieldsResult
 	err := c.call(ctx, MethodEditManyFields, EditManyFieldsParams{
-		ItemPIDs: pids, Edits: edits, WriteBack: writeBack,
+		ItemPIDs: pids, Edits: edits, WriteBack: writeBack, Album: NewAlbumTarget(album),
 		Source: string(attr.Source), Provider: attr.Provider,
 		Lock: string(lock.Change), LockBy: lockHolder(lock.By), Force: force, SkipLocked: skipLocked,
 	}, &res)

@@ -12,7 +12,15 @@
 -- what the track's own file states of its edition: its album takes the first five from
 -- what its tracks state and its release group the last, a year, a month or a day. label
 -- and catalog_number hold every value the file states, joined with "; ". album_held marks
--- a track somebody put on an album its file does not name, which has no say in those.
+-- a track somebody put on an album its file does not name, which has no say in those, and
+-- held_own_id is the release its file named of its own then (or with none the release group),
+-- '' for none, which the track goes by again once it is off. held_key is the key of the album
+-- it was put on where a merge has taken it from there, for an unfold to give it back. gone_ids
+-- is the release and the release group, a space between them, that its file named when the row of
+-- that went, as to the trash. ids_off marks a track taken off its album meanwhile, when the file
+-- could not be written: one that comes back naming those gives them up, but for held_own_id.
+-- album_gain_db and album_peak are the ReplayGain of its album (RefreshAlbumGain), which the
+-- tracks of one rip need not share.
 CREATE TABLE track (
   item_id      INTEGER PRIMARY KEY REFERENCES playable_item(id) ON DELETE CASCADE,
   artist       TEXT    NOT NULL DEFAULT '',
@@ -43,6 +51,12 @@ CREATE TABLE track (
   country        TEXT  NOT NULL DEFAULT '',
   original_date  TEXT  NOT NULL DEFAULT '',
   album_held   INTEGER NOT NULL DEFAULT 0,
+  held_own_id  TEXT    NOT NULL DEFAULT '',
+  held_key     TEXT    NOT NULL DEFAULT '',
+  gone_ids     TEXT    NOT NULL DEFAULT '',
+  ids_off      INTEGER NOT NULL DEFAULT 0,
+  album_gain_db REAL,
+  album_peak    REAL,
   artist_id       INTEGER REFERENCES artist(id) ON DELETE SET NULL,
   album_artist_id INTEGER REFERENCES artist(id) ON DELETE SET NULL,
   album_id        INTEGER REFERENCES album(id)  ON DELETE SET NULL
@@ -51,7 +65,8 @@ CREATE INDEX track_artist          ON track(artist_sort_key);
 CREATE INDEX track_album           ON track(album);
 CREATE INDEX track_artist_id       ON track(artist_id);
 CREATE INDEX track_album_artist_id ON track(album_artist_id);
-CREATE INDEX track_album_id        ON track(album_id);
+-- An album's own tracks come off this ahead of the held ones, each in the order cataloged.
+CREATE INDEX track_album_id        ON track(album_id, album_held);
 -- Recording-MBID lookup for cross-catalog ResolveRef (the strong-id rung). Partial
 -- + COLLATE NOCASE keeps the index tiny (most tracks have no recording id) and
 -- matches the case-insensitive lookup, since MBID case is the only cross-catalog

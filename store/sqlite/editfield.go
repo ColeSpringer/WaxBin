@@ -201,6 +201,15 @@ func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []e
 		}
 	}
 	affected := newAffectedRollups()
+	// Ahead of the renames, which then see the albums these leave without them.
+	for i := range entries {
+		if entries[i].album.On == "" {
+			continue
+		}
+		if err := placeTx(ctx, tx, log, &entries[i], affected, op); err != nil {
+			return nil, err
+		}
+	}
 	if err := renameEntitiesForEditsTx(ctx, tx, log, entries, nil, nil, mergeByItems, affected, op); err != nil {
 		return nil, err
 	}
@@ -214,6 +223,13 @@ func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []e
 			if err := noteOwedEntryTx(ctx, tx, e, before[i], cleared, attr); err != nil {
 				return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
+		}
+		err = settlePlacedTx(ctx, tx, log, e, affected)
+		if e.album.Off {
+			err = takeOffAlbumTx(ctx, tx, log, e.itemID, e.pid, affected)
+		}
+		if err != nil {
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		edited = append(edited, e.pid)
 	}
@@ -243,6 +259,10 @@ type editEntry struct {
 	// They count for the pre-pass and the report, and are neither applied nor refused over a
 	// lock.
 	settled []string
+	// album is the album the edit puts the track on, or takes it off, and owns the one it is put on
+	// where it was a song of that already (placeTx).
+	album model.AlbumTarget
+	owns  int64
 	// was is how a track was filed before the batch's rename pre-pass, which has since renamed
 	// the artists its stored credits name and moved its album (buildRenameMember). It is nil
 	// for an entry that edits no key.
@@ -290,6 +310,9 @@ func collectEditEntriesTx(ctx context.Context, tx *sql.Tx, targets []editEntry, 
 		itemID, kind, err := itemIDKindByPIDTx(ctx, tx, e.pid, op)
 		if err != nil {
 			return nil, err
+		}
+		if e.album.Named() && kind != string(model.KindTrack) {
+			return nil, waxerr.New(waxerr.CodeInvalid, op, "a "+kind+" item goes on no album")
 		}
 		if err := validateEditTargetTx(ctx, tx, itemID, kind, e.writes(), force, op); err != nil {
 			// A locked field is skippable when skipLocked is set; a kind mismatch
@@ -535,6 +558,9 @@ func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits 
 // CodeLocked unless force is set; with skipLocked the locked item is skipped and
 // reported instead. A duplicate pid is CodeInvalid, since two maps for one item
 // are a caller bug rather than something to merge.
+//
+// An entry can put its track on an album, or take it off the one it is on, with its fields or
+// alone (model.AlbumTarget). Only a track goes on one, and only of its own library.
 func (s *Store) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (model.BatchEditResult, error) {
 	const op = "store.EditItemsFields"
 	var res model.BatchEditResult
@@ -557,11 +583,16 @@ func (s *Store) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit
 			return res, waxerr.New(waxerr.CodeInvalid, op, "duplicate item in batch: "+string(e.ItemPID))
 		}
 		seen[e.ItemPID] = struct{}{}
-		fields, norm, err := normalizeEdits(e.Fields, op)
-		if err != nil {
+		if err := checkAlbumTarget(e.Album, op); err != nil {
 			return res, err
 		}
-		targets = append(targets, editEntry{pid: e.ItemPID, fields: fields, norm: norm})
+		target := editEntry{pid: e.ItemPID, norm: map[string]string{}, album: e.Album}
+		if len(e.Fields) > 0 || !e.Album.Named() {
+			if target.fields, target.norm, err = normalizeEdits(e.Fields, op); err != nil {
+				return res, err
+			}
+		}
+		targets = append(targets, target)
 	}
 
 	err = s.writeTx(ctx, func(tx *sql.Tx) error {
@@ -704,6 +735,7 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 			}
 			from = &f
 		}
+		from.put = e.album.On != ""
 		if err := refileTrackTx(ctx, tx, log, itemID, *from, tr, place, affected); err != nil {
 			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -728,13 +760,22 @@ func refileTrackTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, fr
 	if err := affected.collect(ctx, tx, itemID); err != nil {
 		return err
 	}
-	keepAlbum, err := editKeepsAlbumTx(ctx, tx, itemID, from, &now, place)
+	stays, err := staysHeldTx(ctx, tx, itemID, from, now.Album)
 	if err != nil {
+		return err
+	}
+	keepAlbum := stays
+	if stays {
+		now.MBReleaseID, now.MBReleaseGroupID = "", ""
+	} else if keepAlbum, err = editKeepsAlbumTx(ctx, tx, itemID, from, &now, place); err != nil {
 		return err
 	}
 	// No prior path and no file id: an edit moves no file, so the folder the album
 	// key names is the one the item still sits in.
-	if _, err := resolveAndLinkEntities(ctx, tx, log, resolveIn{itemID: itemID, tr: now, place: place, held: from, keepAlbum: keepAlbum}, affected); err != nil {
+	if _, err := resolveAndLinkEntities(ctx, tx, log, resolveIn{itemID: itemID, tr: now, place: place, held: from, keepAlbum: keepAlbum, leaves: from.held && !stays}, affected); err != nil {
+		return err
+	}
+	if err := dropMootIDsOwedTx(ctx, tx, itemID); err != nil {
 		return err
 	}
 	if keepAlbum {
@@ -790,7 +831,7 @@ func editKeepsAlbumTx(ctx context.Context, tx *sql.Tx, itemID int64, from filing
 		return false, err
 	}
 	if from.foldKey != "" {
-		if stays, err := staysFoldedTx(ctx, tx, itemID, from.title, named, now.Album, place); err != nil || stays {
+		if stays, err := heldStaysFoldedTx(ctx, tx, itemID, from, named, now.Album, place); err != nil || stays {
 			return stays, err
 		}
 	}

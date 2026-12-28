@@ -243,6 +243,10 @@ func (b *detachBatch) detachTx(ctx context.Context, tx *sql.Tx, fileID int64) (*
 		}
 	}
 
+	if _, err := tx.ExecContext(ctx, `UPDATE track SET gone_ids = (SELECT release_mbid || ' ' || release_group_mbid FROM file WHERE id = ?1)
+		WHERE item_id IN (SELECT item_id FROM item_file WHERE file_id = ?1 AND role = 'primary')`, d.id); err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM file WHERE id = ?", d.id); err != nil {
 		return nil, err
 	}

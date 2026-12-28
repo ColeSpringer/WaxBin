@@ -499,6 +499,14 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 
+		if back != 0 {
+			left, err := dropLeftIDsTx(ctx, tx, prior, &in.Track)
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			disowned = disowned || left
+		}
+
 		// An item's primary on another file is re-pointed by a put only as
 		// arrivalTakesOverTx allows: the same audio arriving again is a copy, another
 		// encoding of the recording takes the item over by outranking a primary still on
@@ -633,7 +641,7 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 			}
 			if lockHeld, err = resolveAndLinkEntities(ctx, tx, s.log, resolveIn{itemID: itemID, tr: in.Track, place: trackPlace{path: in.File.Path},
 				priorPath: res.RelinkedFrom, fileID: fileID, held: held, ignoreLocks: !in.PreserveLocks,
-				retagged: len(anew) > 0, back: res.FileCreated}, affected); err != nil {
+				retagged: len(anew) > 0, back: res.FileCreated, restated: named != nil && !res.FileCreated}, affected); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			if err := affected.collect(ctx, tx, itemID); err != nil {
@@ -713,6 +721,13 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		res.Promoted = append(res.Promoted, o.promoted...)
+		// A song back from the trash has a say in what its album is called once it has its file, and may
+		// be all there is of it.
+		if back != 0 && !created {
+			if err := titleOfAlbumTx(ctx, tx, s.log, itemID, affected); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
 		handed := carryHandedPID(res, &itemPID, o.handed)
 		res.Absorbed = absorbedInto(o.folded, itemPID)
 		if res.ItemCreated && o.kept != "" {

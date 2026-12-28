@@ -261,7 +261,7 @@ func (s *Store) ArtistsNeedingEnrichment(ctx context.Context, opts model.EnrichQ
 // group Various Artists has by the compilation flag alone that is whoever all of its songs are by:
 // iTunes flags one artist's best-of, and any compilation of its title would answer to the other.
 var searchArtistName = `COALESCE((SELECT CASE WHEN COUNT(DISTINCT st.artist_id) = 1 AND COUNT(st.artist_id) = COUNT(*) AND MIN(` + filedByFlag("st") + `) = 1 THEN MAX(sa.name) END
-	FROM album sal JOIN track st ON st.album_id = sal.id LEFT JOIN artist sa ON sa.id = st.artist_id WHERE sal.release_group_id = rg.id), ar.name, '')`
+	FROM album sal JOIN track st ON st.album_id = sal.id AND st.album_held = 0 LEFT JOIN artist sa ON sa.id = st.artist_id WHERE sal.release_group_id = rg.id), ar.name, '')`
 
 // ReleaseGroupsNeedingEnrichment returns the next keyset page of release groups to
 // enrich, each with its primary-artist name. When includeRepFile is set it also
@@ -280,14 +280,14 @@ func (s *Store) ReleaseGroupsNeedingEnrichment(ctx context.Context, opts model.E
 	// own length from it. The fingerprint is read from the file's start, so a present track
 	// is preferred, then a whole-file one, then the first window of a rip a cue sheet carves,
 	// whose length is its own rather than the image's. An excluded item's file is never
-	// picked.
+	// picked, nor that of a track somebody put on the album, which is no sound of the group's.
 	repJoin, repCols, repArgs := "", "'', X'', 0", []any(nil)
 	if includeRepFile {
 		var outside string
 		outside, repArgs = w.outside("xf.item_id")
 		repJoin = ` LEFT JOIN item_file pf ON pf.rowid = (
 			SELECT xf.rowid FROM item_file xf
-			JOIN track xt ON xt.item_id = xf.item_id
+			JOIN track xt ON xt.item_id = xf.item_id AND xt.album_held = 0
 			JOIN album xal ON xal.id = xt.album_id
 			JOIN playable_item xp ON xp.id = xf.item_id
 			WHERE xal.release_group_id = rg.id AND xf.role = 'primary'` + outside + `

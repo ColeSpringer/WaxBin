@@ -19,17 +19,18 @@ func newDetachCmd(g *globals) *cobra.Command {
 			"or the release group above it, and onto the album its own tags and folder imply, " +
 			"leaving that album and its other members alone. Use it when one file was tagged with " +
 			"the wrong release and its album title is right; giving it another title " +
-			"(`waxbin edit PID --set album=...`) takes it off by itself. To disown the whole thing instead, clear that id with " +
-			"`waxbin entity edit album <pid> --set mbid=` or the release_group equivalent, which " +
-			"is also what an album's last member is pointed at.\n\n" +
+			"(`waxbin edit PID --set album=...`) takes it off by itself. An album's only track takes the album " +
+			"along: that gives up its id, and keeps its star and a cover somebody chose. A track that " +
+			"`waxbin edit --on-album` put on the album comes off it too. To disown the whole thing instead, clear that id with " +
+			"`waxbin entity edit album <pid> --set mbid=` or the release_group equivalent.\n\n" +
 			"A member's linkage comes from the tags on its file, so a catalog-only detach lasts " +
 			"until the next scan re-resolves the item: that is its next retag, move, or content " +
 			"change, and not every scan (a byte-identical `scan --force` re-resolves nothing). " +
 			"--write-back strips MUSICBRAINZ_ALBUMID from the file, and MUSICBRAINZ_RELEASEGROUPID " +
 			"when the member left its release group too, which makes the detach durable. A file " +
 			"that never named the id, such as one enrichment matched with its tag writes off, " +
-			"owes nothing. A member whose own tags and folder put it on an album that holds its " +
-			"id in its column alone is refused, since the detach would leave it where it is.\n\n" +
+			"owes nothing. One of several members whose own tags and folder put it on the album " +
+			"is refused, since the detach would leave it where it is.\n\n" +
 			"A song that a locked mbid keeps on its album, while another program has written another " +
 			"release into its file, goes to the album that names. The file is right then, and nothing " +
 			"is stripped from it.\n\n" +
@@ -87,6 +88,12 @@ func newDetachCmd(g *globals) *cobra.Command {
 					rep.ItemPID, rep.OldAlbumPID)
 				return nil
 			}
+			if rep.NewAlbumPID == rep.OldAlbumPID {
+				// Its only track, which took it along, or one put on it that its own names keep there.
+				fmt.Fprintf(out(cmd), "detached %s, and it is on album %s still, by its own names (release group %s)\n",
+					rep.ItemPID, rep.NewAlbumPID, rep.NewReleaseGroupPID)
+				return nil
+			}
 			fmt.Fprintf(out(cmd), "detached %s from album %s onto album %s (release group %s)\n",
 				rep.ItemPID, rep.OldAlbumPID, rep.NewAlbumPID, rep.NewReleaseGroupPID)
 			return nil
@@ -99,8 +106,8 @@ func newDetachCmd(g *globals) *cobra.Command {
 
 // detachHint names the command that does what a refused detach of item asks for instead, ""
 // when none does. A server's answer carries the refusal's reason and words alone, so the
-// album and release group the item sits under are read here, and the words, which name the
-// release group only where it holds the id, say which of the two to clear.
+// album and release group the item sits under are read here. The words name the release group only
+// where its id is what ties the item, and clearing that would take it off every album of the group.
 func detachHint(cmd *cobra.Command, g *globals, item model.PID, refusal error) string {
 	reason := waxerr.ReasonOf(refusal)
 	switch reason {
@@ -109,7 +116,7 @@ func detachHint(cmd *cobra.Command, g *globals, item model.PID, refusal error) s
 	case model.ReasonDetachFolded:
 		return "`waxbin entity folds album` lists the key its folder folded under, and " +
 			"`waxbin entity unfold album <key> --re-resolve` takes that folder back out"
-	case model.ReasonDetachOwnTags, model.ReasonDetachLastMember:
+	case model.ReasonDetachOwnTags:
 	default:
 		return ""
 	}
@@ -122,11 +129,10 @@ func detachHint(cmd *cobra.Command, g *globals, item model.PID, refusal error) s
 	if err != nil {
 		return ""
 	}
-	holder, pid := model.MergeAlbum, it.AlbumPID
 	if it.ReleaseGroupPID != "" && strings.Contains(refusal.Error(), string(it.ReleaseGroupPID)) {
-		holder, pid = model.MergeReleaseGroup, it.ReleaseGroupPID
+		return ""
 	}
-	return fmt.Sprintf("clear the id with `waxbin entity edit %s %s --set mbid=`", holder, pid)
+	return fmt.Sprintf("clear the id with `waxbin entity edit album %s --set mbid=`", it.AlbumPID)
 }
 
 // detachDurabilityWarning returns the caveat to print after a detach, or "" when there is

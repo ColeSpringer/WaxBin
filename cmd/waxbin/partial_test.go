@@ -53,7 +53,7 @@ func TestPartialRunsSayWhatFailed(t *testing.T) {
 	g := &globals{jsonOut: true}
 	for name, print := range map[string]func(cmd *cobra.Command, err error) error{
 		"edit": func(cmd *cobra.Command, err error) error {
-			return printBatchEditResult(cmd, g, &waxbin.BatchEditResult{Edited: []model.PID{"i1"}}, err)
+			return printBatchEditResult(cmd, g, &waxbin.BatchEditResult{Edited: []model.PID{"i1"}}, nil, false, err)
 		},
 		"credit": func(cmd *cobra.Command, err error) error {
 			return printCreditBatchResult(cmd, g, &waxbin.CreditBatchResult{

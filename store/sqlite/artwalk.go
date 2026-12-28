@@ -114,18 +114,18 @@ const (
 	artOwnFronts = `SELECT am.entity_id, ` + artHitCols + ` FROM art_map am
 		WHERE am.entity_type = ? AND am.role = 'front' AND am.entity_id IN ` + inArray
 
-	// The cover of the album's earliest-cataloged member that has a real one, else the
-	// earliest member's placeholder, which is flagged, with the member's item id. The
-	// members come off their index in that order, so the read stops at the first cover and
-	// looks past it for a real one only when it is a placeholder, and the pick stays on a
-	// member through a change of its cover.
+	// The cover of the album's earliest-cataloged member that has a real one, those held on the album
+	// (track.album_held) after its own, else the earliest member's placeholder, which is flagged,
+	// with the member's item id. The members come off their index in that order, so the read stops
+	// at the first cover and looks past it for a real one only when it is a placeholder, and the
+	// pick stays on a member through a change of its cover.
 	artDerivedFronts = `SELECT a.value, ` + artHitCols + `, ` + placeholderOf + `am.source_hash), am.entity_id
 		FROM json_each(?) a
 		JOIN art_map am ON am.rowid = (SELECT CASE WHEN f.stand_in THEN COALESCE(
-				(SELECT tm.rowid` + albumMemberFronts + `a.value AND NOT ` + placeholderOf + `tm.source_hash) ORDER BY t.item_id LIMIT 1),
+				(SELECT tm.rowid` + albumMemberFronts + `a.value AND NOT ` + placeholderOf + `tm.source_hash) ORDER BY t.album_held, t.item_id LIMIT 1),
 				f.rid) ELSE f.rid END
 			FROM (SELECT tm.rowid AS rid, ` + placeholderOf + `tm.source_hash) AS stand_in` + albumMemberFronts + `a.value
-				ORDER BY t.item_id LIMIT 1) f)`
+				ORDER BY t.album_held, t.item_id LIMIT 1) f)`
 
 	artGenreFronts = `SELECT g.item_id, ` + artHitCols + ` FROM (
 			SELECT ig.item_id AS item_id, MIN(ig.genre_id) AS genre_id FROM item_genre ig

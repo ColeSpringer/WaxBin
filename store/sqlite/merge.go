@@ -347,6 +347,12 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 				}
 			}
 		}
+		if et == model.MergeAlbum {
+			// The key the loser's held songs go back to it by, should the merge be undone.
+			if _, err := tx.ExecContext(ctx, "UPDATE track SET held_key = ? WHERE album_id = ? AND album_held = 1 AND held_key = '' AND item_id IN "+inArray, key, sid, idArray(follow.movers)); err != nil {
+				return nil, err
+			}
+		}
 		for _, key := range rep.Folds {
 			if err := writeFoldTx(ctx, tx, et, key, survivorPID, spelling, false); err != nil {
 				return nil, err
@@ -381,6 +387,11 @@ func mergeEntityTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 
 	if err := follow.owe(ctx, tx, et, sid); err != nil {
 		return nil, err
+	}
+	if fold && et == model.MergeAlbum {
+		if err := follow.oweOwnIDsTx(ctx, tx, survivorPID); err != nil {
+			return nil, err
+		}
 	}
 	if et == model.MergeArtist && !leaveIdentity {
 		if err := oweMergedArtistIDTx(ctx, tx, sid, credited, values.gone, values.by); err != nil {
@@ -490,6 +501,27 @@ func (f *mergeFollowers) owe(ctx context.Context, tx *sql.Tx, et model.MergeEnti
 			if err := idsFollowTrackTx(ctx, tx, id, 0, nil, step.which); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// oweOwnIDsTx has the songs of both sides of an album merge that name no release in their files owe
+// the ids that the others' name. Only the fold the merge leaves has them on one album, which a
+// catalog built from the files anew would not know. A song that names a release of its own keeps it.
+func (f *mergeFollowers) oweOwnIDsTx(ctx context.Context, tx *sql.Tx, album model.PID) error {
+	ids, err := ownReleaseIDs(ctx, tx, album)
+	if err != nil || ids.Release == "" {
+		return err
+	}
+	for _, song := range slices.Concat(f.movers, f.own) {
+		if names, err := statedReleaseIDsTx(ctx, tx, song); err != nil {
+			return err
+		} else if names.Release != "" {
+			continue
+		}
+		if err := oweIDsTx(ctx, tx, song, 0, ids); err != nil {
+			return err
 		}
 	}
 	return nil

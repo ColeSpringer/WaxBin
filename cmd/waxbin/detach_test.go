@@ -116,7 +116,7 @@ func TestDetachAgainSaysItStripped(t *testing.T) {
 // alone.
 func TestARefusedDetachIsHinted(t *testing.T) {
 	t.Parallel()
-	const albumID, groupID, laterID = "71717171-7171-4171-8171-717171717171", "72727272-7272-4272-8272-727272727272", "73737373-7373-4373-8373-737373737373"
+	const groupID, laterID = "72727272-7272-4272-8272-727272727272", "73737373-7373-4373-8373-737373737373"
 	id := func(desc, value string) []testaudio.TXXXFrame {
 		return []testaudio.TXXXFrame{{Desc: desc, Value: value}}
 	}
@@ -135,8 +135,9 @@ func TestARefusedDetachIsHinted(t *testing.T) {
 				{"Edited/1.mp3", "Edited", "Edited", nil},
 				{"Kept/1.mp3", "Kept", "Kept", nil},
 				{"Merged/1.mp3", "Merged", "Merged", nil},
-				{"Single/1.mp3", "Single", "Single", id("MusicBrainz Album Id", albumID)},
-				{"Grouped/1.mp3", "Grouped", "Grouped", id("MusicBrainz Release Group Id", groupID)},
+				{"Shared/1.mp3", "Shared", "Shared", nil},
+				{"Shared/2.mp3", "Shared Two", "Shared", nil},
+				{"Edited/2.mp3", "Edited Two", "Edited", nil},
 				{"Pair/1.mp3", "Pair", "Pair", id("MusicBrainz Album Id", "74747474-7474-4474-8474-747474747474")},
 				{"Pair/2.mp3", "Pair Two", "Pair", id("MusicBrainz Album Id", "74747474-7474-4474-8474-747474747474")},
 			} {
@@ -148,8 +149,8 @@ func TestARefusedDetachIsHinted(t *testing.T) {
 				t.Fatal(err)
 			}
 			items, err := lib.Query(ctx, query.New(query.EntityItems).Build(), "")
-			if err != nil || len(items) != 10 {
-				t.Fatalf("items = %d (err %v), want 10", len(items), err)
+			if err != nil || len(items) != 11 {
+				t.Fatalf("items = %d (err %v), want 11", len(items), err)
 			}
 			by := map[string]*model.ItemView{}
 			for _, it := range items {
@@ -171,8 +172,7 @@ func TestARefusedDetachIsHinted(t *testing.T) {
 			run("entity", "edit", "album", album("Edited"), "--set", "mbid="+laterID)
 			run("merge", "album", album("Kept"), album("Merged"))
 			run("entity", "edit", "album", album("Kept"), "--set", "mbid=75757575-7575-4575-8575-757575757575")
-			// An album keyed on its group's id that holds a release id too is tied by the group.
-			run("entity", "edit", "album", album("Grouped"), "--set", "mbid=76767676-7676-4676-8676-767676767676")
+			run("entity", "edit", "release_group", string(by["Shared"].ReleaseGroupPID), "--set", "mbid="+groupID, "--write-back")
 			run("detach", string(by["Pair"].PID))
 
 			for _, c := range []struct {
@@ -185,8 +185,7 @@ func TestARefusedDetachIsHinted(t *testing.T) {
 				{"Plain", model.ReasonDetachNoID, ""},
 				{"Edited", model.ReasonDetachOwnTags, "`waxbin entity edit album " + album("Edited") + " --set mbid=`"},
 				{"Merged", model.ReasonDetachFolded, "`waxbin entity unfold album <key> --re-resolve`"},
-				{"Single", model.ReasonDetachLastMember, "`waxbin entity edit album " + album("Single") + " --set mbid=`"},
-				{"Grouped", model.ReasonDetachLastMember, "`waxbin entity edit release_group " + string(by["Grouped"].ReleaseGroupPID) + " --set mbid=`"},
+				{"Shared", model.ReasonDetachOwnTags, ""}, // clearing its group's id would take it off every album there
 				{"Pair", model.ReasonDetachStripOwed, "`waxbin detach " + string(by["Pair"].PID) + " --write-back`"},
 			} {
 				_, err := runLibraryCmd(t, db, false, "detach", string(by[c.title].PID))
@@ -201,5 +200,32 @@ func TestARefusedDetachIsHinted(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDetachOfAnOnlyTrackSaysItsAlbumWentAlong: the album is the same one after, and off its release.
+func TestDetachOfAnOnlyTrackSaysItsAlbumWentAlong(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+	writeTestFile(t, filepath.Join(root, "Single", "1.mp3"), testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: "Single", Artist: "Alpha", AlbumArtist: "Alpha",
+		Album: "Single", Track: 1, Audio: testaudio.AudioWithSeed(31), TXXX: []testaudio.TXXXFrame{{Desc: "MusicBrainz Album Id", Value: "71717171-7171-4171-8171-717171717171"}}}))
+	lib := openCLILib(t, ctx, db, root, false)
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := lib.Query(ctx, query.New(query.EntityItems).Build(), "")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items = %d (err %v), want 1", len(items), err)
+	}
+	if err := lib.Close(); err != nil {
+		t.Fatal(err)
+	}
+	text, err := runLibraryCmd(t, db, false, "detach", string(items[0].PID), "--write-back")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "detached " + string(items[0].PID) + ", and it is on album " + string(items[0].AlbumPID) + " still"; !strings.Contains(text, want) {
+		t.Errorf("detach printed %q, want %q in it", text, want)
 	}
 }

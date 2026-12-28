@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -127,10 +128,10 @@ func TestDetachMovesMemberToHeuristicAlbum(t *testing.T) {
 	assertVerifyClean(t, st)
 }
 
-// TestDetachRefusesLastMember: detaching the only member would leave the identified
-// album curated, pid intact, and empty, which is the ghost the scan reconciliation
-// exists to avoid. The refusal points at the whole-album escape hatch instead.
-func TestDetachRefusesLastMember(t *testing.T) {
+// TestDetachOfAnOnlyTrackTakesItsAlbumAlong: the album an only track leaves would be empty, so the
+// row goes with it. It keeps its pid and a cover somebody chose, and gives up its id, the row that
+// says who gave it, the cover fetched by it and the marker of its match.
+func TestDetachOfAnOnlyTrackTakesItsAlbumAlong(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	ctx := context.Background()
@@ -141,19 +142,81 @@ func TestDetachRefusesLastMember(t *testing.T) {
 		genre: "Rock", year: 2001, mbRelease: relMBID,
 	})
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
-	albumPID := scalarStr(t, st, "SELECT pid FROM album")
+	albumPID, rgPID := model.PID(scalarStr(t, st, "SELECT pid FROM album")), model.PID(scalarStr(t, st, "SELECT pid FROM release_group"))
+	if err := st.LockEntityFields(ctx, model.MergeAlbum, albumPID, model.Attribution{Source: model.SourceUser}, "mbid"); err != nil {
+		t.Fatal(err)
+	}
 
 	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid, false)
-	wantRefusal(t, err, model.ReasonDetachLastMember, model.DetachRefusal{ItemPID: pid, AlbumPID: model.PID(albumPID),
-		ReleaseGroupPID: model.PID(scalarStr(t, st, "SELECT pid FROM release_group")), Holder: model.MergeAlbum}, model.PID(albumPID))
-	if rep != nil {
-		t.Errorf("refused detach returned %+v, want no report", rep)
+	if err != nil {
+		t.Fatalf("detach: %v", err)
 	}
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {
-		t.Errorf("album rows after the refusal = %d, want 1", n)
+	if want := (model.DetachReport{ItemPID: pid, OldAlbumPID: albumPID, NewAlbumPID: albumPID, NewReleaseGroupPID: rgPID}); *rep != want {
+		t.Errorf("report = %+v, want %+v", *rep, want)
 	}
-	if k := scalarStr(t, st, "SELECT match_key FROM album"); k != "mbid:"+relMBID {
-		t.Errorf("album match_key = %q, want it untouched", k)
+	wantKey := identity.AlbumKey("", identity.ReleaseGroupKey("", identity.MatchKey("Alpha"), "Solo"), 0, "/lib/Alpha/Solo")
+	if got := scalarStr(t, st, "SELECT match_key || ' ' || COALESCE(mbid, '-') || ' ' || pid FROM album"); got != wantKey+" - "+string(albumPID) {
+		t.Errorf("album = %q, want the one row keyed %q with no id", got, wantKey)
+	}
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_curation WHERE entity_type = 'album'"); n != 0 {
+		t.Errorf("%d rows about the album's fields are left, want none", n)
+	}
+	if s, ok := stripOn(t, st, model.OwedAlbumMBID, memberFile(t, st, pid)); !ok || !s.All {
+		t.Errorf("album strip = %+v, want the whole tag", s)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestDetachOfAnOnlyTrackWithNoAlbumTitle: a file tagged with a release id and no album title groups
+// on nothing without the id, so its album stays behind empty, for the orphan sweep.
+func TestDetachOfAnOnlyTrackWithNoAlbumTitle(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	putTrack(t, st, lib.ID, trackSpec{path: "/lib/Alpha/Solo/01.flac", essence: "e1", content: "c1", title: "T1", artist: "Alpha",
+		mbRelease: "55555555-5555-5555-5555-555555555555", mbReleaseGroup: "56565656-5656-5656-5656-565656565656"})
+	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
+	albumPID := model.PID(scalarStr(t, st, "SELECT pid FROM album"))
+	rep, err := st.DetachItemFromMBIDAlbum(context.Background(), pid, false)
+	if err != nil {
+		t.Fatalf("detach: %v", err)
+	}
+	if want := (model.DetachReport{ItemPID: pid, OldAlbumPID: albumPID}); *rep != want {
+		t.Errorf("report = %+v, want %+v", *rep, want)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestDetachOfAnOnlyTrackOffALockedAlbum: another program has written another release into the only
+// file of an album whose id is locked. The detach takes the album there, lock and all behind it.
+func TestDetachOfAnOnlyTrackOffALockedAlbum(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	const was, now = "55555555-5555-5555-5555-555555555555", "57575757-5757-5757-5757-575757575757"
+	song := trackSpec{path: "/lib/Alpha/Solo/01.flac", essence: "e1", content: "c1", title: "T1", artist: "Alpha", albumArt: "Alpha", album: "Solo", mbRelease: was}
+	putTrack(t, st, lib.ID, song)
+	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
+	albumPID := model.PID(scalarStr(t, st, "SELECT pid FROM album"))
+	if err := st.LockEntityFields(ctx, model.MergeAlbum, albumPID, model.Attribution{Source: model.SourceUser}, "mbid"); err != nil {
+		t.Fatal(err)
+	}
+	song.content, song.mbRelease, song.preserveLocks = "c2", now, true
+	putTrack(t, st, lib.ID, song)
+	if got := scalarStr(t, st, "SELECT mbid FROM album"); got != was {
+		t.Fatalf("the locked album has the id %q; the test's premise is gone", got)
+	}
+	rep, err := st.DetachItemFromMBIDAlbum(ctx, pid, false)
+	if err != nil {
+		t.Fatalf("detach: %v", err)
+	}
+	if rep.NewAlbumPID != albumPID {
+		t.Errorf("report = %+v, want album %s to have gone along", rep, albumPID)
+	}
+	if got := scalarStr(t, st, "SELECT match_key || ' ' || COALESCE(mbid, '-') FROM album WHERE pid = ?", string(albumPID)); got != "mbid:"+now+" "+now {
+		t.Errorf("album = %q, want it on the release its file names", got)
+	}
+	if s, ok := stripOn(t, st, model.OwedAlbumMBID, memberFile(t, st, pid)); ok {
+		t.Errorf("album strip = %+v, want none: the file is right", s)
 	}
 	assertVerifyClean(t, st)
 }
@@ -225,29 +288,47 @@ func TestDetachMovesReleaseGroupKeyedMember(t *testing.T) {
 	assertVerifyClean(t, st)
 }
 
-// TestDetachRefusesLastMemberOfGroupKeyedAlbum: the last-member refusal holds for the
-// group-keyed shape too, and names the hatch that fits it, which is the release group's
-// own mbid rather than the album's, whether or not the album holds one in its column.
-func TestDetachRefusesLastMemberOfGroupKeyedAlbum(t *testing.T) {
+// TestDetachOfAnOnlyTrackLeavesItsGroup: the only track of an album keyed on its release group's id
+// takes the album out of that group into one of its names, whether or not the album holds a release
+// id in its column. The group and its other albums keep theirs.
+func TestDetachOfAnOnlyTrackLeavesItsGroup(t *testing.T) {
 	t.Parallel()
-	st, lib := entityFixture(t)
-	ctx := context.Background()
-	const rgMBID = "88888888-8888-8888-8888-888888888888"
-	putTrack(t, st, lib.ID, trackSpec{
-		path: "/lib/Alpha/Solo/01.flac", essence: "e1", content: "c1",
-		title: "T1", artist: "Alpha", albumArt: "Alpha", album: "Solo",
-		genre: "Rock", year: 2001, mbReleaseGroup: rgMBID,
-	})
-	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
-	rgPID, albumPID := model.PID(scalarStr(t, st, "SELECT pid FROM release_group")), model.PID(scalarStr(t, st, "SELECT pid FROM album"))
-	want := model.DetachRefusal{ItemPID: pid, AlbumPID: albumPID, ReleaseGroupPID: rgPID, Holder: model.MergeReleaseGroup}
-
-	_, err := st.DetachItemFromMBIDAlbum(ctx, pid, false)
-	wantRefusal(t, err, model.ReasonDetachLastMember, want, albumPID, rgPID)
-	enrichAlbumID(t, st, albumPID, "89898989-8989-8989-8989-898989898989")
-	_, err = st.DetachItemFromMBIDAlbum(ctx, pid, false)
-	wantRefusal(t, err, model.ReasonDetachLastMember, want, albumPID, rgPID)
-	assertVerifyClean(t, st)
+	for _, matched := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the album matched %v", matched), func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			ctx := context.Background()
+			const rgMBID = "88888888-8888-8888-8888-888888888888"
+			for i, title := range []string{"Solo", "Solo (Live)"} {
+				putTrack(t, st, lib.ID, trackSpec{path: fmt.Sprintf("/lib/Alpha/%d/01.flac", i), essence: fmt.Sprint("e", i), content: fmt.Sprint("c", i),
+					title: fmt.Sprint("T", i), artist: "Alpha", albumArt: "Alpha", album: title, year: 2001, mbReleaseGroup: rgMBID})
+			}
+			pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T0'"))
+			rgPID := scalarStr(t, st, "SELECT pid FROM release_group")
+			albumPID := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE title = 'Solo'"))
+			if matched {
+				enrichAlbumID(t, st, albumPID, "89898989-8989-8989-8989-898989898989")
+			}
+			rep, err := st.DetachItemFromMBIDAlbum(ctx, pid, false)
+			if err != nil {
+				t.Fatalf("detach: %v", err)
+			}
+			if rep.OldAlbumPID != albumPID || rep.NewAlbumPID != albumPID || string(rep.NewReleaseGroupPID) == rgPID || rep.NewReleaseGroupPID == "" {
+				t.Errorf("report = %+v, want album %s out of group %s", rep, albumPID, rgPID)
+			}
+			if got := scalarStr(t, st, "SELECT COALESCE(al.mbid, '-') || ' ' || rg.match_key FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(albumPID)); got !=
+				"- "+identity.ReleaseGroupKey("", identity.MatchKey("Alpha"), "Solo") {
+				t.Errorf("album and group = %q, want no id and a group of the names", got)
+			}
+			if got := scalarStr(t, st, "SELECT rg.pid || ' ' || rg.match_key FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.title = 'Solo (Live)'"); got != rgPID+" mbid:"+rgMBID {
+				t.Errorf("the other album's group = %q, want %s as it was", got, rgPID)
+			}
+			if s, ok := stripOn(t, st, model.OwedReleaseGroupMBID, memberFile(t, st, pid)); !ok || !s.All {
+				t.Errorf("group strip = %+v, want the whole tag", s)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
 }
 
 // TestDetachRefusesHeuristicAlbum: a member of an album keyed on tags and folder already
@@ -628,9 +709,9 @@ func TestDetachPaysAStripWhereItsOwnTagsKeepTheMember(t *testing.T) {
 	}
 }
 
-// TestDetachOfAnEnrichedSinglesTrackNamesTheAlbum: the only member of an album holding its
-// id in its column alone is refused, and the refusal names that album's clear.
-func TestDetachOfAnEnrichedSinglesTrackNamesTheAlbum(t *testing.T) {
+// TestDetachOfAMatchedSingleUndoesTheMatch: the only member of an album holding its id in its column
+// alone, whose file names nothing, has the album give the id up and owes no strip.
+func TestDetachOfAMatchedSingleUndoesTheMatch(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	putTrack(t, st, lib.ID, trackSpec{path: "/lib/Alpha/Single/01.flac", essence: "e1", content: "c1", title: "T1",
@@ -638,7 +719,61 @@ func TestDetachOfAnEnrichedSinglesTrackNamesTheAlbum(t *testing.T) {
 	album := model.PID(scalarStr(t, st, "SELECT pid FROM album"))
 	enrichAlbumID(t, st, album, "67686768-6768-6768-6768-676867686768")
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item"))
-	_, err := st.DetachItemFromMBIDAlbum(context.Background(), pid, false)
-	wantRefusal(t, err, model.ReasonDetachOwnTags, model.DetachRefusal{ItemPID: pid, AlbumPID: album,
-		ReleaseGroupPID: model.PID(scalarStr(t, st, "SELECT pid FROM release_group")), Holder: model.MergeAlbum}, album)
+	rep, err := st.DetachItemFromMBIDAlbum(context.Background(), pid, false)
+	if err != nil {
+		t.Fatalf("detach: %v", err)
+	}
+	if rep.OldAlbumPID != album || rep.NewAlbumPID != album {
+		t.Errorf("report = %+v, want album %s left and kept", rep, album)
+	}
+	if got := scalarStr(t, st, "SELECT COALESCE(mbid, '-') || ' ' || (SELECT COUNT(*) FROM entity_curation) || ' ' || (SELECT COUNT(*) FROM file_diagnostic WHERE strip <> '') FROM album"); got != "- 0 0" {
+		t.Errorf("id, rows about it and strips = %q, want none of each", got)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestDetachPastAFoldOfNames: a song tied to its album by the release its file names has names that
+// are folded into the album as well, as an edit leaves them. A fold for the song alone goes with it.
+// One that another song of its folder rests on leads it back, and the refusal blames no merge.
+func TestDetachPastAFoldOfNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another song rests on it %v", shared), func(t *testing.T) {
+			t.Parallel()
+			st, lib, albumID, albumPID, _, rgPID, _, _ := detachFixture(t, "4c4c4c4c-4c4c-4c4c-4c4c-4c4c4c4c4c4c")
+			song := trackSpec{path: "/lib/Beta/Solo/01.flac", essence: "e3", content: "c3", title: "T3", artist: "Beta", albumArt: "Beta", album: "Solo", mbRelease: "4c4c4c4c-4c4c-4c4c-4c4c-4c4c4c4c4c4c"}
+			putTrack(t, st, lib.ID, song)
+			key := identity.AlbumKey("", identity.ReleaseGroupKey("", identity.MatchKey("Beta"), "Solo"), 0, "/lib/Beta/Solo")
+			if _, err := st.wdb().ExecContext(ctx, "INSERT INTO entity_fold(entity_type, key, entity_pid, created_at, name, named) VALUES ('album', ?, ?, 1, 'Solo', 1)", key, albumPID); err != nil {
+				t.Fatal(err)
+			}
+			if shared {
+				song.path, song.essence, song.content, song.title, song.mbRelease = "/lib/Beta/Solo/02.flac", "e4", "c4", "T4", ""
+				putTrack(t, st, lib.ID, song)
+			}
+			pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T3'"))
+			if got := memberAlbumID(t, st, pid); got != albumID {
+				t.Fatalf("the song is on album %d; the test's premise is gone", got)
+			}
+			rep, err := st.DetachItemFromMBIDAlbum(ctx, pid, false)
+			if shared {
+				wantRefusal(t, err, model.ReasonDetachFolded, model.DetachRefusal{ItemPID: pid, AlbumPID: model.PID(albumPID), ReleaseGroupPID: model.PID(rgPID), Holder: model.MergeAlbum}, model.PID(albumPID))
+				if strings.Contains(err.Error(), "merge") {
+					t.Errorf("refusal %q blames a merge, where there was none", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := scalarStr(t, st, "SELECT match_key FROM album WHERE pid = ?", string(rep.NewAlbumPID)); got != key {
+				t.Errorf("the song landed on %q, want an album of its names", got)
+			}
+			if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_fold"); n != 0 {
+				t.Errorf("%d folds are left, want none", n)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
 }

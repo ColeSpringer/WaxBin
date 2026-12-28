@@ -51,10 +51,10 @@ func newAffectedRollups() *affectedRollups {
 const albumRungFront = `SELECT al.pid, COALESCE(
 		(SELECT am.source_hash FROM art_map am WHERE am.entity_type = 'album' AND am.entity_id = al.id AND am.role = 'front'),
 		(SELECT CASE WHEN f.stand_in THEN COALESCE(
-				(SELECT tm.source_hash` + albumMemberFronts + `al.id AND NOT ` + placeholderOf + `tm.source_hash) ORDER BY t.item_id LIMIT 1),
+				(SELECT tm.source_hash` + albumMemberFronts + `al.id AND NOT ` + placeholderOf + `tm.source_hash) ORDER BY t.album_held, t.item_id LIMIT 1),
 				'placeholder ' || f.hash) ELSE f.hash END
 			FROM (SELECT tm.source_hash AS hash, ` + placeholderOf + `tm.source_hash) AS stand_in` + albumMemberFronts + `al.id
-				ORDER BY t.item_id LIMIT 1) f), '')
+				ORDER BY t.album_held, t.item_id LIMIT 1) f), '')
 	FROM album al WHERE al.id = ?`
 
 // watchAlbum notes what an album draws before the write changes its members or their

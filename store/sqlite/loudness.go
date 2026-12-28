@@ -17,11 +17,12 @@ func (s *Store) LoudnessByItem(ctx context.Context, itemPID model.PID) (*model.L
 	const op = "store.LoudnessByItem"
 	var l model.Loudness
 	var integrated, trackGain, trackPeak, albumGain, albumPeak sql.NullFloat64
-	err := s.rdb().QueryRowContext(ctx, `SELECT l.integrated_lufs, l.track_gain_db, l.track_peak, l.album_gain_db, l.album_peak
+	err := s.rdb().QueryRowContext(ctx, `SELECT l.integrated_lufs, l.track_gain_db, l.track_peak, t.album_gain_db, t.album_peak
 		FROM loudness l
 		JOIN file f ON f.id = l.file_id AND f.essence_hash = l.essence_hash
 		JOIN item_file pf ON pf.file_id = l.file_id AND pf.role = 'primary'
 		JOIN playable_item pi ON pi.id = pf.item_id
+		LEFT JOIN track t ON t.item_id = pi.id
 		WHERE pi.pid = ?`, string(itemPID)).Scan(&integrated, &trackGain, &trackPeak, &albumGain, &albumPeak)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, waxerr.New(waxerr.CodeNotFound, op, "no loudness for item: "+string(itemPID))
@@ -46,21 +47,25 @@ func (s *Store) CountLoudness(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-// ReplayGainWriteback returns every track item's current ReplayGain measurement
-// paired with its primary file's on-disk state, for the post-analysis tag
-// write-back pass. Only essence-current rows are returned (the join filters stale
-// measurements), and only track items (ReplayGain is the music use case; a
-// standalone track has a NULL album gain, so HasAlbum=false).
+// ReplayGainWriteback returns the current ReplayGain measurement of every file that is
+// a track's primary, with its on-disk state, for the post-analysis tag write-back pass.
+// Only essence-current rows are returned (the join filters stale measurements), and only
+// track items (ReplayGain is the music use case; a standalone track has a NULL album
+// gain, so HasAlbum=false). A rip is one file however many tracks it holds, and takes the
+// album gain of the album most of them are on.
 func (s *Store) ReplayGainWriteback(ctx context.Context) ([]model.ReplayGainRow, error) {
 	const op = "store.ReplayGainWriteback"
 	rows, err := s.rdb().QueryContext(ctx, `SELECT f.pid, f.library_id, f.path, COALESCE(f.container,''), COALESCE(f.codec,''),
-			f.size, f.mtime_ns, l.track_gain_db, COALESCE(l.track_peak, 0), l.album_gain_db, COALESCE(l.album_peak, 0)
+			f.size, f.mtime_ns, l.track_gain_db, COALESCE(l.track_peak, 0), t.album_gain_db, COALESCE(t.album_peak, 0)
 		FROM loudness l
 		JOIN file f ON f.id = l.file_id AND f.essence_hash = l.essence_hash
 		JOIN library flib ON flib.id = f.library_id AND flib.read_only = 0
 		JOIN item_file pf ON pf.file_id = l.file_id AND pf.role = 'primary'
 		JOIN playable_item pi ON pi.id = pf.item_id
-		WHERE pi.kind = 'track' AND l.track_gain_db IS NOT NULL`)
+		JOIN track t ON t.item_id = pi.id
+		WHERE pi.kind = 'track' AND l.track_gain_db IS NOT NULL
+		ORDER BY f.id, (SELECT COUNT(*) FROM item_file jf JOIN track jt ON jt.item_id = jf.item_id
+			WHERE jf.file_id = f.id AND jf.role = 'primary' AND jt.album_id IS t.album_id) DESC, pi.id`)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
@@ -72,6 +77,9 @@ func (s *Store) ReplayGainWriteback(ctx context.Context) ([]model.ReplayGainRow,
 		if err := rows.Scan(&r.FilePID, &r.LibraryID, &r.Path, &r.Container, &r.Codec, &r.Size, &r.MTimeNS,
 			&r.TrackGainDB, &r.TrackPeak, &albumGain, &r.AlbumPeak); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if len(out) > 0 && out[len(out)-1].FilePID == r.FilePID {
+			continue
 		}
 		r.HasAlbum = albumGain.Valid
 		r.AlbumGainDB = albumGain.Float64
@@ -182,7 +190,7 @@ func (s *Store) LoadPeaks(ctx context.Context, itemPID model.PID) (*model.PeaksD
 }
 
 // RefreshAlbumGain recomputes album ReplayGain from current per-file loudness and
-// writes album_gain_db/album_peak back to each track's loudness row. Album gain
+// writes it to each track (track.album_gain_db, album_peak). Album gain
 // is -10*log10(duration-weighted mean of 10^(-track_gain/10)); using track gains
 // makes the reference loudness cancel out. Album peak is the loudest track peak.
 func (s *Store) RefreshAlbumGain(ctx context.Context) error {
@@ -200,9 +208,9 @@ func (s *Store) RefreshAlbumGain(ctx context.Context) error {
 	// Read every current loudness row, plus its album membership and existing
 	// album gain. Rows with a NULL album_id are included so tracks that left an
 	// album get cleared.
-	rows, err := s.rdb().QueryContext(ctx, `SELECT l.file_id, pi.pid, t.album_id,
+	rows, err := s.rdb().QueryContext(ctx, `SELECT l.file_id, pi.id, pi.pid, t.album_id,
 			l.track_gain_db, COALESCE(l.track_peak,0), COALESCE(f.duration_ms,0),
-			l.album_gain_db, l.album_peak
+			t.album_gain_db, t.album_peak
 		FROM loudness l
 		JOIN file f ON f.id = l.file_id AND f.essence_hash = l.essence_hash
 		JOIN item_file pf ON pf.file_id = l.file_id AND pf.role = 'primary'
@@ -223,7 +231,7 @@ func (s *Store) RefreshAlbumGain(ctx context.Context) error {
 	seenFileInAlbum := map[[2]int64]bool{}
 	for rows.Next() {
 		var e albumEntry
-		if err := rows.Scan(&e.fileID, &e.itemPID, &e.albumID, &e.gainDB, &e.peak, &e.duration,
+		if err := rows.Scan(&e.fileID, &e.itemID, &e.itemPID, &e.albumID, &e.gainDB, &e.peak, &e.duration,
 			&e.curGain, &e.curPeak); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -266,8 +274,8 @@ func (s *Store) RefreshAlbumGain(ctx context.Context) error {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx,
-				"UPDATE loudness SET album_gain_db = ?, album_peak = ? WHERE file_id = ?",
-				want, wantPeak, e.fileID); err != nil {
+				"UPDATE track SET album_gain_db = ?, album_peak = ? WHERE item_id = ?",
+				want, wantPeak, e.itemID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			// Album ReplayGain is consumer-visible. Emit a matching change_log row so
@@ -291,6 +299,7 @@ func nullFloatEq(a, b sql.NullFloat64) bool {
 
 type albumEntry struct {
 	fileID   int64
+	itemID   int64
 	itemPID  model.PID
 	albumID  sql.NullInt64
 	gainDB   float64

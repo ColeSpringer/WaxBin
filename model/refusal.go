@@ -18,18 +18,19 @@ const (
 	ReasonDetachNotTrack waxerr.Reason = "detach_not_track" // a book or an episode
 	ReasonDetachNoAlbum  waxerr.Reason = "detach_no_album"
 	ReasonDetachNoID     waxerr.Reason = "detach_no_id" // no MusicBrainz id ties it to its album
-	// The item would stay where it is: its own tags and folder put it on the album, which
-	// holds its id in its column alone, or lead back to it through a merge's fold.
+	// The item would stay where it is: its own tags and folder put it on the album, beside other
+	// songs, or lead back to it through a fold, a merge's or one other songs of the album rest on.
 	ReasonDetachOwnTags waxerr.Reason = "detach_own_tags"
 	ReasonDetachFolded  waxerr.Reason = "detach_folded"
 	// ReasonDetachStripOwed is an item that would stay for either of those or for want of an
 	// id, whose files still name an id the catalog gave up: a detach with write-back strips it.
 	ReasonDetachStripOwed waxerr.Reason = "detach_strip_owed"
-	// ReasonDetachLastMember is the album's only item, whose leaving would empty the album:
-	// the id is cleared from the whole Holder instead.
-	ReasonDetachLastMember waxerr.Reason = "detach_last_member"
-	ReasonDetachUnmoved    waxerr.Reason = "detach_unmoved" // the re-resolve left it on its album
+	ReasonDetachUnmoved   waxerr.Reason = "detach_unmoved" // the re-resolve left it on its album
 )
+
+// ReasonAlbumOtherLibrary is an edit that puts a track on an album whose songs are in another
+// library than its own (AlbumTarget, CodeInvalid).
+const ReasonAlbumOtherLibrary waxerr.Reason = "album_other_library"
 
 // DetachRefusal is the cause of a detach's refusal: the item, the album and release group it
 // sits under, each empty where there is none, and which of the two holds the MusicBrainz id

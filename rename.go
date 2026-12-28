@@ -145,7 +145,7 @@ func (l *Library) writeBackRename(ctx context.Context, entityPID model.PID,
 		credits[e.ItemPID] = append(credits[e.ItemPID], creditRoleEdit{role: e.Role, names: e.Names})
 	}
 	if err := l.batchWriteBack(&out, func(pid model.PID) error {
-		return l.writeBackItemEdits(ctx, "waxbin.RenameEntity", pid, byItem[pid], credits[pid], nil, false)
+		return l.writeBackItemEdits(ctx, "waxbin.RenameEntity", pid, byItem[pid], credits[pid], nil, false, model.AlbumTarget{})
 	}); err != nil {
 		return err
 	}

@@ -71,3 +71,72 @@ func TestAlbumGainDedupsSharedRipFile(t *testing.T) {
 		t.Errorf("album gain = %.3f dB, want %.3f dB (rip file weighted once, not per virtual track)", l.AlbumGainDB, wantGain)
 	}
 }
+
+// TestAlbumGainOfARipOnTwoAlbums: a rip's tracks are on two albums, as when one is put on another.
+// Each has the gain of its own, a second pass changes nothing, and the rip's one file is written once,
+// with the gain of the album most of its tracks are on.
+func TestAlbumGainOfARipOnTwoAlbums(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	track := func(no, from, to int) model.VirtualTrack {
+		return model.VirtualTrack{
+			Item:  model.PlayableItem{Kind: model.KindTrack, State: model.StatePresent, Title: "R", IdentityKey: identity.VirtualTrackKey("erip", no, int64(from))},
+			Track: model.Track{Artist: "Band", ArtistSort: model.SortKey("Band"), AlbumArtist: "Band", Album: "Album", TrackNo: no}, StartFrames: int64(from), EndFrames: int64(to),
+		}
+	}
+	rip, err := st.PutScannedVirtualTracks(ctx, model.PutScannedVirtualTracksInput{
+		LibraryID: lib.ID,
+		File: model.File{Path: []byte("/lib/Band/Album/rip.flac"), DisplayPath: "/lib/Band/Album/rip.flac", RelPath: []byte("rip.flac"), Kind: model.FileAudio,
+			Size: 5, MTimeNS: 1, ContentHash: "crip", EssenceHash: "erip", DurationMS: 100, ScanState: model.ScanIndexed},
+		Tracks: []model.VirtualTrack{track(1, 0, 3), track(2, 3, 5), track(3, 5, 8)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := putTrack(t, st, lib.ID, trackSpec{path: "/lib/Band/Other/01.flac", essence: "eo", content: "co", title: "O", artist: "Band", albumArt: "Band", album: "Other", durationMS: 100})
+	putLoudness(t, st, rip.FilePID, "erip", -6, 0.8)
+	putLoudness(t, st, other.FilePID, "eo", -12, 0.5)
+	v, err := st.ItemByPID(ctx, other.ItemPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first of the rip's tracks, which any order would read first or last.
+	first := model.PID(scalarStr(t, st, "SELECT pi.pid FROM playable_item pi JOIN track t ON t.item_id = pi.id WHERE t.track_no = 1 AND t.album = 'Album'"))
+	rest := model.PID(scalarStr(t, st, "SELECT pi.pid FROM playable_item pi JOIN track t ON t.item_id = pi.id WHERE t.track_no = 2 AND t.album = 'Album'"))
+	if _, err := st.EditItemsFields(ctx, []model.ItemFieldEdit{{ItemPID: first, Album: model.AlbumTarget{On: v.AlbumPID}}}, model.Attribution{}, model.LockWrite{}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	both := -10 * math.Log10((math.Pow(10, 0.6)+math.Pow(10, 1.2))/2)
+	head := int64(0)
+	for pass := range 3 {
+		if err := st.RefreshAlbumGain(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for pid, want := range map[model.PID]float64{first: both, rest: -6, other.ItemPID: both} {
+			if l, err := st.LoudnessByItem(ctx, pid); err != nil || !l.HasAlbum || math.Abs(l.AlbumGainDB-want) > 0.01 {
+				t.Errorf("pass %d: album gain = %+v (err %v), want %.2f", pass, l, err, want)
+			}
+		}
+		now, err := st.LatestChangeSeq(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pass > 0 && now != head {
+			t.Errorf("pass %d logged %d changes, want none", pass, now-head)
+		}
+		head = now
+	}
+	rows, err := st.ReplayGainWriteback(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("%d files to write, want 2", len(rows))
+	}
+	for _, r := range rows {
+		if want := map[model.PID]float64{rip.FilePID: -6, other.FilePID: both}[r.FilePID]; !r.HasAlbum || math.Abs(r.AlbumGainDB-want) > 0.01 {
+			t.Errorf("file %s is to be written album gain %.2f, want %.2f", r.Path, r.AlbumGainDB, want)
+		}
+	}
+}

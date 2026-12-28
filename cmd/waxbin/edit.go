@@ -9,6 +9,7 @@ import (
 
 	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/proxy"
 	"github.com/colespringer/waxbin/waxerr"
 	"github.com/spf13/cobra"
 )
@@ -28,6 +29,8 @@ func newEditCmd(g *globals) *cobra.Command {
 		dryRun     bool
 		assumeYes  bool
 		skipLocked bool
+		onAlbum    string
+		offAlbum   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "edit [<pid> ...] --set field=value [--set field=value ...]",
@@ -44,7 +47,14 @@ func newEditCmd(g *globals) *cobra.Command {
 			"--batch applies a per-item edit map instead: a JSON array of {\"itemPid\": ..., " +
 			"\"fields\": {...}} entries (\"-\" reads stdin), each item getting its own values, all " +
 			"applied in one atomic catalog transaction. It excludes pids, --set, and the selection " +
-			"flags, and honors the same preview gate.\n\n" +
+			"flags, and honors the same preview gate. An entry can carry \"album\": {\"on\": \"<album pid>\"} or " +
+			"{\"off\": true}, with its fields or in their place.\n\n" +
+			"--on-album puts tracks on the album with that pid, whatever folder they lie in, with the fields set or alone. " +
+			"They stay there when their files are read again, moved or organized, while the album keeps the title, year and artist " +
+			"its own songs give it. With --write-back their files take the MusicBrainz ids that the album's own files name. " +
+			"--off-album takes them off again, or off the release a MusicBrainz id ties them to, and files them by their names and " +
+			"folder; with --write-back the album's ids come off their files, which without it put them back at a later scan. An album title that is neither the track's nor the " +
+			"album's takes a track off too. The album has to be in the track's library.\n\n" +
 			"Track fields: title, title_sort, artist, album_artist, album, album_sort, composer, composer_sort, " +
 			"comment, genre, year, track_no, track_total, disc_no, disc_total, bpm, isrc, mbid, compilation, media. " +
 			"A track_no or disc_no edited past a total it does not name clears that total, unless the total is locked. " +
@@ -62,18 +72,26 @@ func newEditCmd(g *globals) *cobra.Command {
 				qf.kind != "" || qf.source != "" || qf.year != 0 || rulePath != ""
 			opts := waxbin.EditOptions{
 				WriteBack: writeBack, Lock: lockChange(noLock, keepLock), Force: force, SkipLocked: skipLocked,
+				Album: model.AlbumTarget{On: model.PID(onAlbum), Off: offAlbum},
+			}
+
+			if cmd.Flags().Changed("on-album") && strings.TrimSpace(onAlbum) == "" {
+				return waxerr.New(waxerr.CodeInvalid, "edit", "--on-album names no album; --off-album takes a track off the one it is on")
 			}
 
 			if batchPath != "" {
-				if len(args) > 0 || len(sets) > 0 || hasSelection {
-					return waxerr.New(waxerr.CodeInvalid, "edit", "--batch is exclusive with pids, --set, and the selection flags")
+				if len(args) > 0 || len(sets) > 0 || hasSelection || opts.Album.Named() {
+					return waxerr.New(waxerr.CodeInvalid, "edit", "--batch is exclusive with pids, --set, --on-album, --off-album, and the selection flags")
 				}
 				return runMapBatchEdit(cmd, g, batchPath, opts, dryRun, assumeYes)
 			}
 
-			edits, err := parseSetFlags(sets)
-			if err != nil {
-				return err
+			var edits map[string]string
+			if len(sets) > 0 || !opts.Album.Named() {
+				var err error
+				if edits, err = parseSetFlags(sets); err != nil {
+					return err
+				}
 			}
 			if len(args) > 0 && hasSelection {
 				return waxerr.New(waxerr.CodeInvalid, "edit", "give explicit pids or selection filters, not both")
@@ -116,6 +134,9 @@ func newEditCmd(g *globals) *cobra.Command {
 	f.BoolVar(&keepLock, "keep-lock", false, keepLockUsage("the edited fields"))
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")
 	f.BoolVar(&force, "force", false, "override a locked field, or the locked credit that fills it")
+	f.StringVar(&onAlbum, "on-album", "", "put the tracks on the album with this pid and hold them there")
+	f.BoolVar(&offAlbum, "off-album", false, "take the tracks off the album they were put on, or an id ties them to")
+	cmd.MarkFlagsMutuallyExclusive("on-album", "off-album")
 	// Selection flags (mirror the query command).
 	f.StringVar(&qf.title, "title", "", "select items whose title matches (substring)")
 	f.StringVar(&qf.artist, "artist", "", "select items whose artist matches (substring)")
@@ -142,10 +163,93 @@ func runSingleEdit(cmd *cobra.Command, g *globals, pid model.PID, edits map[stri
 	}
 	defer m.Close()
 
+	if !opts.Album.Named() {
+		if err := surfaceWriteBack(cmd, m.EditFields(ctx(cmd), pid, edits, opts)); err != nil {
+			return err
+		}
+		return reportProvenance(cmd, g, m, pid)
+	}
+	one := []model.PID{pid}
+	was, err := itemsNow(cmd, g, one)
+	if err != nil {
+		return err
+	}
 	if err := surfaceWriteBack(cmd, m.EditFields(ctx(cmd), pid, edits, opts)); err != nil {
 		return err
 	}
-	return reportProvenance(cmd, g, m, pid)
+	items, err := itemsNow(cmd, g, one)
+	if err != nil {
+		return err
+	}
+	before, now := was[pid], items[pid]
+	if opts.Album.Off {
+		if err := warnStripsOwed(cmd, g, one, opts.WriteBack); err != nil {
+			return err
+		}
+	}
+	if !g.jsonOut {
+		w := out(cmd)
+		switch {
+		case opts.Album.On != "":
+			fmt.Fprintf(w, "put %s on album %s\n", pid, opts.Album.On)
+		case now.AlbumPID == "":
+			fmt.Fprintf(w, "%s is on no album\n", pid)
+		case now.AlbumPID != before.AlbumPID:
+			fmt.Fprintf(w, "%s is on album %s now, by its own names\n", pid, now.AlbumPID)
+		case now.AlbumMBID != before.AlbumMBID || now.ReleaseGroupMBID != before.ReleaseGroupMBID:
+			fmt.Fprintf(w, "%s took album %s off its release with it, as the only song of its own\n", pid, now.AlbumPID)
+		default:
+			fmt.Fprintf(w, "%s stays on album %s, where its own names or a merge have it\n", pid, now.AlbumPID)
+		}
+	}
+	return reportProvenanceOn(cmd, g, m, pid, &now.AlbumPID)
+}
+
+// itemsNow reads items as the catalog has them, by pid.
+func itemsNow(cmd *cobra.Command, g *globals, pids []model.PID) (map[model.PID]*model.ItemView, error) {
+	lib, _, err := g.openRead(cmd)
+	if err != nil {
+		return nil, err
+	}
+	defer lib.Close()
+	views, err := lib.GetMany(ctx(cmd), pids)
+	if err != nil {
+		return nil, err
+	}
+	by := make(map[model.PID]*model.ItemView, len(views))
+	for _, v := range views {
+		by[v.PID] = v
+	}
+	for _, pid := range pids {
+		if by[pid] == nil {
+			by[pid] = &model.ItemView{PID: pid}
+		}
+	}
+	return by, nil
+}
+
+// warnStripsOwed says which of the tracks taken off an album have files that name its release still,
+// as a scan that reads them again goes by.
+func warnStripsOwed(cmd *cobra.Command, g *globals, pids []model.PID, writeBack bool) error {
+	lib, _, err := g.openRead(cmd)
+	if err != nil {
+		return err
+	}
+	defer lib.Close()
+	owing, err := lib.ReleaseStripsOwed(ctx(cmd), pids)
+	if err != nil {
+		return err
+	}
+	for _, pid := range owing {
+		if writeBack {
+			fmt.Fprintf(errOut(cmd), "warning: the strip of %s did not land, so its file names the release still, and its "+
+				"next retag, move, or content change links it there again\n", pid)
+			continue
+		}
+		fmt.Fprintf(errOut(cmd), "warning: the file of %s names the release still, so its next retag, move, or content change "+
+			"links it there again; repeat this with --off-album --write-back to strip it\n", pid)
+	}
+	return nil
 }
 
 // resolveEditTargets returns the pids to edit: the explicit args, or the items a
@@ -186,6 +290,12 @@ func runBatchEdit(cmd *cobra.Command, g *globals, targets []model.PID, edits map
 	}
 	defer m.Close()
 
+	placed := map[model.PID]model.AlbumTarget{}
+	if opts.Album.Named() {
+		for _, pid := range targets {
+			placed[pid] = opts.Album
+		}
+	}
 	res, err := m.EditManyFields(ctx(cmd), targets, edits, opts)
 	// The catalog batch is atomic and, on a non-nil error, already committed (the error
 	// is a post-commit write-back failure such as a canceled context). Surface which
@@ -193,16 +303,17 @@ func runBatchEdit(cmd *cobra.Command, g *globals, targets []model.PID, edits map
 	// The result is nil only when the whole call failed (or over a proxy that cannot
 	// convey a partial result).
 	if res != nil {
-		if perr := printBatchEditResult(cmd, g, res, err); err == nil {
+		if perr := printBatchEditResult(cmd, g, res, placed, opts.WriteBack, err); err == nil {
 			err = perr
 		}
 	}
 	return err
 }
 
-// loadBatchEdits reads a per-item edit map: a JSON array of {"itemPid", "fields"}
-// entries, from a file or stdin ("-"). The shape matches the proxy's edit_batch
-// wire entries, so one document drives the CLI and an embedder's client alike.
+// loadBatchEdits reads a per-item edit map: a JSON array of {"itemPid", "fields", "album"}
+// entries, from a file or stdin ("-"). An entry names fields, an album or both. The shape
+// matches the proxy's edit_batch wire entries, so one document drives the CLI and an
+// embedder's client alike.
 // Beyond the document shape, the loader also rejects a repeated itemPid, since
 // the engine refuses that unconditionally and a dry-run listing both entries as
 // applicable would mislead. Everything needing the catalog (field validity per
@@ -219,10 +330,7 @@ func loadBatchEdits(cmd *cobra.Command, path string) ([]model.ItemFieldEdit, err
 	if err != nil {
 		return nil, waxerr.Wrapf(waxerr.CodeIO, "edit --batch", err, "reading %s", path)
 	}
-	var entries []struct {
-		ItemPID string            `json:"itemPid"`
-		Fields  map[string]string `json:"fields"`
-	}
+	var entries []proxy.ItemFieldsEdit
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return nil, waxerr.Wrapf(waxerr.CodeInvalid, "edit --batch", err, "parse batch document")
 	}
@@ -235,14 +343,17 @@ func loadBatchEdits(cmd *cobra.Command, path string) ([]model.ItemFieldEdit, err
 		if e.ItemPID == "" {
 			return nil, waxerr.New(waxerr.CodeInvalid, "edit --batch", fmt.Sprintf("batch entry %d has no itemPid", i))
 		}
-		if len(e.Fields) == 0 {
+		if e.Album != nil && !e.Album.Target().Named() {
+			return nil, waxerr.New(waxerr.CodeInvalid, "edit --batch", fmt.Sprintf("batch entry %d (%s) has an album that says neither on nor off", i, e.ItemPID))
+		}
+		if len(e.Fields) == 0 && e.Album == nil {
 			return nil, waxerr.New(waxerr.CodeInvalid, "edit --batch", fmt.Sprintf("batch entry %d (%s) has no fields", i, e.ItemPID))
 		}
 		if first, dup := seen[e.ItemPID]; dup {
 			return nil, waxerr.New(waxerr.CodeInvalid, "edit --batch", fmt.Sprintf("batch entries %d and %d both name item %s; give each item one map", first, i, e.ItemPID))
 		}
 		seen[e.ItemPID] = i
-		out[i] = model.ItemFieldEdit{ItemPID: model.PID(e.ItemPID), Fields: e.Fields}
+		out[i] = model.ItemFieldEdit{ItemPID: model.PID(e.ItemPID), Fields: e.Fields, Album: e.Album.Target()}
 	}
 	return out, nil
 }
@@ -261,17 +372,13 @@ func runMapBatchEdit(cmd *cobra.Command, g *globals, batchPath string, opts waxb
 			if !dryRun {
 				fmt.Fprintln(errOut(cmd), "re-run with --yes to apply (or --dry-run to preview)")
 			}
-			type entry struct {
-				ItemPID model.PID         `json:"itemPid"`
-				Fields  map[string]string `json:"fields"`
-			}
-			entries := make([]entry, len(edits))
+			entries := make([]proxy.ItemFieldsEdit, len(edits))
 			for i, e := range edits {
-				entries[i] = entry{e.ItemPID, e.Fields}
+				entries[i] = proxy.ItemFieldsEdit{ItemPID: string(e.ItemPID), Fields: e.Fields, Album: proxy.NewAlbumTarget(e.Album)}
 			}
 			return printJSON(cmd, struct {
-				Entries []entry `json:"entries"`
-				Applied bool    `json:"applied"`
+				Entries []proxy.ItemFieldsEdit `json:"entries"`
+				Applied bool                   `json:"applied"`
 			}{Entries: entries})
 		}
 		if !dryRun {
@@ -280,7 +387,16 @@ func runMapBatchEdit(cmd *cobra.Command, g *globals, batchPath string, opts waxb
 		}
 		fmt.Fprintf(out(cmd), "%d item(s) in the batch:\n", len(edits))
 		for _, e := range edits {
-			fmt.Fprintf(out(cmd), "  %s (%d field(s))\n", e.ItemPID, len(e.Fields))
+			var does []string
+			if len(e.Fields) > 0 {
+				does = append(does, fmt.Sprintf("%d field(s)", len(e.Fields)))
+			}
+			if e.Album.On != "" {
+				does = append(does, "onto album "+string(e.Album.On))
+			} else if e.Album.Off {
+				does = append(does, "off its album")
+			}
+			fmt.Fprintf(out(cmd), "  %s (%s)\n", e.ItemPID, strings.Join(does, ", "))
 		}
 		return nil
 	}
@@ -290,11 +406,17 @@ func runMapBatchEdit(cmd *cobra.Command, g *globals, batchPath string, opts waxb
 		return err
 	}
 	defer m.Close()
+	placed := map[model.PID]model.AlbumTarget{}
+	for _, e := range edits {
+		if e.Album.Named() {
+			placed[e.ItemPID] = e.Album
+		}
+	}
 	res, err := m.EditItemsFields(ctx(cmd), edits, opts)
 	// Same contract as runBatchEdit: the catalog batch already committed when res is
 	// non-nil beside an error, so report what was edited before returning it.
 	if res != nil {
-		if perr := printBatchEditResult(cmd, g, res, err); err == nil {
+		if perr := printBatchEditResult(cmd, g, res, placed, opts.WriteBack, err); err == nil {
 			err = perr
 		}
 	}
@@ -305,8 +427,10 @@ func runMapBatchEdit(cmd *cobra.Command, g *globals, batchPath string, opts waxb
 // edited count, any skipped locked items, and the per-item write-back warnings. A
 // failure after the catalog batch committed rides in the JSON as its error member. Warnings follow
 // the result's Edited order rather than map order, so two runs of the same
-// batch print identically.
-func printBatchEditResult(cmd *cobra.Command, g *globals, res *waxbin.BatchEditResult, failure error) error {
+// batch print identically. placed is what the batch did to the album of each item it says so for: the
+// JSON names the one that is on now, and a file that still names the release it is off gets a warning.
+// The batch has been applied by then, so a failure to read them is a warning too.
+func printBatchEditResult(cmd *cobra.Command, g *globals, res *waxbin.BatchEditResult, placed map[model.PID]model.AlbumTarget, writeBack bool, failure error) error {
 	if !g.jsonOut {
 		w := out(cmd)
 		fmt.Fprintf(w, "edited %d item(s)\n", len(res.Edited))
@@ -326,15 +450,45 @@ func printBatchEditResult(cmd *cobra.Command, g *globals, res *waxbin.BatchEditR
 			fmt.Fprintf(errOut(cmd), "warning: on-disk tag write-back skipped for %s (%s): %s\n", pid, f.Path, f.Reason)
 		}
 	}
+	var put, off []model.PID
+	for _, pid := range res.Edited {
+		if t, ok := placed[pid]; ok {
+			put = append(put, pid)
+			if t.Off {
+				off = append(off, pid)
+			}
+		}
+	}
+	unread := func(err error) {
+		fmt.Fprintf(errOut(cmd), "warning: the edit was applied, but the albums the items are on could not be read: %v\n", err)
+	}
+	if len(off) > 0 {
+		if err := warnStripsOwed(cmd, g, off, writeBack); err != nil {
+			unread(err)
+			put = nil
+		}
+	}
 	if !g.jsonOut {
 		return nil
 	}
+	var albums map[model.PID]model.PID
+	if len(put) > 0 {
+		if items, err := itemsNow(cmd, g, put); err != nil {
+			unread(err)
+		} else {
+			albums = make(map[model.PID]model.PID, len(put))
+			for _, pid := range put {
+				albums[pid] = items[pid].AlbumPID
+			}
+		}
+	}
 	return printJSON(cmd, struct {
-		Edited  []model.PID `json:"edited"`
-		Skipped []model.PID `json:"skipped"`
-		Applied bool        `json:"applied"`
-		Error   string      `json:"error,omitempty"`
-	}{append([]model.PID{}, res.Edited...), append([]model.PID{}, res.Skipped...), true, errText(failure)})
+		Edited  []model.PID             `json:"edited"`
+		Skipped []model.PID             `json:"skipped"`
+		Albums  map[model.PID]model.PID `json:"albums,omitempty"`
+		Applied bool                    `json:"applied"`
+		Error   string                  `json:"error,omitempty"`
+	}{append([]model.PID{}, res.Edited...), append([]model.PID{}, res.Skipped...), albums, true, errText(failure)})
 }
 
 // parseSetFlags parses repeated field=value flags into an edit map. It needs at least

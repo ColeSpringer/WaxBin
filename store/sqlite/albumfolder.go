@@ -35,7 +35,7 @@ import (
 // and the last of them makes the two one unless they are different releases.
 func albumFollowsFileTx(ctx context.Context, tx *sql.Tx, log logger, fileID int64, from, to []byte) error {
 	songs, err := queryInt64sTx(ctx, tx, `SELECT t.item_id FROM item_file jf JOIN track t ON t.item_id = jf.item_id
-		WHERE jf.file_id = ? AND jf.role = 'primary' AND t.album_id IS NOT NULL ORDER BY t.item_id`, fileID)
+		WHERE jf.file_id = ? AND jf.role = 'primary' AND t.album_id IS NOT NULL AND NOT `+guestTrack+` ORDER BY t.item_id`, fileID)
 	if err != nil || len(songs) == 0 {
 		return err
 	}
@@ -115,6 +115,13 @@ func (m *albumMove) takeKeyTx(ctx context.Context, tx *sql.Tx, log logger, al *r
 	if err != nil {
 		return err
 	}
+	pinned, _, err := heldTrackTx(ctx, tx, song)
+	if err != nil {
+		return err
+	}
+	if pinned {
+		names = own // of an album all of whose songs are held, whose key they take along
+	}
 	stays := held == "" // keyed on its release id, which no move changes
 	if !stays {
 		if stays, err = m.holdsFileTx(ctx, tx, al.id, held); err != nil {
@@ -132,6 +139,9 @@ func (m *albumMove) takeKeyTx(ctx context.Context, tx *sql.Tx, log logger, al *r
 		holder, err := keyHolderTx(ctx, tx, model.MergeAlbum, key, al.id)
 		if err != nil {
 			return err
+		}
+		if holder != "" && pinned {
+			return nil
 		}
 		if holder == "" && (stays || !follows) {
 			m.sp.name = al.title
@@ -188,6 +198,9 @@ func (m *albumMove) joinTx(ctx context.Context, tx *sql.Tx, al *rekeyAlbum, key 
 	holder, err := keyHolderTx(ctx, tx, model.MergeAlbum, key, al.id)
 	if err != nil || holder == "" {
 		return err
+	}
+	if holds, err := holdsSongsTx(ctx, tx, al.id); err != nil || holds {
+		return err // it stands for the songs somebody put on it
 	}
 	var id int64
 	if err := tx.QueryRowContext(ctx, "SELECT id FROM album WHERE pid = ?", string(holder)).Scan(&id); err != nil {
@@ -310,6 +323,11 @@ func (m *albumMove) leaveTx(ctx context.Context, tx *sql.Tx, albumID int64) erro
 	if _, err := tx.ExecContext(ctx, "DELETE"+there, albumID, left); err != nil {
 		return err
 	}
+	// The songs held on an album merged here go by its key (track.held_key), wherever its own went.
+	if _, err := tx.ExecContext(ctx, `UPDATE track SET held_key = substr(held_key, 1, length(held_key) - length(?2)) || ?3
+		WHERE album_id = ?1 AND album_held = 1 AND substr(held_key, -length(?2)) = ?2`, albumID, left, "\x1f"+m.to); err != nil {
+		return err
+	}
 	return groupUnfoldedTx(ctx, tx, albumID, m.affected)
 }
 
@@ -317,10 +335,21 @@ func (m *albumMove) leaveTx(ctx context.Context, tx *sql.Tx, albumID int64) erro
 // songs added last first, which an organize working through an album in order moves last, so
 // that a large album is not read whole for each of its files.
 func (m *albumMove) holdsFileTx(ctx context.Context, tx *sql.Tx, albumID int64, folder string) (bool, error) {
+	// Those held on the album count where it has no other (guestTrack), asked apart so that both reads
+	// come off the index in order.
+	for _, which := range []string{"t.album_held = 0", "t.album_held = 1 AND NOT " + ownSibling} {
+		if holds, err := m.holdsAnyTx(ctx, tx, albumID, folder, which); err != nil || holds {
+			return holds, err
+		}
+	}
+	return false, nil
+}
+
+func (m *albumMove) holdsAnyTx(ctx context.Context, tx *sql.Tx, albumID int64, folder, which string) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT f.path FROM track t
 		JOIN playable_item pi ON pi.id = t.item_id AND pi.state = 'present'
 		JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary'
-		JOIN file f ON f.id = jf.file_id WHERE t.album_id = ? ORDER BY t.item_id DESC`, albumID)
+		JOIN file f ON f.id = jf.file_id WHERE t.album_id = ? AND `+which+` ORDER BY t.item_id DESC`, albumID)
 	if err != nil {
 		return false, err
 	}
@@ -388,13 +417,14 @@ func foldSongTx(ctx context.Context, tx *sql.Tx, pid model.PID, key, title strin
 // it has, and its key and its release group with it. A scan calls it where a file read under
 // another title is on the album it was on, by a release id or the same key, since nothing else
 // says that the album is called otherwise now. tr is that song at place, as the scan has it. The
-// title of songs that a fold holds, as a merge leaves them, is not the album's and has no say.
+// title of songs that a fold holds, as a merge leaves them, or that somebody put there is not the
+// album's and has no say.
 func titleFollowsFilesTx(ctx context.Context, tx *sql.Tx, log logger, albumID int64, tr model.Track, place trackPlace, albumArtistID int64, affected *affectedRollups) error {
 	al, err := loadRekeyAlbumTx(ctx, tx, albumID)
 	if err != nil || al == nil || tr.Album == "" || tr.Album == al.title {
 		return err
 	}
-	const songs = "FROM track t " + liveMembers + " WHERE t.album_id = ?1 AND t.album <> ''"
+	const songs = "FROM track t " + liveMembers + " WHERE t.album_id = ?1 AND t.album_held = 0 AND t.album <> ''"
 	var stated bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 "+songs+" AND t.album = ?2)", albumID, al.title).Scan(&stated); err != nil || stated {
 		return err
@@ -444,11 +474,20 @@ func titleFollowsFilesTx(ctx context.Context, tx *sql.Tx, log logger, albumID in
 	return groupFollowsTitleTx(ctx, tx, log, al, tr, named.group, albumArtistID, affected)
 }
 
+// titleOfAlbumTx is titleFollowsRestTx for the album a track is on, if any.
+func titleOfAlbumTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, affected *affectedRollups) error {
+	albums, err := queryInt64sTx(ctx, tx, "SELECT album_id FROM track WHERE item_id = ? AND album_id IS NOT NULL", itemID)
+	if err != nil || len(albums) == 0 {
+		return err
+	}
+	return titleFollowsRestTx(ctx, tx, log, albums[0], affected)
+}
+
 // titleFollowsRestTx is titleFollowsFilesTx for the album a song has just left, by the songs
 // still on it: the one that went may have been the last to state the title it has. It reads
 // the first of them that no fold holds there, since a song merged into it has no say.
 func titleFollowsRestTx(ctx context.Context, tx *sql.Tx, log logger, albumID int64, affected *affectedRollups) error {
-	const songs = "FROM track t " + liveMembers + " JOIN album al ON al.id = t.album_id WHERE t.album_id = ? AND t.album <> ''"
+	const songs = "FROM track t " + liveMembers + " JOIN album al ON al.id = t.album_id WHERE t.album_id = ? AND t.album_held = 0 AND t.album <> ''"
 	var stated bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 "+songs+" AND t.album = al.title)", albumID).Scan(&stated); err != nil || stated {
 		return err
@@ -523,7 +562,7 @@ func groupFollowsTitleTx(ctx context.Context, tx *sql.Tx, log logger, al *rekeyA
 		}
 	}
 	var stated bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM album al JOIN track t ON t.album_id = al.id "+liveMembers+` WHERE al.release_group_id = ?1 AND t.album = ?2)`,
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM album al JOIN track t ON t.album_id = al.id "+liveMembers+` WHERE al.release_group_id = ?1 AND t.album_held = 0 AND t.album = ?2)`,
 		group.id, group.title).Scan(&stated); err != nil || stated {
 		return err
 	}
@@ -588,6 +627,7 @@ func relocateAlbumKeysTx(ctx context.Context, tx *sql.Tx, libID int64, oldRoot, 
 	for _, q := range []struct{ read, write string }{
 		{"SELECT match_key FROM album", "UPDATE OR IGNORE album SET match_key = ? WHERE match_key = ?"},
 		{"SELECT key FROM entity_fold WHERE entity_type = 'album'", "UPDATE OR IGNORE entity_fold SET key = ? WHERE entity_type = 'album' AND key = ?"},
+		{"SELECT DISTINCT held_key FROM track WHERE held_key <> ''", "UPDATE track SET held_key = ? WHERE held_key = ?"},
 	} {
 		keys, err := queryColumnTx[string](ctx, tx, q.read)
 		if err != nil {

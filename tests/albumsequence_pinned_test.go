@@ -487,3 +487,81 @@ func TestAlbumSequenceIdentifiedOverItsMergedSongs(t *testing.T) {
 		{Kind: "album id", Songs: []string{"f2-2"}, Release: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f00"},
 	})
 }
+
+// TestAlbumSequenceTaggedWithAReleaseBesideItsGroup: songs of a merged album name their release group
+// alone, and are given a release of it by another program. No fold of the group in a folder one was
+// organized into is left, whichever is read last.
+func TestAlbumSequenceTaggedWithAReleaseBesideItsGroup(t *testing.T) {
+	t.Parallel()
+	x := []string{"X", "AC/DC"}
+	runSequence(t, "by-artist", false, []seqFile{
+		{Folder: "f0", Title: "f0-0", Artists: []string{"AC/DC", "Tyler, The Creator"}, Album: "Hits", Group: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e00"},
+		{Folder: "f0", Title: "f0-1", Artists: []string{"Tyler, The Creator"}, Album: "Hits", Group: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e00"},
+		{Folder: "f0", Title: "f0-2", Artists: []string{"AC/DC"}, Album: "Hits", Group: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e00"},
+		{Folder: "f1", Title: "f1-0", Artists: []string{"Beta"}, Album: "Two", Compilation: true, Release: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f01"},
+		{Folder: "f1", Title: "f1-1", Artists: []string{"Beta"}, Album: "Two", Compilation: true, Release: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f01"},
+		{Folder: "f2", Title: "f2-0", Artists: []string{"X"}, AlbumArtist: "X", AlbumArtists: x, Album: "One", Group: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e02"},
+		{Folder: "f2", Title: "f2-1", Artists: []string{"X"}, AlbumArtist: "X", AlbumArtists: x, Album: "One", Group: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e02"},
+		{Folder: "f2", Title: "f2-2", Artists: []string{"X (feat. The X)"}, AlbumArtist: "X", AlbumArtists: x, Album: "One", Group: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e02"},
+	}, []seqStep{
+		{Kind: "merge album", Songs: []string{"f0-0", "f2-1"}},
+		{Kind: "organize", Songs: []string{"f2-1"}},
+		{Kind: "edit", Songs: []string{"f0-0"}, Field: "album", Value: "One"},
+		{Kind: "organize", Songs: []string{"f0-0"}},
+		{Kind: "tag", Songs: []string{"f2-0"}, Release: "8bb27a5f-5c0c-4b5f-9a5e-0f8d9f3f002d", Group: "8bb27a5f-5c0c-4b5f-9a5e-0f8d9f3f0e2d"},
+		{Kind: "merge album", Songs: []string{"f1-1", "f0-1"}},
+		{Kind: "edit", Songs: []string{"f0-0", "f0-1", "f0-2", "f1-0", "f1-1", "f2-1", "f2-2"}, Field: "album_artist", Value: "Tyler, The Creator"},
+		{Kind: "tag", Songs: []string{"f0-0", "f0-1", "f0-2", "f1-0", "f1-1", "f2-1", "f2-2"}, Release: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f00", Group: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e00"},
+	})
+}
+
+// TestAlbumSequenceHeldSongTaggedOntoAnotherAlbum: another program gives the last own song of an album
+// and the one put on it the release of a third. The album goes there whichever of them is read last.
+func TestAlbumSequenceHeldSongTaggedOntoAnotherAlbum(t *testing.T) {
+	t.Parallel()
+	runSequence(t, "waxbin-native", true, []seqFile{
+		{Folder: "f0", Title: "f0-0", Artists: []string{"Alpha"}, AlbumArtist: "Alpha", Album: "Two", Release: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f00", Group: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e00"},
+		{Folder: "f0", Title: "f0-1", Artists: []string{"Alpha"}, AlbumArtist: "Alpha", Album: "Two"},
+		{Folder: "f0", Title: "f0-2", Artists: []string{"Alpha"}, AlbumArtist: "Alpha", Album: "Two"},
+		{Folder: "f1", Title: "f1-0", Artists: []string{"Tyler, The Creator"}, Album: "One"},
+		{Folder: "f1", Title: "f1-1", Artists: []string{"Tyler, The Creator"}, Album: "One"},
+		{Folder: "f1", Title: "f1-2", Artists: []string{"Tyler, The Creator"}, Album: "One"},
+		{Folder: "f2", Title: "f2-0", Artists: []string{"The X", "X"}, Album: "Hits", Release: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f02", Group: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e02"},
+	}, []seqStep{
+		{Kind: "put on", Songs: []string{"f1-1", "f0-1"}},
+		{Kind: "group id", Songs: []string{"f1-2"}},
+		{Kind: "organize", Songs: []string{"f1-0"}},
+		{Kind: "edit", Songs: []string{"f0-2"}, Field: "album", Value: "New"},
+		{Kind: "tag", Songs: []string{"f0-1", "f1-1"}, Release: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f02"},
+	})
+}
+
+// TestAlbumSequenceFolderOfALockedAlbumRenamed: a folder holds two albums of one name, and the first is
+// locked to no release, though its song's file has come to name one. The folder is renamed by hand. The
+// other album is that still, whichever song is read first.
+func TestAlbumSequenceFolderOfALockedAlbumRenamed(t *testing.T) {
+	t.Parallel()
+	runSequence(t, "waxbin-native", true, []seqFile{
+		{Folder: "f2", Title: "f2-0", Artists: []string{"Alpha"}, Album: "One", Release: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f02", Group: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e02"},
+		{Folder: "f2", Title: "f2-1", Artists: []string{"Alpha"}, Album: "One"},
+	}, []seqStep{
+		{Kind: "album id", Songs: []string{"f2-0"}},
+		{Kind: "tag", Songs: []string{"f2-0"}, Release: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f02"},
+		{Kind: "rename folder", Songs: []string{"f2-1"}, Value: "f2 h1"},
+	})
+}
+
+// TestAlbumSequenceLastSongBackFromTheTrash: a release holds songs of two album titles. The one the
+// album is called by is detached while the other is in the trash. Restored, that is all there is of the
+// album, which is called what it says at once.
+func TestAlbumSequenceLastSongBackFromTheTrash(t *testing.T) {
+	t.Parallel()
+	runSequence(t, "waxbin-native", true, []seqFile{
+		{Folder: "f0", Title: "f0-0", Artists: []string{"Beta"}, Album: "One", Release: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f00", Group: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2e00"},
+		{Folder: "f1", Title: "f1-1", Artists: []string{"Alpha"}, AlbumArtist: "Alpha", Album: "Other", Release: "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f00"},
+	}, []seqStep{
+		{Kind: "trash", Songs: []string{"f1-1"}},
+		{Kind: "group id", Songs: []string{"f0-0"}},
+		{Kind: "detach", Songs: []string{"f0-0"}},
+	})
+}

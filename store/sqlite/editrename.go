@@ -87,14 +87,15 @@ func movesChain(group []*renameMember) bool {
 }
 
 // coversAlbumTx reports whether a batch holds every track of an album. A deleted track is no
-// part of its album (liveMembers) and is not waited for, unless every one is deleted. live is
+// part of its album (liveMembers) and is not waited for, unless every one is deleted, and neither is
+// a guest (votingMembers). live is
 // false for that album. The rename of an entity waits for none: of an album or a release group
 // it names every track, and of an artist every one the album is keyed by, whatever a merge or a
 // release id holds there besides.
 func coversAlbumTx(ctx context.Context, tx *sql.Tx, albumID int64, group []*renameMember, basis mergeBasis) (covered, live bool, err error) {
 	var all, left int
 	if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM track WHERE album_id = ?1),
-		(SELECT COUNT(*) FROM track t `+liveMembers+` WHERE t.album_id = ?1)`, albumID).Scan(&all, &left); err != nil {
+		(SELECT COUNT(*) FROM track t `+votingMembers+` WHERE t.album_id = ?1)`, albumID).Scan(&all, &left); err != nil {
 		return false, false, err
 	}
 	if left == 0 {
@@ -184,6 +185,30 @@ func retitledOntoTx(ctx context.Context, tx *sql.Tx, albumID int64, group []*ren
 		return "", err
 	}
 	return pid, nil
+}
+
+// albumStaysTx reports whether an item edit that gives an album's own songs the names of another album
+// leaves theirs standing: for the songs somebody put on it, or because the edit puts them on it. The
+// songs then go, or stay, one by one.
+func albumStaysTx(ctx context.Context, tx *sql.Tx, albumID int64, group []*renameMember, basis mergeBasis) (bool, error) {
+	if basis != mergeByItems || !movesChain(group) && !changesField(group, "album") {
+		return false, nil
+	}
+	if !slices.ContainsFunc(group, func(m *renameMember) bool { return m.entry.owns != 0 }) {
+		if holds, err := holdsSongsTx(ctx, tx, albumID); err != nil || !holds {
+			return false, err
+		}
+	}
+	onto, err := retitledOntoTx(ctx, tx, albumID, group)
+	if err != nil || onto != "" {
+		return onto != "", err
+	}
+	key, uniform, err := renamedAlbumKeyTx(ctx, tx, albumID, group)
+	if err != nil || !uniform || key == "" {
+		return false, err
+	}
+	onto, err = keyHolderTx(ctx, tx, model.MergeAlbum, key, albumID)
+	return onto != "", err
 }
 
 // renamedGroupKeyTx returns the one key an edit of a whole album takes its release group, keyed
@@ -449,7 +474,8 @@ func renameEntitiesForEditsTx(ctx context.Context, tx *sql.Tx, log logger, entri
 
 	groups := map[int64][]*renameMember{}
 	for _, m := range members {
-		if m.curAlbumID != 0 {
+		// What an item edit gives a track held on an album is none of the album's.
+		if m.curAlbumID != 0 && !(m.was.held && basis == mergeByItems) {
 			groups[m.curAlbumID] = append(groups[m.curAlbumID], m)
 		}
 	}
@@ -462,6 +488,13 @@ func renameEntitiesForEditsTx(ctx context.Context, tx *sql.Tx, log logger, entri
 	}
 	if err := renameSeriesForEditsTx(ctx, tx, books, basis, op); err != nil {
 		return err
+	}
+	for id, group := range groups {
+		if apart, err := albumStaysTx(ctx, tx, id, group, basis); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		} else if apart {
+			delete(groups, id)
+		}
 	}
 	if err := renameReleaseGroupsForEditsTx(ctx, tx, groups, basis, op); err != nil {
 		return err
@@ -1495,11 +1528,14 @@ func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 	oldRGID := curRGID.Int64
 	finalRGID := oldRGID
 	if moves && rgUniform && newRGKey != "" && newRGKey != curRGKey {
-		// Files that name the group's id keep the album in it, and on the key it has there. A
-		// song whose file names none finds it by what the edit calls it.
+		// Files that name the group's id keep the album in it, and on the key it has there, but for one
+		// that is to give it up. A song whose file names none finds it by what the edit calls it.
 		stays := false
 		for _, m := range keyingMembers(group) {
-			if stays, err = namesGroupTx(ctx, tx, m.was.stated, oldRGID); err != nil {
+			if stays, err = namesGroupTx(ctx, tx, m.was.stated, oldRGID); err == nil && stays {
+				stays, err = keepsGroupIDTx(ctx, tx, m.entry.itemID)
+			}
+			if err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			if stays {

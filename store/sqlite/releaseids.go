@@ -42,10 +42,11 @@ type namedBefore struct {
 // readReleaseIDsTx records the release ids a read found in a file. Where they are other ids
 // than it named, it returns those, which are what its tracks' albums held them by (heldTx).
 func readReleaseIDsTx(ctx context.Context, tx *sql.Tx, fileID int64, ids model.ReleaseIDs) (*namedBefore, error) {
-	was := &namedBefore{file: fileID}
-	if err := tx.QueryRowContext(ctx, "SELECT release_mbid, release_group_mbid FROM file WHERE id = ?", fileID).Scan(&was.ids.Release, &was.ids.Group); err != nil {
+	had, err := fileReleaseIDsTx(ctx, tx, fileID)
+	if err != nil {
 		return nil, err
 	}
+	was := &namedBefore{file: fileID, ids: had}
 	if was.ids == (model.ReleaseIDs{Release: normMBID(ids.Release), Group: normMBID(ids.Group)}) {
 		return nil, nil
 	}
@@ -60,6 +61,23 @@ func statedReleaseIDsTx(ctx context.Context, tx *sql.Tx, itemID int64) (model.Re
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
+	return ids, err
+}
+
+// lastNamedIDsTx returns the release ids a track's primary file names, or with no file those the last
+// one did when its row went (track.gone_ids).
+func lastNamedIDsTx(ctx context.Context, tx *sql.Tx, itemID int64) (ids model.ReleaseIDs, err error) {
+	var both string
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT f.release_mbid || ' ' || f.release_group_mbid FROM item_file jf JOIN file f ON f.id = jf.file_id
+		WHERE jf.item_id = t.item_id AND jf.role = 'primary'), t.gone_ids) FROM track t WHERE t.item_id = ?`, itemID).Scan(&both)
+	ids.Release, ids.Group, _ = strings.Cut(both, " ")
+	return ids, err
+}
+
+// fileReleaseIDsTx is the release ids a file names.
+func fileReleaseIDsTx(ctx context.Context, tx *sql.Tx, fileID int64) (model.ReleaseIDs, error) {
+	var ids model.ReleaseIDs
+	err := tx.QueryRowContext(ctx, "SELECT release_mbid, release_group_mbid FROM file WHERE id = ?", fileID).Scan(&ids.Release, &ids.Group)
 	return ids, err
 }
 
@@ -134,8 +152,8 @@ func namesGroupTx(ctx context.Context, tx *sql.Tx, ids model.ReleaseIDs, rgID in
 // goes to the album its tags name.
 func (s *Store) writtenReleaseIDsTx(ctx context.Context, tx *sql.Tx, fileID int64, ids model.ReleaseIDs) error {
 	ids = model.ReleaseIDs{Release: normMBID(ids.Release), Group: normMBID(ids.Group)}
-	var had model.ReleaseIDs
-	if err := tx.QueryRowContext(ctx, "SELECT release_mbid, release_group_mbid FROM file WHERE id = ?", fileID).Scan(&had.Release, &had.Group); err != nil || had == ids {
+	had, err := fileReleaseIDsTx(ctx, tx, fileID)
+	if err != nil || had == ids {
 		return err
 	}
 	songs, err := queryInt64sTx(ctx, tx, `SELECT t.item_id FROM item_file jf JOIN track t ON t.item_id = jf.item_id
@@ -203,6 +221,9 @@ func (s *Store) keepWrittenTx(ctx context.Context, tx *sql.Tx, song int64, ids m
 	if ids.Release != "" && !folded {
 		return nil
 	}
+	if held, _, err := heldTrackTx(ctx, tx, song); err != nil || held {
+		return err
+	}
 	tr, _, place, err := loadTrackForEditTx(ctx, tx, song)
 	if err != nil {
 		return err
@@ -254,7 +275,7 @@ func foldByNameTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int6
 		return nil
 	}
 	songs, err := queryInt64sTx(ctx, tx, "SELECT t.item_id FROM track t "+liveMembers+" JOIN album al ON al.id = t.album_id WHERE "+of+` = ?
-		AND EXISTS(SELECT 1 FROM entity_fold ef WHERE ef.entity_type = 'album' AND ef.entity_pid = al.pid) ORDER BY t.item_id`, id)
+		AND t.album_held = 0 AND EXISTS(SELECT 1 FROM entity_fold ef WHERE ef.entity_type = 'album' AND ef.entity_pid = al.pid) ORDER BY t.item_id`, id)
 	if err != nil {
 		return err
 	}
@@ -296,8 +317,8 @@ func idHolderTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, mbid stri
 		return id, err
 	}
 	named := map[model.MergeEntity]string{
-		model.MergeAlbum:        "WHERE t.album_id = e.id AND f.release_mbid = ?1",
-		model.MergeReleaseGroup: "JOIN album al ON al.id = t.album_id WHERE al.release_group_id = e.id AND f.release_group_mbid = ?1",
+		model.MergeAlbum:        "WHERE t.album_id = e.id AND t.album_held = 0 AND f.release_mbid = ?1",
+		model.MergeReleaseGroup: "JOIN album al ON al.id = t.album_id WHERE al.release_group_id = e.id AND t.album_held = 0 AND f.release_group_mbid = ?1",
 	}[et]
 	if named == "" {
 		return 0, nil
@@ -373,7 +394,7 @@ func identifiedAlbumNamedTx(ctx context.Context, tx *sql.Tx, key string) (*rekey
 	type song struct{ item, album int64 }
 	songs, err := func() ([]song, error) {
 		rows, err := tx.QueryContext(ctx, `SELECT t.item_id, al.id, t.album, t.artist, t.album_artist, t.compilation, f.path FROM album al
-			JOIN track t ON t.album_id = al.id JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id
+			JOIN track t ON t.album_id = al.id AND t.album_held = 0 JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id
 			WHERE al.title_joined_key = ? AND al.match_key LIKE 'mbid:%' ORDER BY al.id, t.item_id`, strings.ReplaceAll(title, " ", ""))
 		if err != nil {
 			return nil, err
@@ -423,6 +444,15 @@ func owesReleaseStripTx(ctx context.Context, tx *sql.Tx, fileID int64) (bool, er
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key IN (?, ?) AND strip <> '')`,
 		fileID, string(model.OriginEdit), string(model.DiagTagWriteOwed), model.OwedAlbumMBID, model.OwedReleaseGroupMBID).Scan(&owes)
 	return owes, err
+}
+
+// keepsGroupIDTx reports whether a track's own file is to go on naming the release group it names.
+func keepsGroupIDTx(ctx context.Context, tx *sql.Tx, itemID int64) (bool, error) {
+	var owes bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM item_file jf JOIN file_diagnostic d ON d.file_id = jf.file_id
+		WHERE jf.item_id = ? AND jf.role = 'primary' AND d.origin = ? AND d.code = ? AND d.tag_key = ? AND d.strip <> '')`,
+		itemID, string(model.OriginEdit), string(model.DiagTagWriteOwed), model.OwedReleaseGroupMBID).Scan(&owes)
+	return !owes, err
 }
 
 // onLockedIDTx reports whether a track is on an album whose release id, or whose release group's, is
@@ -480,8 +510,8 @@ func releaseStripsFollowTx(ctx context.Context, tx *sql.Tx, itemID int64, attr m
 		return err
 	}
 	for _, file := range files {
-		var ids model.ReleaseIDs
-		if err := tx.QueryRowContext(ctx, "SELECT release_mbid, release_group_mbid FROM file WHERE id = ?", file).Scan(&ids.Release, &ids.Group); err != nil {
+		ids, err := fileReleaseIDsTx(ctx, tx, file)
+		if err != nil {
 			return err
 		}
 		led, err := albumByReleaseIDTx(ctx, tx, ids.Release)

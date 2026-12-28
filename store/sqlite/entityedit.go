@@ -650,10 +650,8 @@ func (h heldIDs) ids() []string {
 // span folders lands on that one folder's key. The others stay with it by a fold once the id
 // is off their files too (writtenReleaseIDsTx).
 func rekeyAlbumHeuristicTx(ctx context.Context, tx *sql.Tx, log logger, albumID int64, affected *affectedRollups) (model.PID, error) {
-	var curKey, pid string
-	var groupKey sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT al.match_key, al.pid, rg.match_key FROM album al
-		LEFT JOIN release_group rg ON rg.id = al.release_group_id WHERE al.id=?`, albumID).Scan(&curKey, &pid, &groupKey); err != nil {
+	var curKey string
+	if err := tx.QueryRowContext(ctx, "SELECT match_key FROM album WHERE id=?", albumID).Scan(&curKey); err != nil {
 		return "", err
 	}
 	if !strings.HasPrefix(curKey, mbidKeyPrefix) {
@@ -675,24 +673,40 @@ func rekeyAlbumHeuristicTx(ctx context.Context, tx *sql.Tx, log logger, albumID 
 	if newKey == "" || newKey == curKey || albumKeyFolder(newKey) == "" {
 		return "", nil
 	}
-	// A release holds songs of any names together, and its group may be the one another of
-	// them made. The key names the group of the songs it is made from, so the album goes there.
-	d := dependentAlbum{id: albumID, pid: pid, rgKey: keys.group, rgTitle: tr.Album, newKey: newKey}
+	return fileAlbumTx(ctx, tx, log, albumID, keys, tr.Album, itemID, affected)
+}
+
+// fileAlbumTx moves an album onto keys, those its song itemID makes with the album title title. A
+// release holds songs of any names together, and its group may be the one another of them made. The
+// key names the group of the song it is made from, so the album goes there. It returns the pid of the
+// album that answers to the key already, which takes this one in.
+func fileAlbumTx(ctx context.Context, tx *sql.Tx, log logger, albumID int64, keys chainKeys, title string, itemID int64, affected *affectedRollups) (model.PID, error) {
+	var curKey, pid string
+	var groupKey sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT al.match_key, al.pid, rg.match_key FROM album al
+		LEFT JOIN release_group rg ON rg.id = al.release_group_id WHERE al.id=?`, albumID).Scan(&curKey, &pid, &groupKey); err != nil {
+		return "", err
+	}
 	stays := !groupKey.Valid || keys.group == ""
 	if !stays {
+		var err error
 		if _, stays, err = oneKeyTx(ctx, tx, []string{groupKey.String, keys.group}); err != nil {
 			return "", err
 		}
 	}
 	if stays {
-		return rewriteOrMergeEntityKeyTx(ctx, tx, model.MergeAlbum, albumID, model.PID(pid), newKey)
+		if keys.album == curKey {
+			return "", nil
+		}
+		return rewriteOrMergeEntityKeyTx(ctx, tx, model.MergeAlbum, albumID, model.PID(pid), keys.album)
 	}
+	d := dependentAlbum{id: albumID, pid: pid, rgKey: keys.group, rgTitle: title, newKey: keys.album}
+	var err error
 	if d.albumArtistID, err = trackAnchorArtistTx(ctx, tx, itemID); err != nil {
 		return "", err
 	}
-	// An album that answers to the key already takes this one in, as rewriteOrMergeEntityKeyTx
-	// reports it.
-	survivor, err := keyHolderTx(ctx, tx, model.MergeAlbum, newKey, albumID)
+	// Asked ahead of the move, as rewriteOrMergeEntityKeyTx reports it.
+	survivor, err := keyHolderTx(ctx, tx, model.MergeAlbum, keys.album, albumID)
 	if err != nil {
 		return "", err
 	}
@@ -836,11 +850,12 @@ func settleDependentAlbumTx(ctx context.Context, tx *sql.Tx, log logger, d depen
 // representativeQ picks the member a chain re-key derives its heuristic keys from, of those
 // where holds for ?1 that still have a primary file: one whose file names in column the id ?2
 // that the key was anchored on, ahead of one that states its album's title, ahead of the
-// oldest. A song merged in under another release or title is not what the entity is keyed by.
+// oldest. A song merged in under another release or title is not what the entity is keyed by, and
+// one held there comes after all others.
 func representativeQ(where, column string) string {
 	return `SELECT t.item_id FROM track t JOIN album al ON al.id = t.album_id
 		JOIN item_file f ON f.item_id = t.item_id AND f.role = 'primary' JOIN file fl ON fl.id = f.file_id
-		WHERE ` + where + ` ORDER BY fl.` + column + ` <> ?2, t.album <> al.title, t.item_id LIMIT 1`
+		WHERE ` + where + ` ORDER BY t.album_held, fl.` + column + ` <> ?2, t.album <> al.title, t.item_id LIMIT 1`
 }
 
 // representativeMemberTx loads the member representativeQ picks. The folder anchoring an album

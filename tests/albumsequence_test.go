@@ -62,6 +62,8 @@ type seqFile struct {
 //	rename folder  Songs[0]'s folder is called Value, by hand
 //	retag          Songs have the album title Value from another program
 //	tag            Songs have the ids Release and Group from another program, or none
+//	put on         Songs[0] is held on Songs[1]'s album, with the album title Value where there is one
+//	take off       Songs[0] is taken off the album it is on
 type seqStep struct {
 	Kind           string
 	Songs          []string
@@ -171,16 +173,17 @@ type seqSong struct {
 	filedUnder                 string
 	albumPID, albumTitle       string
 	groupPID                   string
+	held                       bool
 }
 
 func readSongs(t *testing.T, db string) []seqSong {
 	t.Helper()
 	var out []seqSong
 	catalogRows(t, db, `SELECT pi.title, COALESCE((SELECT f.path FROM item_file jf JOIN file f ON f.id = jf.file_id WHERE jf.item_id = pi.id AND jf.role = 'primary'), ''),
-			t.artist, t.album, t.album_artist, COALESCE((SELECT name FROM artist WHERE id = t.album_artist_id), ''), COALESCE(al.pid, ''), COALESCE(al.title, ''), COALESCE(rg.pid, '')
+			t.artist, t.album, t.album_artist, COALESCE((SELECT name FROM artist WHERE id = t.album_artist_id), ''), COALESCE(al.pid, ''), COALESCE(al.title, ''), COALESCE(rg.pid, ''), t.album_held
 		FROM track t JOIN playable_item pi ON pi.id = t.item_id LEFT JOIN album al ON al.id = t.album_id
 		LEFT JOIN release_group rg ON rg.id = al.release_group_id ORDER BY pi.title`, func(v []string) {
-		out = append(out, seqSong{v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]})
+		out = append(out, seqSong{v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9] == "1"})
 	})
 	return out
 }
@@ -247,7 +250,7 @@ func seqState(t *testing.T, db string) map[string]string {
 	out := map[string]string{}
 	for _, q := range []string{
 		`SELECT 'song ' || pi.title, 'artist ' || t.artist || ', album artist ' || t.album_artist || ', album ' || t.album,
-			'on ' || COALESCE((SELECT title || ' ' || pid FROM album WHERE id = t.album_id), '-'),
+			CASE WHEN t.album_held THEN 'held ' ELSE '' END || 'on ' || COALESCE((SELECT title || ' ' || pid FROM album WHERE id = t.album_id), '-'),
 			'by ' || ` + fmt.Sprintf(credited, "artist") + `, 'album by ' || ` + fmt.Sprintf(credited, "album_artist") + `, 'producer ' || ` + fmt.Sprintf(credited, "producer") + `
 			FROM track t JOIN playable_item pi ON pi.id = t.item_id`,
 		`SELECT 'album ' || al.pid, al.title, 'key ' || al.match_key, 'id ' || COALESCE(al.mbid, '-'), 'group ' || COALESCE((SELECT pid FROM release_group WHERE id = al.release_group_id), '-')
@@ -340,7 +343,18 @@ func (r *seqRun) step(st seqStep, reread bool) string {
 		if d := albumsLeft(songs, readSongs(r.t, r.db), r.songs); d != "" {
 			return "one artist in place of two moved" + d
 		}
-	case st.Kind == "edit" && st.Field == "album" && len(st.Songs) == 1 && !r.merged:
+	case st.Kind == "put on":
+		if s := r.song(st.Songs[0]); s.albumPID != r.song(st.Songs[1]).albumPID {
+			return fmt.Sprintf("%s was put on the album of %s and is on %s %s", st.Songs[0], st.Songs[1], s.albumTitle, s.albumPID)
+		}
+		if d := albumsLeft(songs, readSongs(r.t, r.db), slices.DeleteFunc(slices.Clone(r.songs), func(s string) bool { return s == st.Songs[0] })); d != "" {
+			return "one song put on another album moved" + d
+		}
+	case st.Kind == "take off":
+		if r.song(st.Songs[0]).held {
+			return st.Songs[0] + " was taken off its album and is held there"
+		}
+	case st.Kind == "edit" && st.Field == "album" && len(st.Songs) == 1 && !r.merged && !slices.ContainsFunc(songs, func(s seqSong) bool { return s.held && s.title == st.Songs[0] }):
 		if s := r.song(st.Songs[0]); s.albumTitle != st.Value {
 			return fmt.Sprintf("%s was given the album %q and is on %q", s.title, st.Value, s.albumTitle)
 		}
@@ -435,7 +449,7 @@ func unmovedSongs(state map[string]string, songs []seqSong) map[string]string {
 	for _, s := range songs {
 		v := state["song "+s.title]
 		if mixed[s.albumPID] {
-			names, rest, _ := strings.Cut(v, "; on ")
+			names, rest, _ := strings.Cut(strings.Replace(v, "; held on ", "; on ", 1), "; on ")
 			album, rest, _ := strings.Cut(rest, "; ")
 			v = names + "; on " + album[strings.LastIndex(album, " ")+1:] + "; " + rest
 		}
@@ -536,6 +550,16 @@ func (r *seqRun) do(st seqStep) error {
 	case "group id":
 		_, err := r.lib.EditEntity(r.ctx, model.MergeReleaseGroup, model.PID(r.song(st.Songs[0]).groupPID), map[string]string{"mbid": st.Group}, entity)
 		return err
+	case "put on", "take off":
+		edit.Album = model.AlbumTarget{Off: st.Kind == "take off"}
+		if !edit.Album.Off {
+			edit.Album.On = model.PID(r.song(st.Songs[1]).albumPID)
+		}
+		var fields map[string]string
+		if st.Value != "" {
+			fields = map[string]string{"album": st.Value}
+		}
+		return r.lib.EditFields(r.ctx, r.pids[st.Songs[0]], fields, edit)
 	case "detach":
 		_, err := r.lib.Detach(r.ctx, r.pids[st.Songs[0]], waxbin.DetachOptions{WriteBack: true})
 		return err
@@ -779,6 +803,7 @@ type seqMix struct {
 	undo   bool // songs detached, and the folds of an album forgotten
 	lock   bool // every edit locks
 	flags  bool // the compilation flag set and taken off, and album artists emptied
+	hold   bool // songs put on the albums of others and taken off them
 }
 
 var seqMixes = []seqMix{
@@ -795,6 +820,8 @@ var seqMixes = []seqMix{
 	{name: "undo", ids: true, groups: true, merge: true, hand: true, mbids: true, tagger: true, undo: true},
 	{name: "undolocks", ids: true, merge: true, hand: true, mbids: true, tagger: true, undo: true, lock: true},
 	{name: "flags", ids: true, hand: true, mbids: true, flags: true},
+	{name: "hold", ids: true, groups: true, merge: true, hand: true, mbids: true, tagger: true, hold: true},
+	{name: "holdlocks", ids: true, hand: true, mbids: true, tagger: true, hold: true, lock: true},
 }
 
 // picks draws choices from bytes, one a choice. A folder of files and a step each draw from bytes
@@ -945,6 +972,8 @@ func nextStep(t *testing.T, p *picks, mix seqMix, first bool, db string) (st seq
 		kinds = []string{"merge album"}
 	case mix.undo && p.n(4) == 0:
 		kinds = []string{"detach", "unfold"}
+	case mix.hold && p.n(3) == 0:
+		kinds = []string{"put on", "put on", "put on", "take off", "take off", "detach", "unfold"}
 	case mix.flags && p.n(2) == 0:
 		kinds = []string{"flag", "flag album", "no album artist", "guest in brackets"}
 	case mix.tagger && tag:
@@ -1012,7 +1041,11 @@ func nextStep(t *testing.T, p *picks, mix seqMix, first bool, db string) (st seq
 		}
 		return st, true
 	case "rename artist":
-		return seqStep{Kind: kind, Field: p.of(artists()), Value: p.of(append(slices.Clone(seqArtists), "Gamma", "gamma"))}, true
+		st = seqStep{Kind: kind, Field: p.of(artists()), Value: p.of(append(slices.Clone(seqArtists), "Gamma", "gamma"))}
+		// The files of songs filed under Various Artists by the compilation flag alone spell that name
+		// nowhere, so only a lock, which folds it, keeps them with the artist under another.
+		byFlag := of(func(o seqSong) bool { return o.filedUnder == identity.VariousArtists && o.albumArtist == "" })
+		return st, mix.lock || st.Field != identity.VariousArtists || len(byFlag) == 0
 	case "rename album":
 		return seqStep{Kind: kind, Songs: one, Value: p.of(seqAlbums)}, s.albumPID != ""
 	case "merge artist":
@@ -1028,6 +1061,19 @@ func nextStep(t *testing.T, p *picks, mix seqMix, first bool, db string) (st seq
 		return seqStep{Kind: kind, Songs: one, Field: role, Values: []string{first, p.other(seqArtists, first)}}, true
 	case "detach", "unfold":
 		return seqStep{Kind: kind, Songs: one}, s.path != "" && s.albumPID != ""
+	case "put on":
+		onto := songs[p.n(len(songs))]
+		st = seqStep{Kind: kind, Songs: []string{s.title, onto.title}}
+		if p.n(3) == 0 {
+			st.Value = onto.albumTitle
+		}
+		return st, s.title != onto.title && onto.albumPID != ""
+	case "take off":
+		held := of(func(o seqSong) bool { return o.held })
+		if len(held) == 0 {
+			return st, false
+		}
+		return seqStep{Kind: kind, Songs: []string{p.of(held)}}, true
 	case "organize":
 		return seqStep{Kind: kind}, true
 	case "organize one":

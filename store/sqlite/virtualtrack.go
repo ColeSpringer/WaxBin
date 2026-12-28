@@ -363,7 +363,7 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			if _, err := resolveAndLinkEntities(ctx, tx, s.log, resolveIn{itemID: itemID, tr: vt.Track, place: trackPlace{path: in.File.Path},
-				priorPath: res.RelinkedFrom, fileID: fileID, held: held, ignoreLocks: !in.PreserveLocks}, affected); err != nil {
+				priorPath: res.RelinkedFrom, fileID: fileID, held: held, ignoreLocks: !in.PreserveLocks, restated: named != nil && !res.FileCreated}, affected); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			if err := affected.collect(ctx, tx, itemID); err != nil {

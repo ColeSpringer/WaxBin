@@ -27,8 +27,7 @@ const (
 // name (track.album_held), where the album has any other: what an album and its release group
 // take from what their members state, they take from these. Counts and durations read every live
 // member.
-const votingMembers = liveMembers + ` AND (t.album_held = 0 OR NOT EXISTS (SELECT 1 FROM track vt
-	JOIN playable_item vi ON vi.id = vt.item_id AND vi.state <> 'archived' WHERE vt.album_id = t.album_id AND vt.album_held = 0))`
+const votingMembers = liveMembers + ` AND (t.album_held = 0 OR NOT ` + ownSibling + `)`
 
 // AlbumYears returns the year of each of the albums that has one, for a layout that files
 // an album's tracks under the album's year. An unknown pid is left out.

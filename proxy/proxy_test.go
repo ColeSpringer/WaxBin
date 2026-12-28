@@ -88,7 +88,7 @@ func TestRoundTripAndResultPayload(t *testing.T) {
 	ctx := context.Background()
 
 	editAttr := model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}
-	res, err := c.EditFields(ctx, "item1", map[string]string{"artist": "New"}, true, editAttr, model.LockOn.By(nil), false)
+	res, err := c.EditFields(ctx, "item1", map[string]string{"artist": "New"}, true, editAttr, model.LockOn.By(nil), false, model.AlbumTarget{})
 	if err != nil {
 		t.Fatalf("edit: %v", err)
 	}

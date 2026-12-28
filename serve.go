@@ -253,7 +253,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			editErr := l.EditFields(ctx, model.PID(p.ItemPID), p.Edits,
 				EditOptions{
 					WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force,
-					Source: model.ProvenanceSource(p.Source), Provider: p.Provider,
+					Source: model.ProvenanceSource(p.Source), Provider: p.Provider, Album: p.Album.Target(),
 				})
 			return writeBackResponse(editErr, func(f []proxy.WriteBackFailure) proxy.EditFieldsResult {
 				return proxy.EditFieldsResult{WriteBackFailures: f}
@@ -275,7 +275,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			res, err := l.EditManyFields(ctx, pids, p.Edits,
 				EditOptions{
 					WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force, SkipLocked: p.SkipLocked,
-					Source: model.ProvenanceSource(p.Source), Provider: p.Provider,
+					Source: model.ProvenanceSource(p.Source), Provider: p.Provider, Album: p.Album.Target(),
 				})
 			if err != nil {
 				return nil, err
@@ -289,7 +289,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			}
 			edits := make([]model.ItemFieldEdit, len(p.Items))
 			for i, it := range p.Items {
-				edits[i] = model.ItemFieldEdit{ItemPID: model.PID(it.ItemPID), Fields: it.Fields}
+				edits[i] = model.ItemFieldEdit{ItemPID: model.PID(it.ItemPID), Fields: it.Fields, Album: it.Album.Target()}
 			}
 			lock, lockErr := wireLock("serve.edit_batch", p.Lock)
 			if lockErr != nil {

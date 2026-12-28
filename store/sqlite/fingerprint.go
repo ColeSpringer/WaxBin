@@ -206,8 +206,8 @@ func (s *Store) ClearFingerprintFallbacks(ctx context.Context) error {
 	})
 }
 
-// putLoudnessTx upserts per-file loudness while preserving album_gain/album_peak,
-// which are maintained by RefreshAlbumGain. On a nil measurement, dropPrior says
+// putLoudnessTx upserts per-file loudness. The album's is each track's, which
+// RefreshAlbumGain maintains. On a nil measurement, dropPrior says
 // whether the prior row is superseded (essence changed, or a completed re-measure
 // produced nothing) and must go, or was merely not re-measured and may stay.
 func putLoudnessTx(ctx context.Context, tx *sql.Tx, fileID int64, essence string, ld *model.LoudnessData, dropPrior bool) error {

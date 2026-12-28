@@ -235,7 +235,7 @@ func TestServeProxiedMutations(t *testing.T) {
 
 	// A field edit succeeds through the proxy while the server holds the lock.
 	res, err := c.EditFields(ctx, pid, map[string]string{"artist": "New Artist"}, false,
-		model.Attribution{}, model.LockOn.By(nil), false)
+		model.Attribution{}, model.LockOn.By(nil), false, model.AlbumTarget{})
 	if err != nil {
 		t.Fatalf("proxied edit: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestServeProxiedMutations(t *testing.T) {
 	// fetched the value is the other half of the bug the art fields close, and a
 	// LockUnchanged write leaves the lock the first edit set.
 	if _, err := c.EditFields(ctx, pid, map[string]string{"comment": "fetched"}, false,
-		model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}, model.LockUnchanged.By(nil), false, model.AlbumTarget{}); err != nil {
 		t.Fatalf("proxied stamped edit: %v", err)
 	}
 	prov, err = c.Provenance(ctx, pid)
@@ -1280,7 +1280,7 @@ func TestServeProxiedError(t *testing.T) {
 		t.Fatalf("proxied lock: %v", err)
 	}
 	_, err := c.EditFields(ctx, pid, map[string]string{"artist": "Nope"}, false,
-		model.Attribution{}, model.LockOff.By(nil), false)
+		model.Attribution{}, model.LockOff.By(nil), false, model.AlbumTarget{})
 	if !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("edit of a locked field = %v, want CodeLocked", err)
 	}
@@ -2794,11 +2794,11 @@ func TestServeCarriesWhoseLockItIs(t *testing.T) {
 	}
 	for _, k := range []call{
 		{name: "edit_fields", item: song, on: "title", do: func(l model.LockWrite, _ model.Attribution) error {
-			_, err := c.EditFields(ctx, song, map[string]string{"title": "Song"}, false, user, l, true)
+			_, err := c.EditFields(ctx, song, map[string]string{"title": "Song"}, false, user, l, true, model.AlbumTarget{})
 			return err
 		}},
 		{name: "edit_many_fields", item: song, on: "year", do: func(l model.LockWrite, _ model.Attribution) error {
-			_, err := c.EditManyFields(ctx, []model.PID{song}, map[string]string{"year": "2001"}, false, user, l, true, false)
+			_, err := c.EditManyFields(ctx, []model.PID{song}, map[string]string{"year": "2001"}, false, user, l, true, false, model.AlbumTarget{})
 			return err
 		}},
 		{name: "edit_batch", item: song, on: "comment", do: func(l model.LockWrite, _ model.Attribution) error {

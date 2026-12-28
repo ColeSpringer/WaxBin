@@ -248,17 +248,17 @@ func (s *Store) scanDupSets(ctx context.Context, q string, et model.MergeEntity,
 
 // SplitAlbums finds one album title by one artist spread across multiple album
 // entities: the same normalized (album-artist, album title) maps to more than one
-// album_id (its tracks split by folder or inconsistent tags), over live members only
-// (liveMembers).
+// album_id (its tracks split by folder or inconsistent tags), over the members with a say in
+// their album only (votingMembers).
 func (s *Store) SplitAlbums(ctx context.Context) ([]model.SplitAlbum, error) {
 	q := `SELECT LOWER(t.album_artist) || char(31) || LOWER(t.album),
 			t.album_artist, t.album, al.pid, al.title, COUNT(*)
 		FROM track t
 		JOIN album al ON al.id = t.album_id
-		` + liveMembers + `
+		` + votingMembers + `
 		WHERE t.album <> '' AND NOT ` + statesNoAlbumArtist("t") + ` AND t.album_id IS NOT NULL
 		  AND LOWER(t.album_artist) || char(31) || LOWER(t.album) IN (
-			SELECT LOWER(t.album_artist) || char(31) || LOWER(t.album) FROM track t ` + liveMembers + `
+			SELECT LOWER(t.album_artist) || char(31) || LOWER(t.album) FROM track t ` + votingMembers + `
 			WHERE t.album <> '' AND NOT ` + statesNoAlbumArtist("t") + ` AND t.album_id IS NOT NULL
 			GROUP BY 1 HAVING COUNT(DISTINCT t.album_id) > 1)
 		GROUP BY 1, al.id
@@ -298,12 +298,12 @@ func (s *Store) SplitAlbums(ctx context.Context) ([]model.SplitAlbum, error) {
 // year are a compilation tagged with original years, which is deliberate); the album shows
 // its members' year meanwhile (model.AlbumYear). Repeated track numbers are most often
 // two same-titled releases sharing a folder, which the album key cannot tell apart once
-// the year keys nothing. Only live members are read (liveMembers).
+// the year keys nothing. Only members with a say are read (votingMembers).
 func (s *Store) InconsistentAlbums(ctx context.Context) ([]model.AlbumIssue, error) {
 	// What an album key says after its artist is the title and the folder.
 	q := `WITH unstated AS (
 			SELECT al.id, substr(al.match_key, instr(al.match_key, char(31))) AS place, MIN(t.compilation) AS least, MAX(t.compilation) AS most
-			FROM album al JOIN track t ON t.album_id = al.id ` + liveMembers + `
+			FROM album al JOIN track t ON t.album_id = al.id ` + votingMembers + `
 			WHERE al.match_key LIKE 'al:rg:%' AND ` + statesNoAlbumArtist("t") + ` GROUP BY al.id),
 		parted AS (SELECT id FROM unstated WHERE place IN (SELECT place FROM unstated GROUP BY place HAVING MIN(least) < MAX(most)))
 		SELECT pid, title, comps, discs, years, repeats FROM (
@@ -311,15 +311,15 @@ func (s *Store) InconsistentAlbums(ctx context.Context) ([]model.AlbumIssue, err
 			MAX(COUNT(DISTINCT t.compilation), 2 * (al.id IN (SELECT id FROM parted))) AS comps,
 			COUNT(DISTINCT NULLIF(t.disc_total,0)) AS discs,
 			CASE WHEN (SELECT MAX(n) > 1 AND 2 * MAX(n) >= SUM(n) FROM (
-					SELECT COUNT(*) AS n FROM track t ` + liveMembers + `
+					SELECT COUNT(*) AS n FROM track t ` + votingMembers + `
 					WHERE t.album_id = al.id AND t.year > 0 GROUP BY t.year))
 				THEN COUNT(DISTINCT NULLIF(t.year,0)) ELSE 0 END AS years,
-			(SELECT COUNT(*) FROM (SELECT 1 FROM track t ` + liveMembers + `
+			(SELECT COUNT(*) FROM (SELECT 1 FROM track t ` + votingMembers + `
 				WHERE t.album_id = al.id AND t.track_no > 0
 				GROUP BY COALESCE(NULLIF(t.disc_no,0),1), t.track_no HAVING COUNT(*) > 1)) AS repeats
 		FROM album al
 		JOIN track t ON t.album_id = al.id
-		` + liveMembers + `
+		` + votingMembers + `
 		WHERE pi.kind = 'track'
 		GROUP BY al.id)
 		WHERE comps > 1 OR discs > 1 OR years > 1 OR repeats > 0

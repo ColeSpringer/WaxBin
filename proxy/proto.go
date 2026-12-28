@@ -49,8 +49,10 @@ import (
 // which an older server would drop and then enrich what the caller asked to leave out;
 // refresh_cover is an added method. On 28 lock and set_art_lock carry by, and every edit that
 // can lock carries lockBy, whose lock it is: an older server would drop either and record
-// somebody else's; lock_entity and unlock_entity are added methods.
-const ProtocolVersion = 28
+// somebody else's; lock_entity and unlock_entity are added methods. On 29 edit_fields,
+// edit_many_fields and the entries of edit_batch carry album, which an older server would drop and
+// then file the track by its names.
+const ProtocolVersion = 29
 
 // ReasonUnknownMethod is a server's refusal of a method it does not have, which is how a
 // client meets a server built before the method was added.
@@ -216,7 +218,8 @@ func fromWireError(we *wireError) error {
 // EditFieldsParams is the edit_fields request payload. Source and Provider record where
 // the values came from, so a client that fetched them is not stored as having typed
 // them; an empty Source means a user edit. Lock is a model.LockChange, whose empty value
-// leaves the stored lock alone, and LockBy names whose lock it sets.
+// leaves the stored lock alone, and LockBy names whose lock it sets. Album is the album the
+// item goes on or off, nil for an edit that says nothing of it.
 type EditFieldsParams struct {
 	ItemPID   string            `json:"itemPid"`
 	Edits     map[string]string `json:"edits"`
@@ -226,6 +229,30 @@ type EditFieldsParams struct {
 	Lock      string            `json:"lock"`
 	LockBy    *LockHolder       `json:"lockBy,omitempty"`
 	Force     bool              `json:"force"`
+	Album     *AlbumTarget      `json:"album,omitempty"`
+}
+
+// AlbumTarget is a model.AlbumTarget on the wire: the pid of the album to put a track on, or off
+// to take it off the one it is on.
+type AlbumTarget struct {
+	On  string `json:"on,omitempty"`
+	Off bool   `json:"off,omitempty"`
+}
+
+// Target is what t says, nothing for a nil one.
+func (t *AlbumTarget) Target() model.AlbumTarget {
+	if t == nil {
+		return model.AlbumTarget{}
+	}
+	return model.AlbumTarget{On: model.PID(t.On), Off: t.Off}
+}
+
+// NewAlbumTarget is t for the wire, nil where it says nothing.
+func NewAlbumTarget(t model.AlbumTarget) *AlbumTarget {
+	if !t.Named() {
+		return nil
+	}
+	return &AlbumTarget{On: string(t.On), Off: t.Off}
 }
 
 // WriteBackFailure names one backing file whose on-disk tag write-back did not fully
@@ -247,8 +274,8 @@ type EditFieldsResult struct {
 	WriteBackFailures []WriteBackFailure `json:"writeBackFailures,omitempty"`
 }
 
-// EditManyFieldsParams is the edit_many_fields request payload. Source, Provider and
-// Lock carry the same meaning as on EditFieldsParams.
+// EditManyFieldsParams is the edit_many_fields request payload. Source, Provider, Lock and
+// Album carry the same meaning as on EditFieldsParams.
 type EditManyFieldsParams struct {
 	ItemPIDs   []string          `json:"itemPids"`
 	Edits      map[string]string `json:"edits"`
@@ -259,6 +286,7 @@ type EditManyFieldsParams struct {
 	LockBy     *LockHolder       `json:"lockBy,omitempty"`
 	Force      bool              `json:"force"`
 	SkipLocked bool              `json:"skipLocked"`
+	Album      *AlbumTarget      `json:"album,omitempty"`
 }
 
 // EditManyFieldsResult is the edit_many_fields response payload. The catalog batch
@@ -270,11 +298,12 @@ type EditManyFieldsResult struct {
 	WriteBackFailures map[string][]WriteBackFailure `json:"writeBackFailures,omitempty"`
 }
 
-// ItemFieldsEdit is one entry of an edit_batch request: an item and its own
-// field map.
+// ItemFieldsEdit is one entry of an edit_batch request: an item, its own field map, and the
+// album it goes on or off.
 type ItemFieldsEdit struct {
 	ItemPID string            `json:"itemPid"`
 	Fields  map[string]string `json:"fields"`
+	Album   *AlbumTarget      `json:"album,omitempty"`
 }
 
 // EditBatchParams is the edit_batch request payload: a per-item-map batch edit,
