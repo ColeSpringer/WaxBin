@@ -33,6 +33,10 @@ func replaceStampedDiagnosticsTx(ctx context.Context, tx *sql.Tx, fileID int64, 
 		fileID, string(origin), string(model.DiagTagWriteOwed)); err != nil {
 		return err
 	}
+	return addDiagnosticsTx(ctx, tx, fileID, origin, essence, ds)
+}
+
+func addDiagnosticsTx(ctx context.Context, tx *sql.Tx, fileID int64, origin model.DiagnosticOrigin, essence string, ds []model.FileDiagnostic) error {
 	now := nowNS()
 	for _, d := range ds {
 		if err := upsertFileDiagnosticTx(ctx, tx, fileID, origin, essence, d, now); err != nil {
@@ -88,7 +92,26 @@ func stampDiagVersionTx(ctx context.Context, tx *sql.Tx, fileID int64) error {
 // The scan path cannot serve as the only entry point, because a no-op write that
 // carries a warning never reaches UpdateFileStateIfUnchanged.
 func (s *Store) PutFileDiagnostics(ctx context.Context, filePID model.PID, origin model.DiagnosticOrigin, ds []model.FileDiagnostic) error {
-	const op = "store.PutFileDiagnostics"
+	return s.putDiagnostics(ctx, "store.PutFileDiagnostics", filePID, origin, ds, replaceFileDiagnosticsTx)
+}
+
+// PutWriteDiagnostics is PutFileDiagnostics for a landed write of some of a file's tags, named as
+// its warnings name them. What an earlier write lost of any other tag is lost still, so those rows
+// stay.
+func (s *Store) PutWriteDiagnostics(ctx context.Context, filePID model.PID, origin model.DiagnosticOrigin, named []string, ds []model.FileDiagnostic) error {
+	return s.putDiagnostics(ctx, "store.PutWriteDiagnostics", filePID, origin, ds,
+		func(ctx context.Context, tx *sql.Tx, fileID int64, origin model.DiagnosticOrigin, ds []model.FileDiagnostic) error {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code <> ?
+				AND (code <> ? OR tag_key = '' OR tag_key IN (SELECT value FROM json_each(?)))`,
+				fileID, string(origin), string(model.DiagTagWriteOwed), string(model.DiagTagWriteLost), jsonOf(named)); err != nil {
+				return err
+			}
+			return addDiagnosticsTx(ctx, tx, fileID, origin, "", ds)
+		})
+}
+
+func (s *Store) putDiagnostics(ctx context.Context, op string, filePID model.PID, origin model.DiagnosticOrigin, ds []model.FileDiagnostic,
+	replace func(context.Context, *sql.Tx, int64, model.DiagnosticOrigin, []model.FileDiagnostic) error) error {
 	// Callers hand over their whole set on every run so that a clean run clears what a
 	// prior one left, which makes the common call "nothing to record for a file that
 	// has nothing recorded". One indexed read answers that, and costs far less than a
@@ -107,10 +130,7 @@ func (s *Store) PutFileDiagnostics(ctx context.Context, filePID model.PID, origi
 		if err != nil {
 			return err
 		}
-		if err := replaceFileDiagnosticsTx(ctx, tx, fileID, origin, ds); err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-		return nil
+		return waxerr.Wrap(waxerr.CodeIO, op, replace(ctx, tx, fileID, origin, ds))
 	})
 }
 

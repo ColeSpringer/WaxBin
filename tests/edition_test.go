@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -260,6 +261,129 @@ func TestAnID3v23FileKeepsTheYearOfAnOriginalDate(t *testing.T) {
 		t.Errorf("the track keeps %q, want the year its file holds", got)
 	}
 	verifyClean(t, ctx, lib)
+}
+
+// TestADateAFileCannotHoldIsNotOwedAfterOtherWrites: the file goes on saying it lost the date
+// through writes of its other tags, until it holds the date after all or is given one it has room for.
+func TestADateAFileCannotHoldIsNotOwedAfterOtherWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+	path := filepath.Join(root, "a.mp3")
+	writeFile(t, path, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: "One", Artist: "Pink Floyd", Album: "Dark Side", Year: 2011}))
+	lib := openManaged(t, ctx, db, root)
+	scanLib(t, ctx, lib)
+	pid := itemPIDByTitle(t, ctx, lib, "One")
+	date := func(value string, write bool) {
+		t.Helper()
+		group := editionInfo(t, ctx, lib, db, read.EntityReleaseGroup, "release_group")
+		_, err := lib.EditEntity(ctx, model.MergeReleaseGroup, group.PID, map[string]string{"original_date": value},
+			waxbin.EntityEditOptions{Lock: model.LockUnchanged, WriteBack: write})
+		var wb *waxbin.WriteBackError
+		if err != nil && !errors.As(err, &wb) {
+			t.Fatal(err)
+		}
+	}
+	want := func(when string, lost ...string) {
+		t.Helper()
+		ds, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{ItemPID: pid, Code: model.DiagTagWriteLost})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, d := range ds {
+			got = append(got, d.TagKey)
+		}
+		if owed := owedOn(t, ctx, lib, pid); len(owed) != 0 || !slices.Equal(got, lost) {
+			t.Errorf("%s: the file owes %v and lost %v, want nothing owed and %v lost", when, owed, got, lost)
+		}
+	}
+	date("1973-03-01", true)
+	want("the date written", "ORIGINALDATE")
+	for _, e := range []map[string]string{{"title": "Uno"}, {"artist": "Pink"}, {"genre": "Rock"}} {
+		if err := lib.EditFields(ctx, pid, e, waxbin.EditOptions{Lock: model.LockUnchanged, WriteBack: true}); err != nil {
+			t.Fatal(err)
+		}
+		want(fmt.Sprint("then ", e), "ORIGINALDATE")
+	}
+	date("1973", true)
+	want("a year written")
+	date("1973-03-01", true)
+	want("the date written again", "ORIGINALDATE")
+	date("", false)
+	want("the date taken back in the catalog")
+	date("1973-03-01", true)
+	want("the date written once more", "ORIGINALDATE")
+	writeFile(t, path, id3v24(testaudio.DefaultAudio()))
+	tagFile(t, ctx, path, [][]string{{"TITLE", "Uno"}, {"ARTIST", "Pink"}, {"ALBUM", "Dark Side"}, {"GENRE", "Rock"}, {"ORIGINALDATE", "1973-03-01"}})
+	scanLib(t, ctx, lib)
+	want("saved as ID3v2.4 by another program")
+	verifyClean(t, ctx, lib)
+}
+
+// TestACopyKeepsWhatItsOwnTagLost: of two copies of one MP3 the track's file holds the whole date,
+// and the copy's older tag the year alone.
+func TestACopyKeepsWhatItsOwnTagLost(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+	tags := [][]string{{"TITLE", "One"}, {"ARTIST", "Pink Floyd"}, {"ALBUM", "Dark Side"}}
+	for name, data := range map[string][]byte{"a.mp3": id3v24(testaudio.DefaultAudio()), "b.mp3": testaudio.DefaultAudio()} {
+		writeFile(t, filepath.Join(root, name), data)
+		tagFile(t, ctx, filepath.Join(root, name), tags)
+	}
+	lib := openManaged(t, ctx, db, root)
+	scanLib(t, ctx, lib)
+	if role := catalogScalar[string](t, ctx, db, "SELECT jf.role FROM item_file jf JOIN file f ON f.id = jf.file_id WHERE f.display_path LIKE '%b.mp3'"); role != "alternate" {
+		t.Fatalf("b.mp3 is the track's %s, want a copy", role)
+	}
+	group := editionInfo(t, ctx, lib, db, read.EntityReleaseGroup, "release_group")
+	var wb *waxbin.WriteBackError
+	if _, err := lib.EditEntity(ctx, model.MergeReleaseGroup, group.PID, map[string]string{"original_date": "1973-03-01"},
+		waxbin.EntityEditOptions{Lock: model.LockUnchanged, WriteBack: true}); !errors.As(err, &wb) {
+		t.Fatalf("edit = %v, want the date reported as stored in part", err)
+	}
+	pid := itemPIDByTitle(t, ctx, lib, "One")
+	if err := lib.EditFields(ctx, pid, map[string]string{"genre": "Rock"}, waxbin.EditOptions{Lock: model.LockUnchanged, WriteBack: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Another song of the album settles what its files owe.
+	writeFile(t, filepath.Join(root, "c.mp3"), testaudio.BuildMP3WithAudio("Two", "Pink Floyd", "Dark Side", 2, testaudio.AudioWithSeed(2)))
+	scanLib(t, ctx, lib)
+	ds, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{ItemPID: pid, Code: model.DiagTagWriteLost})
+	if err != nil || len(ds) != 1 || filepath.Base(ds[0].DisplayPath) != "b.mp3" || ds[0].TagKey != "ORIGINALDATE" {
+		t.Errorf("lost = %+v (%v), want the date on the copy alone", ds, err)
+	}
+	if owed := owedOn(t, ctx, lib, pid); len(owed) != 0 {
+		t.Errorf("the files owe %v, want nothing", owed)
+	}
+}
+
+// TestALostDateHidesNoOtherEdit: a title given and locked is owed once another program changes it
+// in the file, whatever the file could not hold since.
+func TestALostDateHidesNoOtherEdit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+	path := filepath.Join(root, "a.mp3")
+	writeFile(t, path, testaudio.BuildMP3FromSpec(testaudio.MP3Spec{Title: "One", Artist: "Pink Floyd", Album: "Dark Side", Year: 2011}))
+	lib := openManaged(t, ctx, db, root)
+	scanLib(t, ctx, lib)
+	pid := itemPIDByTitle(t, ctx, lib, "One")
+	if err := lib.EditFields(ctx, pid, map[string]string{"title": "Uno"}, waxbin.EditOptions{Lock: model.LockOn, WriteBack: true}); err != nil {
+		t.Fatal(err)
+	}
+	group := editionInfo(t, ctx, lib, db, read.EntityReleaseGroup, "release_group")
+	var wb *waxbin.WriteBackError
+	if _, err := lib.EditEntity(ctx, model.MergeReleaseGroup, group.PID, map[string]string{"original_date": "1973-03-01"},
+		waxbin.EntityEditOptions{Lock: model.LockUnchanged, WriteBack: true}); !errors.As(err, &wb) {
+		t.Fatalf("edit = %v, want the date reported as stored in part", err)
+	}
+	tagFile(t, ctx, path, [][]string{{"TITLE", "Another"}})
+	scanLib(t, ctx, lib)
+	if got := owedOn(t, ctx, lib, pid); !slices.Equal(got, []string{"title"}) {
+		t.Errorf("the file owes %v, want the title", got)
+	}
 }
 
 // TestAClearedYearStaysClear: Mp3tag writes a release time beside the year.

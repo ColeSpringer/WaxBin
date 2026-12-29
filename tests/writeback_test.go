@@ -2729,6 +2729,12 @@ func TestSetItemTagWriteBackRefusesAFormatsOwnSpelling(t *testing.T) {
 	if err != nil || len(ds) != 1 || ds[0].TagKey != "X" {
 		t.Errorf("lost rows = %+v (err %v), want X recorded as lost", ds, err)
 	}
+	if _, _, err := setItemTag(ctx, lib, pack, "X", nil, waxbin.TagEditOptions{Lock: model.LockOff, WriteBack: true, Force: true}); err != nil {
+		t.Fatalf("clear X: %v", err)
+	}
+	if ds, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{ItemPID: pack, Code: model.DiagTagWriteLost}); err != nil || len(ds) != 0 {
+		t.Errorf("lost rows = %+v (err %v) once X is cleared, want none", ds, err)
+	}
 }
 
 // TestTitleSortClearLandsBesideALossyValue: a title write-back that lands but cannot keep
@@ -2762,6 +2768,12 @@ func TestTitleSortClearLandsBesideALossyValue(t *testing.T) {
 	tags, err := lib.ItemTags(ctx, pid)
 	if err != nil || slices.ContainsFunc(tags, func(it model.ItemTag) bool { return it.Key == "TITLESORT" }) {
 		t.Errorf("catalog tags = %+v (err %v), want TITLESORT dropped with the file's", tags, err)
+	}
+	if err := lib.EditFields(ctx, pid, map[string]string{"track_no": "5"}, waxbin.EditOptions{Force: true, WriteBack: true}); err != nil {
+		t.Fatal(err)
+	}
+	if ds, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{ItemPID: pid, Code: model.DiagTagWriteLost}); err != nil || len(ds) != 0 {
+		t.Errorf("lost rows = %+v (err %v) once a number that fits is written, want none", ds, err)
 	}
 }
 

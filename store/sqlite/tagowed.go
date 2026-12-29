@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -403,7 +404,7 @@ func settleStripsTx(ctx context.Context, tx *sql.Tx, fileID int64, keys []string
 		held := key == model.OwedAlbumMBID && albumSet || key == model.OwedReleaseGroupMBID && groupSet
 		if field, of := strings.CutPrefix(key, "album."); of && field != "mbid" {
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM item_file itf JOIN track t ON t.item_id = itf.item_id
-				JOIN entity_curation ec ON ec.entity_type = 'album' AND ec.entity_id = t.album_id AND ec.field = ?2 AND `+givenValue+`
+				JOIN entity_curation ec ON ec.entity_type = 'album' AND ec.entity_id = t.album_id AND ec.field = ?2 AND `+somebodyGave+`
 				WHERE itf.file_id = ?1)`, fileID, field).Scan(&held); err != nil {
 				return err
 			}
@@ -714,19 +715,23 @@ func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s
 // it does not owe already, and returns them for settleOwedByScanTx, which holds the file's tags
 // against them and drops the ones it says. A lock on what the files said is no edit, and what an
 // enrichment or a normalize pass gave is written by a pass of its own. Nor does a file owe again what
-// a write since the edit found it cannot hold.
+// a write since the edit found it cannot hold (itemTagKey).
 func oweLockedEditsTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, book bool) ([]string, error) {
 	var out []string
 	owing := map[model.Attribution][]string{}
-	err := queryEach(ctx, tx, `SELECT fp.field, fp.source, COALESCE(fp.provider, '') FROM field_provenance fp JOIN file f ON f.id = ?1
+	err := queryEach(ctx, tx, `SELECT fp.field, fp.source, COALESCE(fp.provider, ''), COALESCE((SELECT group_concat(d.tag_key, char(10)) FROM file_diagnostic d
+				WHERE d.file_id = ?1 AND d.origin = 'edit' AND d.code = 'tag_write_lost' AND d.seen_at >= fp.updated_at), '')
+		FROM field_provenance fp JOIN file f ON f.id = ?1
 		WHERE fp.item_id = ?2 AND fp.locked = 1 AND fp.source NOT IN ('tag', 'enrichment', 'normalize') AND NOT `+fileSharedOrVirtualExpr+`
-			AND NOT EXISTS (SELECT 1 FROM file_diagnostic d WHERE d.file_id = ?1 AND d.origin = 'edit'
-				AND (d.code = 'tag_write_owed' AND d.tag_key = fp.field OR d.code = 'tag_write_lost' AND d.seen_at >= fp.updated_at))
+			AND NOT EXISTS (SELECT 1 FROM file_diagnostic d WHERE d.file_id = ?1 AND d.origin = 'edit' AND d.code = 'tag_write_owed' AND d.tag_key = fp.field)
 		ORDER BY fp.field`, []any{fileID, itemID}, func(scan func(...any) error) error {
-		var field string
+		var field, lost string
 		var by model.Attribution
-		if err := scan(&field, &by.Source, &by.Provider); err != nil {
+		if err := scan(&field, &by.Source, &by.Provider, &lost); err != nil {
 			return err
+		}
+		if slices.Contains(strings.Split(lost, "\n"), itemTagKey(field, book)) {
+			return nil
 		}
 		key, custom := model.CutTagPrefix(field)
 		if custom && !model.IsRetargetedTagKey(key) || field == "title" || field == "title_sort" || book && bookOwedColumn(field) != "" || !book && slices.Contains(scanFields, trackColumnOf(field)) {
@@ -743,6 +748,29 @@ func oweLockedEditsTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, boo
 		}
 	}
 	return out, nil
+}
+
+// trackTagKeys and bookTagKeys are the tags a write-back puts an item's fields in where that is not
+// the field's own name. A test holds them to meta's.
+var (
+	trackTagKeys = map[string]string{"year": "DATE", "track_no": "TRACKNUMBER", "disc_no": "DISCNUMBER", "mbid": "MUSICBRAINZ_TRACKID"}
+	bookTagKeys  = map[string]string{"title": "ALBUM", "title_sort": "ALBUMSORT", "author": "ALBUMARTIST", "author_sort": "ALBUMARTISTSORT",
+		"series": "GROUPING", "year": "DATE", "publisher": "LABEL", "mbid": "MUSICBRAINZ_ALBUMID"}
+)
+
+// itemTagKey is the tag a write-back puts a field of an item in, which a value it lost is recorded
+// under.
+func itemTagKey(field string, book bool) string {
+	if key, custom := model.CutTagPrefix(field); custom {
+		return key
+	}
+	keys := trackTagKeys
+	if book {
+		field, keys = cmp.Or(bookOwedColumn(field), field), bookTagKeys
+	} else {
+		field = trackColumnOf(field)
+	}
+	return cmp.Or(keys[field], strings.ToUpper(strings.ReplaceAll(field, "_", "")))
 }
 
 // statesEntityValueTx reports whether a file's own tags state the value the album or the release

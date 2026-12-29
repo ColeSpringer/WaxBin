@@ -2735,9 +2735,9 @@ func wholeFile(apply func(w *meta.Writer, path string) (*meta.WriteResult, error
 // same, and wbErr has it, so a caller finishes what follows from the ones that landed.
 //
 // origin is the diagnostic writer these rows belong to, and it has to be the caller's
-// own: a clean write CLEARS that origin's whole set for the file, so a pass borrowing
-// another writer's origin would wipe drift it knows nothing about and file its own losses
-// where nobody looks for them.
+// own: a clean write clears that origin's set for the file, all but what an earlier write
+// lost of a tag this one does not name, so a pass borrowing another writer's origin would
+// wipe drift it knows nothing about and file its own losses where nobody looks for them.
 func (l *Library) writeBackFiles(ctx context.Context, op string, origin model.DiagnosticOrigin, files []model.ItemFileRef, wbErr *WriteBackError, refusals, settles []string, apply fileApply) error {
 	w := meta.NewWriter()
 	seen := make(map[model.PID]bool, len(files))
@@ -2881,10 +2881,10 @@ func (l *Library) writeBackFiles(ctx context.Context, op string, origin model.Di
 				})
 			}
 		}
-		if len(lost) > 0 {
-			if derr := l.store.PutFileDiagnostics(ctx, ref.FilePID, origin, meta.MergeKeylessDiagnostics(lost)); derr != nil {
-				l.log.Warn("write-back diagnostics", "path", path, "err", derr)
-			}
+		// With nothing lost the tags it wrote match the catalog, and this clears what the writer
+		// left of them before.
+		if derr := l.store.PutWriteDiagnostics(ctx, ref.FilePID, origin, res.Named, meta.MergeKeylessDiagnostics(lost)); derr != nil {
+			l.log.Warn("write-back diagnostics", "path", path, "err", derr)
 		}
 		// Only a value this write lost is reported here, under its key. A refusal seeded
 		// above was already reported by the caller that refused it, and counting it again
@@ -2895,12 +2895,6 @@ func (l *Library) writeBackFiles(ctx context.Context, op string, origin model.Di
 		for _, k := range lostKeys {
 			wbErr.Failures = append(wbErr.Failures, WriteBackFailure{FilePID: ref.FilePID, Path: path, Key: k, Lost: true,
 				Reason: "this file's tags could not be written without loss"})
-		}
-		if len(lost) == 0 {
-			if derr := l.store.PutFileDiagnostics(ctx, ref.FilePID, origin, nil); derr != nil {
-				// The tags now match the catalog: clear any drift this writer left before.
-				l.log.Warn("write-back diagnostics clear", "path", path, "err", derr)
-			}
 		}
 		if !res.Changed {
 			if err := l.store.SettleCreditWrites(ctx, ref.FilePID, file.ContentHash, res.Credits); err != nil {

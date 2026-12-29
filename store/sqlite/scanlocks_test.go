@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/colespringer/waxbin/identity"
+	"github.com/colespringer/waxbin/meta"
 	"github.com/colespringer/waxbin/model"
 )
 
@@ -1541,5 +1542,68 @@ func TestALockedRecreditTakesNoIDFromTheFile(t *testing.T) {
 			}
 			assertVerifyClean(t, st)
 		})
+	}
+}
+
+// TestALossSpeaksForItsOwnTag: a locked edit another program undid in the file is owed again, unless
+// the file could not hold that very value.
+func TestALossSpeaksForItsOwnTag(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, c := range []struct {
+		field, value, lost string
+		owed               []string
+	}{
+		{"bpm", "120", "BPM", nil},
+		{"bpm", "120", "ORIGINALDATE", []string{"bpm"}},
+		{"bpm", "120", "", []string{"bpm"}},
+		{"track_no", "7", "TRACKNUMBER", nil},
+		{"tag.X", "x", "X", nil},
+		{"tag.X", "x", "ORIGINALDATE", []string{"tag.X"}},
+	} {
+		t.Run(c.field+" beside a lost "+c.lost, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			res := putTrack(t, st, lib.ID, moonTrack(1, 0, nil))
+			var err error
+			if key, custom := model.CutTagPrefix(c.field); custom {
+				_, err = st.SetItemTags(ctx, res.ItemPID, []model.TagEdit{{Key: key, Values: []string{c.value}}}, userAttr, model.LockOn.By(nil), false)
+			} else {
+				err = st.EditItemField(ctx, res.ItemPID, c.field, c.value, userAttr, model.LockOn.By(nil), false)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// What a write-back of the edit leaves, and one of the lost value after it.
+			if err := st.SettleTagWriteOwed(ctx, res.FilePID, []string{c.field}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.PutFileDiagnostics(ctx, res.FilePID, model.OriginEdit, []model.FileDiagnostic{
+				{Code: model.DiagTagWriteLost, TagKey: c.lost, Detail: "not stored"}}); err != nil {
+				t.Fatal(err)
+			}
+			putTrack(t, st, lib.ID, moonTrack(1, 1, nil))
+			if got := owedOf(t, st, res.FilePID); !slices.Equal(got, c.owed) {
+				t.Errorf("the file owes %v, want %v", got, c.owed)
+			}
+		})
+	}
+}
+
+// TestItemTagKeysAreTheOnesWritten holds itemTagKey to the tags a write-back uses.
+func TestItemTagKeysAreTheOnesWritten(t *testing.T) {
+	t.Parallel()
+	for _, f := range scanFields {
+		if want, ok := meta.TagKeyForField(f); ok && itemTagKey(f, false) != want {
+			t.Errorf("a track's %s is under %s, want %s", f, itemTagKey(f, false), want)
+		}
+	}
+	for _, f := range append([]string{"title", "title_sort"}, bookScanFields...) {
+		if want, ok := meta.BookFieldTagKeys(f); ok && itemTagKey(f, true) != want[0] {
+			t.Errorf("a book's %s is under %s, want %s", f, itemTagKey(f, true), want[0])
+		}
+	}
+	if got := itemTagKey("series", true); got != meta.BookSeriesTagKey {
+		t.Errorf("a book's series is under %s, want %s", got, meta.BookSeriesTagKey)
 	}
 }

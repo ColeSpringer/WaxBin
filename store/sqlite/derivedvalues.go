@@ -86,9 +86,9 @@ func fromFiles(et model.MergeEntity, field string) bool {
 		et == model.MergeReleaseGroup && field == originalDateField
 }
 
-// givenValue is true of a curation row that says what the value of such a field is, over what the
-// files state.
-const givenValue = `(locked = 1 OR found = 0 AND COALESCE(value, '') <> '')`
+// somebodyGave is true of a curation row ec holding a value an edit gave, or a locked clear, which
+// the files then owe. A lock alone gives none, nor does what the pass found.
+const somebodyGave = `(ec.found = 0 AND ec.source <> 'tag' AND (ec.locked = 1 OR COALESCE(ec.value, '') <> ''))`
 
 // curatedValue is what an entity's curation row says of one such field.
 type curatedValue struct {
@@ -466,6 +466,9 @@ func queryEach(ctx context.Context, q queryer, stmt string, args []any, fn func(
 // match that failed goes, and of the lookups that ask by it (albumEvidenceLandedTx). A matched
 // marker stays, since the album has the id a match would look for.
 func deriveAlbumsTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]derivedMove, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
 	moves, err := albumMoves(ctx, tx, ids)
 	if err != nil {
 		return nil, err
@@ -504,6 +507,9 @@ func deriveAlbumsTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]derivedMove
 
 // deriveGroupsTx is deriveAlbumsTx for the release groups' original dates.
 func deriveGroupsTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]derivedMove, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
 	moves, err := groupMoves(ctx, tx, ids)
 	if err != nil {
 		return nil, err
@@ -521,7 +527,7 @@ func deriveGroupsTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]derivedMove
 
 // dropUngivenOwedTx drops, from the files a query selects, the owed rows about a value the album
 // or the release group they are in now takes from its files: nobody gives it one for them to take
-// (givenValue). A lock taken off a clear leaves such a row, and so does a merge or a move into an
+// (somebodyGave). A lock taken off a clear leaves such a row, and so does a merge or a move into an
 // entity that has none.
 func dropUngivenOwedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, files string, arg any) error {
 	fields, owner := albumValueFields, "gt.album_id"
@@ -535,7 +541,7 @@ func dropUngivenOwedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, fi
 	args = append(args, string(et), len(et)+2)
 	ungiven := ` WHERE file_id IN (` + files + `) AND origin = ? AND code = ? AND tag_key IN ` + placeholders(len(fields)) + `
 		AND NOT EXISTS (SELECT 1 FROM item_file gf JOIN track gt ON gt.item_id = gf.item_id JOIN entity_curation ec ON ec.entity_type = ? AND ec.entity_id = ` + owner + `
-			WHERE gf.file_id = file_diagnostic.file_id AND ec.field = substr(file_diagnostic.tag_key, ?) AND ` + givenValue + `)`
+			WHERE gf.file_id = file_diagnostic.file_id AND ec.field = substr(file_diagnostic.tag_key, ?) AND ` + somebodyGave + `)`
 	// One the file is to give up a value under goes on saying so.
 	if _, err := tx.ExecContext(ctx, `UPDATE file_diagnostic SET detail = tag_key || '`+gaveUpValue+`'`+ungiven+` AND strip <> ''`, args...); err != nil {
 		return err
@@ -555,6 +561,10 @@ var valueTagKeys = map[string]string{"label": "LABEL", "barcode": "BARCODE", "ca
 // edited, nor is a date whose year is all the file can hold, and a guest under a title of its own
 // takes none (ownTitled). The catalog keeps what a primary's tags say, so a copy's rows are left to
 // the edits and the reads of it.
+//
+// A put settles what it touched, or only what it created where it defers its rollups. Few entities
+// have a value somebody gave or a file with a note of one, so one read first says which of the work
+// there is.
 func settleOwedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, ids []int64) error {
 	from, member := "album e JOIN track t ON t.album_id = e.id", albumValueFields
 	files := `SELECT jf.file_id FROM track t JOIN item_file jf ON jf.item_id = t.item_id WHERE t.album_id IN ` + inArray
@@ -562,17 +572,26 @@ func settleOwedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, i
 		from, member = "release_group e JOIN album al ON al.release_group_id = e.id JOIN track t ON t.album_id = al.id", []string{originalDateField}
 		files = `SELECT jf.file_id FROM album al JOIN track t ON t.album_id = al.id JOIN item_file jf ON jf.item_id = t.item_id WHERE al.release_group_id IN ` + inArray
 	}
-	if et == model.MergeAlbum {
-		if err := settleValueStripsTx(ctx, tx, ids); err != nil {
+	given, anyNote, err := givenAndNotedTx(ctx, tx, et, member, files, ids)
+	if err != nil {
+		return err
+	}
+	if anyNote {
+		if et == model.MergeAlbum {
+			if err := settleValueStripsTx(ctx, tx, ids); err != nil {
+				return err
+			}
+		}
+		if err := dropUngivenOwedTx(ctx, tx, et, files, idArray(ids)); err != nil {
+			return err
+		}
+		if err := dropSettledLossesTx(ctx, tx, et, from, member, files, idArray(ids)); err != nil {
 			return err
 		}
 	}
-	if err := dropUngivenOwedTx(ctx, tx, et, files, idArray(ids)); err != nil {
-		return err
-	}
 	for _, field := range member {
 		key := valueTagKeys[field]
-		if key == "" {
+		if key == "" || !slices.Contains(given, field) {
 			continue
 		}
 		owed := string(et) + "." + field
@@ -589,7 +608,7 @@ func settleOwedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, i
 				EXISTS (SELECT 1 FROM file_diagnostic o WHERE o.file_id = f.id AND o.origin = 'edit' AND o.code = 'tag_write_owed' AND o.tag_key = ?1 AND o.detail = ?5)
 			FROM entity_curation ec JOIN `+from+` JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id
 			WHERE ec.entity_type = ?2 AND ec.entity_id = e.id AND e.id IN (SELECT value FROM json_each(?3)) AND ec.field = ?4
-				AND ec.found = 0 AND ec.source <> 'tag' AND (ec.locked = 1 OR COALESCE(ec.value, '') <> '') AND NOT `+fileSharedOrVirtualExpr+`
+				AND `+somebodyGave+` AND NOT `+fileSharedOrVirtualExpr+`
 			ORDER BY f.id`, []any{owed, string(et), idArray(ids), field, owedDetail(owed)}, func(scan func(...any) error) error {
 			var file int64
 			var holds, noted bool
@@ -617,6 +636,55 @@ func settleOwedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, i
 		}
 	}
 	return nil
+}
+
+// dropSettledLossesTx drops, from the files a query selects, what they say they lost of a value
+// that they state by now, or that nobody gives any more. A copy's tags are not the track's, so it
+// drops the second alone.
+func dropSettledLossesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, from string, member []string, files string, arg any) error {
+	for _, field := range member {
+		key := valueTagKeys[field]
+		if key == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM file_diagnostic WHERE file_id IN (`+files+`) AND origin = ? AND code = ? AND tag_key = ?
+			AND NOT EXISTS (SELECT 1 FROM `+from+` JOIN item_file jf ON jf.item_id = t.item_id
+				JOIN entity_curation ec ON ec.entity_type = ? AND ec.entity_id = e.id AND ec.field = ?
+				WHERE jf.file_id = file_diagnostic.file_id AND `+somebodyGave+` AND (jf.role <> 'primary' OR t.`+field+` <> COALESCE(e.`+field+`, '')))`,
+			arg, string(model.OriginEdit), string(model.DiagTagWriteLost), key, string(et), field); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// givenAndNotedTx reads which fields somebody gave any of the entities a value for (somebodyGave),
+// and whether any of their files, which the query files selects by ids, has a note of owing or
+// having lost one of member.
+func givenAndNotedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, member []string, files string, ids []int64) (given []string, noted bool, err error) {
+	var keys []string
+	for _, f := range member {
+		keys = append(keys, string(et)+"."+f)
+		if key := valueTagKeys[f]; key != "" {
+			keys = append(keys, key)
+		}
+	}
+	list := idArray(ids)
+	err = queryEach(ctx, tx, `SELECT DISTINCT ec.field FROM entity_curation ec WHERE ec.entity_type = ? AND ec.entity_id IN `+inArray+` AND `+somebodyGave+`
+		UNION ALL SELECT '' WHERE EXISTS (SELECT 1 FROM file_diagnostic WHERE file_id IN (`+files+`) AND origin = ? AND code IN (?, ?) AND tag_key IN (`+quotedList(keys)+`))`,
+		[]any{string(et), list, list, string(model.OriginEdit), string(model.DiagTagWriteOwed), string(model.DiagTagWriteLost)}, func(scan func(...any) error) error {
+			var field string
+			if err := scan(&field); err != nil {
+				return err
+			}
+			if field == "" {
+				noted = true
+			} else {
+				given = append(given, field)
+			}
+			return nil
+		})
+	return given, noted, err
 }
 
 // writeValuesTx writes an entity's moved values and drops its moot rows. A value that is gone is

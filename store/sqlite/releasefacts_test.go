@@ -370,6 +370,34 @@ func TestASongLeavesItsReleasesFactsBehind(t *testing.T) {
 	}
 }
 
+// TestAPaidStripOwesNoValueNobodyGave: the song comes to an album whose label is locked at what its
+// files say, which is no edit of it.
+func TestAPaidStripOwesNoValueNobodyGave(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	_, one, _ := foundMoon(t, st, lib)
+	writeOwed(t, st)
+	other := moonTrack(3, 0, labelled("Capitol"))
+	other.album = "Elsewhere"
+	putTrack(t, st, lib.ID, other)
+	if err := st.LockEntityFields(ctx, model.MergeAlbum, entityPIDByCol(t, st, "album", "title", "Elsewhere"), userAttr, "label"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EditItemField(ctx, one.ItemPID, "album", "Elsewhere", userAttr, model.LockUnchanged.By(nil), true); err != nil {
+		t.Fatal(err)
+	}
+	if got := stripsOf(t, st, one.FilePID); got != moonStrips {
+		t.Fatalf("the song's file is to give up %q, want %q", got, moonStrips)
+	}
+	if err := st.SettleOwedStrips(ctx, one.FilePID, albumValueKeys); err != nil {
+		t.Fatal(err)
+	}
+	if got := owedOf(t, st, one.FilePID); !slices.Equal(got, []string{"album"}) {
+		t.Errorf("the file owes %v once it gave them up, want the album title it was given alone", got)
+	}
+}
+
 // TestAMovedAlbumsFilesGiveUpNothing: its folder renamed, the album is made anew for the first song
 // read there and takes it back with the last.
 func TestAMovedAlbumsFilesGiveUpNothing(t *testing.T) {

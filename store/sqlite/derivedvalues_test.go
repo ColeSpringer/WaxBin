@@ -2,6 +2,8 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"slices"
 	"strconv"
 	"testing"
@@ -723,6 +725,22 @@ func TestAFileOwesNoValueNobodyGives(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"merged into one locked at what its files say": func(t *testing.T, st *Store, lib int64) {
+			other := moonTrack(2, 0, func(s *trackSpec) { s.label, s.originalDate = "EMI", "1974" })
+			other.album, other.path = "Moon (Live)", "/lib/PF/Live/2.flac"
+			putTrack(t, st, lib, other)
+			for et, field := range map[model.MergeEntity]string{model.MergeAlbum: "label", model.MergeReleaseGroup: "original_date"} {
+				live := entityPIDByCol(t, st, string(et), "title", "Moon (Live)")
+				if err := st.LockEntityFields(ctx, et, live, userAttr, field); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, et := range []model.MergeEntity{model.MergeReleaseGroup, model.MergeAlbum} {
+				if _, err := st.MergeEntity(ctx, et, entityPIDByCol(t, st, string(et), "title", "Moon (Live)"), entityPIDByCol(t, st, string(et), "title", "Moon")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
 		"merged into one the files speak for": func(t *testing.T, st *Store, lib int64) {
 			other := moonTrack(2, 0, func(s *trackSpec) { s.label, s.originalDate = "EMI", "1974" })
 			other.album, other.path = "Moon (Live)", "/lib/PF/Live/2.flac"
@@ -750,5 +768,75 @@ func TestAFileOwesNoValueNobodyGives(t *testing.T) {
 			}
 			assertVerifyClean(t, st)
 		})
+	}
+}
+
+// countingConnector opens connections that count the statements run on them.
+type countingConnector struct {
+	drv driver.Driver
+	dsn string
+	n   *int
+}
+
+func (c countingConnector) Driver() driver.Driver { return c.drv }
+
+func (c countingConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.drv.Open(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return countingConn{conn, c.n}, nil
+}
+
+type countingConn struct {
+	driver.Conn
+	n *int
+}
+
+func (c countingConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	*c.n++
+	return c.Conn.(driver.QueryerContext).QueryContext(ctx, q, args)
+}
+
+func (c countingConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
+	*c.n++
+	return c.Conn.(driver.ExecerContext).ExecContext(ctx, q, args)
+}
+
+// TestSettlingWhatNobodyGaveIsOneRead: a put settles what the files of its album and release group
+// owe, unless it defers its rollups and created neither. Where nobody gave either a value, one read
+// finds that out, and a put that touches neither, as a book's does, reads nothing.
+func TestSettlingWhatNobodyGaveIsOneRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	putTrack(t, st, lib.ID, moonTrack(1, 0, labelled("Harvest")))
+	album, group := int64(scalarInt(t, st, "SELECT id FROM album")), int64(scalarInt(t, st, "SELECT id FROM release_group"))
+
+	n := 0
+	db := sql.OpenDB(countingConnector{st.rdb().Driver(), FileURI(scalarStr(t, st, "SELECT file FROM pragma_database_list WHERE name = 'main'")), &n})
+	t.Cleanup(func() { _ = db.Close() })
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	for _, c := range []struct {
+		name string
+		run  func() error
+		want int
+	}{
+		{"an album", func() error { return settleOwedValuesTx(ctx, tx, model.MergeAlbum, []int64{album}) }, 1},
+		{"a release group", func() error { return settleOwedValuesTx(ctx, tx, model.MergeReleaseGroup, []int64{group}) }, 1},
+		{"no album", func() error { _, err := deriveAlbumsTx(ctx, tx, nil); return err }, 0},
+		{"no release group", func() error { _, err := deriveGroupsTx(ctx, tx, nil); return err }, 0},
+	} {
+		n = 0
+		if err := c.run(); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if n != c.want {
+			t.Errorf("%s ran %d statements, want %d", c.name, n, c.want)
+		}
 	}
 }

@@ -407,6 +407,9 @@ type WriteResult struct {
 	Credits []model.CreditWrite
 	// Set is set by Apply: the keys it gave a value they did not hold.
 	Set []string
+	// Named is every tag the edits were of, whether or not they changed it, as Warnings name
+	// them.
+	Named []string
 }
 
 // unrepresentedCodes are the WaxLabel warning codes that mean the write was lossy:
@@ -609,7 +612,7 @@ func (w *Writer) Apply(ctx context.Context, path string, edits []TagEdit, opts .
 	if err != nil {
 		return nil, err
 	}
-	res.Credits, res.Set = credits, keys
+	res.Credits, res.Set, res.Named = credits, keys, namedTags(edits)
 	release, edition := slices.ContainsFunc(edits, namesRelease), slices.ContainsFunc(edits, namesEdition)
 	if !res.Changed || !release && !edition {
 		return res, nil
@@ -632,6 +635,17 @@ func (w *Writer) Apply(ctx context.Context, path string, edits []TagEdit, opts .
 		res.Edition = &is
 	}
 	return res, nil
+}
+
+func namedTags(edits []TagEdit) []string {
+	var out []string
+	for _, e := range edits {
+		if e.credited != nil {
+			out = append(out, string(creditTags[e.credited.Field].each))
+		}
+		out = append(out, string(waxlabel.ResolveAlias(tag.Key(e.Key))))
+	}
+	return out
 }
 
 // readEdition is what a scan reads in a file of its edition and its original date.
@@ -1021,6 +1035,9 @@ func applyCustomTags(ctx context.Context, op, path string, edits []TagEdit, comm
 		return nil, refused, nil
 	case err != nil && parsed && !judged:
 		return nil, &badValue{err}, nil
+	}
+	if res != nil {
+		res.Named = namedTags(edits)
 	}
 	return res, nil, err
 }
