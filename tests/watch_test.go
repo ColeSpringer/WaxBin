@@ -22,6 +22,87 @@ import (
 	"github.com/colespringer/waxbin/waxerr"
 )
 
+// watchWait bounds one wait on a running watch. A CI disk can stall for many seconds, so it
+// is long, but it stays under 30s, the default for SyncInterval and for how often a watch
+// reads its roots, or a test of a shorter one would pass with that one ignored.
+const watchWait = 20 * time.Second
+
+// startWait bounds the wait for the catch-up of a watch with no Interval. A stall that times
+// out its first root check puts the catch-up off for 30s, so this is longer.
+const startWait = time.Minute
+
+// testWatch is a watch a test runs over a library, and what it told its hooks.
+type testWatch struct {
+	ended  chan struct{} // closed once Watch returned err
+	err    error
+	judged bool // the test has dealt with err itself
+
+	mu       sync.Mutex
+	acts     []waxbin.WatchActivity
+	words    []waxbin.WatchReach
+	caughtUp bool // a rescan ended with the root in reach, and no word came since
+}
+
+// startWatch runs a watch over lib, recording what it says, and stops it as the test ends,
+// before an earlier cleanup closes lib. It has to end canceled then.
+func startWatch(t *testing.T, lib *waxbin.Library, opts waxbin.WatchOptions) *testWatch {
+	t.Helper()
+	w := &testWatch{ended: make(chan struct{})}
+	opts.OnActivity = func(a waxbin.WatchActivity) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.acts = append(w.acts, a)
+		w.caughtUp = len(w.words) > 0 && w.words[len(w.words)-1].Reachable
+	}
+	opts.OnReach = func(r waxbin.WatchReach) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.words = append(w.words, r)
+		w.caughtUp = false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer close(w.ended)
+		w.err = lib.Watch(ctx, opts)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-w.ended
+		if !w.judged && !waxerr.Is(w.err, waxerr.CodeCanceled) {
+			t.Errorf("watch exit = %v, want CodeCanceled", w.err)
+		}
+	})
+	return w
+}
+
+// waitFor polls until cond holds, for as long as within, and fails at once if the watch ends.
+func (w *testWatch) waitFor(t *testing.T, within time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.After(within)
+	for !cond() {
+		select {
+		case <-w.ended:
+			w.judged = true
+			t.Fatalf("the watch ended before %s: %v", what, w.err)
+		case <-deadline:
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			t.Fatalf("still waiting after %v until %s; the watch reported activity %+v and reach %+v", within, what, w.acts, w.words)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// lastWord is the latest word OnReach heard, zero for none yet.
+func (w *testWatch) lastWord() waxbin.WatchReach {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.words) == 0 {
+		return waxbin.WatchReach{}
+	}
+	return w.words[len(w.words)-1]
+}
+
 // TestWatchRefusesReadOnly confirms watch is refused on a read-only library.
 func TestWatchRefusesReadOnly(t *testing.T) {
 	t.Parallel()
@@ -101,27 +182,17 @@ func TestWatchScheduledCatalogsAndReconciles(t *testing.T) {
 	// Seed one file so the library is non-empty (the survival gate needs a floor).
 	writeFile(t, filepath.Join(root, "seed.mp3"), testaudio.BuildMP3WithAudio("Seed", "Artist", "Album", 1, testaudio.AudioWithSeed(9)))
 
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() {
-		done <- lib.Watch(runCtx, waxbin.WatchOptions{Interval: 80 * time.Millisecond, FullRescanInterval: -1})
-	}()
-	defer func() {
-		cancel()
-		if err := <-done; !waxerr.Is(err, waxerr.CodeCanceled) {
-			t.Errorf("watch exit = %v, want CodeCanceled", err)
-		}
-	}()
+	w := startWatch(t, lib, waxbin.WatchOptions{Interval: 80 * time.Millisecond, FullRescanInterval: -1})
 
 	// Drop a new file; the scheduled rescan should catalog it.
 	writeFile(t, filepath.Join(root, "drop.mp3"), testaudio.BuildMP3WithAudio("Dropped", "Artist", "Album", 2, testaudio.AudioWithSeed(2)))
-	waitFor(t, 4*time.Second, func() bool { return itemCount(t, lib, "Dropped") == 1 })
+	w.waitFor(t, watchWait, "Dropped was cataloged", func() bool { return itemCount(t, lib, "Dropped") == 1 })
 
 	// Delete it; the next rescan should reconcile it to missing (seed keeps the floor).
 	if err := os.Remove(filepath.Join(root, "drop.mp3")); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 4*time.Second, func() bool { return itemState(t, lib, "Dropped") == model.StateMissing })
+	w.waitFor(t, watchWait, "Dropped was marked missing", func() bool { return itemState(t, lib, "Dropped") == model.StateMissing })
 }
 
 // TestWatchFollowsAddRoot: a root registered while the watcher runs is followed on its
@@ -136,23 +207,13 @@ func TestWatchFollowsAddRoot(t *testing.T) {
 	writeFile(t, filepath.Join(rootA, "seed.mp3"), testaudio.BuildMP3WithAudio("Seed", "Artist", "Album", 1, testaudio.AudioWithSeed(9)))
 	writeFile(t, filepath.Join(rootB, "later.mp3"), testaudio.BuildMP3WithAudio("Later", "Artist", "Album", 2, testaudio.AudioWithSeed(3)))
 
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() {
-		done <- lib.Watch(runCtx, waxbin.WatchOptions{Interval: 80 * time.Millisecond, FullRescanInterval: -1})
-	}()
-	defer func() {
-		cancel()
-		if err := <-done; !waxerr.Is(err, waxerr.CodeCanceled) {
-			t.Errorf("watch exit = %v, want CodeCanceled", err)
-		}
-	}()
+	w := startWatch(t, lib, waxbin.WatchOptions{Interval: 80 * time.Millisecond, FullRescanInterval: -1})
 
-	waitFor(t, 4*time.Second, func() bool { return itemCount(t, lib, "Seed") == 1 })
+	w.waitFor(t, watchWait, "Seed was cataloged", func() bool { return itemCount(t, lib, "Seed") == 1 })
 	if _, err := lib.AddRoot(ctx, config.Root{Path: rootB, Mode: model.ModeManaged, Profile: "waxbin-native"}); err != nil {
 		t.Fatalf("AddRoot: %v", err)
 	}
-	waitFor(t, 4*time.Second, func() bool { return itemCount(t, lib, "Later") == 1 })
+	w.waitFor(t, watchWait, "Later was cataloged", func() bool { return itemCount(t, lib, "Later") == 1 })
 }
 
 // TestWatchWithNoLibraryIdlesAndFollowsAddRoot: a watch over every library starts with
@@ -169,26 +230,17 @@ func TestWatchWithNoLibraryIdlesAndFollowsAddRoot(t *testing.T) {
 	t.Cleanup(func() { _ = lib.Close() })
 	writeFile(t, filepath.Join(root, "later.mp3"), testaudio.BuildMP3WithAudio("Later", "Artist", "Album", 1, testaudio.AudioWithSeed(5)))
 
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() {
-		done <- lib.Watch(runCtx, waxbin.WatchOptions{Interval: 40 * time.Millisecond, FullRescanInterval: -1})
-	}()
+	w := startWatch(t, lib, waxbin.WatchOptions{Interval: 40 * time.Millisecond, FullRescanInterval: -1})
 	select {
-	case err := <-done:
-		cancel()
-		t.Fatalf("watch with no library returned %v, want it waiting", err)
+	case <-w.ended:
+		w.judged = true
+		t.Fatalf("watch with no library returned %v, want it waiting", w.err)
 	case <-time.After(100 * time.Millisecond):
 	}
 	if _, err := lib.AddRoot(ctx, config.Root{Path: root, Mode: model.ModeInPlace}); err != nil {
-		cancel()
 		t.Fatalf("AddRoot: %v", err)
 	}
-	waitFor(t, 4*time.Second, func() bool { return itemCount(t, lib, "Later") == 1 })
-	cancel()
-	if err := <-done; !waxerr.Is(err, waxerr.CodeCanceled) {
-		t.Errorf("watch exit = %v, want CodeCanceled", err)
-	}
+	w.waitFor(t, watchWait, "Later was cataloged", func() bool { return itemCount(t, lib, "Later") == 1 })
 }
 
 // TestWatchOfAnUnknownLibrarySaysSo: a mistyped library pid is refused up front as no
@@ -219,18 +271,6 @@ func itemState(t *testing.T, lib *waxbin.Library, title string) model.ItemState 
 		return ""
 	}
 	return items[0].State
-}
-
-func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
-	t.Helper()
-	deadline := time.After(timeout)
-	for !cond() {
-		select {
-		case <-deadline:
-			t.Fatal("condition not met within timeout")
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
 }
 
 // TestSidecarEditReportsChanged is the watch-mode regression guard for every route a
@@ -344,7 +384,7 @@ func (b *lockedLog) count(s string) int {
 // filesystem lease.
 func removeRootPast(t *testing.T, lib *waxbin.Library, pid model.PID, force bool) {
 	t.Helper()
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(watchWait)
 	for {
 		_, err := lib.RemoveRoot(context.Background(), pid, waxbin.RemoveRootOptions{Force: force})
 		if err == nil {
@@ -378,18 +418,16 @@ func TestWatchOfARemovedLibraryStops(t *testing.T) {
 		t.Fatalf("add root: %v", err)
 	}
 
-	done := make(chan error, 1)
-	go func() {
-		done <- lib.Watch(ctx, waxbin.WatchOptions{LibraryPID: b.PID, Interval: 40 * time.Millisecond, FullRescanInterval: -1})
-	}()
-	waitFor(t, 4*time.Second, func() bool { return itemCount(t, lib, "In B") == 1 })
+	w := startWatch(t, lib, waxbin.WatchOptions{LibraryPID: b.PID, Interval: 40 * time.Millisecond, FullRescanInterval: -1})
+	w.waitFor(t, watchWait, "In B was cataloged", func() bool { return itemCount(t, lib, "In B") == 1 })
 	removeRootPast(t, lib, b.PID, false)
 	select {
-	case err := <-done:
-		if !waxerr.Is(err, waxerr.CodeNotFound) {
-			t.Fatalf("watch exit = %v, want CodeNotFound", err)
+	case <-w.ended:
+		w.judged = true
+		if !waxerr.Is(w.err, waxerr.CodeNotFound) {
+			t.Fatalf("watch exit = %v, want CodeNotFound", w.err)
 		}
-	case <-time.After(4 * time.Second):
+	case <-time.After(watchWait):
 		t.Fatal("the watch kept running after its library was removed")
 	}
 	if n := logs.count("watched library is gone"); n != 1 {
@@ -415,18 +453,8 @@ func TestWatchIdlesWhenItsLastRootIsRemoved(t *testing.T) {
 	writeFile(t, filepath.Join(rootA, "a.mp3"), testaudio.BuildMP3WithAudio("In A", "Artist", "Album", 1, testaudio.AudioWithSeed(8)))
 	writeFile(t, filepath.Join(rootB, "b.mp3"), testaudio.BuildMP3WithAudio("In B", "Artist", "Album", 2, testaudio.AudioWithSeed(9)))
 
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() {
-		done <- lib.Watch(runCtx, waxbin.WatchOptions{Interval: 40 * time.Millisecond, FullRescanInterval: -1})
-	}()
-	defer func() {
-		cancel()
-		if err := <-done; !waxerr.Is(err, waxerr.CodeCanceled) {
-			t.Errorf("watch exit = %v, want CodeCanceled", err)
-		}
-	}()
-	waitFor(t, 4*time.Second, func() bool { return itemCount(t, lib, "In A") == 1 })
+	w := startWatch(t, lib, waxbin.WatchOptions{Interval: 40 * time.Millisecond, FullRescanInterval: -1})
+	w.waitFor(t, watchWait, "In A was cataloged", func() bool { return itemCount(t, lib, "In A") == 1 })
 	libs, err := lib.Libraries(ctx)
 	if err != nil || len(libs) != 1 {
 		t.Fatalf("libraries = %+v (err %v)", libs, err)
@@ -439,7 +467,7 @@ func TestWatchIdlesWhenItsLastRootIsRemoved(t *testing.T) {
 	if _, err := lib.AddRoot(ctx, config.Root{Path: rootB, Mode: model.ModeInPlace}); err != nil {
 		t.Fatalf("add root: %v", err)
 	}
-	waitFor(t, 4*time.Second, func() bool { return itemCount(t, lib, "In B") == 1 })
+	w.waitFor(t, watchWait, "In B was cataloged", func() bool { return itemCount(t, lib, "In B") == 1 })
 }
 
 // TestScannedStampsAWholeScanThatReachedTheRoot: Library.Scanned says when a library's
@@ -491,7 +519,7 @@ func TestScannedStampsAWholeScanThatReachedTheRoot(t *testing.T) {
 // a file under it open, which Windows refuses a rename for.
 func renameSoon(t *testing.T, from, to string) {
 	t.Helper()
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(watchWait)
 	for {
 		err := os.Rename(from, to)
 		if err == nil {
@@ -513,97 +541,49 @@ func TestWatchTellsTheReachOfARootMovedAwayAndBack(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "music")
 	writeFile(t, filepath.Join(root, "seed.mp3"), testaudio.BuildMP3WithAudio("Seed", "Artist", "Album", 1, testaudio.AudioWithSeed(9)))
 	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
-	var mu sync.Mutex
-	var words []waxbin.WatchReach
-	heard := func() []bool {
-		mu.Lock()
-		defer mu.Unlock()
-		var out []bool
-		for _, w := range words {
-			out = append(out, w.Reachable)
-		}
-		return out
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() {
-		done <- lib.Watch(runCtx, waxbin.WatchOptions{Interval: 200 * time.Millisecond, FullRescanInterval: -1, OnReach: func(r waxbin.WatchReach) {
-			mu.Lock()
-			defer mu.Unlock()
-			words = append(words, r)
-		}})
-	}()
-	defer func() {
-		cancel()
-		if err := <-done; !waxerr.Is(err, waxerr.CodeCanceled) {
-			t.Errorf("watch exit = %v, want CodeCanceled", err)
-		}
-	}()
-	waitFor(t, 4*time.Second, func() bool { return slices.Equal(heard(), []bool{true}) })
+	w := startWatch(t, lib, waxbin.WatchOptions{Interval: 200 * time.Millisecond, FullRescanInterval: -1})
+	w.waitFor(t, watchWait, "the root was in reach", func() bool { return w.lastWord().Reachable })
 	away := root + ".away"
 	renameSoon(t, root, away)
-	waitFor(t, 4*time.Second, func() bool { return slices.Equal(heard(), []bool{true, false}) })
+	var gone waxbin.WatchReach
+	w.waitFor(t, watchWait, "the root was gone", func() bool {
+		gone = w.lastWord()
+		return errors.Is(gone.Err, fs.ErrNotExist)
+	})
+	if gone.Root != root || gone.LibraryPID == "" || gone.Reachable {
+		t.Errorf("the word for the root moved away = %+v, want it named and out of reach", gone)
+	}
 	writeFile(t, filepath.Join(away, "later.mp3"), testaudio.BuildMP3WithAudio("Later", "Artist", "Album", 2, testaudio.AudioWithSeed(3)))
 	renameSoon(t, away, root)
-	waitFor(t, 4*time.Second, func() bool { return slices.Equal(heard(), []bool{true, false, true}) })
-	waitFor(t, 4*time.Second, func() bool { return itemCount(t, lib, "Later") == 1 })
-	mu.Lock()
-	defer mu.Unlock()
-	if w := words[1]; w.Root != root || w.LibraryPID == "" || !errors.Is(w.Err, fs.ErrNotExist) {
-		t.Errorf("the word for the root moved away = %+v, want it named and gone", w)
-	}
-}
-
-// reachWords is what a watch's OnReach has heard.
-type reachWords struct {
-	mu    sync.Mutex
-	words []waxbin.WatchReach
+	w.waitFor(t, watchWait, "the root was back", func() bool { return w.lastWord().Reachable })
+	w.waitFor(t, watchWait, "Later was cataloged", func() bool { return itemCount(t, lib, "Later") == 1 })
 }
 
 // watchReach runs a watch over lib that asks for nothing once its catch-up is done, and
-// waits for that, so what its OnReach hears after comes from the scans a test runs.
-func watchReach(t *testing.T, lib *waxbin.Library) *reachWords {
+// waits for that, so what its OnReach hears after comes from the scans a test runs. The words
+// up to then are dropped, since a slow root check adds to them.
+func watchReach(t *testing.T, lib *waxbin.Library) *testWatch {
 	t.Helper()
-	l := &reachWords{}
-	caughtUp := make(chan struct{}, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		done <- lib.Watch(ctx, waxbin.WatchOptions{FullRescanInterval: -1,
-			OnActivity: func(waxbin.WatchActivity) {
-				select {
-				case caughtUp <- struct{}{}:
-				default:
-				}
-			},
-			OnReach: func(r waxbin.WatchReach) {
-				l.mu.Lock()
-				defer l.mu.Unlock()
-				l.words = append(l.words, r)
-			}})
-	}()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; !waxerr.Is(err, waxerr.CodeCanceled) {
-			t.Errorf("watch exit = %v, want CodeCanceled", err)
+	w := startWatch(t, lib, waxbin.WatchOptions{FullRescanInterval: -1})
+	w.waitFor(t, startWait, "the watch caught its root up", func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.caughtUp {
+			w.words = nil
 		}
+		return w.caughtUp
 	})
-	select {
-	case <-caughtUp:
-	case <-time.After(4 * time.Second):
-		t.Fatal("the watch never caught its root up")
-	}
-	return l
+	return w
 }
 
-// heard checks the words so far that name root by their reasons: "" for a root in reach. A
-// word for another root is passed over, since the watch reads its roots again in time.
-func (l *reachWords) heard(t *testing.T, when, root string, want ...model.RootReason) {
+// heard checks the words since the catch-up that name root by their reasons: "" for a root in
+// reach. A word for another root is passed over, since the watch reads its roots again in time.
+func (w *testWatch) heard(t *testing.T, when, root string, want ...model.RootReason) {
 	t.Helper()
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	var got []model.RootReason
-	for _, r := range l.words {
+	for _, r := range w.words {
 		if r.Root != root {
 			continue
 		}
@@ -635,12 +615,12 @@ func TestAScanBesideAWatchReachesOnReach(t *testing.T) {
 	if res, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil || res.Total.RootReason != model.RootEmpty {
 		t.Fatalf("scan of the emptied root = %+v (err %v), want it out of reach as empty", res, err)
 	}
-	watched.heard(t, "after a scan found the root empty", root, "", model.RootEmpty)
+	watched.heard(t, "after a scan found the root empty", root, model.RootEmpty)
 	writeFile(t, song, data)
 	if _, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil {
 		t.Fatalf("scan of the root back: %v", err)
 	}
-	watched.heard(t, "after a scan found it back", root, "", model.RootEmpty, "")
+	watched.heard(t, "after a scan found it back", root, model.RootEmpty, "")
 }
 
 // TestAScanAfterARelocateSaysNothingOfTheOldRoot: a drive back at another mount point is
@@ -659,14 +639,14 @@ func TestAScanAfterARelocateSaysNothingOfTheOldRoot(t *testing.T) {
 	if err != nil || res.Total.RootReason != model.RootGone {
 		t.Fatalf("scan of the root moved away = %+v (err %v), want it gone", res, err)
 	}
-	watched.heard(t, "after a scan found the old root gone", old, "", model.RootGone)
+	watched.heard(t, "after a scan found the old root gone", old, model.RootGone)
 	if err := lib.RelocateRoot(ctx, res.Total.LibraryPID, now); err != nil {
 		t.Fatalf("relocate: %v", err)
 	}
 	if res, err := lib.Scan(ctx, waxbin.ScanRequest{}); err != nil || res.Total.RootUnreachable {
 		t.Fatalf("scan of the relocated root = %+v (err %v), want it in reach", res, err)
 	}
-	watched.heard(t, "after a scan of the new root", old, "", model.RootGone)
+	watched.heard(t, "after a scan of the new root", old, model.RootGone)
 }
 
 // TestWatchWithTheIntervalOffKeepsSyncing: with the scheduled rescans off a watch still
@@ -683,30 +663,23 @@ func TestWatchWithTheIntervalOffKeepsSyncing(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	t.Cleanup(func() { _ = lib.Close() })
-	var mu sync.Mutex
-	var acts []waxbin.WatchActivity
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() {
-		done <- lib.Watch(runCtx, waxbin.WatchOptions{FullRescanInterval: -1, SyncSources: true, SyncInterval: 50 * time.Millisecond,
-			OnActivity: func(a waxbin.WatchActivity) {
-				mu.Lock()
-				defer mu.Unlock()
-				acts = append(acts, a)
-			}})
-	}()
-	defer func() {
-		cancel()
-		if err := <-done; !waxerr.Is(err, waxerr.CodeCanceled) {
-			t.Errorf("watch exit = %v, want CodeCanceled", err)
-		}
-	}()
-	waitFor(t, 4*time.Second, func() bool { return itemCount(t, lib, "Seed") == 1 })
-	writeFile(t, filepath.Join(inbox, "Dropped.mp3"), testaudio.BuildMP3WithAudio("Dropped", "Artist", "Album", 2, testaudio.AudioWithSeed(4)))
-	waitFor(t, 4*time.Second, func() bool { return itemCount(t, lib, "Dropped") == 1 })
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(acts, []waxbin.WatchActivity{{Trigger: watch.TriggerInitial, Changed: true}}) {
-		t.Errorf("activity %+v, want the catch-up alone", acts)
+	drop := func(title string, track int) {
+		writeFile(t, filepath.Join(inbox, title+".mp3"), testaudio.BuildMP3WithAudio(title, "Artist", "Album", track, testaudio.AudioWithSeed(byte(2+track))))
+	}
+	// A watch syncs once as it starts, whatever the interval, so the file that shows the
+	// interval is one dropped after that sync took the first.
+	drop("First", 2)
+	w := startWatch(t, lib, waxbin.WatchOptions{FullRescanInterval: -1, SyncSources: true, SyncInterval: 50 * time.Millisecond})
+	w.waitFor(t, startWait, "Seed and First were cataloged", func() bool {
+		return itemCount(t, lib, "Seed") == 1 && itemCount(t, lib, "First") == 1
+	})
+	drop("Second", 3)
+	w.waitFor(t, watchWait, "Second was cataloged", func() bool { return itemCount(t, lib, "Second") == 1 })
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.acts) == 0 || slices.ContainsFunc(w.acts, func(a waxbin.WatchActivity) bool {
+		return a.Trigger == watch.TriggerScheduled || a.Trigger == watch.TriggerFull
+	}) {
+		t.Errorf("activity %+v, want the catch-up and no scheduled rescan", w.acts)
 	}
 }

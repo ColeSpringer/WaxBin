@@ -688,10 +688,11 @@ func TestWithDefaultsLeavesTheRescansOff(t *testing.T) {
 }
 
 // waitFor polls until cond holds, failing with why rather than sleeping a fixed length,
-// which the coarse Windows clock makes unreliable.
+// which the coarse Windows clock makes unreliable. The wait is long for a stalled CI disk, and
+// under the 30s RootInterval and SyncInterval default to.
 func waitFor(t *testing.T, why string, cond func() bool) {
 	t.Helper()
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(20 * time.Second)
 	for !cond() {
 		select {
 		case <-deadline:

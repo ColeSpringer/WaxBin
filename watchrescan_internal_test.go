@@ -158,9 +158,10 @@ func TestAWatchIsNotToldOfTheScanItAskedFor(t *testing.T) {
 	}()
 	select {
 	case <-caughtUp:
-	case <-time.After(10 * time.Second):
+	case <-time.After(time.Minute): // past the 30s a root check that timed out puts it off
 		t.Fatal("the watch never caught its root up")
 	}
+	away.Store(0) // such a check is told too
 	var engine *watchEngine
 	lib.watchesMu.Lock()
 	for e := range lib.watches {
