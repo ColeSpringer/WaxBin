@@ -130,7 +130,9 @@ func (o EntityEditOptions) Attribution() model.Attribution {
 // write-back takes it off them too, so repeating the clear (with opts.Force while the
 // field is locked) is how it is paid; the report's StripsOwed counts the member files
 // still owing it once the call is done. A set id is written only when every member file
-// can take it, and is otherwise held from all of them and left owed. Write-back runs after
+// can take it, and is otherwise held from all of them and left owed, but for the file of a song
+// somebody put on the album (model.AlbumTarget): one that cannot take it is reported alone, and one
+// under another album title takes none of the other fields. Write-back runs after
 // the catalog edit committed, so a file that cannot be written, or an id held, is reported
 // through a *WriteBackError while the entity edit stands. A value edited to what the
 // entity holds changes nothing in the catalog, so the same edit with write-back pays it.
@@ -232,6 +234,10 @@ func (l *Library) EntityCuration(ctx context.Context, entityType model.MergeEnti
 // other fields still fan, the id stays owed on every file, and each file is reported with
 // the reason under the id's key.
 //
+// Songs somebody put on an album (model.AlbumTarget) are apart from that. One whose file cannot take
+// the id is reported by itself and holds it from no other, and one that goes by an album title of its
+// own takes the id and none of the other fields.
+//
 // The files are those of the members the edit found under the entity (rep.MemberPIDs), so
 // the fan follows them wherever a clear took them, merged into a twin or settled under a
 // group of their own, and never reaches the twin's or that group's other members, which
@@ -252,13 +258,32 @@ func (l *Library) writeBackEntity(ctx context.Context, entityType model.MergeEnt
 	if len(files) == 0 {
 		return nil
 	}
+	guests, err := l.store.GuestsAmong(ctx, rep.MemberPIDs)
+	if err != nil {
+		return writeBackSetupFailure(entityPID, edits, err)
+	}
+	var own, takers, apart []model.ItemFileRef
+	for _, ref := range files {
+		titled, guest := guests[ref.FilePID]
+		if !guest {
+			own = append(own, ref)
+		}
+		if titled {
+			apart = append(apart, ref)
+		} else {
+			takers = append(takers, ref)
+		}
+	}
+	if len(own) == 0 {
+		own = files
+	}
 	wbErr := &WriteBackError{ItemPID: entityPID, Edits: edits}
 	defer func() { rep.Written = wbErr.written }()
 	owed := entityOwedKeys(entityType, edits)
 	tagKey, writesID := meta.EntityFieldTagKey(entityType, "mbid")
 	writesID = writesID && strings.TrimSpace(edits["mbid"]) != ""
 	if writesID {
-		if reason := l.entityIDHeld(ctx, files, tagEdits, tagKey); reason != "" {
+		if reason := l.entityIDHeld(ctx, own, tagEdits, tagKey); reason != "" {
 			writesID = false
 			reason = "the " + strings.ReplaceAll(string(entityType), "_", " ") + "'s id goes on every member file or none, and " + reason
 			tagEdits = slices.DeleteFunc(tagEdits, func(e meta.TagEdit) bool { return e.Key == tagKey })
@@ -277,7 +302,15 @@ func (l *Library) writeBackEntity(ctx context.Context, entityType model.MergeEnt
 	if _, editsID := edits["mbid"]; editsID && entityType == model.MergeAlbum {
 		strips = append(strips, foundValuesOwed...)
 	}
-	cut := l.stripOwed(ctx, "waxbin.EditEntity", files, strips, tagEdits, nil, nil, owed, wbErr)
+	const op = "waxbin.EditEntity"
+	cut := l.stripOwed(ctx, op, takers, strips, tagEdits, nil, nil, owed, wbErr)
+	if cut == nil {
+		id := map[string]string{}
+		if writesID {
+			id["mbid"] = edits["mbid"]
+		}
+		cut = l.stripOwed(ctx, op, apart, strips, entityTagEditsForFields(entityType, id), nil, nil, entityOwedKeys(entityType, id), wbErr)
+	}
 	ctx = context.WithoutCancel(ctx) // what follows from the files written is due after a cancel too
 	// A file that took the id names it, which a later clear reads from enrichment's stamp
 	// when the id is enrichment's.
@@ -290,7 +323,7 @@ func (l *Library) writeBackEntity(ctx context.Context, entityType model.MergeEnt
 	// scan of the file would read it. A sort edit never rides a clear that merges (the store
 	// refuses the pair), so the album is still the one the caller named.
 	if v, ok := edits["sort"]; ok && entityType == model.MergeAlbum {
-		if err := l.store.FollowAlbumSortWrite(ctx, entityPID, wbErr.landedOf(files), strings.TrimSpace(v)); err != nil {
+		if err := l.store.FollowAlbumSortWrite(ctx, entityPID, wbErr.landedOf(takers), strings.TrimSpace(v)); err != nil {
 			l.log.Warn("sort spelling after write-back", "entity", string(entityType), "pid", entityPID, "err", err)
 		}
 	}

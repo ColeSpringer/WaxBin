@@ -427,13 +427,15 @@ func TestVariousArtistsOfFlaggedSongsAloneIsRenamed(t *testing.T) {
 
 // TestAFolderOfFlaggedSongsIsItsArtists: a picture in an artist's folder is that artist's though
 // the only album there is a best-of flagged as a compilation, and Various Artists' own folder is
-// still theirs.
+// still theirs. The paths are native, as a scan's are, since a folder's prefix ends in the OS
+// separator.
 func TestAFolderOfFlaggedSongsIsItsArtists(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st, lib := entityFixture(t)
+	nat := filepath.FromSlash
 	put := func(dir, artist, album string) {
-		s := anchorSong("/lib/"+dir+"/"+artist+".flac", artist)
+		s := anchorSong(nat("/lib/"+dir+"/"+artist+".flac"), artist)
 		s.album, s.compilation = album, true
 		putTrack(t, st, lib.ID, s)
 	}
@@ -442,7 +444,7 @@ func TestAFolderOfFlaggedSongsIsItsArtists(t *testing.T) {
 	put("Various Artists/Hits", "Abba", "Hits")
 	put("Various Artists/Hits", "Blur", "Hits")
 	for folder, want := range map[string]string{"Queen": "Queen", "Q": "Queen", "Various Artists": "Various Artists"} {
-		own, err := st.ArtistFolderOwner(ctx, lib.ID, "/lib", "/lib/"+folder)
+		own, err := st.ArtistFolderOwner(ctx, lib.ID, nat("/lib"), nat("/lib/"+folder))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -450,7 +452,7 @@ func TestAFolderOfFlaggedSongsIsItsArtists(t *testing.T) {
 		if own.ArtistID != id {
 			t.Errorf("%s is the folder of artist %d, want %s (%d)", folder, own.ArtistID, want, id)
 		}
-		if dirs, err := st.ArtistFolders(ctx, lib.ID, id); err != nil || !slices.ContainsFunc(dirs, func(d string) bool { return strings.HasPrefix(d, "/lib/"+folder+"/") }) {
+		if dirs, err := st.ArtistFolders(ctx, lib.ID, id); err != nil || !slices.ContainsFunc(dirs, func(d string) bool { return strings.HasPrefix(d, nat("/lib/"+folder+"/")) }) {
 			t.Errorf("%s has albums in %q (%v), want one in %s", want, dirs, err, folder)
 		}
 	}

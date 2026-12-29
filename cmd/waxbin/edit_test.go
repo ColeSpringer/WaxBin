@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -217,6 +218,41 @@ func TestACanceledBatchOntoAnAlbumIsReported(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), `"i1"`) || !strings.Contains(stderr.String(), "could not be read") {
 		t.Errorf("printed %q and %q, want the result and that the albums could not be read", stdout.String(), stderr.String())
+	}
+}
+
+// noProvenance is a catalog whose provenance reads end with err.
+type noProvenance struct{ err error }
+
+func (p noProvenance) Provenance(context.Context, model.PID) ([]model.FieldProvenance, error) {
+	return nil, p.err
+}
+
+// TestAnEditWhoseOutcomeCannotBeReadIsReported: a track was put on an album or taken off one, and the
+// command was canceled before it read back where that is. It says that the edit went through.
+func TestAnEditWhoseOutcomeCannotBeReadIsReported(t *testing.T) {
+	t.Parallel()
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, target := range []model.AlbumTarget{{On: "a1"}, {Off: true}} {
+		for _, json := range []bool{false, true} {
+			for _, failure := range []error{nil, context.Canceled} {
+				var stdout, stderr strings.Builder
+				cmd := &cobra.Command{Use: "edit"}
+				cmd.SetContext(gone)
+				cmd.SetOut(&stdout)
+				cmd.SetErr(&stderr)
+				g := &globals{jsonOut: json, dbPath: filepath.Join(t.TempDir(), "none.db")}
+				err := reportPlacedEdit(cmd, g, noProvenance{failure}, &model.ItemView{PID: "i1"}, waxbin.EditOptions{Album: target})
+				if !errors.Is(err, failure) || err != nil && !strings.Contains(err.Error(), "the edit was applied") {
+					t.Errorf("%+v, json %v: error %v, want %v saying the edit was applied", target, json, err, failure)
+				}
+				if !strings.Contains(stderr.String(), "the edit was applied") || strings.Contains(stdout.String(), "albumPid") ||
+					err == nil && !strings.Contains(stdout.String(), "i1") {
+					t.Errorf("%+v, json %v: printed %q and %q, want the item, and that its album could not be read", target, json, stdout.String(), stderr.String())
+				}
+			}
+		}
 	}
 }
 

@@ -21,17 +21,32 @@ import (
 // say in the album or its group then (votingMembers), it leads no clear (representativeQ), and it
 // neither holds the album back nor takes it along when the album's own songs go to another row
 // (ownSongsGoneTx, takesReleaseTx) or folder (albumFollowsFileTx). It makes no fold and keeps none
-// (foldSongsTx, namingSongsTx), and an edit of it moves no entity but its artists.
+// (foldSongsTx, namingSongsTx), and an edit of it moves no entity but its artists. The album in turn
+// lends its file the ids that its own files name, which come off with the hold, and gives one that goes
+// by another title nothing else (ownTitled).
 //
 // It is let go by an edit that says so (takeOffAlbumTx) or gives it an album title of its own, and
 // by a read that finds its file to name another release than it did.
 
-// ownSibling is true of a track t whose album has a live track that is not held there.
-const ownSibling = `EXISTS (SELECT 1 FROM track vt JOIN playable_item vi ON vi.id = vt.item_id AND vi.state <> 'archived'
-	WHERE vt.album_id = t.album_id AND vt.album_held = 0)`
+const (
+	ownSiblingOn = `EXISTS (SELECT 1 FROM track vt JOIN playable_item vi ON vi.id = vt.item_id AND vi.state <> 'archived'
+		WHERE vt.album_held = 0 AND vt.album_id = `
 
-// guestTrack is true of a track t held on an album that has songs of its own.
-const guestTrack = `(t.album_held = 1 AND ` + ownSibling + `)`
+	// ownSibling is true of a track t whose album has a live track that is not held there.
+	ownSibling = ownSiblingOn + `t.album_id)`
+
+	// guestTrack is true of a track t held on an album that has songs of its own.
+	guestTrack = `(t.album_held = 1 AND ` + ownSibling + `)`
+
+	// heldGuest is guestTrack of a track ht.
+	heldGuest = `(ht.album_held = 1 AND ` + ownSiblingOn + `ht.album_id))`
+
+	// ownTitled is true of a guest t whose album title is neither the album's nor that of a song of
+	// its own. It goes by that title again once it is off, so what an edit or a lookup says of the
+	// album is not written in its file.
+	ownTitled = `(` + guestTrack + ` AND NOT EXISTS (SELECT 1 FROM album ta WHERE ta.id = t.album_id AND wb_title_key(ta.title) = wb_title_key(t.album))
+		AND NOT EXISTS (SELECT 1 FROM track tt WHERE tt.album_id = t.album_id AND tt.album_held = 0 AND wb_title_key(tt.album) = wb_title_key(t.album)))`
+)
 
 // heldTrackTx reports whether a track is held on its album, and whether it is a guest there.
 func heldTrackTx(ctx context.Context, tx *sql.Tx, itemID int64) (held, guest bool, err error) {
@@ -161,25 +176,59 @@ func guestsGiveUpTx(ctx context.Context, tx *sql.Tx, itemID int64) error {
 	return oweHeldTx(ctx, tx, itemID)
 }
 
-// GuestFiles returns the files of the songs held on the album an item is on, where the item is the
-// only one of its own that has. What those files owe the strip of is what the album lent them, and
-// comes off with what the item's own do. A song that came with a release of its own is not among them.
+// GuestFiles returns the files of the songs held on the album an item is on, which it may have brought
+// there with it (takeAlongTx). What those owe the strip of is what an album lent them, and comes off
+// with what the item's own do. A file that names the release its song came with is not among them.
 func (s *Store) GuestFiles(ctx context.Context, itemPID model.PID) ([]model.ItemFileRef, error) {
 	const op = "store.GuestFiles"
-	guests, err := queryColumnTx[string](ctx, s.rdb(), `SELECT hi.pid FROM playable_item pi JOIN track t ON t.item_id = pi.id AND t.album_held = 0
-		JOIN track ht ON ht.album_id = t.album_id AND ht.album_held = 1 AND ht.held_own_id = '' JOIN playable_item hi ON hi.id = ht.item_id
-		WHERE pi.pid = ? AND NOT EXISTS (SELECT 1 FROM track o JOIN playable_item oi ON oi.id = o.item_id AND oi.state <> 'archived'
-			WHERE o.album_id = t.album_id AND o.album_held = 0 AND o.item_id <> t.item_id) ORDER BY hi.id`, string(itemPID))
+	rows, err := s.rdb().QueryContext(ctx, `SELECT f.pid, f.path, f.display_path, jf.position, jf.role, `+fileFactCols+`
+		FROM playable_item pi JOIN track t ON t.item_id = pi.id AND t.album_held = 0
+		JOIN track ht ON ht.album_id = t.album_id AND ht.album_held = 1
+		JOIN item_file jf ON jf.item_id = ht.item_id JOIN file f ON f.id = jf.file_id
+		WHERE pi.pid = ? AND (ht.held_own_id = '' OR ht.held_own_id <> COALESCE(NULLIF(f.release_mbid, ''), f.release_group_mbid))
+		ORDER BY ht.item_id, f.id`, string(itemPID))
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
+	defer rows.Close()
 	var out []model.ItemFileRef
-	for _, pid := range guests {
-		files, err := s.ItemFiles(ctx, model.PID(pid))
-		if err != nil {
-			return nil, err
+	for rows.Next() {
+		var ref model.ItemFileRef
+		if err := rows.Scan(append([]any{&ref.FilePID, &ref.Path, &ref.DisplayPath, &ref.Position, &ref.Role}, fileFactDests(&ref)...)...); err != nil {
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		out = append(out, files...)
+		out = append(out, ref)
+	}
+	return out, waxerr.Wrap(waxerr.CodeIO, op, rows.Err())
+}
+
+// GuestsAmong returns the files of those of items that are guests on their album, each with whether its
+// song goes by an album title of its own (ownTitled). A file that a song of the album's own plays too
+// is that one's.
+func (s *Store) GuestsAmong(ctx context.Context, items []model.PID) (map[model.PID]bool, error) {
+	const op = "store.GuestsAmong"
+	out := map[model.PID]bool{}
+	err := chunkSlice(uniquePIDs(items), idBatchSize, func(chunk []model.PID) error {
+		rows, err := s.rdb().QueryContext(ctx, `SELECT f.pid, `+ownTitled+` FROM playable_item pi JOIN track t ON t.item_id = pi.id
+			JOIN item_file jf ON jf.item_id = pi.id JOIN file f ON f.id = jf.file_id
+			WHERE pi.pid IN `+inArray+` AND `+guestTrack+` AND NOT EXISTS (SELECT 1 FROM item_file oj JOIN track ot ON ot.item_id = oj.item_id
+				WHERE oj.file_id = f.id AND ot.album_id = t.album_id AND ot.album_held = 0)`, pidArray(chunk))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var pid string
+			var apart bool
+			if err := rows.Scan(&pid, &apart); err != nil {
+				return err
+			}
+			out[model.PID(pid)] = apart
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	return out, nil
 }

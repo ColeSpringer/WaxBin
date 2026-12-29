@@ -177,21 +177,31 @@ func runSingleEdit(cmd *cobra.Command, g *globals, pid model.PID, edits map[stri
 	if err := surfaceWriteBack(cmd, m.EditFields(ctx(cmd), pid, edits, opts)); err != nil {
 		return err
 	}
+	return reportPlacedEdit(cmd, g, m, was[pid], opts)
+}
+
+// reportPlacedEdit says what an edit that has been applied did to the album of the item before. Where
+// the item is now is read back, so a failure to is a warning, as for a batch (printBatchEditResult).
+func reportPlacedEdit(cmd *cobra.Command, g *globals, m provenanceReader, before *model.ItemView, opts waxbin.EditOptions) error {
+	pid := before.PID
+	one := []model.PID{pid}
+	var album *model.PID
 	items, err := itemsNow(cmd, g, one)
-	if err != nil {
-		return err
-	}
-	before, now := was[pid], items[pid]
-	if opts.Album.Off {
-		if err := warnStripsOwed(cmd, g, one, opts.WriteBack); err != nil {
-			return err
+	if err == nil {
+		album = &items[pid].AlbumPID
+		if opts.Album.Off {
+			err = warnStripsOwed(cmd, g, one, opts.WriteBack)
 		}
 	}
-	if !g.jsonOut {
+	if err != nil {
+		warnAlbumsUnread(cmd, err)
+	}
+	if now := items[pid]; !g.jsonOut {
 		w := out(cmd)
 		switch {
 		case opts.Album.On != "":
 			fmt.Fprintf(w, "put %s on album %s\n", pid, opts.Album.On)
+		case now == nil:
 		case now.AlbumPID == "":
 			fmt.Fprintf(w, "%s is on no album\n", pid)
 		case now.AlbumPID != before.AlbumPID:
@@ -202,7 +212,16 @@ func runSingleEdit(cmd *cobra.Command, g *globals, pid model.PID, edits map[stri
 			fmt.Fprintf(w, "%s stays on album %s, where its own names or a merge have it\n", pid, now.AlbumPID)
 		}
 	}
-	return reportProvenanceOn(cmd, g, m, pid, &now.AlbumPID)
+	if err := reportProvenanceOn(cmd, g, m, pid, album); err != nil {
+		return fmt.Errorf("the edit was applied, but its provenance could not be read: %w", err)
+	}
+	return nil
+}
+
+// warnAlbumsUnread says that an edit went through whose outcome for its items' albums could not be
+// read.
+func warnAlbumsUnread(cmd *cobra.Command, err error) {
+	fmt.Fprintf(errOut(cmd), "warning: the edit was applied, but the albums the items are on could not be read: %v\n", err)
 }
 
 // itemsNow reads items as the catalog has them, by pid.
@@ -459,12 +478,9 @@ func printBatchEditResult(cmd *cobra.Command, g *globals, res *waxbin.BatchEditR
 			}
 		}
 	}
-	unread := func(err error) {
-		fmt.Fprintf(errOut(cmd), "warning: the edit was applied, but the albums the items are on could not be read: %v\n", err)
-	}
 	if len(off) > 0 {
 		if err := warnStripsOwed(cmd, g, off, writeBack); err != nil {
-			unread(err)
+			warnAlbumsUnread(cmd, err)
 			put = nil
 		}
 	}
@@ -474,7 +490,7 @@ func printBatchEditResult(cmd *cobra.Command, g *globals, res *waxbin.BatchEditR
 	var albums map[model.PID]model.PID
 	if len(put) > 0 {
 		if items, err := itemsNow(cmd, g, put); err != nil {
-			unread(err)
+			warnAlbumsUnread(cmd, err)
 		} else {
 			albums = make(map[model.PID]model.PID, len(put))
 			for _, pid := range put {

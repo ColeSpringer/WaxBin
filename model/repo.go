@@ -557,6 +557,9 @@ type EnrichedTagRow struct {
 	// tags belong to every item that shares it, so the write-back refuses it the way the
 	// album pass and the edit write-back do.
 	Shared bool
+	// Guest says that somebody put the track on an album with songs of its own (AlbumTarget). Its
+	// file takes the album's ids where it can, and holds them from no other.
+	Guest bool
 	// Newest is the unix ns of the newest enrichment value on the item, which is what
 	// a settled write records against the file. Fields may be empty when a rescan
 	// cleared the values the provenance rows still name; the file is settled either way.
@@ -573,7 +576,7 @@ type EnrichedTagRow struct {
 	// AlbumMBID and ReleaseGroupMBID are the ids enrichment matched for the track's
 	// album and its group, each empty unless owed: written by a provider other than the
 	// edition tier, still the entity's id, newer than the file's stamp for it, and one
-	// every member file can take. AlbumMBIDAt and ReleaseGroupMBIDAt are what a write
+	// every member file can take, a guest's aside. AlbumMBIDAt and ReleaseGroupMBIDAt are what a write
 	// carrying each settles its stamp at, 0 for an id not owed.
 	AlbumMBID          string
 	AlbumMBIDAt        int64
@@ -1012,6 +1015,7 @@ type EnrichedAlbumFile struct {
 	// Shared says the file backs several items or carries an offset window, which the
 	// write-back refuses rather than rewrites for one of them.
 	Shared bool
+	Guest  bool // as on EnrichedTagRow
 
 	Values             []EnrichedValue
 	AlbumMBID          string

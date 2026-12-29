@@ -554,7 +554,7 @@ func editStatedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table s
 			given = append(given, string(et)+"."+f.name)
 		}
 	}
-	files, err := owableMemberFilesTx(ctx, tx, et, id)
+	files, err := owableValueFilesTx(ctx, tx, et, id)
 	if err != nil {
 		return err
 	}

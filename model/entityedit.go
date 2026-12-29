@@ -236,8 +236,8 @@ type EntityRenameReport struct {
 // scan of those tags would. OldAlbumPID is empty when the member sat off any id already and the call only
 // stripped what its files still owed; the new pids then name where it sits.
 //
-// StripsOwed is how many of the member's files, and of those of songs put on an album that it took
-// along, still owe the strip of a release id once the call is done, write-back included: a file
+// StripsOwed is how many of the member's files, and of those of songs put on the album it is on now,
+// still owe the strip of a release id once the call is done, write-back included: a file
 // naming an id of the album or release group it left, or one an earlier clear's strip is owed on.
 // A file naming none owes nothing, so the detach stands across a rescan without a write-back.
 // ValuesOwed is how many still hold a value enrichment wrote in them by the id of an album the

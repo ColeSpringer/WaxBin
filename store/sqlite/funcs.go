@@ -23,6 +23,12 @@ func init() {
 	// artist a credit resolving as one entity is named for (an artist's derived sort
 	// spelling, entityspelling.go).
 	msqlite.MustRegisterDeterministicScalarFunction("wb_sole_credit", 2, wbSoleCredit)
+	// wb_title_key(title) is the key an album title files under (identity.TitleKey).
+	msqlite.MustRegisterDeterministicScalarFunction("wb_title_key", 1, wbTitleKey)
+}
+
+func wbTitleKey(_ *msqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	return identity.TitleKey(sqlText(args[0])), nil
 }
 
 func wbSoleCredit(_ *msqlite.FunctionContext, args []driver.Value) (driver.Value, error) {

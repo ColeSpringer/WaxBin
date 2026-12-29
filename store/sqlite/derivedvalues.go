@@ -467,8 +467,9 @@ var valueTagKeys = map[string]string{"label": "LABEL", "barcode": "BARCODE", "ca
 // settleOwedValuesTx has the files of the entities owe each value somebody gave one (an edit, not
 // a lock alone) for as long as their own tags say another, however that came about, and no
 // longer. A value a write-back found the file has no room for is not owed again until it is
-// edited, nor is a date whose year is all the file can hold. The catalog keeps what a primary's
-// tags say, so a copy's rows are left to the edits and the reads of it.
+// edited, nor is a date whose year is all the file can hold, and a guest under a title of its own
+// takes none (ownTitled). The catalog keeps what a primary's tags say, so a copy's rows are left to
+// the edits and the reads of it.
 func settleOwedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, ids []int64) error {
 	from, member := "album e JOIN track t ON t.album_id = e.id", albumValueFields
 	files := `SELECT jf.file_id FROM track t JOIN item_file jf ON jf.item_id = t.item_id WHERE t.album_id IN ` + inArray
@@ -499,7 +500,7 @@ func settleOwedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, i
 		}
 		owing := map[model.Attribution][]int64{}
 		var paid []int64
-		err := queryEach(ctx, tx, `SELECT DISTINCT f.id, `+agrees+` OR `+lost+`, ec.source, COALESCE(ec.provider, ''),
+		err := queryEach(ctx, tx, `SELECT DISTINCT f.id, `+agrees+` OR `+lost+` OR `+ownTitled+`, ec.source, COALESCE(ec.provider, ''),
 				EXISTS (SELECT 1 FROM file_diagnostic o WHERE o.file_id = f.id AND o.origin = 'edit' AND o.code = 'tag_write_owed' AND o.tag_key = ?1 AND o.detail = ?5)
 			FROM entity_curation ec JOIN `+from+` JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id
 			WHERE ec.entity_type = ?2 AND ec.entity_id = e.id AND e.id IN (SELECT value FROM json_each(?3)) AND ec.field = ?4

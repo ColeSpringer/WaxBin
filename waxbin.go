@@ -3182,7 +3182,7 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 	}
 	cut := l.stripOwed(ctx, op, files, strips, tagEdits, credited, refusals, settles, wbErr)
 	if album.Off && cut == nil {
-		// An album taken off its release with its only song took those put on it along.
+		// The last of an album's own songs to be taken off its release took those put on it along.
 		guests, err := l.store.GuestFiles(ctx, itemPID)
 		if err != nil {
 			return writeBackSetupFailure(itemPID, all, err)

@@ -449,11 +449,16 @@ type enrichedIDKey struct {
 
 // idHold is the ids a pass writes to no file (holdEnrichmentIDs), the files in the pass
 // one of them waited on, and the refusals of a file's form the check met, which its
-// write takes as its own.
+// write takes as its own. guests is the ids each guest's file goes without by itself.
 type idHold struct {
 	ids     map[enrichedIDKey]bool
+	guests  map[model.PID][]enrichedIDKey
 	files   map[model.PID]bool
 	refused map[model.PID]error
+}
+
+func (h idHold) holds(pid model.PID, k enrichedIDKey) bool {
+	return h.ids[k] || slices.Contains(h.guests[pid], k)
 }
 
 // owedRow is the row with only what the file still owes of its own: every field when
@@ -469,11 +474,11 @@ func owedRow(r model.EnrichedTagRow) model.EnrichedTagRow {
 // the write carries, each empty when held or not owed, and the stamps it settles them at.
 func (h idHold) keep(pid model.PID, album, group string, albumAt, groupAt int64) (string, string, idStamps) {
 	stamps := idStamps{albumAt, groupAt}
-	if album != "" && h.ids[enrichedIDKey{value: album}] {
+	if album != "" && h.holds(pid, enrichedIDKey{value: album}) {
 		album, stamps.album = "", 0
 		h.files[pid] = true
 	}
-	if group != "" && h.ids[enrichedIDKey{group: true, value: group}] {
+	if group != "" && h.holds(pid, enrichedIDKey{group: true, value: group}) {
 		group, stamps.group = "", 0
 		h.files[pid] = true
 	}
@@ -489,14 +494,16 @@ func (h idHold) keep(pid model.PID, album, group string, albumAt, groupAt int64)
 // writes, such as a WMA or a fragmented MP4, one it cannot reach or replace now, or one
 // whose format would not store the id. A refusal of the file's form is recorded, so
 // later passes hold the id in the store and open none of the members until the file
-// changes.
+// changes. A guest's file (model.EnrichedTagRow.Guest) goes without the id in any of these
+// cases and keeps no other from it.
 func (l *Library) holdEnrichmentIDs(ctx context.Context, w *meta.Writer, rows []model.EnrichedTagRow, albums []model.EnrichedAlbumFile, owed []model.EnrichedAlbumFile) (idHold, error) {
-	h := idHold{ids: map[enrichedIDKey]bool{}, files: map[model.PID]bool{}, refused: map[model.PID]error{}}
+	h := idHold{ids: map[enrichedIDKey]bool{}, guests: map[model.PID][]enrichedIDKey{}, files: map[model.PID]bool{}, refused: map[model.PID]error{}}
 	type write struct {
 		libraryID int64
 		path      string
 		edits     []meta.TagEdit
 		ids       []enrichedIDKey
+		guest     bool
 	}
 	idKeys := func(album, group string) []enrichedIDKey {
 		var out []enrichedIDKey
@@ -509,24 +516,27 @@ func (l *Library) holdEnrichmentIDs(ctx context.Context, w *meta.Writer, rows []
 		return out
 	}
 	writes := map[model.PID]*write{}
-	note := func(pid model.PID, libraryID int64, path []byte, edits []meta.TagEdit, album, group string) {
+	note := func(pid model.PID, libraryID int64, path []byte, edits []meta.TagEdit, album, group string, guest bool) {
 		if ids := idKeys(album, group); len(ids) > 0 && writes[pid] == nil {
-			writes[pid] = &write{libraryID: libraryID, path: string(path), edits: edits, ids: ids}
+			writes[pid] = &write{libraryID: libraryID, path: string(path), edits: edits, ids: ids, guest: guest}
 		}
 	}
 	for _, r := range rows {
 		if !r.Shared {
 			r = owedRow(r)
 			note(r.FilePID, r.LibraryID, r.Path, append(enrichmentEdits(r), albumOwed(r.AlbumValues, r.AlbumMBID, r.ReleaseGroupMBID).edits...),
-				r.AlbumMBID, r.ReleaseGroupMBID)
+				r.AlbumMBID, r.ReleaseGroupMBID, r.Guest)
 		}
 	}
 	for _, f := range albums {
 		if !f.Shared {
-			note(f.FilePID, f.LibraryID, f.Path, albumOwed(f.Values, f.AlbumMBID, f.ReleaseGroupMBID).edits, f.AlbumMBID, f.ReleaseGroupMBID)
+			note(f.FilePID, f.LibraryID, f.Path, albumOwed(f.Values, f.AlbumMBID, f.ReleaseGroupMBID).edits, f.AlbumMBID, f.ReleaseGroupMBID, f.Guest)
 		}
 	}
 	for _, f := range owed {
+		if f.Guest {
+			continue
+		}
 		for _, k := range idKeys(f.AlbumMBID, f.ReleaseGroupMBID) {
 			if wr := writes[f.FilePID]; wr == nil || !slices.Contains(wr.ids, k) {
 				h.ids[k] = true
@@ -536,8 +546,12 @@ func (l *Library) holdEnrichmentIDs(ctx context.Context, w *meta.Writer, rows []
 	open := func(wr *write) bool {
 		return slices.ContainsFunc(wr.ids, func(k enrichedIDKey) bool { return !h.ids[k] })
 	}
-	holdAll := func(wr *write) {
-		for _, k := range wr.ids {
+	hold := func(pid model.PID, wr *write, ids ...enrichedIDKey) {
+		if wr.guest {
+			h.guests[pid] = append(h.guests[pid], ids...)
+			return
+		}
+		for _, k := range ids {
 			h.ids[k] = true
 		}
 	}
@@ -560,12 +574,12 @@ func (l *Library) holdEnrichmentIDs(ctx context.Context, w *meta.Writer, rows []
 			readOnly[wr.libraryID] = ro
 		}
 		if ro || meta.Replaceable(wr.path) != nil {
-			holdAll(wr)
+			hold(pid, wr, wr.ids...)
 		}
 	}
 	for _, pid := range order {
 		wr := writes[pid]
-		if !open(wr) {
+		if !open(wr) || len(h.guests[pid]) > 0 {
 			continue
 		}
 		lost, err := w.Check(ctx, wr.path, wr.edits)
@@ -584,7 +598,7 @@ func (l *Library) holdEnrichmentIDs(ctx context.Context, w *meta.Writer, rows []
 				key = groupIDTagKey
 			}
 			if err != nil || slices.ContainsFunc(lost, func(lk string) bool { return strings.EqualFold(lk, key) }) {
-				h.ids[k] = true
+				hold(pid, wr, k)
 			}
 		}
 	}

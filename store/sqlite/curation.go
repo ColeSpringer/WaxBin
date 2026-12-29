@@ -1171,13 +1171,13 @@ func itemIDForArtSlotTx(ctx context.Context, q queryer, slot model.ArtEntity, pi
 // stored album row outranks its members' covers from then on. So a fill made while the
 // disk had none to offer, an album whose cover was still on its way or briefly gone,
 // would outrank that cover for good. A locked album front stays, as does one enrichment
-// did not write, and one holding the same picture. The caller's watch on the album names
-// it in the change log.
+// did not write, one holding the same picture, and one on an album the track is a guest on
+// (albumhold.go). The caller's watch on the album names it in the change log.
 func yieldAlbumEnrichmentFrontTx(ctx context.Context, tx *sql.Tx, itemID int64, hash string) error {
 	var albumID int64
 	err := tx.QueryRowContext(ctx, `SELECT al.id FROM track t JOIN album al ON al.id = t.album_id
 		JOIN art_map am ON am.entity_type = 'album' AND am.entity_id = al.id AND am.role = 'front'
-		WHERE t.item_id = ? AND am.source = ? AND am.source_hash <> ?`,
+		WHERE t.item_id = ? AND am.source = ? AND am.source_hash <> ? AND NOT `+guestTrack,
 		itemID, string(model.SourceEnrichment), hash).Scan(&albumID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

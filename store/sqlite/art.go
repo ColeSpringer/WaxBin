@@ -644,16 +644,16 @@ func fillAlbumArtTx(ctx context.Context, tx *sql.Tx, albumID int64, pic examined
 }
 
 // albumFrontOpenTx reports whether an enrichment front may land on the album: it
-// resolves no real front, neither a row of its own nor a member track's cover that is not
-// a placeholder (albumResolvesFrontArt), and its art lock does not stand.
+// has no real front, neither a row of its own nor a member track's cover that is not a
+// placeholder or a guest's (albumClaimsFrontArt), and its art lock does not stand.
 func albumFrontOpenTx(ctx context.Context, tx *sql.Tx, albumID int64) (bool, error) {
-	var resolves int
+	var claimed int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT CASE WHEN `+albumResolvesFrontArt+` THEN 1 ELSE 0 END FROM album al WHERE al.id = ?`,
-		albumID).Scan(&resolves); err != nil {
+		`SELECT CASE WHEN `+albumClaimsFrontArt+` THEN 1 ELSE 0 END FROM album al WHERE al.id = ?`,
+		albumID).Scan(&claimed); err != nil {
 		return false, err
 	}
-	if resolves == 1 {
+	if claimed == 1 {
 		return false, nil
 	}
 	blocked, err := artFillBlockedTx(ctx, tx, model.ArtAlbum, albumID, model.ArtRoleFront)

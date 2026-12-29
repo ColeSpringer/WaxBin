@@ -125,9 +125,18 @@ func entityMemberFilesFrom(et model.MergeEntity) string {
 	}
 }
 
+// takingValues narrows entityMemberFilesFrom to the files that take what is said of an album or a
+// release group beside its id, which a guest under a title of its own does not (ownTitled).
+func takingValues(et model.MergeEntity) string {
+	if et == model.MergeArtist {
+		return ""
+	}
+	return " AND NOT " + ownTitled
+}
+
 // EntityMemberFiles returns the primary and alternate files of every item an entity-level
 // edit fans onto, so a copy carries the value too. For an album or release group that is
-// its member tracks. For an artist it is
+// its member tracks, less those that take no value of it (takingValues). For an artist it is
 // only the tracks the artist is the primary artist of, and that restriction matters: the
 // one artist field that fans out is its sort, and ARTISTSORT is the primary artist's tag.
 // Writing it to a track where the artist is merely the album-artist or a featured
@@ -152,7 +161,7 @@ func (s *Store) EntityMemberFiles(ctx context.Context, et model.MergeEntity, ent
 
 	// DISTINCT collapses a file that backs several members to one row.
 	rows, err := s.rdb().QueryContext(ctx,
-		"SELECT DISTINCT f.pid, f.path, f.display_path, itf.position, "+fileFactCols+" "+entityMemberFilesFrom(et), id)
+		"SELECT DISTINCT f.pid, f.path, f.display_path, itf.position, "+fileFactCols+" "+entityMemberFilesFrom(et)+takingValues(et), id)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}

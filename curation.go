@@ -227,9 +227,9 @@ func (l *Library) writeBackItemArt(ctx context.Context, itemPID model.PID, cover
 }
 
 // writeBackAlbumArt fans a committed album cover, the bytes its set handed back, across
-// every member track's file. SetEntityArt calls it for an album alone: an artist, release
-// group, genre, podcast, or playlist cover stays durable in the catalog with no on-disk
-// target.
+// every member track's file, less those that take only the album's ids (model.AlbumTarget).
+// SetEntityArt calls it for an album alone: an artist, release group, genre, podcast, or
+// playlist cover stays durable in the catalog with no on-disk target.
 func (l *Library) writeBackAlbumArt(ctx context.Context, albumPID model.PID, cover []byte) error {
 	edits := artEditDesc(cover)
 	files, err := l.store.EntityMemberFiles(ctx, model.MergeAlbum, albumPID)

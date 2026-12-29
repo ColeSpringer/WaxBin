@@ -34,21 +34,43 @@ func owableItemFilesTx(ctx context.Context, tx *sql.Tx, itemID int64) ([]int64, 
 }
 
 // noteOwedMembersTx is noteOwedItemTx over the member files an entity's values are
-// written to (entityMemberFilesFrom).
+// written to: an id's in every one, and another's where they take it (takingValues).
 func noteOwedMembersTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, entityID int64, keys []string, attr model.Attribution) error {
-	if len(keys) == 0 {
-		return nil
+	var ids, values []string
+	for _, k := range keys {
+		if strings.HasSuffix(k, ".mbid") {
+			ids = append(ids, k)
+		} else {
+			values = append(values, k)
+		}
 	}
-	ids, err := owableMemberFilesTx(ctx, tx, et, entityID)
-	if err != nil {
-		return err
+	for _, of := range []struct {
+		keys []string
+		list func(context.Context, *sql.Tx, model.MergeEntity, int64) ([]int64, error)
+	}{{ids, owableMemberFilesTx}, {values, owableValueFilesTx}} {
+		if len(of.keys) == 0 {
+			continue
+		}
+		files, err := of.list(ctx, tx, et, entityID)
+		if err != nil {
+			return err
+		}
+		if err := noteOwedTx(ctx, tx, files, of.keys, attr); err != nil {
+			return err
+		}
 	}
-	return noteOwedTx(ctx, tx, ids, keys, attr)
+	return nil
 }
 
 // owableMemberFilesTx lists the member files of an entity a write-back can reach.
 func owableMemberFilesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, entityID int64) ([]int64, error) {
 	return queryInt64sTx(ctx, tx, "SELECT DISTINCT f.id "+entityMemberFilesFrom(et)+
+		" AND NOT "+fileSharedOrVirtualExpr, entityID)
+}
+
+// owableValueFilesTx is owableMemberFilesTx for a value of the entity's other than its id.
+func owableValueFilesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, entityID int64) ([]int64, error) {
+	return queryInt64sTx(ctx, tx, "SELECT DISTINCT f.id "+entityMemberFilesFrom(et)+takingValues(et)+
 		" AND NOT "+fileSharedOrVirtualExpr, entityID)
 }
 

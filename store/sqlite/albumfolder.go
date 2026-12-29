@@ -119,7 +119,7 @@ func (m *albumMove) takeKeyTx(ctx context.Context, tx *sql.Tx, log logger, al *r
 	if err != nil {
 		return err
 	}
-	if pinned {
+	if pinned && held != "" {
 		names = own // of an album all of whose songs are held, whose key they take along
 	}
 	stays := held == "" // keyed on its release id, which no move changes

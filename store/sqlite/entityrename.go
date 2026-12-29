@@ -832,9 +832,10 @@ func guestsKeepNamesTx(ctx context.Context, tx *sql.Tx, targets []editEntry) ([]
 	out := targets[:0]
 	for _, e := range targets {
 		var album int64
-		var title, artist string
-		err := tx.QueryRowContext(ctx, `SELECT t.album_id, t.album, t.album_artist FROM playable_item pi JOIN track t ON t.item_id = pi.id
-			WHERE pi.pid = ? AND `+guestTrack, string(e.pid)).Scan(&album, &title, &artist)
+		var apart bool
+		var artist string
+		err := tx.QueryRowContext(ctx, `SELECT t.album_id, `+ownTitled+`, t.album_artist FROM playable_item pi JOIN track t ON t.item_id = pi.id
+			WHERE pi.pid = ? AND `+guestTrack, string(e.pid)).Scan(&album, &apart, &artist)
 		if errors.Is(err, sql.ErrNoRows) {
 			out = append(out, e)
 			continue
@@ -842,20 +843,12 @@ func guestsKeepNamesTx(ctx context.Context, tx *sql.Tx, targets []editEntry) ([]
 		if err != nil {
 			return nil, err
 		}
-		alike := func(q, name string, key func(string) string) (bool, error) {
-			names, err := queryColumnTx[string](ctx, tx, q, album)
-			return slices.ContainsFunc(names, func(n string) bool { return key(n) == key(name) }), err
-		}
-		const own = " FROM track WHERE album_id = ?1 AND album_held = 0"
-		titled, err := alike("SELECT title FROM album WHERE id = ?1 UNION SELECT album"+own, title, identity.TitleKey)
+		artists, err := queryColumnTx[string](ctx, tx, "SELECT DISTINCT album_artist FROM track WHERE album_id = ? AND album_held = 0", album)
 		if err != nil {
 			return nil, err
 		}
-		credited, err := alike("SELECT DISTINCT album_artist"+own, artist, identity.NameKey)
-		if err != nil {
-			return nil, err
-		}
-		e.fields = slices.DeleteFunc(slices.Clone(e.fields), func(f string) bool { return f == "album" && !titled || f == "album_artist" && !credited })
+		credited := slices.ContainsFunc(artists, func(a string) bool { return identity.NameKey(a) == identity.NameKey(artist) })
+		e.fields = slices.DeleteFunc(slices.Clone(e.fields), func(f string) bool { return f == "album" && apart || f == "album_artist" && !credited })
 		e.norm = maps.Clone(e.norm)
 		maps.DeleteFunc(e.norm, func(f, _ string) bool { return !slices.Contains(e.fields, f) })
 		if len(e.fields) > 0 {

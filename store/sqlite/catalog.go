@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -494,7 +495,18 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		disowned, err := disownReleaseIDsTx(ctx, tx, prior, fileTrack, &in.Track, trackPlace{path: in.File.Path}, in.PreserveLocks)
+		// The track whose audio this file no longer holds, which another takes the place of.
+		var replaced *scanPrior
+		if prior == nil && !res.FileCreated {
+			id, err := replacedTrackTx(ctx, tx, fileID)
+			if err == nil && id != 0 {
+				replaced, err = overlayStoredTrackTx(ctx, tx, s.log, fileID, 0, &in.Track, &in.Item, in.Derived, in.PreserveLocks, &resolvedItem{id: id})
+			}
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
+		disowned, err := disownReleaseIDsTx(ctx, tx, cmp.Or(prior, replaced), fileTrack, &in.Track, trackPlace{path: in.File.Path}, in.PreserveLocks)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -592,6 +604,11 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 		}
 		if err := upsertTrack(ctx, tx, itemID, in.Track); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if created && replaced != nil {
+			if err := seedReplacedTx(ctx, tx, replaced, itemID, titleOf(in.Item), in.Track, in.PreserveLocks); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 		}
 
 		// Overlay the file's custom tags onto item_tag, honoring per-key locks. Runs

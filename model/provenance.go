@@ -377,9 +377,16 @@ type ItemFieldEdit struct {
 // On puts the track on the album it names and holds it there: the track stays when its file is
 // read again, moved, organized, or trashed and restored, whatever its names say, and goes along
 // when the album is merged. It is a guest there: while the album has a song of its own, the album
-// takes no title, year or other value from it. An album title that is neither the track's nor the
-// album's takes it off again, and so does another program that writes another release into its file.
-// A track that its own names or ids have on that album already goes on being one of its own songs.
+// takes no title, year or other value from it, and its cover stands in only until one is found for
+// the album. An album title that is neither the track's nor the album's takes it off again, and so
+// does another program that writes another release into its file. A track that its own names or ids
+// have on that album already goes on being one of its own songs.
+//
+// A write-back or an enrichment pass puts the album's MusicBrainz ids in the track's file, and they
+// come off with the hold. Under an album title of its own the file takes nothing else that an edit or
+// a lookup says of the album: no sort name, label, barcode, catalog number, country, original date or
+// cover. Organize files the track in a folder of its own artist's, named by the album's title and year,
+// so that the pictures in the two folders stay apart.
 //
 // Off takes the track off the album it is held on, or that a MusicBrainz id ties it to, and files
 // it by its names and folder, which may be on the same album where they are that album's own, or a

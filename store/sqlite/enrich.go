@@ -103,6 +103,11 @@ const (
 const albumResolvesFrontArt = `(` + albumOwnFront + `
 	OR EXISTS (SELECT 1` + albumMemberFronts + `al.id AND NOT ` + placeholderOf + `tm.source_hash)))`
 
+// albumClaimsFrontArt is albumResolvesFrontArt less the cover of a guest (guestTrack), which
+// stands in for one the album has none of and leaves it open to a fill as a placeholder does.
+const albumClaimsFrontArt = `(` + albumOwnFront + `
+	OR EXISTS (SELECT 1` + albumMemberFronts + `al.id AND NOT ` + guestTrack + ` AND NOT ` + placeholderOf + `tm.source_hash)))`
+
 // albumResolvesAnyFrontArt is albumResolvesFrontArt with a member's placeholder
 // counted, which answers ahead of the artist's picture.
 const albumResolvesAnyFrontArt = `(` + albumOwnFront + `
@@ -949,7 +954,7 @@ func albumArtHalves(slots model.ArtSlots) (front, aux artHalfSQL) {
 	front = artHalfSQL{"0", enrichEntityAlbumFront, "al.id"}
 	aux = artHalfSQL{"0", enrichEntityAlbumArt, "al.id"}
 	if slots.Front {
-		front.vacancy = "NOT " + albumResolvesFrontArt
+		front.vacancy = "NOT " + albumClaimsFrontArt
 	}
 	if slots.Aux {
 		aux.vacancy = albumAuxVacancy
@@ -2302,7 +2307,7 @@ type logger interface {
 const enrichedTagSelect = `WITH ` + enrichedIDHeldSets + `
 	SELECT pi.pid, f.pid, f.library_id, pi.kind, f.path, f.size, f.mtime_ns,
 		CASE WHEN itf.role = 'primary' THEN 1 ELSE 0 END,
-		CASE WHEN ` + fileSharedOrVirtualExpr + ` THEN 1 ELSE 0 END,
+		CASE WHEN ` + fileSharedOrVirtualExpr + ` THEN 1 ELSE 0 END, CASE WHEN ` + guestTrack + ` THEN 1 ELSE 0 END,
 		fpw.fields, fpw.newest, COALESCE(fpw.released, ''), COALESCE(bk.mbid, ''),
 		` + foundAlbumValues + `, f.enrich_settled_at,
 		` + enrichedIDCols + `,
@@ -2340,13 +2345,15 @@ const narratorsApart = `(SELECT CASE WHEN COUNT(*) > 1 THEN GROUP_CONCAT(na.name
 // file. What a release the edition tier guessed says of the album is left out with the guess
 // (enrichedIDJoins). A value a lookup found is left out where the track's file has another of its
 // own, which one it is to give up is not; the catalog does not keep what a copy's tags say, so a
-// write of one looks for itself (model.EnrichedValue).
+// write of one looks for itself (model.EnrichedValue). None goes in the file of a guest under a title
+// of its own (ownTitled).
 // foundAlbumValuesOwed is true of a file the write-back has yet to settle one for
 // (file_release_value), and foundAlbumValues reads those, for an enrichedValues.
 const (
 	foundAlbumValue = `ev.entity_type = 'album' AND ev.entity_id = al.id AND ev.source = 'enrichment' AND ev.locked = 0
 	  AND ev.provider IS NOT '` + model.EnrichProviderMBEdition + `' AND ev.value <> '' AND ev.value = CASE ev.field
 		WHEN 'label' THEN al.label WHEN 'barcode' THEN al.barcode WHEN 'catalog_number' THEN al.catalog_number WHEN 'country' THEN al.country END
+	  AND NOT ` + ownTitled + `
 	  AND (ev.found = 0 OR ` + statedAlbumValue + ` IN ('', ev.value) OR replace(` + albumValueStrip + `, char(10), '; ') = ` + statedAlbumValue + ` COLLATE NOCASE)`
 	statedAlbumValue = `CASE ev.field WHEN 'label' THEN t.label WHEN 'barcode' THEN t.barcode WHEN 'catalog_number' THEN t.catalog_number WHEN 'country' THEN t.country END`
 	albumValueStrip  = `COALESCE((SELECT sd.strip FROM file_diagnostic sd WHERE sd.file_id = f.id AND sd.origin = 'edit'
@@ -2399,16 +2406,18 @@ const enrichedIDJoins = `LEFT JOIN release_group rg ON rg.id = al.release_group_
 // cannot take it: its item is not present, its library is read-only, the tag writer
 // refused it as it is (file.tag_write_refused_hash), or it backs several items or a window
 // of a cue rip. They read one album's members, for a check of one item; the bulk selects
-// read enrichedIDHeldSets instead.
+// read enrichedIDHeldSets instead. A guest's file holds the id from no other (albumhold.go): it
+// goes without one it cannot take (guestIDHeld).
 const (
 	heldMemberFiles = ` FROM track ht JOIN playable_item hpi ON hpi.id = ht.item_id
 		JOIN item_file hif ON hif.item_id = ht.item_id AND hif.role IN ('primary', 'alternate')
 		JOIN file hf ON hf.id = hif.file_id JOIN library hl ON hl.id = hf.library_id
 		WHERE `
-	memberFileHeld = `(hpi.state <> 'present' OR hl.read_only = 1 OR hf.tag_write_refused_hash = hf.content_hash
+	memberFileHeld = `(NOT ` + heldGuest + ` AND (hpi.state <> 'present' OR hl.read_only = 1 OR hf.tag_write_refused_hash = hf.content_hash
 		OR (SELECT COUNT(DISTINCT o.item_id) FROM item_file o WHERE o.file_id = hf.id) > 1
 		OR EXISTS (SELECT 1 FROM item_file o WHERE o.file_id = hf.id
-			AND (o.start_frames IS NOT NULL OR o.end_frames IS NOT NULL)))`
+			AND (o.start_frames IS NOT NULL OR o.end_frames IS NOT NULL))))`
+	guestIDHeld = `(` + guestTrack + ` AND (COALESCE(f.tag_write_refused_hash = f.content_hash, 0) OR ` + fileSharedOrVirtualExpr + `))`
 	albumIDHeld = `EXISTS (SELECT 1` + heldMemberFiles + `ht.album_id = al.id AND ` + memberFileHeld + `)`
 	groupIDHeld = `EXISTS (SELECT 1` + heldMemberFiles + `ht.album_id IN (SELECT hal.id FROM album hal
 		WHERE hal.release_group_id = rg.id) AND ` + memberFileHeld + `)`
@@ -2430,20 +2439,20 @@ const enrichedIDHeldSets = `held_albums AS MATERIALIZED (
 		WHERE hal.id IN (SELECT id FROM held_albums) AND hal.release_group_id IS NOT NULL)`
 
 // enrichedIDCols reads each id over enrichedIDJoins as its value (empty without a row),
-// the row's stamp, whether it is held (enrichedIDHeldSets), and the file's stamp for it,
-// in enrichedIDs' scan order.
+// the row's stamp, whether it is held (enrichedIDHeldSets, guestIDHeld), and the file's stamp
+// for it, in enrichedIDs' scan order.
 const enrichedIDCols = `CASE WHEN aid.entity_id IS NULL THEN '' ELSE al.mbid END, COALESCE(aid.updated_at, 0),
-		CASE WHEN aid.entity_id IS NOT NULL AND al.id IN (SELECT id FROM held_albums) THEN 1 ELSE 0 END, f.enrich_album_id_settled_at,
+		CASE WHEN aid.entity_id IS NOT NULL AND (al.id IN (SELECT id FROM held_albums) OR ` + guestIDHeld + `) THEN 1 ELSE 0 END, f.enrich_album_id_settled_at,
 		CASE WHEN gid.entity_id IS NULL THEN '' ELSE rg.mbid END, COALESCE(gid.updated_at, 0),
-		CASE WHEN gid.entity_id IS NOT NULL AND rg.id IN (SELECT id FROM held_groups) THEN 1 ELSE 0 END, f.enrich_group_id_settled_at`
+		CASE WHEN gid.entity_id IS NOT NULL AND (rg.id IN (SELECT id FROM held_groups) OR ` + guestIDHeld + `) THEN 1 ELSE 0 END, f.enrich_group_id_settled_at`
 
 // enrichedIDsOwed is true for a file f an id over enrichedIDJoins is owed to, in a select
 // carrying enrichedIDHeldSets; enrichedIDsOwedOne is the same for a check of one item.
 const (
-	enrichedIDsOwed = `(aid.updated_at > f.enrich_album_id_settled_at AND al.id NOT IN (SELECT id FROM held_albums))
-	OR (gid.updated_at > f.enrich_group_id_settled_at AND rg.id NOT IN (SELECT id FROM held_groups))`
-	enrichedIDsOwedOne = `(aid.updated_at > f.enrich_album_id_settled_at AND NOT ` + albumIDHeld + `)
-	OR (gid.updated_at > f.enrich_group_id_settled_at AND NOT ` + groupIDHeld + `)`
+	enrichedIDsOwed = `((aid.updated_at > f.enrich_album_id_settled_at AND al.id NOT IN (SELECT id FROM held_albums))
+	OR (gid.updated_at > f.enrich_group_id_settled_at AND rg.id NOT IN (SELECT id FROM held_groups))) AND NOT ` + guestIDHeld
+	enrichedIDsOwedOne = `((aid.updated_at > f.enrich_album_id_settled_at AND NOT ` + albumIDHeld + `)
+	OR (gid.updated_at > f.enrich_group_id_settled_at AND NOT ` + groupIDHeld + `)) AND NOT ` + guestIDHeld
 )
 
 // enrichedID is one id as enrichedIDCols reads it, with the file's stamp for it.
@@ -2547,7 +2556,7 @@ func (s *Store) enrichmentWriteback(ctx context.Context, scope *model.EnrichScop
 		var trackGenre, bpm, isrc, composer, trackYear string
 		var asin, isbn, publisher, bookGenre, bookYear, narrator, subtitle, edition, description string
 		dests := append([]any{&r.ItemPID, &r.FilePID, &r.LibraryID, &r.Kind, &r.Path, &r.Size, &r.MTimeNS,
-			&primary, &shared, &written, &r.Newest, &released, &r.ReleaseMBID, enrichedValues{&r.AlbumValues}, &r.SettledAt}, ids.dests()...)
+			&primary, &shared, &r.Guest, &written, &r.Newest, &released, &r.ReleaseMBID, enrichedValues{&r.AlbumValues}, &r.SettledAt}, ids.dests()...)
 		if err := rows.Scan(append(dests, &trackGenre, &bpm, &isrc, &composer, &trackYear,
 			&asin, &isbn, &publisher, &bookGenre, &bookYear, &narrator,
 			&subtitle, &edition, &description)...); err != nil {
@@ -3048,7 +3057,7 @@ func (s *Store) applyAlbumYearTx(ctx context.Context, tx *sql.Tx, in model.Album
 // scoped run's reach clause (enrichWriteScopeClause).
 const enrichedAlbumFilesQ = `WITH ` + enrichedIDHeldSets + `
 	SELECT DISTINCT al.id, f.pid, f.library_id, f.path, f.size, f.mtime_ns,
-		CASE WHEN ` + fileSharedOrVirtualExpr + ` THEN 1 ELSE 0 END,
+		CASE WHEN ` + fileSharedOrVirtualExpr + ` THEN 1 ELSE 0 END, CASE WHEN ` + guestTrack + ` THEN 1 ELSE 0 END,
 		` + foundAlbumValues + `,
 		` + enrichedIDCols + `
 	FROM album al
@@ -3099,7 +3108,7 @@ func (s *Store) enrichedAlbumFiles(ctx context.Context, scope *model.EnrichScope
 		var albumID int64
 		var shared int
 		var ids enrichedIDs
-		if err := rows.Scan(append([]any{&albumID, &v.FilePID, &v.LibraryID, &v.Path, &v.Size, &v.MTimeNS, &shared,
+		if err := rows.Scan(append([]any{&albumID, &v.FilePID, &v.LibraryID, &v.Path, &v.Size, &v.MTimeNS, &shared, &v.Guest,
 			enrichedValues{&v.Values}}, ids.dests()...)...); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}

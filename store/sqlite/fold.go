@@ -577,6 +577,77 @@ func foldItemIntoTx(ctx context.Context, tx *sql.Tx, loser, survivor, fileID int
 	return own.settleTx(ctx, tx)
 }
 
+// replacedTrackTx is the track that has this file and no other, 0 for none: the one a put is about to
+// mint another in the place of, when the file has come to hold other audio.
+func replacedTrackTx(ctx context.Context, tx *sql.Tx, fileID int64) (id int64, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT jf.item_id FROM item_file jf JOIN playable_item pi ON pi.id = jf.item_id AND pi.kind = 'track'
+		WHERE jf.file_id = ? AND jf.start_frames IS NULL AND jf.end_frames IS NULL
+			AND NOT EXISTS (SELECT 1 FROM item_file o WHERE o.item_id = jf.item_id AND o.file_id <> jf.file_id)
+			AND NOT EXISTS (SELECT 1 FROM item_file o WHERE o.file_id = jf.file_id AND o.item_id <> jf.item_id)`, fileID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return id, err
+}
+
+// seedReplacedTx gives a track just minted what a scan of the one it replaces would have kept: its
+// locks with the values, credits, lyrics and pictures under them, the fills the put carried over
+// (overlayStoredTrackTx, which read was), and the album somebody put it on. The rest follows with the
+// fold (foldItemIntoTx).
+func seedReplacedTx(ctx context.Context, tx *sql.Tx, was *scanPrior, itemID int64, title itemTitle, tr model.Track, preserveLocks bool) error {
+	var fields, roles, pictures []string
+	lyrics := false
+	for f, r := range was.rows {
+		locked := r.locked && preserveLocks
+		if _, holds := rowReproduces(f, r.value.String, title, tr); strings.HasPrefix(f, "tag.") || !locked && !(fillSource(r.source) && r.value.Valid && holds) {
+			continue
+		}
+		fields = append(fields, f)
+		if !locked {
+			continue
+		}
+		if role, ok := model.CutCreditPrefix(f); ok {
+			roles = append(roles, role)
+		} else if role, ok := model.CutArtRolePrefix(f); ok {
+			pictures = append(pictures, role)
+		} else if f == "art" {
+			pictures = append(pictures, string(model.ArtRoleFront))
+		}
+		lyrics = lyrics || f == "lyrics"
+	}
+	for _, c := range []struct {
+		of []string
+		q  string
+	}{
+		{fields, `INSERT INTO field_provenance(item_id, field, source, provider, locked, value, updated_at, lock_source, lock_provider)
+			SELECT ?, field, source, provider, locked, value, updated_at, lock_source, lock_provider FROM field_provenance WHERE item_id = ? AND field IN `},
+		{roles, `INSERT INTO item_contributor(item_id, artist_id, role, position)
+			SELECT ?, artist_id, role, position FROM item_contributor WHERE item_id = ? AND role IN `},
+		{pictures, `INSERT INTO art_map(entity_type, entity_id, source_hash, role, source, provider, source_url, updated_at)
+			SELECT entity_type, ?, source_hash, role, source, provider, source_url, updated_at FROM art_map WHERE entity_type = 'track' AND entity_id = ? AND role IN `},
+	} {
+		if len(c.of) == 0 {
+			continue
+		}
+		args := []any{itemID, was.itemID}
+		for _, v := range c.of {
+			args = append(args, v)
+		}
+		if _, err := tx.ExecContext(ctx, c.q+placeholders(len(c.of)), args...); err != nil {
+			return err
+		}
+	}
+	if lyrics {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO lyrics(item_id, source, provider, synced, unsynced, lines, updated_at)
+			SELECT ?, source, provider, synced, unsynced, lines, updated_at FROM lyrics WHERE item_id = ?`, itemID, was.itemID); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE track SET album_id = o.album_id, album_held = 1, held_own_id = o.held_own_id, held_key = o.held_key
+		FROM track o WHERE track.item_id = ? AND o.item_id = ? AND o.album_held = 1 AND o.album_id IS NOT NULL`, itemID, was.itemID)
+	return err
+}
+
 // foldItemTagsTx brings across the loser's custom tags a scan of the survivor would keep,
 // a locked key (unless the put ignores locks) or one a fill wrote with the value still
 // held, with their provenance, where the survivor holds nothing under the key. A key a book

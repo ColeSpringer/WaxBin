@@ -79,8 +79,8 @@ func (l *Library) Detach(ctx context.Context, itemPID model.PID, opts DetachOpti
 	return rep, wbErr
 }
 
-// withGuestFiles returns an item's files and those of the songs its album took along with it
-// (store.GuestFiles).
+// withGuestFiles returns an item's files and those of the songs put on its album, which it may have
+// taken along (store.GuestFiles).
 func (l *Library) withGuestFiles(ctx context.Context, item model.PID) ([]model.ItemFileRef, error) {
 	files, err := l.store.ItemFiles(ctx, item)
 	if err != nil {
