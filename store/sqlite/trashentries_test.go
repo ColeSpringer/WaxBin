@@ -339,14 +339,14 @@ func TestRecoverTrashTakesNoWriteWhenNothingSettles(t *testing.T) {
 	}
 	r := putTrack(t, st, lib.ID, trackSpec{path: filepath.Join(away, "a.flac"), essence: "ea", content: "ca", title: "A", artist: "X", album: "A"})
 	trashed := filepath.Join(away, model.TrashDirName, "X", "a.flac")
-	if err := st.PlanTrash(ctx, model.TrashPending{PID: model.NewPID(), FilePID: r.FilePID, Reason: "dedup",
-		TrashPath: []byte(trashed), TrashDisplay: trashed}); err != nil {
+	if err := st.RecordPending(ctx, model.FilePending{PID: model.NewPID(), Kind: model.PendingTrash, FilePID: r.FilePID, Reason: "dedup",
+		Dst: []byte(trashed), DstDisplay: trashed}); err != nil {
 		t.Fatal(err)
 	}
 	st.wmu.Lock()
 	done := make(chan error, 1)
 	go func() {
-		_, err := st.recoverTrash(ctx)
+		_, err := st.recoverPending(ctx)
 		done <- err
 	}()
 	select {

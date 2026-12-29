@@ -171,7 +171,7 @@ func TestACopyNamedEncodingPairsWithItsPart(t *testing.T) {
 		}
 		for i, f := range files {
 			if edges[f].Role == "primary" {
-				if _, err := st.DetachFile(ctx, f, model.DeletePermanent); err != nil {
+				if _, err := st.DetachFile(ctx, f, model.ArchivePermanent, ""); err != nil {
 					t.Fatal(err)
 				}
 				if refs, err := st.ItemFiles(ctx, book); err != nil || len(refs) == 0 || refs[0].Role != "primary" || refs[0].Position != 1 {
@@ -217,7 +217,7 @@ func TestAnAssignedEncodingTakesItsLostPartsPlace(t *testing.T) {
 			if _, err := st.MarkFilesMissing(ctx, []model.PID{files[0]}); err != nil {
 				t.Fatal(err)
 			}
-		} else if _, err := st.DetachFile(ctx, files[0], model.DeletePermanent); err != nil {
+		} else if _, err := st.DetachFile(ctx, files[0], model.ArchivePermanent, ""); err != nil {
 			t.Fatal(err)
 		}
 		refs, err := st.ItemFiles(ctx, book)

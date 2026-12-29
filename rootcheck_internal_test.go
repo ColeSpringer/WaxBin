@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/colespringer/waxbin/config"
+	"github.com/colespringer/waxbin/inbox"
 	"github.com/colespringer/waxbin/internal/fsx"
 	"github.com/colespringer/waxbin/internal/testaudio"
 	"github.com/colespringer/waxbin/model"
@@ -125,5 +126,41 @@ func TestMarkMissingTakesAnUnverifiedRootForUnmounted(t *testing.T) {
 	lib.roots, _ = heldRoot(t, root, 10*time.Millisecond)
 	if out, err := lib.MarkMissing(ctx, item, MarkMissingOptions{}); !waxerr.Is(err, waxerr.CodeIO) || !strings.Contains(err.Error(), "cannot be confirmed gone") {
 		t.Fatalf("mark-missing under an unverified root = %q (err %v), want the unmounted refusal", out, err)
+	}
+}
+
+// TestATakeBackPassesADeadShareBy: undoing a local import looks at every library's root, to keep
+// the file out of them, and one on a share whose server is gone is asked bounded like any root.
+func TestATakeBackPassesADeadShareBy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	music, books, host := t.TempDir(), t.TempDir(), t.TempDir()
+	lib, err := openSeeded(t, ctx, Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"), Roots: []config.Root{
+		{Path: music, Mode: model.ModeManaged, Profile: "waxbin-native"}, {Path: books, Mode: model.ModeInPlace}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lib.Close() })
+	song := filepath.Join(music, "song.mp3")
+	if err := os.WriteFile(song, testaudio.BuildMP3("Song", "A", "R", 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.Scan(ctx, ScanRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := lib.store.FileByPath(ctx, []byte(song))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entered chan struct{}
+	lib.roots, entered = heldRoot(t, books, 10*time.Millisecond)
+	rep, err := lib.TakeBack(ctx, []inbox.TakeBackFile{{FilePID: f.PID, Dst: filepath.Join(host, "song.mp3")}})
+	if err != nil || rep.Taken != 1 {
+		t.Fatalf("taken back = %+v (err %v), want the song out", rep, err)
+	}
+	select {
+	case <-entered:
+	default:
+		t.Error("the dead root was not asked through the bounded check")
 	}
 }

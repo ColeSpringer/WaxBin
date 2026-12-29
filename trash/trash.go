@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -27,13 +28,13 @@ import (
 
 // Store is the persistence the deletion service needs (satisfied by store/sqlite).
 type Store interface {
-	// PlanTrash records a trash move before the file moves, and AbortTrash drops the record
-	// of one that did not happen; TrashFile drops the record in the transaction that writes
-	// the journal row.
-	PlanTrash(ctx context.Context, in model.TrashPending) error
-	AbortTrash(ctx context.Context, pid model.PID) error
+	// RecordPending records a trash move or a delete before the disk changes, and DropPending
+	// drops the record of one that did not happen; TrashFile and DetachFile drop the record in
+	// the transaction that has the catalog follow.
+	RecordPending(ctx context.Context, in model.FilePending) error
+	DropPending(ctx context.Context, pid model.PID) error
 	TrashFile(ctx context.Context, in model.TrashFileInput) (*model.DetachResult, error)
-	DetachFile(ctx context.Context, filePID model.PID, mode model.DeleteMode) (*model.DetachResult, error)
+	DetachFile(ctx context.Context, filePID model.PID, reason model.ArchiveReason, pending model.PID) (*model.DetachResult, error)
 	// ItemFiles returns every file backing an item, so a multi-file book's parts are
 	// all planned for deletion, not just the representative primary.
 	ItemFiles(ctx context.Context, itemPID model.PID) ([]model.ItemFileRef, error)
@@ -74,6 +75,28 @@ type Action struct {
 	// Tracks lists, for the file of a cue rip, every track it plays, which the deletion
 	// archives with it; it is empty for any other file.
 	Tracks []model.PID
+	// Seen is what stood at Src when the plan was made. A run skips a file that is another by
+	// then (SkipChanged); nil, as in a plan made by hand, is not checked.
+	Seen *Stamp
+}
+
+// Stamp is a file's size and time on disk, zero where none stood.
+type Stamp struct {
+	Size, MTimeNS int64
+}
+
+func stampOf(info os.FileInfo) Stamp {
+	return Stamp{Size: info.Size(), MTimeNS: info.ModTime().UnixNano()}
+}
+
+// changed reports whether another file stands at Src than the plan saw. One that has gone
+// since leaves nothing to keep.
+func (a *Action) changed() bool {
+	if a.Seen == nil {
+		return false
+	}
+	info, err := os.Stat(pathx.Long(a.Src))
+	return err == nil && stampOf(info) != *a.Seen
 }
 
 // SkipCode says why a delete action is skipped, beside the reason that says it in words.
@@ -83,6 +106,7 @@ const (
 	SkipReadOnly   SkipCode = "read-only"   // the file's library is read-only
 	SkipNoRoot     SkipCode = "no-root"     // no library root holds the file
 	SkipRipChanged SkipCode = "rip-changed" // the file's cue rip plays other tracks than the plan named
+	SkipChanged    SkipCode = "changed"     // the file was written to or replaced since the plan
 )
 
 // skip marks an action as not deleting, for code.
@@ -106,7 +130,7 @@ type Plan struct {
 	// Reason is what each trash row the plan writes records, in place of the mode's own
 	// (see CheckReason); empty takes the mode's. A bypass mode writes no row.
 	Reason string
-	// JobPID is the job running the plan, recorded on each trash move's pending row.
+	// JobPID is the job running the plan, recorded on each pending row.
 	JobPID model.PID
 	// SkippedPodcast counts items a caller dropped before planning because they are
 	// podcast episodes, where `podcast unfetch` owns the bytes. Plan never sets it; the
@@ -231,7 +255,9 @@ type DiskState string
 
 const (
 	DiskInPlace DiskState = "in-place" // the file is where it was
-	DiskRemoved DiskState = "removed"  // the file left the disk, and the catalog still holds it
+	// DiskRemoved is a file that left the disk and that the catalog still holds. Its pending
+	// row stays, and the next read-write open has the catalog follow.
+	DiskRemoved DiskState = "removed"
 	// DiskStranded is a file in the trash whose catalog write and move back both failed.
 	// Its pending row stays, and the next read-write open finishes the move, or rolls it
 	// back when the file has been put back at its path.
@@ -257,7 +283,8 @@ func (e *applyError) Unwrap() error { return e.err }
 // under a unique sub-directory so same-named files never collide. The file of a cue rip
 // is planned once for all its tracks, and only when every one of them is deleted, since
 // deleting it takes every track it plays: one track alone is refused (CodeInvalid),
-// naming the others.
+// naming the others. Each file's size and time are noted, for the run to tell one written to
+// since (Action.Seen).
 func (s *Service) Plan(ctx context.Context, libs []*model.Library, items []*model.ItemView, mode model.DeleteMode) (*Plan, error) {
 	if !mode.Valid() {
 		return nil, waxerr.New(waxerr.CodeInvalid, "trash.Plan", "invalid delete mode: "+string(mode))
@@ -303,7 +330,7 @@ func (s *Service) plan(ctx context.Context, r *reads, libs []*model.Library, ite
 				continue
 			}
 			planned[fl.FilePID] = true
-			a := planFile(libs, it.PID, fl, mode)
+			a := r.planFile(ctx, libs, it.PID, fl, mode)
 			if fl.Virtual {
 				tracks, kept, err := r.ripTracks(ctx, fl.FilePID, deleting)
 				if err != nil {
@@ -335,6 +362,7 @@ type reads struct {
 	store  Store
 	files  map[model.PID][]model.ItemFileRef
 	tracks map[model.PID][]model.ItemRef
+	roots  fsx.RootGate
 }
 
 func newReads(store Store) *reads {
@@ -432,9 +460,9 @@ func (s *Service) PlanFiles(ctx context.Context, libs []*model.Library, targets 
 	if !mode.Valid() {
 		return nil, waxerr.New(waxerr.CodeInvalid, "trash.PlanFiles", "invalid delete mode: "+string(mode))
 	}
-	plan := &Plan{Mode: mode}
+	plan, r := &Plan{Mode: mode}, newReads(s.store)
 	for _, t := range targets {
-		a := planFile(libs, t.ItemPID, t.File, mode)
+		a := r.planFile(ctx, libs, t.ItemPID, t.File, mode)
 		tracks, err := s.store.RipTracks(ctx, t.File.FilePID)
 		if err != nil {
 			return nil, err
@@ -472,7 +500,7 @@ func (s *Service) Recheck(ctx context.Context, plan *Plan) error {
 }
 
 // planFile plans one file's deletion.
-func planFile(libs []*model.Library, item model.PID, fl model.ItemFileRef, mode model.DeleteMode) Action {
+func (r *reads) planFile(ctx context.Context, libs []*model.Library, item model.PID, fl model.ItemFileRef, mode model.DeleteMode) Action {
 	a := Action{ItemPID: item, FilePID: fl.FilePID, Src: fl.DisplayPath, SrcBytes: fl.Path}
 	lib, ok := libFor(libs, fl.DisplayPath)
 	switch {
@@ -482,6 +510,14 @@ func planFile(libs []*model.Library, item model.PID, fl model.ItemFileRef, mode 
 		a.skip(SkipReadOnly, model.ReasonLibraryReadOnly)
 	default:
 		a.Root, a.InPlace = lib.RootPath(), lib.Mode == model.ModeInPlace
+		// The root is asked first, bounded, so a mount that is gone does not hang the plan.
+		switch info, err := r.roots.Stat(ctx, a.Root, fl.DisplayPath); {
+		case err == nil:
+			seen := stampOf(info)
+			a.Seen = &seen
+		case errors.Is(err, fs.ErrNotExist):
+			a.Seen = &Stamp{}
+		}
 		if !mode.BypassesTrash() {
 			a.TrashDst = filepath.Join(a.Root, model.TrashDirName, model.NewPID().String(), filepath.Base(fl.DisplayPath))
 		}
@@ -511,6 +547,12 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Report, error) {
 		if a.Skip {
 			rep.Skipped++
 			rep.Skips = append(rep.Skips, Skip{FilePID: a.FilePID, Src: a.Src, Code: a.Code, Reason: a.Reason})
+			continue
+		}
+		if a.changed() {
+			rep.Skipped++
+			rep.Skips = append(rep.Skips, Skip{FilePID: a.FilePID, Src: a.Src, Code: SkipChanged,
+				Reason: "the file changed since the delete was planned; plan the delete again"})
 			continue
 		}
 		size, promoted, err := s.apply(ctx, a, plan)
@@ -650,30 +692,38 @@ func moveUnder(root, dir string) (dispose, undo func(string) error) {
 // Once the disk has changed, the catalog write runs on whatever the run's context does,
 // since a cancel there would strand the file.
 //
-// For the trash mode the move is recorded first (PlanTrash), so a crash between the move
-// and the journal row leaves a pending row the next open settles. A move that failed
-// leaving a copy in the trash beside the file keeps the row too, for that open to settle
-// the pair. When the catalog write fails after the move, the file is moved back and the
-// pending row dropped; when the move back fails too, the row stays as the file's only
-// record. For a bypass mode it removes the file and then detaches it. It returns the
-// alternates promoted in the file's place.
+// The change to the disk is recorded first (RecordPending), so a crash between it and the
+// catalog's leaves a pending row the next open settles. A trash move that failed leaving a
+// copy in the trash beside the file keeps the row too, for that open to settle the pair.
+// When the catalog write fails after the move, the file is moved back and the pending row
+// dropped; when the move back fails too, the row stays as the file's only record. A bypass
+// mode removes the file and then detaches it, and a detach that fails keeps the row. It
+// returns the alternates promoted in the file's place.
 func (s *Service) apply(ctx context.Context, a *Action, plan *Plan) (int64, []model.PromotedFile, error) {
 	size := onDiskSize(a.Src)
 	settle := context.WithoutCancel(ctx)
+	pid := model.NewPID()
 	if plan.Mode.BypassesTrash() {
+		reason := plan.Mode.ArchiveReason()
+		if err := s.store.RecordPending(ctx, model.FilePending{PID: pid, Kind: model.PendingDelete, FilePID: a.FilePID,
+			Reason: string(reason), JobPID: plan.JobPID}); err != nil {
+			return 0, nil, &applyError{disk: DiskInPlace, err: err}
+		}
 		if err := os.Remove(pathx.Long(a.Src)); err != nil && !os.IsNotExist(err) {
+			if derr := s.store.DropPending(settle, pid); derr != nil {
+				s.log.Warn("dropping the record of a delete that did not happen", "file", a.Src, "err", derr)
+			}
 			return 0, nil, &applyError{disk: DiskInPlace, err: waxerr.Wrap(waxerr.CodeIO, "trash.delete", err)}
 		}
-		res, err := s.store.DetachFile(settle, a.FilePID, plan.Mode)
+		res, err := s.store.DetachFile(settle, a.FilePID, reason, pid)
 		if err != nil {
 			return size, nil, &applyError{disk: DiskRemoved, err: err}
 		}
 		return size, res.Promoted, nil
 	}
 
-	pid := model.NewPID()
-	if err := s.store.PlanTrash(ctx, model.TrashPending{PID: pid, FilePID: a.FilePID, Reason: plan.reason(),
-		TrashPath: []byte(a.TrashDst), TrashDisplay: a.TrashDst, JobPID: plan.JobPID}); err != nil {
+	if err := s.store.RecordPending(ctx, model.FilePending{PID: pid, Kind: model.PendingTrash, FilePID: a.FilePID, Reason: plan.reason(),
+		Dst: []byte(a.TrashDst), DstDisplay: a.TrashDst, JobPID: plan.JobPID}); err != nil {
 		return 0, nil, &applyError{disk: DiskInPlace, err: err}
 	}
 	// fsx.Move creates the unique trash sub-directory and is long-path-safe.
@@ -703,7 +753,7 @@ func (s *Service) apply(ctx context.Context, a *Action, plan *Plan) (int64, []mo
 // abort drops the pending row of a trash move that did not happen, and the entry folder
 // made for it (and the trash folder, when that leaves it empty).
 func (s *Service) abort(ctx context.Context, pid model.PID, trashDst string) {
-	if err := s.store.AbortTrash(ctx, pid); err != nil {
+	if err := s.store.DropPending(ctx, pid); err != nil {
 		s.log.Warn("dropping the record of a trash move that did not happen", "trash", trashDst, "err", err)
 	}
 	entry := filepath.Dir(trashDst)

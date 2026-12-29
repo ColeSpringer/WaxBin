@@ -27,8 +27,8 @@ var CompanionExts = []string{
 var JunkNames = []string{".ds_store", "thumbs.db", "desktop.ini", "icon\r", "@eadir", "@__thumb", ".@__thumb", ".appledouble"}
 
 // JunkPrefixes start the names of more: an AppleDouble file is the one it belongs to after
-// "._".
-var JunkPrefixes = []string{"._"}
+// "._", and a copy a crash cut off is the piece of a file it had written (PartOf).
+var JunkPrefixes = []string{"._", partPrefix}
 
 // IsJunk reports whether path names litter a system leaves in a folder it has shown or
 // indexed (JunkNames, JunkPrefixes).

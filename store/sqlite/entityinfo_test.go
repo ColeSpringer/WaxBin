@@ -339,13 +339,6 @@ func TestEntityNames(t *testing.T) {
 	if got, err := st.ArtistNames(ctx, []string{identity.MatchKey("RADIOHEAD"), "nobody"}); err != nil || len(got) != 1 || got["radiohead"] != "Radiohead" {
 		t.Errorf("artist names by match key = %v (err %v), want Radiohead alone", got, err)
 	}
-	var key string
-	if err := st.rdb().QueryRowContext(ctx, "SELECT match_key FROM album WHERE pid = ?", string(album)).Scan(&key); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := st.AlbumTitles(ctx, []string{key, "al:nothing"}); err != nil || len(got) != 1 || got[key] != "OK Computer" {
-		t.Errorf("album titles by key = %v (err %v), want OK Computer alone", got, err)
-	}
 }
 
 func TestEntityByPIDsEmptyAndBadKind(t *testing.T) {

@@ -105,7 +105,7 @@ func (a *Adapter) read(ctx context.Context, path, op string, depth readDepth) (*
 			// `doctor` aren't blank for the file (it has no decoder regardless).
 			container, codec := extFormat(path)
 			return &FileMeta{
-				Tags:          model.Tags{Title: titleFromPath(path), Container: container, Codec: codec},
+				Tags:          model.Tags{Title: TitleFromPath(path), Container: container, Codec: codec},
 				TitleFromName: true,
 				// Previously swallowed silently: the file cataloged with a filename title
 				// and no tags, and nothing said why.
@@ -141,7 +141,7 @@ func (a *Adapter) read(ctx context.Context, path, op string, depth readDepth) (*
 	}
 	fm.TitleFromName = fm.Tags.Title == ""
 	if fm.TitleFromName {
-		fm.Tags.Title = titleFromPath(path)
+		fm.Tags.Title = TitleFromPath(path)
 	}
 	fm.Tags.Chapters = chaptersFromDoc(doc)
 	fm.Tags.BookSignal = bookSignal(fields, path)
@@ -1384,9 +1384,9 @@ func fileNameNumber(name string, strict bool) (disc, track int, rest string, ok 
 	return disc, track, strings.TrimSpace(m[3]), true
 }
 
-// titleFromPath derives a display title from the filename (extension stripped),
+// TitleFromPath derives a display title from the filename (extension stripped),
 // the last-resort fallback for a fully untagged file.
-func titleFromPath(path string) string {
+func TitleFromPath(path string) string {
 	base := filepath.Base(path)
 	if ext := filepath.Ext(base); ext != "" {
 		base = base[:len(base)-len(ext)]

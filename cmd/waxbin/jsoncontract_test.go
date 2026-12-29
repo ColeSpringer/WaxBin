@@ -356,7 +356,10 @@ func TestEveryCommandAnswersJSON(t *testing.T) {
 		{args: []string{"organize", "undo", "ORGJOB"}},
 		{args: []string{"db", "vacuum", "--journal-days", "0"}},
 		{args: []string{"organize", "undo", "ORGJOB"}, wantErr: true},
-		{args: []string{"import", asset("acquired.mp3"), "--as", "track"}},
+		{args: []string{"import", asset("acquired.mp3"), "--as", "track", "--place", "album=Placed"}},
+		{args: []string{"import", asset("acquired.mp3"), "--as", "track", "--apply"}},
+		{args: []string{"import", "take-back", "IMPORTED", asset("back.mp3")}},
+		{args: []string{"import", "take-back", p(fx.one), asset("back.mp3")}, wantErr: true},
 		{args: []string{"inbox", "import", asset("staging"), "--apply"}},
 		{args: []string{"trash", "empty"}},
 		{args: []string{"rebuild"}},
@@ -366,8 +369,8 @@ func TestEveryCommandAnswersJSON(t *testing.T) {
 	for _, c := range cases {
 		// TRASH stands for the trash entry the last delete wrote, read off trash list, ADDED
 		// for the library `library add` registered, FOLD for the first artist fold, ORGJOB
-		// for the newest organize job the journal holds, JOB for the newest job and BOOKFILE
-		// for the book's first part.
+		// for the newest organize job the journal holds, JOB for the newest job, IMPORTED
+		// for the file of the track imported and BOOKFILE for the book's first part.
 		for i, a := range c.args {
 			switch a {
 			case "TRASH":
@@ -385,6 +388,9 @@ func TestEveryCommandAnswersJSON(t *testing.T) {
 			case "JOB":
 				c.args = append([]string(nil), c.args...)
 				c.args[i] = firstListedIn(t, fx, "", "pid", "jobs")
+			case "IMPORTED":
+				c.args = append([]string(nil), c.args...)
+				c.args[i] = firstListedIn(t, fx, "", "filePid", "ls", "--title", "Acquired")
 			case "BOOKFILE":
 				c.args = append([]string(nil), c.args...)
 				c.args[i] = firstListedIn(t, fx, "parts", "filePid", "book", p(fx.book))

@@ -644,7 +644,7 @@ type scanCtx struct {
 	open               []string
 	adoptOnly, unadopt bool
 	albums             map[string]string
-	// album, position, pin, coverPending, placeholder, assign, withdraw and job are FileOptions', for
+	// album, position, pin, coverPending, placeholder, assign, withdraw, stagedName and job are FileOptions', for
 	// a single-file scan; job reaches the re-reads of the files its puts promote too.
 	album        string
 	position     *int
@@ -653,6 +653,7 @@ type scanCtx struct {
 	placeholder  bool
 	assign       *Assignment
 	withdraw     bool
+	stagedName   string
 	job          model.PID
 	// rollups is the walk's settle cadence, nil outside a walk, where a put recomputes the
 	// rollups it touches itself.
@@ -934,6 +935,9 @@ type FileOptions struct {
 	// Withdraw reads the file by its own tags and the folder rule, as every later read will,
 	// withdrawing the assignment of its audio in the same write.
 	Withdraw bool
+	// StagedName is the name an import took the file from, below the folder it was staged in
+	// (model.File.StagedName).
+	StagedName string
 }
 
 // Assignment is a host's place for a file in a book: the book BookPID names, or with none
@@ -969,7 +973,7 @@ func (s *Scanner) ScanFileWith(ctx context.Context, lib *model.Library, path str
 	// Preserve user-locked fields by default, like a full scan.
 	sc := &scanCtx{cache: artCacheAt(string(lib.Root)), preserveLocks: true, album: strings.TrimSpace(opts.Album), position: opts.Position,
 		pin: opts.Pin, job: opts.Job, reResolve: opts.ReResolve, coverPending: opts.CoverPending,
-		placeholder: opts.PlaceholderCover, assign: opts.Assign, withdraw: opts.Withdraw, ids: &identities{}}
+		placeholder: opts.PlaceholderCover, assign: opts.Assign, withdraw: opts.Withdraw, stagedName: opts.StagedName, ids: &identities{}}
 	if err := s.scanAudioFile(ctx, lib, string(lib.Root), path, res, sc, opts.Kind); err != nil {
 		res.Errored++
 		return res, nil, err
@@ -1065,7 +1069,7 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 		lock = standing.Kind
 	}
 	kind := EffectiveKind(&tags, lib, forceKind, lock)
-	asg, dropAssigned, err := s.assignedRead(ctx, lib, path, essenceHash, contentHash, sc, forceKind, lock)
+	asg, dropAssigned, err := s.assignedRead(ctx, lib, path, strings.TrimSpace(tags.Album), essenceHash, contentHash, sc, forceKind, lock)
 	if err != nil {
 		return err
 	}
@@ -1173,6 +1177,12 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 		Channels:    tags.Channels,
 		BitDepth:    tags.BitDepth,
 		ScanState:   model.ScanIndexed,
+		StagedName:  sc.stagedName,
+	}
+	// A file under another name than the catalog left it was renamed by hand, and goes by that. One
+	// whose folder was has the name still.
+	if file.StagedName == "" && standing != nil && filepath.Base(string(standing.Path)) == filepath.Base(path) {
+		file.StagedName = standing.StagedName
 	}
 
 	cover, looked := resolveCover(path, fm.CoverArt, sc.cache)
@@ -1195,7 +1205,7 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 	switch {
 	case !isBook:
 		var d *model.FileDiagnostic
-		derived, d = meta.DisplayFallbacks(&tags, root, path, fm.TitleFromName)
+		derived, d = trackNames(&tags, root, path, fm.TitleFromName, file.StagedName)
 		if d != nil {
 			diags = append(diags, *d)
 		}
@@ -1403,6 +1413,19 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 	return nil
 }
 
+// trackNames fills what a track's tags do not state (meta.DisplayFallbacks) and returns the
+// fields they left to it. The name an import gave a file says what it was laid out by, not what
+// was delivered, so the title and numbers come off the one it was staged under.
+func trackNames(tags *model.Tags, root, path string, titleFromName bool, stagedName string) ([]string, *model.FileDiagnostic) {
+	if stagedName == "" {
+		return meta.DisplayFallbacks(tags, root, path, titleFromName)
+	}
+	if titleFromName {
+		tags.Title = meta.TitleFromPath(stagedName)
+	}
+	return meta.DisplayFallbacks(tags, "", stagedName, titleFromName)
+}
+
 // countOutcome adds a put's outcome to the result under its verdict's counter and returns
 // the counter it took. The outcomes partition the files (see Result).
 func countOutcome(res *Result, out *model.ScanItemResult) *int {
@@ -1555,7 +1578,7 @@ func trackInput(libraryID int64, file model.File, tags model.Tags, essenceHash s
 			TitleSort:   tags.TitleSort,
 			IdentityKey: identity.TrackKey(tags.MBID, essenceHash),
 		},
-		Track:       trackFromTags(tags),
+		Track:       TrackFromTags(tags),
 		CustomTags:  tags.Custom,
 		Acquisition: tags.Acquisition,
 	}
@@ -1810,10 +1833,10 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// trackFromTags builds the track subtype from the parsed tags. The sort spellings are
+// TrackFromTags builds the track subtype from the parsed tags. The sort spellings are
 // the file's ARTISTSORT and COMPOSERSORT as written, empty when it has none; the store
 // folds the keys a sorted list compares from them, or from the names they stand for.
-func trackFromTags(tags model.Tags) model.Track {
+func TrackFromTags(tags model.Tags) model.Track {
 	return model.Track{
 		Artist:           TrackArtist(tags),
 		Artists:          statedCredit(tags.Artists),

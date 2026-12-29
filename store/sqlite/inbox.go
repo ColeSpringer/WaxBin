@@ -36,7 +36,8 @@ func (s *Store) CreateImportBatch(ctx context.Context, b *model.ImportBatch) err
 	})
 }
 
-// UpdateImportBatch persists a batch's tallies and terminal state.
+// UpdateImportBatch persists a batch's tallies and state. Its end takes the records of its files
+// (RecordImport) with it.
 func (s *Store) UpdateImportBatch(ctx context.Context, b *model.ImportBatch) error {
 	const op = "store.UpdateImportBatch"
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
@@ -45,6 +46,9 @@ func (s *Store) UpdateImportBatch(ctx context.Context, b *model.ImportBatch) err
 			WHERE id=?`,
 			string(b.State), b.Imported, b.Duplicates, b.Quarantined, b.Errored, b.Bytes,
 			nullInt64(b.FinishedAt), b.ID)
+		if err == nil && b.State != model.ImportRunning {
+			_, err = tx.ExecContext(ctx, "DELETE FROM file_pending WHERE batch_id = ?", b.ID)
+		}
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	})
 }

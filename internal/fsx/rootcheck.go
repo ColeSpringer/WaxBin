@@ -216,6 +216,9 @@ var ErrRootDown = errors.New("library root does not answer")
 // one operation on one goroutine; its zero value checks as the zero RootChecker does.
 type RootGate struct {
 	Checker RootChecker
+	// Holding asks that a root hold something too (RootChecker.Holds): an empty folder is how a
+	// mount point looks without its drive, and says nothing of a file that is not in it.
+	Holding bool
 	Down    func(root string, err error)
 	seen    map[string]error
 	stat    func(path string) (fs.FileInfo, error) // os.Stat when nil; tests count calls
@@ -227,7 +230,11 @@ func (g *RootGate) Root(ctx context.Context, root string) error {
 	if err, ok := g.seen[root]; ok {
 		return err
 	}
-	err := g.Checker.Check(ctx, root)
+	check := g.Checker.Check
+	if g.Holding {
+		check = g.Checker.Holds
+	}
+	err := check(ctx, root)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -255,4 +262,18 @@ func (g *RootGate) Stat(ctx context.Context, root, path string) (fs.FileInfo, er
 		return g.stat(path)
 	}
 	return os.Stat(pathx.Long(path))
+}
+
+// Stands reports whether a file stands at path, which may be under no library root. Its
+// folder is asked first, bounded, since a stat on a share whose server is gone can wait for
+// minutes. An error says that nobody can tell.
+func (g *RootGate) Stands(ctx context.Context, path string) (bool, error) {
+	err := g.Root(ctx, filepath.Dir(path))
+	if err == nil {
+		_, err = os.Lstat(pathx.Long(path))
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }

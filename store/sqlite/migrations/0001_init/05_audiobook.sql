@@ -109,11 +109,14 @@ CREATE INDEX chapter_file ON chapter(file_id);
 -- and the item's rowid, which outlive a file row and a re-key, so a moved file, a copy, a
 -- restore and a root added back find the book again. encoding 1 says the audio is another
 -- encoding of the part at its place (model.AssignedPlace.Encoding), which a later assignment
--- in the same book leaves standing.
+-- in the same book leaves standing. left_title is set on a part that was in the trash while
+-- its book took another key (assignTrashedPartsTx): the title that key was made of, folded.
+-- The row speaks for a file whose tags still say it, and not for one retagged since.
 CREATE TABLE assigned_part (
   essence_hash TEXT PRIMARY KEY,
   item_id      INTEGER NOT NULL REFERENCES playable_item(id) ON DELETE CASCADE,
   position     INTEGER,
-  encoding     INTEGER NOT NULL DEFAULT 0
+  encoding     INTEGER NOT NULL DEFAULT 0,
+  left_title   TEXT    NOT NULL DEFAULT ''
 ) WITHOUT ROWID;
 CREATE INDEX assigned_part_item ON assigned_part(item_id);

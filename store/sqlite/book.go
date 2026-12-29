@@ -54,6 +54,9 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 		// An assignment holds the identity of the book that stands under its key, never of an
 		// item the file's old row hands the put below (a rekinded track, a kept book).
 		heldIdentity := in.Assigned != nil && key.id != 0
+		if key, err = archivedItemTx(ctx, tx, model.KindBook, in.Item.IdentityKey, in.File.EssenceHash, key); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 		fileID, filePID, priorMS, priorEssence, err := s.resolveScannedFile(ctx, tx, in.LibraryID, in.File, listsOf(in.MBArtistIDs, in.MBAlbumArtistIDs), key.accept(), now, res)
 		if err != nil {
 			return err

@@ -31,12 +31,29 @@ func (emptyStore) FileOccupants(context.Context, string) ([]model.FileOccupant, 
 
 func (emptyStore) ArtistNames(context.Context, []string) (map[string]string, error) { return nil, nil }
 
-func (emptyStore) AlbumTitles(context.Context, []string) (map[string]string, error) { return nil, nil }
-func (emptyStore) AlbumPIDs(context.Context, []string) (map[string]model.PID, error) {
+func (emptyStore) AlbumsLed(_ context.Context, asks []model.AlbumAsk) ([]model.StandingAlbum, error) {
+	return make([]model.StandingAlbum, len(asks)), nil
+}
+func (emptyStore) FileStanding(context.Context, int64, []byte, string, string) (*model.FileStanding, error) {
 	return nil, nil
 }
-func (emptyStore) CreateImportBatch(context.Context, *model.ImportBatch) error { return nil }
-func (emptyStore) UpdateImportBatch(context.Context, *model.ImportBatch) error { return nil }
+func (emptyStore) AssignedPart(context.Context, []byte, string, string) (*model.AssignedPart, error) {
+	return nil, nil
+}
+func (emptyStore) ItemToRestore(context.Context, model.KnownAudio) (model.PID, error) { return "", nil }
+func (emptyStore) RecordImport(context.Context, model.ImportPending) error            { return nil }
+func (emptyStore) ImportLanded(context.Context, model.PID) error                      { return nil }
+func (emptyStore) DropPending(context.Context, model.PID) error                       { return nil }
+func (emptyStore) RecordPending(context.Context, model.FilePending) error             { return nil }
+func (emptyStore) DetachFile(context.Context, model.PID, model.ArchiveReason, model.PID) (*model.DetachResult, error) {
+	return &model.DetachResult{}, nil
+}
+func (emptyStore) FileOwner(context.Context, model.PID) (model.PID, model.ItemFileRef, error) {
+	return "", model.ItemFileRef{}, nil
+}
+func (emptyStore) RipTracks(context.Context, model.PID) ([]model.ItemRef, error) { return nil, nil }
+func (emptyStore) CreateImportBatch(context.Context, *model.ImportBatch) error   { return nil }
+func (emptyStore) UpdateImportBatch(context.Context, *model.ImportBatch) error   { return nil }
 func (emptyStore) PutAcquisitionForFile(context.Context, []byte, model.AcquisitionInput, []model.PID) (model.PID, error) {
 	return "", nil
 }

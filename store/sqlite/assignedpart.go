@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
@@ -34,12 +35,12 @@ func (s *Store) AssignedPart(ctx context.Context, path []byte, essence, content 
 	const op = "store.AssignedPart"
 	var ap model.AssignedPart
 	var position sql.NullInt64
-	err := s.rdb().QueryRowContext(ctx, `SELECT `+folderBookCols+`, ap.position, ap.encoding
+	err := s.rdb().QueryRowContext(ctx, `SELECT `+folderBookCols+`, ap.position, ap.encoding, ap.left_title
 		FROM assigned_part ap JOIN playable_item pi ON pi.id = ap.item_id AND pi.kind = 'book'
 		WHERE ap.encoding <> ? AND (ap.essence_hash IN (?, (SELECT essence_hash FROM file WHERE path = ?))
 		   OR ap.essence_hash IN (SELECT essence_hash FROM file WHERE content_hash = ? AND ? <> ''))
 		ORDER BY ap.essence_hash = ? DESC LIMIT 1`, namedEncoding, essence, path, content, content, essence).Scan(
-		&ap.Book.ItemPID, &ap.Book.Key, &ap.Book.Title, &ap.Book.Files, &ap.Book.Primary, &position, &ap.Encoding)
+		&ap.Book.ItemPID, &ap.Book.Key, &ap.Book.Title, &ap.Book.Files, &ap.Book.Primary, &position, &ap.Encoding, &ap.LeftTitle)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -68,15 +69,28 @@ func (s *Store) BookStanding(ctx context.Context, pid model.PID) (*model.FolderB
 	return &b, nil
 }
 
+// titleInKeyTx is the title a book's key is made of, folded, "" for one made of an identifier.
+func titleInKeyTx(ctx context.Context, tx *sql.Tx, itemID int64) (string, error) {
+	var key string
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(identity_key, '') FROM playable_item WHERE id = ?", itemID).Scan(&key); err != nil {
+		return "", err
+	}
+	if parts := strings.Split(key, string(bookKeySep)); strings.HasPrefix(key, bookKeyPrefix) && len(parts) == 3 {
+		return parts[1], nil
+	}
+	return "", nil
+}
+
 // assignTrashedPartsTx assigns a book that has just taken another key the parts of it that are
 // in the trash. Their tags make the key it left, so a restored one would start a book of its own.
-// A copy of a file the book still has is no part: its audio brings it back, and assigning that
-// would hold the file that stands to the book whatever its tags came to say.
-func assignTrashedPartsTx(ctx context.Context, tx *sql.Tx, itemID int64) error {
-	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO assigned_part(essence_hash, item_id) SELECT t.essence_hash, pi.id
+// left is the title in that key (titleInKeyTx), which such a part goes by. A copy of a file the
+// book still has is no part, nor is the audio arriving, whose file is there already: assigning
+// those would hold a file to the book whatever its tags came to say.
+func assignTrashedPartsTx(ctx context.Context, tx *sql.Tx, itemID int64, left, arriving string) error {
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO assigned_part(essence_hash, item_id, left_title) SELECT t.essence_hash, pi.id, ?2
 		FROM playable_item pi JOIN trash_item ti ON ti.item_pid = pi.pid JOIN trash t ON t.id = ti.trash_id
-		WHERE pi.id = ? AND t.restored_at IS NULL AND t.essence_hash <> ''
-		  AND NOT EXISTS (SELECT 1 FROM item_file jf JOIN file f ON f.id = jf.file_id WHERE jf.item_id = pi.id AND f.essence_hash = t.essence_hash)`, itemID)
+		WHERE pi.id = ?1 AND t.restored_at IS NULL AND t.essence_hash NOT IN ('', ?3)
+		  AND NOT EXISTS (SELECT 1 FROM item_file jf JOIN file f ON f.id = jf.file_id WHERE jf.item_id = pi.id AND f.essence_hash = t.essence_hash)`, itemID, left, arriving)
 	return err
 }
 

@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/model"
@@ -16,6 +18,7 @@ func newImportCmd(g *globals) *cobra.Command {
 		book, author, bookPID                         string
 		disc, part, parts                             int
 		apply, asCopy, noPin, placeholder, encoding   bool
+		place                                         []string
 	)
 	cmd := &cobra.Command{
 		Use:   "import <file>",
@@ -32,7 +35,12 @@ func newImportCmd(g *globals) *cobra.Command {
 			"since its key was made. With --encoding the file is another encoding of the part of " +
 			"the --book-pid book at --disc and --part (of its only part, given none), as a better " +
 			"download of the same edition is: the two pair as one part when they run as long, and " +
-			"the better of them plays.",
+			"the better of them plays.\n\n" +
+			"--place field=value lays a track out by a name its tags do not give, as a download " +
+			"matched to a release is: artist and album_artist (each repeatable), album, title, " +
+			"track_no, disc_no, year, genre, composer, compilation, album_mbid (the release id) and " +
+			"album_pid. A release or an album the library holds puts the file in that album's folder. " +
+			"The file's own tags, and the item made of them, stay as they were delivered.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kind := model.Kind(as)
@@ -58,11 +66,15 @@ func newImportCmd(g *globals) *cobra.Command {
 			case author != "" || parts != 0 || encoding:
 				return waxerr.New(waxerr.CodeInvalid, "import", "--author, --parts and --encoding go with --book or --book-pid")
 			}
+			names, err := parsePlace(place)
+			if err != nil {
+				return err
+			}
 			if kind == model.KindEpisode && noPin {
 				no := false
 				meta.Pinned = &no
 			}
-			res, err := lib.ImportAcquired(ctx(cmd), waxbin.AcquiredFile{Path: args[0], PlaceholderCover: placeholder, Disc: disc, Part: part}, kind, meta)
+			res, err := lib.ImportAcquired(ctx(cmd), waxbin.AcquiredFile{Path: args[0], PlaceholderCover: placeholder, Disc: disc, Part: part, Place: names}, kind, meta)
 			if err != nil {
 				return err
 			}
@@ -118,6 +130,48 @@ func newImportCmd(g *globals) *cobra.Command {
 	f.BoolVar(&encoding, "encoding", false, "the file is another encoding of the part at --disc and --part (book, with --book-pid)")
 	f.BoolVar(&placeholder, "placeholder-cover", false,
 		"the picture in the file's tags stands in for a cover, as a video thumbnail does (track/book; see `art placeholder`)")
+	f.StringArrayVar(&place, "place", nil, "lay a track out by field=value where its tags say otherwise (repeatable)")
 	_ = cmd.MarkFlagRequired("as")
+	cmd.AddCommand(newImportTakeBackCmd(g))
 	return cmd
+}
+
+// parsePlace reads the --place flags, nil for none.
+func parsePlace(flags []string) (*waxbin.AcquiredPlace, error) {
+	if len(flags) == 0 {
+		return nil, nil
+	}
+	p := &waxbin.AcquiredPlace{}
+	bad := func(msg string) error { return waxerr.New(waxerr.CodeInvalid, "import", msg) }
+	texts := map[string]*string{"album": &p.Album, "title": &p.Title, "genre": &p.Genre, "composer": &p.Composer,
+		"album_mbid": &p.ReleaseID, "album_pid": (*string)(&p.AlbumPID)}
+	numbers := map[string]*int{"track_no": &p.TrackNo, "disc_no": &p.DiscNo, "year": &p.Year}
+	lists := map[string]*[]string{"artist": &p.Artists, "album_artist": &p.AlbumArtists}
+	for _, f := range flags {
+		field, value, ok := strings.Cut(f, "=")
+		if !ok || value == "" {
+			return nil, bad("--place takes field=value, not " + strconv.Quote(f))
+		}
+		if dst := texts[field]; dst != nil {
+			*dst = value
+		} else if dst := lists[field]; dst != nil {
+			*dst = append(*dst, value)
+		} else if dst := numbers[field]; dst != nil {
+			n, err := strconv.Atoi(value)
+			if err != nil {
+				return nil, bad("--place " + field + " takes a number, not " + strconv.Quote(value))
+			}
+			*dst = n
+		} else if field == "compilation" {
+			b, err := strconv.ParseBool(value)
+			if err != nil {
+				return nil, bad("--place compilation takes true or false, not " + strconv.Quote(value))
+			}
+			p.Compilation = &b
+		} else {
+			return nil, bad("--place has no field " + strconv.Quote(field) +
+				" (use artist, album_artist, album, title, track_no, disc_no, year, genre, composer, compilation, album_mbid or album_pid)")
+		}
+	}
+	return p, nil
 }

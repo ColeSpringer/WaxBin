@@ -479,9 +479,10 @@ func (h *heldPart) state(tags *model.Tags) {
 // assignedRead returns the assignment a read files its file by, the read's own
 // (FileOptions.Assign) before the one the catalog holds for its audio, or nil when none
 // applies: there is none, the read withdraws it, the read forces or pins the file to a
-// track, or the library takes no books. A read forced to a track returns the book whose
-// assignment it withdraws.
-func (s *Scanner) assignedRead(ctx context.Context, lib *model.Library, path, essence, content string, sc *scanCtx, forced, lock model.Kind) (*heldPart, model.PID, error) {
+// track, the library takes no books, or a part that was in the trash when its book took
+// another title has been retagged to name neither (model.AssignedPart.LeftTitle). A read forced
+// to a track returns the book whose assignment it withdraws.
+func (s *Scanner) assignedRead(ctx context.Context, lib *model.Library, path, album, essence, content string, sc *scanCtx, forced, lock model.Kind) (*heldPart, model.PID, error) {
 	if sc.withdraw {
 		return nil, "", nil
 	}
@@ -512,6 +513,9 @@ func (s *Scanner) assignedRead(ctx context.Context, lib *model.Library, path, es
 	ap, err := s.cat.AssignedPart(ctx, []byte(path), essence, content)
 	if err != nil || ap == nil {
 		return nil, "", err
+	}
+	if ap.LeftTitle != "" && album != "" && identity.MatchKey(cleanBookTitle(album)) != ap.LeftTitle && !NamesBook(album, ap.Book.Title) {
+		return nil, "", nil
 	}
 	return &heldPart{book: &ap.Book, position: ap.Position, encoding: ap.Encoding}, "", nil
 }

@@ -268,8 +268,10 @@ func trackSidecar(path string) bool {
 // (fsx.PruneOptions Dispose and Undo), and remembers where each one it kept moved went.
 type Disposal struct {
 	Dispose, Undo func(string) error
-	carried       map[string]string
-	order         []string
+	// Target is where a companion follows its audio to, false for one that follows none.
+	Target  func(string) (string, bool)
+	carried map[string]string
+	order   []string
 }
 
 // Carried lists the companions the prune moved and kept moved, in the order it moved them.
@@ -310,7 +312,7 @@ func FolderDisposal(moved []SidecarMove, root func(src string) string) *Disposal
 		}
 		return filepath.Join(d[0], filepath.Base(p)), true
 	}
-	d := &Disposal{carried: map[string]string{}}
+	d := &Disposal{Target: target, carried: map[string]string{}}
 	d.Dispose = func(p string) error {
 		q, ok := target(p)
 		if !ok {

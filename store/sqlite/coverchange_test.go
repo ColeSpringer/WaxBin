@@ -754,7 +754,7 @@ func TestACoverGoesWithTheFileThatStatedIt(t *testing.T) {
 	t.Parallel()
 	for name, leave := range map[string]func(t *testing.T, st *Store, mp3 model.PutScannedTrackInput, file model.PID){
 		"detached": func(t *testing.T, st *Store, _ model.PutScannedTrackInput, file model.PID) {
-			if _, err := st.DetachFile(context.Background(), file, model.DeletePrune); err != nil {
+			if _, err := st.DetachFile(context.Background(), file, model.ArchivePrune, ""); err != nil {
 				t.Fatalf("detach: %v", err)
 			}
 		},
@@ -841,7 +841,7 @@ func TestACoverPassesToTheNextFileThatStatesOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := st.DetachFile(ctx, flac.FilePID, model.DeletePrune)
+	res, err := st.DetachFile(ctx, flac.FilePID, model.ArchivePrune, "")
 	if err != nil || len(res.Promoted) != 1 {
 		t.Fatalf("detach = %+v (err %v), want the mp3 promoted", res, err)
 	}
@@ -897,7 +897,7 @@ func TestACoverTheDiskDidNotGiveOutlastsItsFiles(t *testing.T) {
 					want = w
 				}
 			}
-			if _, err := st.DetachFile(ctx, mp3.FilePID, model.DeletePrune); err != nil {
+			if _, err := st.DetachFile(ctx, mp3.FilePID, model.ArchivePrune, ""); err != nil {
 				t.Fatalf("detach: %v", err)
 			}
 			if got := frontHash(t, st, model.ArtTrack, mp3.ItemPID); got != want {
@@ -927,7 +927,7 @@ func TestAStatedCoverIsKeptForItsFile(t *testing.T) {
 	if sources, _, err := st.GCArt(ctx); err != nil || sources != 0 {
 		t.Fatalf("GCArt collected %d sources (err %v), want none", sources, err)
 	}
-	if _, err := st.DetachFile(ctx, mp3.FilePID, model.DeletePrune); err != nil {
+	if _, err := st.DetachFile(ctx, mp3.FilePID, model.ArchivePrune, ""); err != nil {
 		t.Fatalf("detach: %v", err)
 	}
 	if sources, _, err := st.GCArt(ctx); err != nil || sources != 1 {

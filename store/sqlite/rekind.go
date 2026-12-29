@@ -227,16 +227,19 @@ const standingItemCols = `pi.pid, pi.kind,
 	(SELECT pf.path FROM item_file pe JOIN file pf ON pf.id = pe.file_id WHERE pe.item_id = pi.id AND pe.role = 'primary' LIMIT 1)`
 
 // standingCols reads a file's standing from its whole-file edge (alias itf) and item (pi).
-const standingCols = `f.path, itf.role, ` + standingItemCols
+const standingCols = `f.path, f.staged_name, COALESCE(f.essence_hash, ''), itf.role, ` + standingItemCols
 
 const standingFrom = ` FROM file f
 	JOIN item_file itf ON itf.file_id = f.id AND itf.start_frames IS NULL
 	JOIN playable_item pi ON pi.id = itf.item_id`
 
-func scanStanding(sc rowScanner) (*model.FileStanding, error) {
+// scanStanding reads a file's standing, which another recording saved over the file (essence, ""
+// for one not asked about) has no name of an import's from.
+func scanStanding(sc rowScanner, essence string) (*model.FileStanding, error) {
 	var st model.FileStanding
+	var held string
 	var book model.FolderBook
-	if err := sc.Scan(&st.Path, &st.Role, &st.ItemPID, &st.Kind, &st.KindLocked,
+	if err := sc.Scan(&st.Path, &st.StagedName, &held, &st.Role, &st.ItemPID, &st.Kind, &st.KindLocked,
 		&book.Key, &book.Title, &book.Files, &book.Primary); err != nil {
 		return nil, err
 	}
@@ -244,13 +247,16 @@ func scanStanding(sc rowScanner) (*model.FileStanding, error) {
 		book.ItemPID = st.ItemPID
 		st.Book = &book
 	}
+	if essence != "" && held != essence && !essenceRekeyed(held, essence, true) {
+		st.StagedName = ""
+	}
 	return &st, nil
 }
 
 // trashStandingQ reads the standing of the item a file backed when the trash took it,
 // from the journal's newest active entry, while its pid still names an item of the kind it
 // was; %s names the column it matches.
-const trashStandingQ = `SELECT t.orig_path, '', ` + standingItemCols + `
+const trashStandingQ = `SELECT t.orig_path, COALESCE((SELECT rf.staged_name FROM removed_file rf WHERE rf.essence_hash = t.essence_hash), ''), COALESCE(t.essence_hash, ''), '', ` + standingItemCols + `
 	FROM trash t JOIN playable_item pi ON pi.pid = t.item_pid AND (t.item_kind = '' OR pi.kind = t.item_kind)
 	WHERE t.restored_at IS NULL AND t.%s = ? ORDER BY t.library_id IS ? DESC, t.trashed_at DESC LIMIT 1`
 
@@ -259,8 +265,9 @@ const trashStandingQ = `SELECT t.orig_path, '', ` + standingItemCols + `
 // or a copy), a row in this library first, else one holding the same bytes (a file moved
 // before its first read under an extent a tag library bump renamed), else the item the
 // trash journal says the file backed when the trash took it, so a file put back by hand is
-// the item it was, else the item its audio backed when its library was removed, so a root
-// added back is. A primary or part edge outranks an alternate. It is nil when nothing
+// the item it was, else the item its audio backed when it was deleted or its library removed, so a
+// root added back is, but for a file taken back, which was never imported as far as its host
+// goes. A primary or part edge outranks an alternate. It is nil when nothing
 // holds the file or its audio.
 func (s *Store) FileStanding(ctx context.Context, libraryID int64, path []byte, essence, content string) (*model.FileStanding, error) {
 	const op = "store.FileStanding"
@@ -279,14 +286,14 @@ func (s *Store) FileStanding(ctx context.Context, libraryID int64, path []byte, 
 			[]any{content, libraryID}, content == ""},
 		{fmt.Sprintf(trashStandingQ, "orig_path"), []any{path, libraryID}, false},
 		{fmt.Sprintf(trashStandingQ, "essence_hash"), []any{essence, libraryID}, essence == ""},
-		{`SELECT '', '', ` + standingItemCols + ` FROM removed_file rf
-			JOIN playable_item pi ON pi.id = rf.item_id AND pi.kind = rf.item_kind WHERE rf.essence_hash = ?`, []any{essence}, essence == ""},
+		{`SELECT rf.path, rf.staged_name, rf.essence_hash, '', ` + standingItemCols + ` FROM removed_file rf
+			JOIN playable_item pi ON pi.id = rf.item_id AND pi.kind = rf.item_kind WHERE rf.essence_hash = ? AND rf.taken_back = 0`, []any{essence}, essence == ""},
 	}
 	for _, l := range lookups {
 		if l.skip {
 			continue
 		}
-		st, err := scanStanding(s.rdb().QueryRowContext(ctx, l.q, l.args...))
+		st, err := scanStanding(s.rdb().QueryRowContext(ctx, l.q, l.args...), essence)
 		if !errors.Is(err, sql.ErrNoRows) {
 			return st, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -313,7 +320,7 @@ func (s *Store) FolderStanding(ctx context.Context, libraryID int64, root, folde
 	defer rows.Close()
 	var out []model.FileStanding
 	for rows.Next() {
-		st, err := scanStanding(rows)
+		st, err := scanStanding(rows, "")
 		if err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}

@@ -225,7 +225,7 @@ func TestRelocateLibraryRootMovesEveryStoredPath(t *testing.T) {
 	if err := st.CommitMove(ctx, gjpid, gmove); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.DetachFile(ctx, gone.FilePID, model.DeletePermanent); err != nil {
+	if _, err := st.DetachFile(ctx, gone.FilePID, model.ArchivePermanent, ""); err != nil {
 		t.Fatal(err)
 	}
 

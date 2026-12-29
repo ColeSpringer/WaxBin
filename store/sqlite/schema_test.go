@@ -26,9 +26,9 @@ func TestSchemaBatchColumnsExist(t *testing.T) {
 		"file_diagnostic": {"source", "provider"},
 		"job":             {"error_code", "error_reason", "params"},
 		"item_lineage":    {"pid", "absorbed", "job_pid", "other_pid", "at"},
-		"trash_pending": {"pid", "file_id", "item_pid", "item_kind", "library_id", "orig_path",
-			"orig_display", "essence_hash", "size", "trash_path", "trash_display", "reason", "job_pid",
-			"created_at"},
+		"file_pending": {"pid", "kind", "file_id", "item_pid", "item_kind", "library_id", "orig_path",
+			"orig_display", "dst_path", "dst_display", "essence_hash", "size", "reason", "job_pid",
+			"batch_id", "detail", "done", "created_at"},
 	}
 	for table, want := range columns {
 		var have []string

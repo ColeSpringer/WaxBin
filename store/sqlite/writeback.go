@@ -86,13 +86,17 @@ func (s *Store) rekeyItem(ctx context.Context, op string, itemPID model.PID, wan
 		case !errors.Is(err, sql.ErrNoRows):
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
+		left, err := titleInKeyTx(ctx, tx, itemID)
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 		if _, err := tx.ExecContext(ctx,
 			"UPDATE playable_item SET identity_key = ? WHERE id = ?", newKey, itemID); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		changed = true
 		if want == model.KindBook {
-			return waxerr.Wrap(waxerr.CodeIO, op, assignTrashedPartsTx(ctx, tx, itemID))
+			return waxerr.Wrap(waxerr.CodeIO, op, assignTrashedPartsTx(ctx, tx, itemID, left, ""))
 		}
 		return nil
 	})

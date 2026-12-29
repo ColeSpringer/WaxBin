@@ -303,10 +303,15 @@ func Open(ctx context.Context, opts Options) (*Library, error) {
 	return l, nil
 }
 
-// completeCutOffWork completes the reports of the jobs the store reclaimed as crashed that
-// can be completed from what the catalog recorded (completeCutOffKindChanges). A failure
-// only warns: the reports stay their last checkpoints, and the next open tries again.
+// completeCutOffWork completes what a crash cut off that the store cannot settle itself: the
+// imports it left running (completeCutOffImports), and the reports of the jobs the store
+// reclaimed as crashed that can be completed from what the catalog recorded
+// (completeCutOffKindChanges). A failure only warns: what is left stays as it was recorded,
+// and the next open tries again.
 func (l *Library) completeCutOffWork(ctx context.Context) {
+	if err := l.completeCutOffImports(ctx); err != nil {
+		l.log.Warn("could not finish an import a crash cut off", "err", err)
+	}
 	if err := l.completeCutOffKindChanges(ctx); err != nil {
 		l.log.Warn("could not complete the report of a kind change a crash cut off", "err", err)
 	}
@@ -1413,7 +1418,7 @@ func (f fsLeaser) LeaseImport(ctx context.Context, src string, move bool, fn fun
 			if err != nil {
 				return err
 			}
-			if lib := newReadOnlyHolder(libs).holding(src); lib != nil {
+			if lib := f.lib.readOnlyHolder(ctx, libs).holding(src); lib != nil {
 				return waxerr.New(waxerr.CodeLocked, "podcast.ImportEpisodeFile",
 					"cannot move "+src+" out of read-only library "+string(lib.PID)+"; import a copy instead")
 			}
@@ -4044,41 +4049,48 @@ func readOnlyLibraryAt(libs []*model.Library, raw []byte) *model.Library {
 	return nil
 }
 
-// readOnlyHolder is readOnlyLibraryAt for paths a caller typed, which may be relative
-// or reach a root through a symlink or another letter case. A path is made absolute,
-// and a directory above it that is a read-only root on disk counts as well. Each root
-// and each directory is statted once, however many paths it is asked about.
-type readOnlyHolder struct {
+// rootHolder is libraryAt for paths a caller typed, which may be relative or reach a root
+// through a symlink or another letter case. A path is made absolute, and a directory above
+// it that is one of the roots on disk counts as well. Each root and each directory is
+// statted once, however many paths it is asked about, and bounded (fsx.RootGate), so a share
+// whose server is gone does not hold up a file that has nothing to do with it.
+type rootHolder struct {
+	ctx   context.Context
+	gate  fsx.RootGate
 	libs  []*model.Library
-	roots []readOnlyRoot
+	roots []diskRoot
 	dirs  map[string]*model.Library
 }
 
-type readOnlyRoot struct {
+type diskRoot struct {
 	lib *model.Library
 	fi  os.FileInfo
 }
 
-func newReadOnlyHolder(libs []*model.Library) *readOnlyHolder {
-	h := &readOnlyHolder{libs: libs, dirs: map[string]*model.Library{}}
+func (l *Library) rootHolder(ctx context.Context, libs []*model.Library) *rootHolder {
+	h := &rootHolder{ctx: ctx, gate: fsx.RootGate{Checker: l.roots}, libs: libs, dirs: map[string]*model.Library{}}
 	for _, lib := range libs {
-		if !lib.ReadOnly {
-			continue
-		}
-		if fi, err := os.Stat(pathx.Long(string(lib.Root))); err == nil {
-			h.roots = append(h.roots, readOnlyRoot{lib, fi})
+		if fi, err := h.stat(string(lib.Root)); err == nil {
+			h.roots = append(h.roots, diskRoot{lib, fi})
 		}
 	}
 	return h
 }
 
-// holding returns the read-only library holding path, or nil.
-func (h *readOnlyHolder) holding(path string) *model.Library {
+// readOnlyHolder is rootHolder over the read-only libraries.
+func (l *Library) readOnlyHolder(ctx context.Context, libs []*model.Library) *rootHolder {
+	return l.rootHolder(ctx, slices.DeleteFunc(slices.Clone(libs), func(lib *model.Library) bool { return !lib.ReadOnly }))
+}
+
+func (h *rootHolder) stat(dir string) (os.FileInfo, error) { return h.gate.Stat(h.ctx, dir, dir) }
+
+// holding returns the library of the holder's that path is in, or nil.
+func (h *rootHolder) holding(path string) *model.Library {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
 	}
-	if lib := readOnlyLibraryAt(h.libs, []byte(abs)); lib != nil {
+	if lib := libraryAt(h.libs, []byte(abs)); lib != nil {
 		return lib
 	}
 	if len(h.roots) == 0 {
@@ -4087,13 +4099,13 @@ func (h *readOnlyHolder) holding(path string) *model.Library {
 	return h.dirHolding(filepath.Dir(abs))
 }
 
-// dirHolding returns the read-only library whose root is dir or a directory above it.
-func (h *readOnlyHolder) dirHolding(dir string) *model.Library {
+// dirHolding returns the library whose root is dir or a directory above it.
+func (h *rootHolder) dirHolding(dir string) *model.Library {
 	if lib, ok := h.dirs[dir]; ok {
 		return lib
 	}
 	var lib *model.Library
-	if fi, err := os.Stat(pathx.Long(dir)); err == nil {
+	if fi, err := h.stat(dir); err == nil {
 		for _, r := range h.roots {
 			if os.SameFile(fi, r.fi) {
 				lib = r.lib
@@ -4612,7 +4624,7 @@ func (l *Library) PlanImport(ctx context.Context, req ImportRequest) (*inbox.Pla
 	return l.importer.Plan(ctx, inbox.Request{
 		Source: req.Source, Library: defaultLib, Route: route, Profile: prof, ProfileFor: profileFor,
 		DupPolicy: req.DupPolicy, Copy: req.Copy, ReserveBytes: l.opts.FreeSpaceReserveBytes, ForceKind: req.Kind,
-		Inbox: l.isInboxFolder(req.Source), Hold: readOnlySources(libs, req.Copy),
+		Inbox: l.isInboxFolder(req.Source), Hold: l.readOnlySources(ctx, libs, req.Copy),
 	})
 }
 
@@ -4629,11 +4641,11 @@ func (l *Library) isInboxFolder(path string) bool {
 
 // readOnlySources returns the planner's hold for a move-mode import: a staged file in a
 // read-only library stays there, since the move would take the file out of it.
-func readOnlySources(libs []*model.Library, asCopy bool) func(string) string {
+func (l *Library) readOnlySources(ctx context.Context, libs []*model.Library, asCopy bool) func(string) string {
 	if asCopy {
 		return nil
 	}
-	held := newReadOnlyHolder(libs)
+	held := l.readOnlyHolder(ctx, libs)
 	return func(src string) string {
 		if lib := held.holding(src); lib != nil {
 			return "source is in read-only library " + string(lib.PID) + "; import a copy instead"
@@ -4644,8 +4656,8 @@ func readOnlySources(libs []*model.Library, asCopy bool) func(string) string {
 
 // quarantineReadOnlySources quarantines the move-mode import actions whose source file
 // sits in a read-only library, for a plan applied after a library was flagged.
-func quarantineReadOnlySources(libs []*model.Library, plan *inbox.Plan) {
-	hold := readOnlySources(libs, plan.Copy)
+func (l *Library) quarantineReadOnlySources(ctx context.Context, libs []*model.Library, plan *inbox.Plan) {
+	hold := l.readOnlySources(ctx, libs, plan.Copy)
 	if hold == nil {
 		return
 	}
@@ -4735,7 +4747,7 @@ func (l *Library) ApplyImport(ctx context.Context, plan *inbox.Plan) (*inbox.Rep
 				a.Refuse(inbox.OutcomeQuarantine, code, reason, o)
 			}
 		}
-		quarantineReadOnlySources(libs, &live)
+		l.quarantineReadOnlySources(ctx, libs, &live)
 		inbox.HoldUnits(live.Actions)
 		r, err := l.importer.Execute(ctx, &live)
 		if r != nil {
@@ -4781,7 +4793,16 @@ type AcquiredFile struct {
 	// bound. Both 0 leave the place to the file's own tags and name, or for an encoding of
 	// a book's part (AcquiredBook.Encodings) name the book's only part.
 	Disc, Part int
+	// Place is what a track is laid out by where its tags say otherwise or nothing, as a
+	// download approved to a match is, nil for its own tags. The import puts the file where
+	// an organize would once the host has written those names, and changes nothing else.
+	Place *AcquiredPlace
 }
+
+// AcquiredPlace is the names an acquired track is laid out by (AcquiredFile.Place). The plan
+// answers with the album of the library they lead to and how that is filed
+// (AcquiredFileResult.AlbumPID, AlbumTitle, AlbumArtist, AlbumYear).
+type AcquiredPlace = inbox.Place
 
 // AcquiredBook names the book acquired parts belong to (AcquiredMeta.Book), which the
 // import files them into whatever their tags say: the standing book PID names, or the book
@@ -4888,6 +4909,13 @@ type AcquiredResult struct {
 	// and BookPID names the standing book a book's file joins or is held from.
 	Assigned bool
 	BookPID  model.PID
+	// AlbumPID and the rest name the album a track joins (AcquiredFileResult).
+	AlbumPID         model.PID
+	AlbumTitle       string
+	AlbumArtist      string
+	AlbumArtists     []string
+	AlbumYear        int
+	AlbumCompilation bool
 }
 
 // ImportAcquired routes an acquired or manual file by kind. Tracks and books go through
@@ -4897,8 +4925,8 @@ type AcquiredResult struct {
 // go into the internal podcast library under an existing or manual show, pinned by
 // default. WaxBin never performs platform extraction itself.
 func (l *Library) ImportAcquired(ctx context.Context, file AcquiredFile, kind model.Kind, meta AcquiredMeta) (*AcquiredResult, error) {
-	if kind == model.KindEpisode && (meta.Book != nil || file.Disc != 0 || file.Part != 0) {
-		return nil, waxerr.New(waxerr.CodeInvalid, "Library.ImportAcquired", "an episode is filed under its show, not a book")
+	if kind == model.KindEpisode && (meta.Book != nil || file.Disc != 0 || file.Part != 0 || file.Place != nil) {
+		return nil, waxerr.New(waxerr.CodeInvalid, "Library.ImportAcquired", "an episode is filed under its show, not a book or an album")
 	}
 	switch kind {
 	case model.KindTrack, model.KindBook:
@@ -4908,7 +4936,8 @@ func (l *Library) ImportAcquired(ctx context.Context, file AcquiredFile, kind mo
 		}
 		f := unit.Files[0]
 		return &AcquiredResult{Kind: kind, Plan: unit.Plan, AlreadyPresent: f.AlreadyPresentPID != "",
-			AlreadyPresentPID: f.AlreadyPresentPID, AttachedTo: f.AttachedTo, Restores: f.Restores, Assigned: f.Assigned, BookPID: f.BookPID}, nil
+			AlreadyPresentPID: f.AlreadyPresentPID, AttachedTo: f.AttachedTo, Restores: f.Restores, Assigned: f.Assigned, BookPID: f.BookPID,
+			AlbumPID: f.AlbumPID, AlbumTitle: f.AlbumTitle, AlbumArtist: f.AlbumArtist, AlbumArtists: f.AlbumArtists, AlbumYear: f.AlbumYear, AlbumCompilation: f.AlbumCompilation}, nil
 	case model.KindEpisode:
 		return l.importAcquiredEpisode(ctx, file, meta)
 	default:
@@ -4949,7 +4978,9 @@ type AcquiredFront struct {
 // AcquiredFileResult is what a unit's plan would do with one of its files: its outcome and
 // hold code, the item it restores, and AcquiredResult's already-present and attach answers.
 // BookPID names the standing book a book's file joins or is held from
-// (inbox.Action.BookPID), and AlbumPID the standing album a track lands on.
+// (inbox.Action.BookPID), and AlbumPID the standing album a track of the names it is laid out by
+// joins, whose title, album artist, year and compilation flag it is laid out by in turn
+// (inbox.Action.AlbumTitle).
 type AcquiredFileResult struct {
 	Path              string
 	Outcome           inbox.Outcome
@@ -4959,6 +4990,11 @@ type AcquiredFileResult struct {
 	AttachedTo        model.PID
 	BookPID           model.PID
 	AlbumPID          model.PID
+	AlbumTitle        string
+	AlbumArtist       string
+	AlbumArtists      []string
+	AlbumYear         int
+	AlbumCompilation  bool
 	// Assigned says the file is filed by the book AcquiredMeta.Book names rather than by its
 	// own tags, which do not give that book and place, or is another encoding of a part
 	// (AcquiredBook.Encodings).
@@ -5032,6 +5068,10 @@ func (l *Library) acquiredRequest(ctx context.Context, op string, files []Acquir
 	if err != nil {
 		return inbox.Request{}, nil, err
 	}
+	places, err := l.acquiredPlaces(ctx, op, files, kind, lib)
+	if err != nil {
+		return inbox.Request{}, nil, err
+	}
 	prof, err := libraryProfile(l.profileSet(), op, lib, meta.Profile)
 	if err != nil {
 		return inbox.Request{}, nil, err
@@ -5042,9 +5082,40 @@ func (l *Library) acquiredRequest(ctx context.Context, op string, files []Acquir
 	}
 	return inbox.Request{
 		Library: lib, Profile: prof, DupPolicy: meta.DupPolicy, Copy: meta.Copy,
-		ReserveBytes: l.opts.FreeSpaceReserveBytes, Hold: readOnlySources(libs, meta.Copy),
-		HoldUnits: meta.HoldUnits, Acquired: true, Assign: assign,
+		ReserveBytes: l.opts.FreeSpaceReserveBytes, Hold: l.readOnlySources(ctx, libs, meta.Copy),
+		HoldUnits: meta.HoldUnits, Acquired: true, Assign: assign, Places: places,
 	}, paths, nil
+}
+
+// acquiredPlaces checks the names acquired tracks are laid out by (AcquiredFile.Place) and
+// returns them by each file's absolute path. An album given by its pid has to be of lib, the
+// library the import lands in.
+func (l *Library) acquiredPlaces(ctx context.Context, op string, files []AcquiredFile, kind model.Kind, lib *model.Library) (map[string]*AcquiredPlace, error) {
+	places := map[string]*AcquiredPlace{}
+	albums := map[model.PID]bool{}
+	for _, f := range files {
+		if f.Place == nil {
+			continue
+		}
+		if kind != model.KindTrack {
+			return nil, waxerr.New(waxerr.CodeInvalid, op, f.Path+" is given names to place it by, which only a track takes; a book is named by AcquiredMeta.Book")
+		}
+		if why := f.Place.Check(); why != "" {
+			return nil, waxerr.New(waxerr.CodeInvalid, op, f.Path+": "+why)
+		}
+		if al := f.Place.AlbumPID; al != "" && !albums[al] {
+			if err := l.store.CheckAlbumLibrary(ctx, al, lib.ID); err != nil {
+				return nil, err
+			}
+			albums[al] = true
+		}
+		path := f.Path
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		places[path] = f.Place
+	}
+	return places, nil
 }
 
 // importAcquiredUnit plans acquired tracks or books into the matching managed library, and
@@ -5079,7 +5150,9 @@ func (l *Library) importAcquiredUnit(ctx context.Context, op string, files []Acq
 		}
 		if a := bySrc[src]; a != nil {
 			a.PlaceholderCover, a.Acquisition = f.PlaceholderCover, acquiredOrigin(meta, f, a.Multipart)
-			r.Outcome, r.Code, r.Restores, r.Assigned, r.BookPID, r.AlbumPID = a.Outcome, a.Code, a.Restores, a.Assign != nil, a.BookPID, a.AlbumPID
+			r.Outcome, r.Code, r.Restores, r.Assigned, r.BookPID = a.Outcome, a.Code, a.Restores, a.Assign != nil, a.BookPID
+			r.AlbumPID, r.AlbumTitle, r.AlbumArtist, r.AlbumYear, r.AlbumCompilation = a.AlbumPID, a.AlbumTitle, a.AlbumArtist, a.AlbumYear, a.AlbumCompilation
+			r.AlbumArtists = a.AlbumArtists
 			// Already-present is reported whatever the policy, from the cataloged files the
 			// plan's duplicate gate read, so a DupAllow import of a genuine duplicate still
 			// says so and a duplicate never reads as absent; audio whose only file is gone is
@@ -5262,7 +5335,7 @@ func (l *Library) importAcquiredEpisode(ctx context.Context, file AcquiredFile, 
 		if err != nil {
 			return nil, err
 		}
-		if lib := newReadOnlyHolder(libs).holding(file.Path); lib != nil {
+		if lib := l.readOnlyHolder(ctx, libs).holding(file.Path); lib != nil {
 			return nil, waxerr.New(waxerr.CodeLocked, op,
 				"cannot move "+file.Path+" out of read-only library "+string(lib.PID)+"; import a copy instead")
 		}

@@ -129,6 +129,9 @@ type File struct {
 	ScanState ScanState
 	FirstSeen int64 // unix nanoseconds
 	LastSeen  int64 // unix nanoseconds
+	// StagedName is the name an import took the file from, below the folder it was staged in,
+	// empty for a file under a name of its own. A scan reads off it what the tags do not state.
+	StagedName string
 }
 
 // FileOccupant is a cataloged file as an import weighs it: what stands at a destination,
@@ -444,8 +447,9 @@ type ItemView struct {
 
 	// ArchiveReason is what took the item's last file, empty unless State is archived:
 	// a trash delete (trash, or purge once no trash entry is left to restore it), a prune
-	// or permanent delete, or a root removal (root-removed, which adding the root back and
-	// scanning undoes under this pid). It does not decide restorability, which
+	// or permanent delete, a take-back (taken-back, which importing the audio again undoes), or
+	// a root removal (root-removed, which adding the root back and scanning undoes under this
+	// pid). It does not decide restorability, which
 	// Library.RestorableTrash answers on its own: a book a prune archived can still hold a
 	// part trashed before, whose entry brings the book back. An item reading prune,
 	// permanent or purge with nothing restorable is gone as far as the catalog knows,

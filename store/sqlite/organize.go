@@ -60,6 +60,7 @@ func (s *Store) recoverOrganize(ctx context.Context) (int, error) {
 			if p.root != nil && roots.Root(ctx, string(p.root)) != nil {
 				continue
 			}
+			fsx.RemovePart(string(p.dst))
 			committed := p.fileID.Valid && present(p.root, p.dst) && !present(p.root, p.src)
 			if committed {
 				held, err := pathHeldByAnotherTx(ctx, tx, p.dst, p.fileID.Int64)
@@ -117,7 +118,7 @@ func (s *Store) dropMoveCopyTx(ctx context.Context, tx *sql.Tx, p pendingMove) (
 	if errA != nil || errB != nil || os.SameFile(a, b) {
 		return true, nil
 	}
-	copied, err := copyOfStart(src, dst)
+	copied, err := fsx.CopyOfStart(src, dst)
 	if err == nil && copied {
 		err = os.Remove(pathx.Long(dst))
 	}

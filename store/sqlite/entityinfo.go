@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/read"
 	"github.com/colespringer/waxbin/waxerr"
@@ -443,92 +442,21 @@ func (s *Store) EntityNames(ctx context.Context, kind read.EntityKind, pids []mo
 // ArtistNames returns the name the catalog keeps for each artist it holds under the given
 // match keys (identity.NameKey), a key a merge folded answering with its survivor's.
 func (s *Store) ArtistNames(ctx context.Context, matchKeys []string) (map[string]string, error) {
-	return s.foldedNamesByKey(ctx, "store.ArtistNames", "artist", "name", matchKeys)
-}
-
-// AlbumTitles returns the title of each album the catalog holds under the given identity
-// keys (identity.AlbumKey), a key a merge folded answering with its survivor's.
-func (s *Store) AlbumTitles(ctx context.Context, keys []string) (map[string]string, error) {
-	return s.foldedNamesByKey(ctx, "store.AlbumTitles", "album", "title", keys)
-}
-
-// AlbumPIDs returns the pid of each album the catalog holds under the given identity keys,
-// a key a merge folded answering with its survivor's.
-func (s *Store) AlbumPIDs(ctx context.Context, keys []string) (map[string]model.PID, error) {
-	byKey, err := s.foldedNamesByKey(ctx, "store.AlbumPIDs", "album", "pid", keys)
+	const op = "store.ArtistNames"
+	out, err := s.namesByKey(ctx, op, "SELECT match_key, name FROM artist WHERE match_key IN ", matchKeys)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]model.PID, len(byKey))
-	for k, pid := range byKey {
-		out[k] = model.PID(pid)
-	}
-	return out, nil
-}
-
-// foldedNamesByKey reads the name column of the table's rows under keys, and for a key no
-// row holds, the name of the entity it resolves to as a scan of that key would (foldedEntityTx):
-// the one a fold of it names, else the one it names under other spellings of its artists.
-// table is a caller constant.
-func (s *Store) foldedNamesByKey(ctx context.Context, op, table, name string, keys []string) (map[string]string, error) {
-	rows := func(keys []string) (map[string]string, error) {
-		return s.namesByKey(ctx, op, "SELECT match_key, "+name+" FROM "+table+" WHERE match_key IN ", keys)
-	}
-	folds := func(keys []string) (map[string]string, error) {
-		return s.namesByKey(ctx, op, "SELECT f.key, e."+name+" FROM entity_fold f JOIN "+table+
-			" e ON e.pid = f.entity_pid WHERE f.entity_type = '"+table+"' AND f.key IN ", keys)
-	}
-	out, err := rows(keys)
-	if err != nil {
-		return nil, err
-	}
-	missing := func() []string {
-		return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { _, ok := out[k]; return ok })
-	}
-	missed := missing()
+	missed := slices.DeleteFunc(slices.Clone(matchKeys), func(k string) bool { _, ok := out[k]; return ok })
 	if len(missed) == 0 {
 		return out, nil
 	}
-	folded, err := folds(missed)
+	folded, err := s.namesByKey(ctx, op, `SELECT f.key, a.name FROM entity_fold f JOIN artist a ON a.pid = f.entity_pid
+		WHERE f.entity_type = 'artist' AND f.key IN `, missed)
 	if err != nil {
 		return nil, err
 	}
 	maps.Copy(out, folded)
-
-	var credits []string
-	for _, k := range missing() {
-		if credit, ok := identity.KeyArtist(k); ok {
-			credits = append(credits, credit)
-		}
-	}
-	read, err := readCredits(ctx, s.rdb(), credits)
-	if err != nil {
-		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
-	}
-	spelled := map[string][]string{}
-	var all []string
-	for _, k := range missing() {
-		credit, _ := identity.KeyArtist(k)
-		spelled[k] = read[credit].respell(k)
-		all = append(all, spelled[k]...)
-	}
-	if len(all) == 0 {
-		return out, nil
-	}
-	for _, find := range []func([]string) (map[string]string, error){rows, folds} {
-		names, err := find(all)
-		if err != nil {
-			return nil, err
-		}
-		for _, k := range missing() {
-			for _, other := range spelled[k] {
-				if n, ok := names[other]; ok {
-					out[k] = n
-					break
-				}
-			}
-		}
-	}
 	return out, nil
 }
 

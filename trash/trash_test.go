@@ -87,7 +87,7 @@ func (fakeStore) TrashFile(context.Context, model.TrashFileInput) (*model.Detach
 	return &model.DetachResult{}, nil
 }
 
-func (fakeStore) DetachFile(context.Context, model.PID, model.DeleteMode) (*model.DetachResult, error) {
+func (fakeStore) DetachFile(context.Context, model.PID, model.ArchiveReason, model.PID) (*model.DetachResult, error) {
 	return &model.DetachResult{}, nil
 }
 
@@ -95,9 +95,9 @@ func (fakeStore) ItemFiles(context.Context, model.PID) ([]model.ItemFileRef, err
 
 func (fakeStore) RipTracks(context.Context, model.PID) ([]model.ItemRef, error) { return nil, nil }
 
-func (fakeStore) PlanTrash(context.Context, model.TrashPending) error { return nil }
+func (fakeStore) RecordPending(context.Context, model.FilePending) error { return nil }
 
-func (fakeStore) AbortTrash(context.Context, model.PID) error { return nil }
+func (fakeStore) DropPending(context.Context, model.PID) error { return nil }
 
 func writeAt(t *testing.T, p, content string) {
 	t.Helper()
@@ -480,13 +480,14 @@ type stubStore struct {
 	fakeStore
 	planErr, trashErr, detachErr error
 	onPlan, onTrash              func()
-	planned                      []model.TrashPending
+	planned                      []model.FilePending
 	aborted                      []model.PID
 	committed                    []model.TrashFileInput
-	detached                     []model.DeleteMode
+	detached                     []model.ArchiveReason
+	ended                        []model.PID // the records those detaches took
 }
 
-func (s *stubStore) PlanTrash(ctx context.Context, in model.TrashPending) error {
+func (s *stubStore) RecordPending(ctx context.Context, in model.FilePending) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -500,7 +501,7 @@ func (s *stubStore) PlanTrash(ctx context.Context, in model.TrashPending) error 
 	return nil
 }
 
-func (s *stubStore) AbortTrash(ctx context.Context, pid model.PID) error {
+func (s *stubStore) DropPending(ctx context.Context, pid model.PID) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -522,11 +523,11 @@ func (s *stubStore) TrashFile(ctx context.Context, in model.TrashFileInput) (*mo
 	return &model.DetachResult{TrashPID: in.PID}, nil
 }
 
-func (s *stubStore) DetachFile(ctx context.Context, _ model.PID, mode model.DeleteMode) (*model.DetachResult, error) {
+func (s *stubStore) DetachFile(ctx context.Context, _ model.PID, reason model.ArchiveReason, pending model.PID) (*model.DetachResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s.detached = append(s.detached, mode)
+	s.detached, s.ended = append(s.detached, reason), append(s.ended, pending)
 	if s.detachErr != nil {
 		return nil, s.detachErr
 	}
@@ -592,7 +593,7 @@ func TestABypassDeleteArchivesAsItsMode(t *testing.T) {
 		writeAt(t, src, "audio")
 		st := &stubStore{}
 		runOne(t, context.Background(), st, root, src, mode)
-		if !reflect.DeepEqual(st.detached, []model.DeleteMode{mode}) {
+		if !reflect.DeepEqual(st.detached, []model.ArchiveReason{mode.ArchiveReason()}) {
 			t.Errorf("%s delete detached as %v, want [%s]", mode, st.detached, mode)
 		}
 	}
@@ -668,7 +669,7 @@ func TestACancelAfterTheMoveStillWritesTheRow(t *testing.T) {
 		t.Fatalf("report = %+v, committed %v; want the file trashed and its row written", rep, st.committed)
 	}
 	if len(st.planned) != 1 || st.committed[0].PID != st.planned[0].PID || st.planned[0].JobPID != "JOB" ||
-		string(st.planned[0].TrashPath) != plan.Actions[0].TrashDst {
+		string(st.planned[0].Dst) != plan.Actions[0].TrashDst {
 		t.Fatalf("planned %+v, committed %+v; want one pending row, written under its own pid", st.planned, st.committed)
 	}
 }
@@ -791,5 +792,77 @@ func TestAMoveThatLeavesACopyKeepsItsPendingRow(t *testing.T) {
 	}
 	if !fileExists(src) || !fileExists(trashed) {
 		t.Errorf("original kept %v, copy kept %v; want both, for the next open to settle", fileExists(src), fileExists(trashed))
+	}
+}
+
+// TestADeleteLeavesAFileWrittenSinceItsPlan: a file a tagger or another download wrote while
+// the delete waited to be confirmed is not the one that was chosen, so the run skips it and
+// says so, in every mode. One untouched since, and one that was gone already, go.
+func TestADeleteLeavesAFileWrittenSinceItsPlan(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []model.DeleteMode{model.DeleteTrash, model.DeletePrune, model.DeletePermanent} {
+		root := t.TempDir()
+		lib := &model.Library{Root: []byte(root), DisplayRoot: root, Mode: model.ModeManaged}
+		var targets []FileTarget
+		for _, name := range []string{"kept", "written", "arrived"} {
+			p := filepath.Join(root, "Album", name+".mp3")
+			if name != "arrived" {
+				writeAt(t, p, "audio")
+			}
+			targets = append(targets, FileTarget{ItemPID: "i", File: model.ItemFileRef{FilePID: model.PID(name), Path: []byte(p), DisplayPath: p}})
+		}
+		st := &stubStore{}
+		s := New(st, nil)
+		plan, err := s.PlanFiles(context.Background(), []*model.Library{lib}, targets, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		written, arrived := filepath.Join(root, "Album", "written.mp3"), filepath.Join(root, "Album", "arrived.mp3")
+		writeAt(t, written, "tagged audio")
+		writeAt(t, arrived, "audio")
+		rep, err := s.Execute(context.Background(), plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Trashed+rep.Deleted != 1 || rep.Skipped != 2 || len(rep.Skips) != 2 || rep.Skips[0].Code != SkipChanged || rep.Skips[1].Code != SkipChanged {
+			t.Errorf("%s: report = %+v, want one deletion and two files skipped as changed", mode, rep)
+		}
+		if !fileExists(written) || !fileExists(arrived) || fileExists(filepath.Join(root, "Album", "kept.mp3")) {
+			t.Errorf("%s: the changed files have to stay and the other go", mode)
+		}
+	}
+}
+
+// TestABypassDeleteIsRecordedFirst: a delete with no trash is recorded before the file goes
+// and ends its record with the detach. One that failed before the disk changed drops it, and
+// one whose catalog write failed keeps it for the next open.
+func TestABypassDeleteIsRecordedFirst(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		st      *stubStore
+		stuck   bool
+		dropped int
+	}{
+		"done":              {st: &stubStore{}},
+		"the file stays":    {st: &stubStore{}, stuck: true, dropped: 1},
+		"the catalog fails": {st: &stubStore{detachErr: waxerr.New(waxerr.CodeIO, "test", "catalog write failed")}},
+	} {
+		root := t.TempDir()
+		src := filepath.Join(root, "Album", "song.mp3")
+		if c.stuck {
+			writeAt(t, filepath.Join(src, "inside"), "x")
+		} else {
+			writeAt(t, src, "audio")
+		}
+		runOne(t, context.Background(), c.st, root, src, model.DeletePrune)
+		if len(c.st.planned) != 1 || c.st.planned[0].Kind != model.PendingDelete || c.st.planned[0].Reason != "prune" || c.st.planned[0].JobPID != "JOB" {
+			t.Fatalf("%s: recorded %+v, want one prune", name, c.st.planned)
+		}
+		if len(c.st.aborted) != c.dropped {
+			t.Errorf("%s: dropped %v, want %d", name, c.st.aborted, c.dropped)
+		}
+		if !c.stuck && (len(c.st.ended) != 1 || c.st.ended[0] != c.st.planned[0].PID) {
+			t.Errorf("%s: the detach ended %v, want the record", name, c.st.ended)
+		}
 	}
 }

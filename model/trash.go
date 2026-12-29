@@ -132,7 +132,7 @@ type TrashItem struct {
 // TrashFileInput records a file that was moved into the trash on disk so the
 // store can drop its catalog row, archive its now-fileless item, and write the
 // undo journal row in one transaction. PID names the pending row the move was planned
-// under (TrashPending), which the journal row takes over; empty mints a pid.
+// under (FilePending), which the journal row takes over; empty mints a pid.
 type TrashFileInput struct {
 	PID          PID
 	FilePID      PID
@@ -141,17 +141,29 @@ type TrashFileInput struct {
 	TrashDisplay string
 }
 
-// TrashPending is a trash move recorded before the file moves, so an open after a crash
-// between the move and its catalog write can finish it or drop it. The store fills in
-// what the journal row needs from the file's row as it stands. PID becomes the journal
-// row's pid, and JobPID names the run, when it has one.
-type TrashPending struct {
-	PID          PID
-	FilePID      PID
-	Reason       string
-	TrashPath    []byte
-	TrashDisplay string
-	JobPID       PID
+// PendingKind is what a pending file row was recorded for (FilePending, PendingImport).
+type PendingKind string
+
+const (
+	PendingTrash    PendingKind = "trash"
+	PendingTakeBack PendingKind = "take-back"
+	PendingDelete   PendingKind = "delete"
+	PendingImport   PendingKind = "import"
+)
+
+// FilePending is a trash move, a take-back or a delete of a cataloged file recorded before
+// the disk changes, so an open after a crash between the two writes can finish it or drop
+// it. The store fills in what it needs of the file from its row as it stands. A trash move's
+// PID becomes the journal row's, and Reason is that row's text; for the other two it is what
+// they archive the item as. JobPID names the run, when it has one.
+type FilePending struct {
+	PID        PID
+	Kind       PendingKind
+	FilePID    PID
+	Reason     string
+	Dst        []byte // empty for a delete
+	DstDisplay string
+	JobPID     PID
 }
 
 // PromotedFile is an alternate that took the place of a file its item lost. The caller
@@ -168,6 +180,8 @@ type PromotedFile struct {
 type DetachResult struct {
 	TrashPID PID
 	Promoted []PromotedFile
+	// Archived says the file was the last of an item it backed.
+	Archived bool
 }
 
 // MissingResult is what reconciling vanished files did: Marked items went missing with

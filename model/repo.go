@@ -482,8 +482,12 @@ type ScopedFile struct {
 // through a whole-file edge (a primary or part first, else an alternate), that item's
 // kind, the edge's role, whether a kind lock pins the item, and for a book what the
 // folder rule needs of it.
+//
+// Path is where the catalog has the file, or had it when it left, and StagedName the name an
+// import took it from (File.StagedName).
 type FileStanding struct {
 	Path       []byte
+	StagedName string
 	ItemPID    PID
 	Kind       Kind
 	Role       string
@@ -503,11 +507,14 @@ type FolderBook struct {
 
 // AssignedPart is the place a host assigned an audio in a book: the book, and the part's
 // position there, nil when the host gave no number and the file's own tags number it.
-// Encoding is AssignedPlace's.
+// Encoding is AssignedPlace's. LeftTitle is set where no host did, but the book took another
+// key while the part was in the trash: the title in the key it left, folded (identity.MatchKey),
+// which the part's tags have to say for this to hold.
 type AssignedPart struct {
-	Book     FolderBook
-	Position *int
-	Encoding bool
+	Book      FolderBook
+	Position  *int
+	Encoding  bool
+	LeftTitle string
 }
 
 // StatedBook is what a book file's own tags state of its title and of the fields that name

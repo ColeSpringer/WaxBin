@@ -210,6 +210,9 @@ const (
 	// ArchiveRootRemoved: removing its library took its last file. Adding the root back
 	// and scanning relinks the item under the same pid.
 	ArchiveRootRemoved ArchiveReason = "root-removed"
+	// ArchiveTakenBack: a take-back moved its last file out of the library again. Importing
+	// the audio again brings the item back, as it does a deleted one.
+	ArchiveTakenBack ArchiveReason = "taken-back"
 )
 
 // MarkMissingOutcome is what a mark-missing did, or why it did nothing. A bare

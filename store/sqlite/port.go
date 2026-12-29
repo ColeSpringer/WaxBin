@@ -376,25 +376,29 @@ func (s *Store) RelocateLibraryRoot(ctx context.Context, libPID model.PID, newRo
 // and the moves still pending alike (trashTables).
 func relocateTrashTx(ctx context.Context, tx *sql.Tx, where string, args []any, oldRoot, oldDisplay, newRoot string) error {
 	for _, table := range trashTables {
-		if err := relocateTrashTableTx(ctx, tx, table, where, args, oldRoot, oldDisplay, newRoot); err != nil {
+		if err := relocateTrashTableTx(ctx, tx, table.name, table.dst, table.dstShown, where, args, oldRoot, oldDisplay, newRoot); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// trashTables are the tables holding a trashed file's original and trash paths: the
-// journal, and the moves planned and not yet journaled (PlanTrash).
-var trashTables = []string{"trash", "trash_pending"}
+// trashTables are the tables holding the path a file left and the one it went to, with the
+// columns of the second: the trash journal, and what is pending of moves not yet settled
+// (RecordPending).
+var trashTables = []struct{ name, dst, dstShown string }{
+	{"trash", "trash_path", "trash_display"},
+	{"file_pending", "dst_path", "dst_display"},
+}
 
-func relocateTrashTableTx(ctx context.Context, tx *sql.Tx, table, where string, args []any, oldRoot, oldDisplay, newRoot string) error {
+func relocateTrashTableTx(ctx context.Context, tx *sql.Tx, table, dst, dstShown, where string, args []any, oldRoot, oldDisplay, newRoot string) error {
 	type entry struct {
 		id                    int64
 		orig, trashed         []byte
 		origShown, trashShown string
 	}
 	rows, err := tx.QueryContext(ctx,
-		"SELECT rowid, orig_path, orig_display, trash_path, trash_display FROM "+table+" WHERE "+where, args...)
+		"SELECT rowid, orig_path, orig_display, "+dst+", "+dstShown+" FROM "+table+" WHERE "+where, args...)
 	if err != nil {
 		return err
 	}
@@ -418,7 +422,7 @@ func relocateTrashTableTx(ctx context.Context, tx *sql.Tx, table, where string, 
 			continue
 		}
 		if _, err := tx.ExecContext(ctx,
-			"UPDATE "+table+" SET orig_path = ?, orig_display = ?, trash_path = ?, trash_display = ? WHERE rowid = ?",
+			"UPDATE "+table+" SET orig_path = ?, orig_display = ?, "+dst+" = ?, "+dstShown+" = ? WHERE rowid = ?",
 			[]byte(orig), origShown, []byte(trashed), trashShown, e.id); err != nil {
 			return err
 		}

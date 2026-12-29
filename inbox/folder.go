@@ -82,7 +82,8 @@ func (s *Service) joinFolders(req Request, files []*staged) {
 			only = &books[0]
 		}
 		for _, f := range byFolder[dir] {
-			if f.Outcome != OutcomeImport {
+			// A kind somebody pinned is one the scan's folder rule leaves alone too.
+			if f.Outcome != OutcomeImport || f.kindLocked {
 				continue
 			}
 			album := strings.TrimSpace(f.raw.Album)

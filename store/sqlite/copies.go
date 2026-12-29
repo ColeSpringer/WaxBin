@@ -329,6 +329,74 @@ func adoptTrackByMBIDTx(ctx context.Context, tx *sql.Tx, log logger, key string)
 	return ids[0], nil
 }
 
+// archivedItemQ finds the archived item of a kind (?2) whose file held an audio essence (?1) before
+// it left the catalog (removed_file). Audio some file of the catalog holds is no item's to come
+// back by, and the track of a cue rip is a window of its file, not all of it.
+const archivedItemQ = `SELECT pi.id, pi.pid FROM removed_file rf JOIN playable_item pi ON pi.id = rf.item_id AND pi.kind = rf.item_kind
+	WHERE rf.essence_hash = ?1 AND pi.kind = ?2 AND pi.state = 'archived' AND COALESCE(pi.identity_key, '') NOT LIKE 'vtrack:%'
+	  AND NOT EXISTS (SELECT 1 FROM file WHERE essence_hash = ?1)`
+
+// archivedItemTx finds the item a file brings back by its audio where its key names none
+// (archivedItemQ): a song deleted or taken back and brought in again tagged as another
+// recording is the item it was, with its plays. The item takes the file's key.
+func archivedItemTx(ctx context.Context, tx *sql.Tx, kind model.Kind, key, essence string, resolved *resolvedItem) (*resolvedItem, error) {
+	if resolved.id != 0 || key == "" || essence == "" {
+		return resolved, nil
+	}
+	var id int64
+	var pid string
+	err := tx.QueryRowContext(ctx, archivedItemQ, essence, string(kind)).Scan(&id, &pid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return resolved, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	left, err := titleInKeyTx(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE playable_item SET identity_key = ? WHERE id = ?", key, id); err != nil {
+		return nil, err
+	}
+	if kind == model.KindBook {
+		if err := assignTrashedPartsTx(ctx, tx, id, left, essence); err != nil {
+			return nil, err
+		}
+	}
+	return &resolvedItem{id: id}, nil
+}
+
+// ItemToRestore returns the archived item that cataloging a file would bring back, by its key or
+// else by its audio (archivedItemTx), and "" where it would make one or join one that stands. It
+// writes nothing.
+func (s *Store) ItemToRestore(ctx context.Context, in model.KnownAudio) (model.PID, error) {
+	const op = "store.ItemToRestore"
+	if in.Key == "" || in.Essence == "" {
+		return "", nil
+	}
+	tx, err := s.rdb().BeginTx(ctx, nil)
+	if err != nil {
+		return "", waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	found, err := resolveItemTx(ctx, tx, quietLog, in.Kind, in.Key, bookAdoptKey{author: in.Author, title: in.Title})
+	if err != nil {
+		return "", waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	var id int64
+	var pid model.PID
+	if found.id != 0 {
+		err = tx.QueryRowContext(ctx, "SELECT id, pid FROM playable_item WHERE id = ? AND state = 'archived'", found.id).Scan(&id, &pid)
+	} else {
+		err = tx.QueryRowContext(ctx, archivedItemQ, in.Essence, string(in.Kind)).Scan(&id, &pid)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return pid, waxerr.Wrap(waxerr.CodeIO, op, err)
+}
+
 // keepItemForFileTx keeps a retagged file on the item it backs when its new key names no
 // item, or names that item only through the recording id column: the file stood in the
 // catalog with the same audio, under the same digest or one of another extent
@@ -379,6 +447,10 @@ func keepItemForFileTx(ctx context.Context, tx *sql.Tx, fileID int64, kind model
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM item_file WHERE item_id = ? AND role <> 'alternate'", itemID).Scan(&parts); err != nil || parts > 1 {
 		return 0, nil, err
 	}
+	left, err := titleInKeyTx(ctx, tx, itemID)
+	if err != nil {
+		return 0, nil, err
+	}
 	r, err := tx.ExecContext(ctx, "UPDATE playable_item SET identity_key = ? WHERE id = ? AND identity_key IS NOT ?", key, itemID, key)
 	if err != nil {
 		return 0, nil, err
@@ -386,7 +458,7 @@ func keepItemForFileTx(ctx context.Context, tx *sql.Tx, fileID int64, kind model
 	if n, err := r.RowsAffected(); err != nil {
 		return 0, nil, err
 	} else if n > 0 && kind == model.KindBook {
-		if err := assignTrashedPartsTx(ctx, tx, itemID); err != nil {
+		if err := assignTrashedPartsTx(ctx, tx, itemID, left, essence); err != nil {
 			return 0, nil, err
 		}
 	}

@@ -337,11 +337,11 @@ func Open(ctx context.Context, opt OpenOptions) (*Store, error) {
 	} else if n > 0 {
 		log.Info("recovered interrupted organize moves on open", "count", n)
 	}
-	if n, err := s.recoverTrash(ctx); err != nil {
+	if n, err := s.recoverPending(ctx); err != nil {
 		_ = s.Close()
 		return nil, err
 	} else if n > 0 {
-		log.Info("recovered interrupted trash moves on open", "count", n)
+		log.Info("settled interrupted trash moves, take-backs and deletes on open", "count", n)
 	}
 	s.settleOnOpen(ctx, "open")
 
@@ -534,11 +534,11 @@ func (s *Store) Reopen(ctx context.Context) (_ ReopenResult, err error) {
 	} else if n > 0 {
 		s.log.Info("recovered interrupted organize moves on reopen", "count", n)
 	}
-	if n, err := s.recoverTrash(ctx); err != nil {
+	if n, err := s.recoverPending(ctx); err != nil {
 		_ = s.teardown(false)
 		return ReopenResult{}, err
 	} else if n > 0 {
-		s.log.Info("recovered interrupted trash moves on reopen", "count", n)
+		s.log.Info("settled interrupted trash moves, take-backs and deletes on reopen", "count", n)
 	}
 	s.settleOnOpen(ctx, "reopen")
 	if err := s.ensureDefaultUser(ctx); err != nil {

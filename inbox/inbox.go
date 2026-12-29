@@ -34,6 +34,8 @@ type Store interface {
 	// disk and which item it backs.
 	FilesByEssence(ctx context.Context, essence string) ([]model.FileOccupant, error)
 	FileOccupants(ctx context.Context, displayPath string) ([]model.FileOccupant, error)
+	// ItemToRestore returns the archived item cataloging a file would bring back, "" for none.
+	ItemToRestore(ctx context.Context, in model.KnownAudio) (model.PID, error)
 	CreateImportBatch(ctx context.Context, b *model.ImportBatch) error
 	UpdateImportBatch(ctx context.Context, b *model.ImportBatch) error
 	PutAcquisitionForFile(ctx context.Context, path []byte, in model.AcquisitionInput, made []model.PID) (model.PID, error)
@@ -41,15 +43,29 @@ type Store interface {
 	// reading order, or nil.
 	BookByKey(ctx context.Context, libraryID int64, key string) (*model.ItemView, []model.ItemFileRef, error)
 	FileByPID(ctx context.Context, pid model.PID) (*model.File, error)
+	// FileStanding returns the item behind a file's path or audio, and AssignedPart the book a
+	// host assigned the audio to, each nil for none, as a scan of the file reads them.
+	FileStanding(ctx context.Context, libraryID int64, path []byte, essence, content string) (*model.FileStanding, error)
+	AssignedPart(ctx context.Context, path []byte, essence, content string) (*model.AssignedPart, error)
+	// RecordImport records a file before it is placed, ImportLanded marks it cataloged and
+	// DropPending drops the record of one that was not placed. A batch's end takes the rest.
+	RecordImport(ctx context.Context, in model.ImportPending) error
+	ImportLanded(ctx context.Context, pid model.PID) error
+	DropPending(ctx context.Context, pid model.PID) error
+	// RecordPending records a take-back before the file moves, and DetachFile has the catalog
+	// follow and ends the record. FileOwner names the item a file backs, and RipTracks the
+	// tracks a cue sheet carves out of it.
+	RecordPending(ctx context.Context, in model.FilePending) error
+	DetachFile(ctx context.Context, filePID model.PID, reason model.ArchiveReason, pending model.PID) (*model.DetachResult, error)
+	FileOwner(ctx context.Context, filePID model.PID) (model.PID, model.ItemFileRef, error)
+	RipTracks(ctx context.Context, filePID model.PID) ([]model.ItemRef, error)
 	// RespellFolder follows a folder a placement renamed to another spelling.
 	RespellFolder(ctx context.Context, from, to string) (int, error)
 	// ArtistNames returns the name the catalog keeps for each artist match key it holds,
-	// and AlbumTitles the title of each album it holds under an identity key, so a staged
-	// track lands under the spellings the catalog will file it by.
+	// and AlbumsLed the album each file would join where it is laid out, as its scan would find
+	// it, so a staged track lands beside that album under the spellings the catalog files it by.
 	ArtistNames(ctx context.Context, matchKeys []string) (map[string]string, error)
-	AlbumTitles(ctx context.Context, keys []string) (map[string]string, error)
-	// AlbumPIDs returns the pid of each album it holds under an identity key.
-	AlbumPIDs(ctx context.Context, keys []string) (map[string]model.PID, error)
+	AlbumsLed(ctx context.Context, asks []model.AlbumAsk) ([]model.StandingAlbum, error)
 	// KeptArt answers what the catalog would keep for a picture, keeping nothing, and its
 	// mark for that picture, nil when it holds the picture undecided or not at all. Without
 	// scale it decodes nothing, and a picture it has not scaled before comes back as it
@@ -76,6 +92,7 @@ type Service struct {
 	reader    meta.Reader
 	cataloger Cataloger
 	log       *slog.Logger
+	move      func(src, dst string, still func() error) error // fsx.MoveIf; tests fail it
 }
 
 // New builds an import service.
@@ -86,7 +103,7 @@ func New(store Store, reader meta.Reader, cataloger Cataloger, log *slog.Logger)
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{store: store, reader: reader, cataloger: cataloger, log: log}
+	return &Service{store: store, reader: reader, cataloger: cataloger, log: log, move: fsx.MoveIf}
 }
 
 // Outcome is what an import plan would do with one file.
@@ -167,8 +184,17 @@ type Action struct {
 	// BookPID names the book the catalog holds under the key a book's file is grouped by,
 	// which the file joins or is held from; empty when the import would make the book, and
 	// for a file refused before its book is looked up (a duplicate, an unreadable file).
-	// AlbumPID names the album the catalog holds where a track lands, by the same rule.
-	BookPID, AlbumPID model.PID
+	// AlbumPID names the album the catalog holds that a track of the names it is laid out by
+	// joins, by the same rule, and AlbumTitle, AlbumArtist, AlbumYear and AlbumCompilation are
+	// what the files beside it are laid out by: a host that placed the file by other names
+	// (Place) writes these, since another spelling of the title or the album artist starts a
+	// second album there and another year can move an album of one song. AlbumArtists is the
+	// album's whole credit where its files list several, which files it alike.
+	BookPID, AlbumPID       model.PID
+	AlbumTitle, AlbumArtist string
+	AlbumArtists            []string
+	AlbumYear               int
+	AlbumCompilation        bool
 	// Multipart marks a file of a book that has other parts: parts the catalog holds of
 	// it, other files of the plan (every file of an assigned import is a part of its
 	// book), or a count of parts above one, as its assignment or the file's tags give it.
@@ -180,7 +206,8 @@ type Action struct {
 	// placed under no longer states it.
 	Position int
 	// Restores names the item whose gone file held this audio, which the import brings
-	// back: no file of the audio is on disk, so it is no duplicate under either policy.
+	// back, one that was deleted or taken back included: no file of the audio is on disk, so
+	// it is no duplicate under either policy.
 	Restores model.PID
 	// PlaceholderCover says the picture in the file's tags stands in for a cover, which
 	// the cataloging scan marks (scan.FileOptions.PlaceholderCover).
@@ -192,6 +219,8 @@ type Action struct {
 	// Acquisition is the origin provenance recorded on the item the file imports as, nil
 	// for none. A host's acquired import gives each file its own (ImportAcquiredUnit).
 	Acquisition *model.AcquisitionInput
+	// stagedIn is the edge of what the folders above Src can name (stagingRoot).
+	stagedIn string
 }
 
 // Assignment files an import's files into one book whatever their tags say, for an
@@ -253,6 +282,8 @@ type Request struct {
 	// Assign files every file into the book it names, as its kind, whatever the files' tags
 	// say, and the folder rule leaves them alone.
 	Assign *Assignment
+	// Places gives a track the names it is laid out by, by its absolute path.
+	Places map[string]*Place
 }
 
 // Plan is a reviewable set of import actions.
@@ -299,8 +330,8 @@ type Report struct {
 	Files []FileOutcome
 }
 
-// Held is a file an applied import did not bring in, with why and what held it, and for
-// a book's file the standing book it was held from (Action.BookPID).
+// Held is a file an applied import did not bring in, with why and what held it, and the
+// standing book or album it was held from (Action.BookPID, Action.AlbumPID).
 type Held struct {
 	Src      string    `json:"src"`
 	Dst      string    `json:"dst,omitempty"`
@@ -309,6 +340,7 @@ type Held struct {
 	Reason   string    `json:"reason"`
 	Occupant *Occupant `json:"occupant,omitempty"`
 	BookPID  model.PID `json:"bookPid,omitempty"`
+	AlbumPID model.PID `json:"albumPid,omitempty"`
 }
 
 // FileOutcome is what importing one file did: the item it backs (empty for a cue rip, whose
@@ -332,8 +364,11 @@ type FileOutcome struct {
 	Restores model.PID
 	// Assigned says the file was filed by the import's assignment (Action.Assign).
 	Assigned bool
-	// filePID is the file's row, for the cover settled once the batch's covers are placed.
-	filePID model.PID
+	// Src is where the file was staged and FilePID its row, with EssenceHash the audio the plan
+	// read, which is what a host asks for the file back with (Library.TakeBack).
+	Src         string
+	FilePID     model.PID
+	EssenceHash string
 }
 
 // Failure records one import that could not be applied. Dst names where the file landed
@@ -738,6 +773,8 @@ type staged struct {
 	placeStated bool
 	placeGiven  bool   // place is the one the import's assignment gives the file
 	rel         string // the rendered destination before any part number
+	kindLocked  bool   // the item its audio backs has the kind pinned
+	at          *Place // the names a host lays the track out by
 	// cover is what the catalog would keep of the picture the file states (scan.FileCover),
 	// noted for PlanCovers and Covers.
 	cover keptPicture
@@ -785,14 +822,30 @@ func (s *Service) classify(ctx context.Context, req Request, path string, keep *
 		if req.Route == nil {
 			target = req.Library
 		}
-		kind = scan.EffectiveKind(&fm.Tags, target, "", "")
+		// The scan at the destination keeps a kind somebody pinned on the item of the audio.
+		var lock model.Kind
+		if fm.EssenceHash != "" {
+			standing, err := s.store.FileStanding(ctx, req.Library.ID, []byte(path), fm.EssenceHash, "")
+			if err != nil {
+				a.Refuse(OutcomeQuarantine, HoldDedupFailed, "dedup check failed: "+err.Error(), nil)
+				return st
+			}
+			if standing != nil && standing.KindLocked {
+				lock, st.kindLocked = standing.Kind, true
+			}
+		}
+		kind = scan.EffectiveKind(&fm.Tags, target, "", lock)
 	}
 	a.Kind, a.KindForced = kind, req.ForceKind != ""
 	st.raw = fm.Tags
 	// A file renders under the names the scan at its destination will catalog it with.
 	root := stagingRoot(req.Source, path)
+	a.stagedIn = root
 	if kind == model.KindTrack {
 		meta.DisplayFallbacks(&fm.Tags, root, path, fm.TitleFromName)
+		if st.at = req.Places[path]; st.at != nil {
+			st.at.lay(&fm.Tags)
+		}
 	} else {
 		own, ownPlace := assignedTags(req.Assign, &fm.Tags, root, path)
 		meta.PromoteBookFields(&fm.Tags)
@@ -828,7 +881,7 @@ func (s *Service) classify(ctx context.Context, req Request, path string, keep *
 		return st
 	}
 	a.Library = lib
-	if keep.readsAudio() && !s.lookUpAudio(ctx, req, a, fm, path, kind, lib) {
+	if keep.readsAudio() && !s.lookUpAudio(ctx, req, st, fm, path, kind, lib) {
 		return st
 	}
 	if req.Hold != nil {
@@ -859,7 +912,8 @@ func (s *Service) classify(ctx context.Context, req Request, path string, keep *
 // reporting whether the file may still import: a cataloged file of the audio on disk makes
 // it a duplicate under DupSkip, and one that is gone is the file of an item the import
 // restores, under either policy.
-func (s *Service) lookUpAudio(ctx context.Context, req Request, a *Action, fm *meta.FileMeta, path string, kind model.Kind, lib *model.Library) bool {
+func (s *Service) lookUpAudio(ctx context.Context, req Request, st *staged, fm *meta.FileMeta, path string, kind model.Kind, lib *model.Library) bool {
+	a := &st.Action
 	// Match the scanner's essence rule so the duplicate check sees the same key the
 	// catalog stores: the audio essence, or the content hash when there is none.
 	essence := fm.EssenceHash
@@ -884,6 +938,16 @@ func (s *Service) lookUpAudio(ctx context.Context, req Request, a *Action, fm *m
 		return false
 	case held == nil && gone != nil:
 		a.Restores = gone.ItemPID
+	case held == nil:
+		known := model.KnownAudio{Kind: kind, Key: identity.TrackKey(fm.Tags.MBID, essence), Essence: essence}
+		if kind == model.KindBook {
+			known.Key, known.Title = st.book, scan.BookTitle(fm.Tags)
+			_, known.Author = scan.BookAuthor(fm.Tags)
+		}
+		if a.Restores, err = s.store.ItemToRestore(ctx, known); err != nil {
+			a.Refuse(OutcomeQuarantine, HoldDedupFailed, "dedup check failed: "+err.Error(), nil)
+			return false
+		}
 	}
 	return true
 }
@@ -943,24 +1007,24 @@ func (s *Service) claim(ctx context.Context, req Request, a *Action, claims *bat
 // restored is the item an import planned to restore (Action.Restores) when its file landed
 // on it: the item the put names, or for a cue rip's file, whose put names no one item, an
 // item the file backs now.
-func (s *Service) restored(ctx context.Context, a *Action, out *model.ScanItemResult) model.PID {
-	if a.Restores == "" {
+func (s *Service) restored(ctx context.Context, restores model.PID, dst string, out *model.ScanItemResult) model.PID {
+	if restores == "" {
 		return ""
 	}
 	if out.ItemPID != "" {
-		if out.ItemPID == a.Restores {
-			return a.Restores
+		if out.ItemPID == restores {
+			return restores
 		}
 		return ""
 	}
-	occ, err := s.store.FileOccupants(ctx, a.Dst)
+	occ, err := s.store.FileOccupants(ctx, dst)
 	if err != nil {
-		s.log.Warn("import: reading what a restored rip backs", "dst", a.Dst, "err", err)
+		s.log.Warn("import: reading what a restored rip backs", "dst", dst, "err", err)
 		return ""
 	}
 	for _, o := range occ {
-		if o.ItemPID == a.Restores {
-			return a.Restores
+		if o.ItemPID == restores {
+			return restores
 		}
 	}
 	return ""
@@ -1023,50 +1087,15 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Report, error) {
 	}
 	rep := &Report{BatchPID: batch.PID}
 
-	// The staging directories' covers are planned once the audio has landed, so a folder
-	// routed to more than one library leaves a cover in each destination. The album
-	// folders are the source and the folders below it, or only those below a configured
-	// inbox, which holds staged imports; files a host handed over carry nothing from their
-	// folders. It runs on the cancellation path too, before the batch is finalized: the audio
-	// already landed, so a staging directory emptied before the cancel would otherwise
-	// keep a cover with nothing to hold it. The staging folders the import emptied are
-	// then removed; a copier still writing into one has a file there, which keeps it.
-	//
-	// Each file was cataloged before its folder's cover landed, so a read that found no
-	// picture in the tags said nothing of the cover. Once the covers are placed the
-	// catalog is told what stands beside each file, a cover or none.
-	var placed []organize.SidecarMove
-	type landing struct {
-		lib   *model.Library
-		files []scan.PlacedFile
-	}
-	var landed []landing
-	landedAt := map[int64]int{}
-	placeCovers := func() {
-		if plan.Acquired {
-			return
-		}
+	var done landings
+	settle := func() {
 		root := filepath.Dir(plan.Source)
 		if plan.Inbox {
 			root = plan.Source
 		}
-		rep.Sidecars += s.placeCovers(organize.CoverMoves(placed, organize.PruneOptions(root, nil)), plan.Copy)
-		rep.DirsPruned += s.pruneStaging(plan.Source, placed)
-		for _, l := range landed {
-			s.cataloger.SettleFolderCovers(context.WithoutCancel(ctx), l.lib, l.files)
-		}
-	}
-	// The pictures already in the artists' folders the files landed in are taken last, for a
-	// handed-over file too: they are the library's, not the staging folder's.
-	settle := func() {
-		placeCovers()
-		for _, l := range landed {
-			paths := make([]string, len(l.files))
-			for i, f := range l.files {
-				paths[i] = f.Path
-			}
-			s.cataloger.SettleArtistArt(context.WithoutCancel(ctx), l.lib, paths)
-		}
+		covers, pruned := s.settleLandings(ctx, &done, plan.Source, root, plan.Copy, plan.Acquired)
+		rep.Sidecars += covers
+		rep.DirsPruned += pruned
 	}
 	sib := organize.NewSiblings()
 	spellers := map[int64]*fsx.Speller{}
@@ -1094,13 +1123,13 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Report, error) {
 				rep.Quarantined++
 			}
 			rep.Holds = append(rep.Holds, Held{Src: a.Src, Dst: a.Dst, Outcome: a.Outcome, Code: a.Code, Reason: a.Reason, Occupant: a.Occupant,
-				BookPID: a.BookPID})
+				BookPID: a.BookPID, AlbumPID: a.AlbumPID})
 		case OutcomeImport:
 			lib := a.Library
 			if lib == nil {
 				lib = plan.Library
 			}
-			sidecars, outcome, err := s.importOne(ctx, plan, a, lib, speller(lib), sib)
+			sidecars, outcome, err := s.importOne(ctx, plan, batch.ID, a, lib, speller(lib), sib)
 			if err != nil {
 				rep.Errored++
 				rep.Sidecars += sidecars
@@ -1112,14 +1141,7 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Report, error) {
 			rep.Imported++
 			rep.Bytes += a.Size
 			rep.Sidecars += sidecars
-			placed = append(placed, organize.SidecarMove{Src: a.Src, Dst: a.Dst})
-			at, ok := landedAt[lib.ID]
-			if !ok {
-				at = len(landed)
-				landedAt[lib.ID] = at
-				landed = append(landed, landing{lib: lib})
-			}
-			landed[at].files = append(landed[at].files, scan.PlacedFile{FilePID: outcome.filePID, Path: a.Dst})
+			done.add(lib, a.Src, a.Dst, outcome.FilePID)
 		}
 	}
 	settle()
@@ -1153,56 +1175,124 @@ func (s *Service) pruneStaging(root string, placed []organize.SidecarMove) int {
 	for _, m := range placed {
 		dirs = append(dirs, filepath.Dir(m.Src))
 	}
-	d := organize.FolderDisposal(placed, func(string) string { return root })
+	dispose, undo := followAudio(placed, func(string) string { return root })
 	return len(fsx.PruneAll(dirs, func(string) fsx.PruneOptions {
-		opts := organize.PruneOptions(root, d.Dispose)
-		opts.Undo = d.Undo
+		opts := organize.PruneOptions(root, dispose)
+		opts.Undo = undo
 		return opts
 	}, func(dir string, err error) { s.log.Warn("pruning an emptied staging folder", "dir", dir, "err", err) }))
+}
+
+// carrySidecar carries a file's sidecar with it, copying one it shares. The last of the files
+// that shared one finds the copy the first took to where they both went, and drops its own.
+func carrySidecar(m organize.SidecarMove) error {
+	err := fsx.MoveOrCopy(m.Src, m.Dst, m.Shared)
+	if errors.Is(err, fsx.ErrExist) && !m.Shared && sameBytes(m.Src, m.Dst) {
+		return fsx.Remove(m.Src)
+	}
+	return err
+}
+
+// sameBytes reports whether two files hold the same bytes, no for one that cannot be read.
+func sameBytes(a, b string) bool {
+	if onDiskSize(a) != onDiskSize(b) || fsx.SameFile(a, b) {
+		return false
+	}
+	same, err := fsx.CopyOfStart(a, b)
+	return err == nil && same
+}
+
+// followAudio is organize.FolderDisposal, dropping a companion whose very bytes stand already
+// where it would go, as the cover does that an earlier import of part of the folder left there.
+func followAudio(placed []organize.SidecarMove, root func(src string) string) (dispose, undo func(string) error) {
+	d := organize.FolderDisposal(placed, root)
+	dropped := map[string]string{}
+	dispose = func(p string) error {
+		err := d.Dispose(p)
+		if !errors.Is(err, fsx.ErrKeep) {
+			return err
+		}
+		dst, ok := d.Target(p)
+		if !ok || !sameBytes(p, dst) {
+			return err
+		}
+		if rerr := fsx.Remove(p); rerr != nil {
+			return rerr
+		}
+		dropped[p] = dst
+		return nil
+	}
+	undo = func(p string) error {
+		if dst, ok := dropped[p]; ok {
+			return fsx.Copy(dst, p)
+		}
+		return d.Undo(p)
+	}
+	return dispose, undo
 }
 
 // importOne places one file in the managed tree with its sidecars beside it, catalogs it
 // under its target library, and records any acquisition provenance. The sidecars come
 // first because cataloging reads them: a cue sheet carves the rip only while it is beside
-// the file. It returns the number of sidecars placed and what cataloging the file did,
-// whose Path is set once the file has landed, a failure after the move included.
-func (s *Service) importOne(ctx context.Context, plan *Plan, a *Action, lib *model.Library, sp *fsx.Speller, sib *organize.Siblings) (int, FileOutcome, error) {
-	var outcome FileOutcome
-	if err := os.MkdirAll(pathx.Long(filepath.Dir(a.Dst)), 0o755); err != nil {
-		return 0, outcome, waxerr.Wrap(waxerr.CodeIO, "inbox.import", err)
-	}
-	if err := placeFile(sp, a.Src, a.Dst, plan.Copy); err != nil {
+// the file. What it is about to do is recorded first, so the next open finishes or rolls
+// back a file a crash cut off (FinishCutOff). It returns the number of sidecars placed and
+// what cataloging the file did, whose Path is set once the file has landed, a failure after
+// the move included.
+func (s *Service) importOne(ctx context.Context, plan *Plan, batch int64, a *Action, lib *model.Library, sp *fsx.Speller, sib *organize.Siblings) (int, FileOutcome, error) {
+	outcome := FileOutcome{Assigned: a.Assign != nil, Src: a.Src, EssenceHash: a.Essence}
+	d := detailOf(plan, a)
+	pending, err := d.pending(batch, lib, a)
+	if err != nil {
 		return 0, outcome, err
 	}
-	outcome.Path, outcome.Assigned = a.Dst, a.Assign != nil
-	// The file is in the library now, so it is cataloged and described however the caller
-	// has given up on the batch; a canceled import stops between files.
+	// A canceled import stops between files: from here on this one is taken in however the
+	// caller has given up on the batch.
 	settled := context.WithoutCancel(ctx)
-	// The file's own companions land beside it before it is cataloged, so the scan reads
-	// the file as the next one would: a cue sheet carves the rip it describes, and lyrics
-	// and per-track art come in with the audio rather than at the next scan.
-	if !plan.Copy {
-		sib.Left(a.Src)
+	if err := s.store.RecordImport(settled, pending); err != nil {
+		return 0, outcome, err
 	}
-	sidecars := s.relocateSidecars(plan, a, sib)
-	var forced model.Kind
-	if a.KindForced {
-		forced = a.Kind
+	err = os.MkdirAll(pathx.Long(filepath.Dir(a.Dst)), 0o755)
+	if err != nil {
+		err = waxerr.Wrap(waxerr.CodeIO, "inbox.import", err)
+	} else {
+		err = placeFile(sp, a.Src, a.Dst, plan.Copy)
 	}
-	// The staging folder's cover is placed after the batch's audio (placeCovers).
-	opts := scan.FileOptions{Kind: forced, Album: a.Album, CoverPending: !plan.Acquired, PlaceholderCover: a.PlaceholderCover, Assign: a.Assign}
-	if a.Kind == model.KindBook {
-		opts.Position = &a.Position
+	if err != nil {
+		if derr := s.store.DropPending(settled, pending.PID); derr != nil {
+			s.log.Warn("dropping the record of a file that was not placed", "src", a.Src, "err", derr)
+		}
+		return 0, outcome, err
 	}
-	res, out, err := s.cataloger.ScanFileWith(settled, lib, a.Dst, opts)
+	outcome.Path = a.Dst
+	sidecars, err := s.catalogPlaced(settled, d, lib, a.Src, a.Dst, a.Restores, sib, &outcome)
 	if err != nil {
 		return sidecars, outcome, err
 	}
+	if err := s.store.ImportLanded(settled, pending.PID); err != nil {
+		s.log.Warn("recording that a file was cataloged", "dst", a.Dst, "err", err)
+	}
+	return sidecars, outcome, nil
+}
+
+// catalogPlaced catalogs a file that has been placed at dst from src, by the import's detail
+// of it, and fills in what that did. It returns the number of sidecars placed with the file.
+func (s *Service) catalogPlaced(ctx context.Context, d importDetail, lib *model.Library, src, dst string, restores model.PID, sib *organize.Siblings, outcome *FileOutcome) (int, error) {
+	// The file's own companions land beside it before it is cataloged, so the scan reads
+	// the file as the next one would: a cue sheet carves the rip it describes, and lyrics
+	// and per-track art come in with the audio rather than at the next scan.
+	if !d.Copy {
+		sib.Left(src)
+	}
+	sidecars := s.relocateSidecars(d.Copy, src, dst, sib)
+	res, out, err := s.cataloger.ScanFileWith(ctx, lib, dst, d.options())
+	if err != nil {
+		return sidecars, err
+	}
 	var made []model.PID
 	if out != nil {
-		outcome.ItemPID, outcome.AttachedAsCopy, outcome.filePID = out.ItemPID, out.AttachedAsCopy, out.FilePID
+		outcome.ItemPID, outcome.AttachedAsCopy, outcome.FilePID = out.ItemPID, out.AttachedAsCopy, out.FilePID
 		outcome.Verdict, outcome.Relinked, outcome.Promoted = scan.VerdictOf(out), out.Relinked, out.Promoted
-		outcome.Restores = s.restored(settled, a, out)
+		outcome.Restores = s.restored(ctx, restores, dst, out)
 		made = out.Made
 	}
 	// The scan's own result settles every fold it made, a promoted alternate's re-read
@@ -1216,18 +1306,17 @@ func (s *Service) importOne(ctx context.Context, plan *Plan, a *Action, lib *mod
 	// records none, since that item was acquired before it, and an item that stood before
 	// the file, or took one in, keeps its origin and takes from the event only what its
 	// record lacks of the same acquisition: every item the file backs but those the put
-	// made from nothing. The write outlives a cancel: the file is imported once the put
-	// commits, and nothing would record its origin later.
-	if a.Acquisition != nil && !outcome.AttachedAsCopy {
-		copyOf, err := s.store.PutAcquisitionForFile(settled, []byte(a.Dst), *a.Acquisition, made)
+	// made from nothing.
+	if d.Acquisition != nil && !outcome.AttachedAsCopy {
+		copyOf, err := s.store.PutAcquisitionForFile(ctx, []byte(dst), *d.Acquisition, made)
 		if err != nil {
-			s.log.Warn("recording acquisition provenance", "dst", a.Dst, "err", err)
+			s.log.Warn("recording acquisition provenance", "dst", dst, "err", err)
 		}
 		if copyOf != "" {
 			outcome.ItemPID, outcome.AttachedAsCopy, outcome.Verdict = copyOf, true, scan.VerdictCopy
 		}
 	}
-	return sidecars, outcome, nil
+	return sidecars, nil
 }
 
 // volumes is what the preflight asks of the filesystem: the room left under a folder,
@@ -1545,10 +1634,11 @@ func preflightPlan(plan *Plan, vol volumes) error {
 // is logged and skipped, never fatal (the audio is already in place). The same discovery
 // as organize is used, so import and organize keep one sidecar set; the directory's own
 // cover is carried by placeCovers once the batch is done.
-func (s *Service) relocateSidecars(plan *Plan, a *Action, sib *organize.Siblings) int {
+func (s *Service) relocateSidecars(asCopy bool, src, dst string, sib *organize.Siblings) int {
 	moved := 0
-	for _, m := range organize.SidecarMoves(a.Src, a.Dst, sib) {
-		switch err := fsx.MoveOrCopy(m.Src, m.Dst, plan.Copy || m.Shared); {
+	for _, m := range organize.SidecarMoves(src, dst, sib) {
+		m.Shared = m.Shared || asCopy
+		switch err := carrySidecar(m); {
 		case err == nil:
 			moved++
 		case errors.Is(err, fsx.ErrExist):

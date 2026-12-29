@@ -79,6 +79,11 @@ CREATE TABLE file (
   front_hash     TEXT,
   front_source   TEXT,
   front_stand_in TEXT NOT NULL DEFAULT '',
+  -- The name an import took the file from, below the folder it was staged in, '' for a file
+  -- under a name of its own. What a track's tags do not state is read off it, since the name
+  -- the import gave says what the file was laid out by. A file found under another name by a
+  -- scan loses it.
+  staged_name    TEXT NOT NULL DEFAULT '',
   -- The MusicBrainz release and release group the file's tags name, as its last read or a
   -- write of them found it, lower case and '' for none. They say which album a track is on
   -- whatever its artist or its folder, until an edit gives it an album of another title.

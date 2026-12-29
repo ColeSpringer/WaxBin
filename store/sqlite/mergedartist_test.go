@@ -5,7 +5,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/model"
 )
 
@@ -408,21 +407,21 @@ func TestAlbumLookupsReadEitherSpelling(t *testing.T) {
 	joint := xTrack("The X feat. Y", "Duets", "1")
 	joint.albumArt = joint.artist
 	duets := albumPIDByItem(t, st, putTrack(t, st, lib.ID, joint).ItemPID)
-	key := func(artist, title string) string {
-		return identity.AlbumKey("", identity.ReleaseGroupKey("", identity.NameKey(artist), title), 0, "/lib/"+title)
+	ask := func(artist, title string) model.AlbumAsk {
+		return model.AlbumAsk{Track: model.Track{AlbumArtist: artist, Album: title}, Path: []byte("/lib/" + title + "/9.mp3")}
 	}
-	keys := []string{key("The X", "One"), key("X", "One"), key("The X", "Two"), key("Nobody", "One"), key("X feat. Y", "Duets")}
-	got, err := st.AlbumPIDs(ctx, keys)
+	got, err := st.AlbumsLed(ctx, []model.AlbumAsk{ask("The X", "One"), ask("X", "One"), ask("The X", "Two"), ask("Nobody", "One"), ask("X feat. Y", "Duets")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	two := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE title = 'Two'"))
-	if got[keys[0]] != album || got[keys[1]] != album || got[keys[2]] != two || got[keys[3]] != "" || got[keys[4]] != duets {
-		t.Errorf("album pids = %v, want %s under both spellings of One, %s for Two and %s for Duets", got, album, two, duets)
+	for i, want := range []model.PID{album, album, two, "", duets} {
+		if got[i].PID != want {
+			t.Errorf("album %d = %+v, want %q", i, got[i], want)
+		}
 	}
-	titles, err := st.AlbumTitles(ctx, keys[1:2])
-	if err != nil || titles[keys[1]] != "One" {
-		t.Errorf("album titles = %v (err %v), want One", titles, err)
+	if got[1].Title != "One" {
+		t.Errorf("title = %q, want One", got[1].Title)
 	}
 }
 

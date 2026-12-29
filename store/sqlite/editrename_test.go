@@ -1599,7 +1599,7 @@ func TestAnAlbumWithADeletedTrackMovesWhole(t *testing.T) {
 					gone = append(gone, one)
 				}
 				for _, r := range gone {
-					if _, err := st.DetachFile(ctx, r.FilePID, model.DeletePermanent); err != nil {
+					if _, err := st.DetachFile(ctx, r.FilePID, model.ArchivePermanent, ""); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -1627,7 +1627,7 @@ func TestADeletedTrackFollowsAnOrganizedAlbum(t *testing.T) {
 	one, two := putTrack(t, st, lib.ID, xTrack("Band", "One", "1")), putTrack(t, st, lib.ID, xTrack("Band", "One", "2"))
 	album := albumPIDByItem(t, st, one.ItemPID)
 	organizeMove(t, st, "/lib/One/1.flac", "/lib/Band/One/1.flac")
-	if _, err := st.DetachFile(ctx, two.FilePID, model.DeletePermanent); err != nil {
+	if _, err := st.DetachFile(ctx, two.FilePID, model.ArchivePermanent, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "New"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
@@ -1681,7 +1681,7 @@ func TestADeletedTrackHoldsNoAlbumBack(t *testing.T) {
 			t.Parallel()
 			st, lib := entityFixture(t)
 			del := func(r *model.ScanItemResult) {
-				if _, err := st.DetachFile(ctx, r.FilePID, model.DeletePermanent); err != nil {
+				if _, err := st.DetachFile(ctx, r.FilePID, model.ArchivePermanent, ""); err != nil {
 					t.Fatal(err)
 				}
 			}

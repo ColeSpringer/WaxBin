@@ -135,22 +135,22 @@ func TestARestoreThatBringsNothingBackLeavesPurge(t *testing.T) {
 	}
 }
 
-// TestADetachArchivesUnderItsMode: a delete that bypasses the trash archives as its mode,
-// a purge of an older entry does not overwrite that, and a detach is refused a reason
-// that is not a bypass mode's.
-func TestADetachArchivesUnderItsMode(t *testing.T) {
+// TestADetachArchivesUnderItsReason: a delete that bypasses the trash archives as its mode and
+// a take-back as one. A purge of an older entry does not overwrite that, and a reason that is
+// none of theirs is refused.
+func TestADetachArchivesUnderItsReason(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for mode, want := range map[model.DeleteMode]string{model.DeletePrune: "prune", model.DeletePermanent: "permanent"} {
-		t.Run(string(mode), func(t *testing.T) {
+	for _, reason := range []model.ArchiveReason{model.ArchivePrune, model.ArchivePermanent, model.ArchiveTakenBack} {
+		t.Run(string(reason), func(t *testing.T) {
 			t.Parallel()
 			st, lib := entityFixture(t)
 			r := putTrack(t, st, lib.ID, trackSpec{path: "/lib/a.mp3", essence: "ad1", content: "ad1c", title: "A", artist: "A"})
-			if _, err := st.DetachFile(ctx, r.FilePID, mode); err != nil {
+			if _, err := st.DetachFile(ctx, r.FilePID, reason, ""); err != nil {
 				t.Fatalf("DetachFile: %v", err)
 			}
-			if got := archiveReason(t, st, r.ItemPID); got != want {
-				t.Errorf("reason = %q, want %q", got, want)
+			if got := archiveReason(t, st, r.ItemPID); got != string(reason) {
+				t.Errorf("reason = %q, want %q", got, reason)
 			}
 		})
 	}
@@ -162,7 +162,7 @@ func TestADetachArchivesUnderItsMode(t *testing.T) {
 		p1 := putBookPart(t, st, lib.ID, realFile(t, filepath.Join(dir, "p1.m4b")), "bk", "e1", 0)
 		p2 := putBookPart(t, st, lib.ID, realFile(t, filepath.Join(dir, "p2.m4b")), "bk", "e2", 1)
 		t1 := trashFile(t, st, p1.FilePID)
-		if _, err := st.DetachFile(ctx, p2.FilePID, model.DeletePrune); err != nil {
+		if _, err := st.DetachFile(ctx, p2.FilePID, model.ArchivePrune, ""); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.DeleteTrashRow(ctx, t1); err != nil {
@@ -173,13 +173,13 @@ func TestADetachArchivesUnderItsMode(t *testing.T) {
 		}
 	})
 
-	for _, mode := range []model.DeleteMode{"", model.DeleteTrash, "bogus"} {
-		t.Run("refused "+string(mode), func(t *testing.T) {
+	for _, reason := range []model.ArchiveReason{"", model.ArchiveTrash, "bogus"} {
+		t.Run("refused "+string(reason), func(t *testing.T) {
 			t.Parallel()
 			st, lib := entityFixture(t)
 			r := putTrack(t, st, lib.ID, trackSpec{path: "/lib/a.mp3", essence: "ad2", content: "ad2c", title: "A", artist: "A"})
-			if _, err := st.DetachFile(ctx, r.FilePID, mode); !waxerr.Is(err, waxerr.CodeInvalid) {
-				t.Fatalf("DetachFile with %q: err = %v, want CodeInvalid", mode, err)
+			if _, err := st.DetachFile(ctx, r.FilePID, reason, ""); !waxerr.Is(err, waxerr.CodeInvalid) {
+				t.Fatalf("DetachFile with %q: err = %v, want CodeInvalid", reason, err)
 			}
 			if s := itemState(t, st, r.ItemPID); s != "present" {
 				t.Errorf("item = %s after a refused detach, want present", s)
@@ -296,7 +296,7 @@ func TestTheReasonIsAQueryField(t *testing.T) {
 	st, lib := entityFixture(t)
 	trashed := trashOneFile(t, st, lib.ID, "/lib/a.mp3", "qf1")
 	pruned := putTrack(t, st, lib.ID, trackSpec{path: "/lib/b.mp3", essence: "qf2", content: "qf2c", title: "B", artist: "A"})
-	if _, err := st.DetachFile(context.Background(), pruned.FilePID, model.DeletePrune); err != nil {
+	if _, err := st.DetachFile(context.Background(), pruned.FilePID, model.ArchivePrune, ""); err != nil {
 		t.Fatal(err)
 	}
 	putTrack(t, st, lib.ID, trackSpec{path: "/lib/c.mp3", essence: "qf3", content: "qf3c", title: "C", artist: "A"})
@@ -323,7 +323,7 @@ func TestAPlanGoneBeforeItsFinishFinishesNothing(t *testing.T) {
 	if err := st.rdb().QueryRowContext(ctx, "SELECT id FROM file WHERE pid = ?", string(r.FilePID)).Scan(&fileID); err != nil {
 		t.Fatal(err)
 	}
-	p := pendingTrash{pid: string(model.NewPID()), fileID: sql.NullInt64{Int64: fileID, Valid: true}}
+	p := pendingFile{pid: string(model.NewPID()), fileID: sql.NullInt64{Int64: fileID, Valid: true}}
 	if err := st.writeTx(ctx, func(tx *sql.Tx) error { return finishPendingTrashTx(ctx, tx, p) }); err != nil {
 		t.Fatalf("finish: %v", err)
 	}

@@ -109,14 +109,21 @@ CREATE TABLE trash_item (
 ) WITHOUT ROWID;
 CREATE INDEX trash_item_pid ON trash_item(item_pid);
 
--- The item each audio of a removed library backed (RemoveLibrary), of the kind it was. A
--- scan reading a file no row holds looks here after the trash (FileStanding), so a file read
--- again under the root added back keeps its item's kind lock; a file of the audio cataloged
--- again drops the row.
+-- The item each audio backed when its file last left the catalog: deleted, taken back or gone
+-- with its library. An item is found by its key, which a recording id in the tags changes, so a
+-- file of the audio brought in again under other tags finds an archived item here
+-- (archivedItemTx), and a scan reading one no row holds looks here after the trash
+-- (FileStanding), so it keeps that item's kind lock. path and staged_name are the file's, for
+-- one that comes back where it was. taken_back marks one its host took out of the library as
+-- never imported, which stands for its item no more. A file of the audio cataloged again drops
+-- the row.
 CREATE TABLE removed_file (
   essence_hash TEXT    PRIMARY KEY,
   item_id      INTEGER NOT NULL REFERENCES playable_item(id) ON DELETE CASCADE,
-  item_kind    TEXT    NOT NULL
+  item_kind    TEXT    NOT NULL,
+  path         BLOB    NOT NULL,
+  staged_name  TEXT    NOT NULL DEFAULT '',
+  taken_back   INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE INDEX removed_file_item ON removed_file(item_id);
 
@@ -133,29 +140,36 @@ CREATE TABLE gone_release_value (
 ) WITHOUT ROWID;
 CREATE INDEX gone_release_value_item ON gone_release_value(item_id);
 
--- A trash move written before the file is moved, holding everything its trash row needs,
--- so an open after a crash between the move and the catalog write can finish or drop it.
-CREATE TABLE trash_pending (
-  pid           TEXT    PRIMARY KEY,          -- the trash row's pid once it lands
-  file_id       INTEGER REFERENCES file(id) ON DELETE SET NULL,
-  item_pid      TEXT    NOT NULL,
-  item_kind     TEXT    NOT NULL,
+-- A file's move, copy or removal written before the disk changes, holding what it takes to
+-- finish it, so an open after a crash can finish it or drop it. The store settles a trash
+-- move, a take-back and a delete; finishing an import means cataloging its file, which the
+-- facade does.
+CREATE TABLE file_pending (
+  pid           TEXT    PRIMARY KEY,          -- a trash move's is the trash row's once it lands
+  kind          TEXT    NOT NULL,             -- model.PendingKind: trash|take-back|delete|import
+  file_id       INTEGER REFERENCES file(id) ON DELETE SET NULL,  -- NULL for an import, whose file has no row yet
+  item_pid      TEXT    NOT NULL DEFAULT '',
+  item_kind     TEXT    NOT NULL DEFAULT '',
   library_id    INTEGER NOT NULL REFERENCES library(id) ON DELETE CASCADE,
-  orig_path     BLOB    NOT NULL,
+  orig_path     BLOB    NOT NULL,             -- where the file is, for an import where it was staged
   orig_display  TEXT    NOT NULL,
-  essence_hash  TEXT    NOT NULL,
-  size          INTEGER NOT NULL,
-  trash_path    BLOB    NOT NULL,
-  trash_display TEXT    NOT NULL,
-  reason        TEXT    NOT NULL,
+  dst_path      BLOB    NOT NULL,             -- where it goes, empty for a delete
+  dst_display   TEXT    NOT NULL,
+  essence_hash  TEXT    NOT NULL DEFAULT '',
+  size          INTEGER NOT NULL DEFAULT 0,
+  reason        TEXT    NOT NULL DEFAULT '',  -- a trash row's reason, else what the item is archived as
   job_pid       TEXT,
+  batch_id      INTEGER REFERENCES import_batch(id) ON DELETE CASCADE,  -- an import's
+  detail        TEXT    NOT NULL DEFAULT '',  -- an import's JSON of how its file is cataloged
+  done          INTEGER NOT NULL DEFAULT 0,   -- an import whose file is cataloged; the row goes with the batch's end
   created_at    INTEGER NOT NULL
 );
--- The items a pending move's file backed when it was planned, each with its window as
+CREATE INDEX file_pending_batch ON file_pending(batch_id) WHERE batch_id IS NOT NULL;
+-- The items a pending trash move's file backed when it was planned, each with its window as
 -- trash_item holds it, which the trash_item rows take from a recovery that finds the file
 -- row gone.
-CREATE TABLE trash_pending_item (
-  pending_pid  TEXT NOT NULL REFERENCES trash_pending(pid) ON DELETE CASCADE,
+CREATE TABLE file_pending_item (
+  pending_pid  TEXT NOT NULL REFERENCES file_pending(pid) ON DELETE CASCADE,
   item_pid     TEXT NOT NULL,
   start_frames INTEGER,
   end_frames   INTEGER,

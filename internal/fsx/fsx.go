@@ -5,7 +5,9 @@
 package fsx
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -61,7 +63,13 @@ func MoveOrCopy(src, dst string, asCopy bool) error {
 // (ErrExist) and is long-path-safe on Windows. A dst that is src's own entry under a
 // name differing only by case or Unicode form (a rename on a filesystem that matches
 // names without regard to either) is respelled in place instead.
-func Move(src, dst string) error {
+func Move(src, dst string) error { return MoveIf(src, dst, nil) }
+
+// MoveIf is Move for a source something else may write to meanwhile: across filesystems,
+// still is asked once the copy is made and before the source is removed, and an error from it
+// leaves the source, takes the copy back and is returned. A rename moves whatever stands there,
+// so still is not asked.
+func MoveIf(src, dst string, still func() error) error {
 	if err := ensureAbsent(dst); err != nil {
 		if errors.Is(err, ErrExist) && spelledAlike(src, dst) {
 			return respellEntry(osFolders{}, filepath.Dir(dst), filepath.Base(dst), true)
@@ -73,11 +81,23 @@ func Move(src, dst string) error {
 	}
 	if err := os.Rename(pathx.Long(src), pathx.Long(dst)); err != nil {
 		if crossDevice(err) {
-			return copyThenRemove(src, dst, func(p string) error { return os.Remove(pathx.Long(p)) })
+			return copyThenRemove(src, dst, removeIf(src, still))
 		}
 		return err
 	}
 	return nil
+}
+
+// removeIf is the removal of a copied move's files, asking still ahead of the source's.
+func removeIf(src string, still func() error) func(string) error {
+	return func(p string) error {
+		if p == src && still != nil {
+			if err := still(); err != nil {
+				return err
+			}
+		}
+		return os.Remove(pathx.Long(p))
+	}
 }
 
 // Copy copies src to a fresh dst (ErrExist if it exists), creating dst's parent,
@@ -91,6 +111,9 @@ func Copy(src, dst string) error {
 	}
 	return copyContents(src, dst)
 }
+
+// Remove removes the file at path. Long-path-safe.
+func Remove(path string) error { return os.Remove(pathx.Long(path)) }
 
 // ensureAbsent returns ErrExist if dst is present, nil if it is absent, or the
 // stat error otherwise.
@@ -422,9 +445,24 @@ func copyThenRemove(src, dst string, remove func(string) error) error {
 	return err
 }
 
-// copyContents copies src to dst with O_EXCL (so it never clobbers even if a racing
-// writer beat the ensureAbsent check), preserves the source mode, fsyncs, and
-// removes a partial dst on any failure so a failed move leaves no stray bytes.
+// partPrefix starts the names files are copied under until they are whole (PartOf).
+const partPrefix = ".waxbin-part-"
+
+// PartOf is where a copy to dst is written until it is whole, a name of its own in dst's
+// folder, so that what stands at dst is never a piece of a file. One a crash cut off stays
+// there until the next copy to dst, a recovery (RemovePart) or a prune takes it, and it is junk to
+// everything else (IsJunk).
+func PartOf(dst string) string {
+	sum := sha256.Sum256([]byte(filepath.Base(dst)))
+	return filepath.Join(filepath.Dir(dst), partPrefix+hex.EncodeToString(sum[:8]))
+}
+
+// RemovePart removes what a copy to dst that was cut off left of it.
+func RemovePart(dst string) { _ = os.Remove(pathx.Long(PartOf(dst))) }
+
+// copyContents copies src to dst, preserving the source mode and fsyncing. The bytes are
+// written beside dst (PartOf) and take its name once they are whole, never over a file that
+// came to stand there meanwhile (ErrExist). A copy that fails leaves nothing.
 func copyContents(src, dst string) error {
 	in, err := os.Open(pathx.Long(src))
 	if err != nil {
@@ -435,26 +473,66 @@ func copyContents(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	out, err := os.OpenFile(pathx.Long(dst), os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+	part := PartOf(dst)
+	RemovePart(dst)
+	out, err := os.OpenFile(pathx.Long(part), os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
 	if err != nil {
 		return err
 	}
-	ok := false
-	defer func() {
-		if !ok {
-			_ = out.Close()
-			_ = os.Remove(pathx.Long(dst))
-		}
-	}()
+	defer RemovePart(dst)
 	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
 		return err
 	}
 	if err := out.Sync(); err != nil {
+		_ = out.Close()
 		return err
 	}
 	if err := out.Close(); err != nil {
 		return err
 	}
-	ok = true
-	return nil
+	// A link takes a free name or none. A filesystem without links (exFAT, some shares) is
+	// asked whether the name is free and then renames, as a move does.
+	switch err := os.Link(pathx.Long(part), pathx.Long(dst)); {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrExist):
+		return ErrExist
+	}
+	if err := ensureAbsent(dst); err != nil {
+		return err
+	}
+	return os.Rename(pathx.Long(part), pathx.Long(dst))
+}
+
+// CopyOfStart reports whether copied holds orig's bytes or the start of them, reading the
+// two side by side.
+func CopyOfStart(orig, copied string) (bool, error) {
+	a, err := os.Open(pathx.Long(orig))
+	if err != nil {
+		return false, err
+	}
+	defer a.Close()
+	b, err := os.Open(pathx.Long(copied))
+	if err != nil {
+		return false, err
+	}
+	defer b.Close()
+	bufA, bufB := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		nb, errB := io.ReadFull(b, bufB)
+		na, errA := io.ReadFull(a, bufA[:nb])
+		if errA != nil && !errors.Is(errA, io.ErrUnexpectedEOF) && !errors.Is(errA, io.EOF) {
+			return false, errA
+		}
+		if na < nb || !bytes.Equal(bufA[:na], bufB[:nb]) {
+			return false, nil
+		}
+		switch {
+		case errors.Is(errB, io.EOF) || errors.Is(errB, io.ErrUnexpectedEOF):
+			return true, nil
+		case errB != nil:
+			return false, errB
+		}
+	}
 }

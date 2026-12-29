@@ -16,6 +16,7 @@ import (
 // removed from the catalog.
 type detachedFile struct {
 	id        int64
+	since     int64 // when the catalog first saw the file
 	libraryID sql.NullInt64
 	path      []byte
 	display   string
@@ -30,58 +31,10 @@ type detachedFile struct {
 	// edges is the edge the file held on each item it backed (each track of a rip), for
 	// the journal's trash_item rows.
 	edges map[int64]lostEdge
-	// promoted lists the alternates that took the file's place.
+	// promoted lists the alternates that took the file's place, and archived says an item was
+	// left with no file.
 	promoted []model.PromotedFile
-}
-
-// PlanTrash records a trash move before the file moves: everything the journal row will
-// hold, read from the file's row as it stands, under the pid the row will take. An open
-// after a crash between the move and TrashFile settles the record (recoverTrash). The
-// record covers the file alone: its sidecars and its folder's companions go by the run's
-// own reckoning, so a recovered move leaves them where the crash did. It is as durable as
-// any write here: the WAL at synchronous NORMAL keeps it through a process crash, while a
-// power cut can lose the last writes, this one among them.
-func (s *Store) PlanTrash(ctx context.Context, in model.TrashPending) error {
-	const op = "store.PlanTrash"
-	return s.writeTx(ctx, func(tx *sql.Tx) error {
-		var id int64
-		err := tx.QueryRowContext(ctx, "SELECT id FROM file WHERE pid = ?", string(in.FilePID)).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return waxerr.New(waxerr.CodeNotFound, op, "no such file: "+string(in.FilePID))
-		}
-		if err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-		itemPID, itemKind, err := journalItemTx(ctx, tx, id)
-		if err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO trash_pending
-			(pid, file_id, item_pid, item_kind, library_id, orig_path, orig_display, essence_hash, size,
-			 trash_path, trash_display, reason, job_pid, created_at)
-			SELECT ?, id, ?, ?, library_id, path, display_path, COALESCE(essence_hash, ''), size, ?, ?, ?, NULLIF(?, ''), ?
-			FROM file WHERE id = ?`,
-			string(in.PID), string(itemPID), itemKind, in.TrashPath, in.TrashDisplay, reasonOr(in.Reason),
-			string(in.JobPID), nowNS(), id)
-		if err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-		edges, _, err := itemLostEdgesTx(ctx, tx, id, "")
-		if err == nil {
-			err = recordTrashItemsTx(ctx, tx, "trash_pending_item", "pending_pid", string(in.PID), edges)
-		}
-		return waxerr.Wrap(waxerr.CodeIO, op, err)
-	})
-}
-
-// AbortTrash drops the record of a trash move that did not happen. A missing record is
-// no error.
-func (s *Store) AbortTrash(ctx context.Context, pid model.PID) error {
-	const op = "store.AbortTrash"
-	return s.writeTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "DELETE FROM trash_pending WHERE pid = ?", string(pid))
-		return waxerr.Wrap(waxerr.CodeIO, op, err)
-	})
+	archived bool
 }
 
 // TrashFile drops a file's catalog row (after the file has been moved into the
@@ -100,7 +53,7 @@ func (s *Store) TrashFile(ctx context.Context, in model.TrashFileInput) (*model.
 		if err != nil {
 			return err
 		}
-		res.Promoted = d.promoted
+		res.Promoted, res.Archived = d.promoted, d.archived
 		r, err := tx.ExecContext(ctx, `INSERT INTO trash
 			(pid, library_id, item_pid, item_kind, orig_path, orig_display, trash_path, trash_display, essence_hash, reason, size, trashed_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -116,7 +69,7 @@ func (s *Store) TrashFile(ctx context.Context, in model.TrashFileInput) (*model.
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM trash_pending WHERE pid = ?", string(res.TrashPID))
+		_, err = tx.ExecContext(ctx, "DELETE FROM file_pending WHERE pid = ?", string(res.TrashPID))
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	})
 	if err != nil {
@@ -125,23 +78,26 @@ func (s *Store) TrashFile(ctx context.Context, in model.TrashFileInput) (*model.
 	return res, nil
 }
 
-// DetachFile drops a file's catalog row without an undo journal, for a delete in a mode
-// that bypasses the trash (prune or permanent; the caller removes the file from disk,
-// and any other mode is refused). The logical item is preserved like TrashFile's,
-// archived as the mode.
-func (s *Store) DetachFile(ctx context.Context, filePID model.PID, mode model.DeleteMode) (*model.DetachResult, error) {
+// DetachFile drops a file's catalog row without an undo journal, for a delete that bypasses
+// the trash or a take-back, whose file has left the disk or the library already, and with it
+// the pending row that was recorded under (RecordPending), empty for none. The logical item is
+// preserved like TrashFile's, archived as reason, which is one of those three.
+func (s *Store) DetachFile(ctx context.Context, filePID model.PID, reason model.ArchiveReason, pending model.PID) (*model.DetachResult, error) {
 	const op = "store.DetachFile"
-	if !mode.BypassesTrash() {
-		return nil, waxerr.New(waxerr.CodeInvalid, op, fmt.Sprintf("a detach is for a delete that bypasses the trash, not %q", mode))
+	switch reason {
+	case model.ArchivePrune, model.ArchivePermanent, model.ArchiveTakenBack:
+	default:
+		return nil, waxerr.New(waxerr.CodeInvalid, op, fmt.Sprintf("a detach is for a delete that bypasses the trash or a take-back, not %q", reason))
 	}
 	res := &model.DetachResult{}
 	err := s.writeTx(ctx, func(tx *sql.Tx) error {
-		d, err := detachFileTx(ctx, tx, filePID, mode.ArchiveReason(), op)
+		d, err := detachFileTx(ctx, tx, filePID, reason, op)
 		if err != nil {
 			return err
 		}
-		res.Promoted = d.promoted
-		return nil
+		res.Promoted, res.Archived = d.promoted, d.archived
+		_, err = tx.ExecContext(ctx, "DELETE FROM file_pending WHERE pid = ?", string(pending))
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	})
 	if err != nil {
 		return nil, err
@@ -171,7 +127,7 @@ func detachFileTx(ctx context.Context, tx *sql.Tx, filePID model.PID, reason mod
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	d.promoted = b.promoted
+	d.promoted, d.archived = b.promoted, b.archived > 0
 	return d, nil
 }
 
@@ -180,6 +136,7 @@ func detachFileTx(ctx context.Context, tx *sql.Tx, filePID model.PID, reason mod
 // with no file is archived as reason.
 type detachBatch struct {
 	reason   model.ArchiveReason
+	since    int64 // when the first of the files came in
 	affected *affectedRollups
 	items    []int64 // the items the files backed, in the order first met
 	touched  map[int64]bool
@@ -199,9 +156,12 @@ func (b *detachBatch) detachTx(ctx context.Context, tx *sql.Tx, fileID int64) (*
 	d := detachedFile{id: fileID}
 	var pid model.PID
 	if err := tx.QueryRowContext(ctx,
-		"SELECT pid, library_id, path, display_path, size, essence_hash FROM file WHERE id = ?", fileID).
-		Scan(&pid, &d.libraryID, &d.path, &d.display, &d.size, &d.essence); err != nil {
+		"SELECT pid, library_id, path, display_path, size, essence_hash, first_seen FROM file WHERE id = ?", fileID).
+		Scan(&pid, &d.libraryID, &d.path, &d.display, &d.size, &d.essence, &d.since); err != nil {
 		return nil, err
+	}
+	if b.since == 0 || d.since < b.since {
+		b.since = d.since
 	}
 
 	// Every item linked to this file with the edge it holds, and the one the journal
@@ -219,11 +179,10 @@ func (b *detachBatch) detachTx(ctx context.Context, tx *sql.Tx, fileID int64) (*
 	if err := valuesGoneTx(ctx, tx, d.id, d.itemPID); err != nil {
 		return nil, err
 	}
-	if b.reason == model.ArchiveRootRemoved && d.itemPID != "" && d.essence.String != "" {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO removed_file(essence_hash, item_id, item_kind)
-			SELECT ?, id, kind FROM playable_item WHERE pid = ?
-			ON CONFLICT(essence_hash) DO UPDATE SET item_id = excluded.item_id, item_kind = excluded.item_kind`,
-			d.essence.String, string(d.itemPID)); err != nil {
+	if d.itemPID != "" && d.essence.String != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO removed_file(essence_hash, item_id, item_kind, path, staged_name, taken_back)
+			SELECT f.essence_hash, pi.id, pi.kind, f.path, f.staged_name, ? FROM file f JOIN playable_item pi ON pi.pid = ? WHERE f.id = ?`,
+			b.reason == model.ArchiveTakenBack, string(d.itemPID), d.id); err != nil {
 			return nil, err
 		}
 	}
@@ -249,6 +208,12 @@ func (b *detachBatch) detachTx(ctx context.Context, tx *sql.Tx, fileID int64) (*
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM file WHERE id = ?", d.id); err != nil {
 		return nil, err
+	}
+	// A file taken back is as it was before the import, whose host named its book.
+	if b.reason == model.ArchiveTakenBack {
+		if err := dropPriorAssignedTx(ctx, tx, "", d.essence.String); err != nil {
+			return nil, err
+		}
 	}
 	for _, iid := range itemIDs {
 		has, err := itemHasAnyFile(ctx, tx, iid)
@@ -327,6 +292,11 @@ func (b *detachBatch) settleTx(ctx context.Context, tx *sql.Tx) error {
 			string(model.StateArchived), string(b.reason), now, iid); err != nil {
 			return err
 		}
+		if b.reason == model.ArchiveTakenBack {
+			if err := forgetImportTx(ctx, tx, iid, b.since); err != nil {
+				return err
+			}
+		}
 		if err := appendItemUpdateTx(ctx, tx, iid); err != nil {
 			return err
 		}
@@ -342,6 +312,27 @@ func (b *detachBatch) settleTx(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+// forgetImportTx takes from an item what it was given since its file came in, for one its host
+// takes back as never imported: the values edited or looked up and their locks, its lyrics,
+// covers and origin, and the hold of an album somebody put it on. What it had from before that,
+// deleted once and brought back, stays, as its plays, stars and list places do. The columns
+// follow the tags when the audio is imported again.
+func forgetImportTx(ctx context.Context, tx *sql.Tx, itemID, since int64) error {
+	for _, q := range []string{
+		"DELETE FROM field_provenance WHERE item_id = ?1 AND updated_at >= ?2",
+		"DELETE FROM lyrics WHERE item_id = ?1 AND updated_at >= ?2",
+		"DELETE FROM acquisition WHERE item_id = ?1 AND acquired_at >= ?2",
+		"DELETE FROM art_map WHERE entity_type = 'track' AND entity_id = ?1 AND updated_at >= ?2",
+		"DELETE FROM entity_enrichment WHERE entity_type IN ('book', 'lyrics', 'fields') AND entity_id = ?1 AND enriched_at >= ?2",
+	} {
+		if _, err := tx.ExecContext(ctx, q, itemID, since); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE track SET album_held = 0, held_own_id = '', held_key = '', ids_off = 0 WHERE item_id = ? AND album_held = 1", itemID)
+	return err
 }
 
 // openingEdgeOrder orders a file's edges (alias itf) so the first is on the item the file

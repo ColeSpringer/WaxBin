@@ -4,10 +4,12 @@ import (
 	"cmp"
 	"context"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/colespringer/waxbin/identity"
+	"github.com/colespringer/waxbin/internal/pathx"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/organize"
 	"github.com/colespringer/waxbin/scan"
@@ -17,10 +19,14 @@ import (
 // landed, so a track tagged a year or a spelling apart from the rest lands in its album's
 // folder: each artist under the name the catalog keeps for it, else the first spelling the
 // import carries, and each staged album under the year its tracks give together
-// (model.AlbumYear) and the title of the album the catalog holds at its destination, else
-// its first track's. A staged album is what the scan would key as one if the files stayed
-// where they are staged, so two releases of one name staged in folders of their own keep
-// their own years.
+// (model.AlbumYear) and its first track's title. A staged album is what the scan would key as
+// one if the files stayed where they are staged, so two releases of one name staged in
+// folders of their own keep their own years; files a host handed over lie wherever it keeps
+// them, so those go by their names and ids, parted where they are two albums of one name
+// (partNamesakes). A track that joins an album the catalog holds (Store.AlbumsLed) is laid out as
+// the files beside it are, by that album's title and year, and where a host gave it names (Place)
+// by its album artist and compilation flag too, in the folder the album's songs lie in: once
+// the host has written the names, they and the folder are what puts the song on the album.
 func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged, spelling map[string]string) error {
 	var tracks []*staged
 	for _, f := range files {
@@ -35,7 +41,11 @@ func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged,
 	groups := map[string][]*staged{}
 	var order []string
 	for _, f := range tracks {
-		album := identity.AlbumKey(f.tags.MBReleaseID, releaseGroupKey(f.tags), 0, identity.AlbumFolder(stagingRoot(req.Source, f.Src), f.Src))
+		folder := ""
+		if !req.Acquired {
+			folder = identity.AlbumFolder(stagingRoot(req.Source, f.Src), f.Src)
+		}
+		album := identity.AlbumKey(f.tags.MBReleaseID, releaseGroupKey(f.tags), 0, folder)
 		if album == "" {
 			continue
 		}
@@ -44,6 +54,18 @@ func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged,
 			order = append(order, key)
 		}
 		groups[key] = append(groups[key], f)
+	}
+	if req.Acquired {
+		for _, key := range slices.Clone(order) {
+			for i, part := range partNamesakes(req, groups[key]) {
+				if i == 0 {
+					groups[key] = part
+					continue
+				}
+				k := key + "\x00" + strconv.Itoa(i)
+				groups[k], order = part, append(order, k)
+			}
+		}
 	}
 	views := make(map[*staged]*model.ItemView, len(tracks))
 	for _, f := range tracks {
@@ -71,38 +93,66 @@ func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged,
 		}
 	}
 
-	// The album the catalog holds where a staged album lands names it; the folder in its
-	// key folds case and accents, so the staged spelling finds it.
-	dest := map[*staged]string{}
-	var albums []string
-	for _, key := range order {
-		for _, f := range groups[key] {
-			rel, err := organize.RenderRelPath(f.prof, views[f])
-			if err != nil {
-				continue
+	standing, err := s.albumsLed(ctx, tracks, views)
+	if err != nil {
+		return err
+	}
+	folder := map[*staged]string{} // where the album a host placed the file on lies
+	beside := map[*staged]*model.ItemView{}
+	var joining []*staged
+	for i, f := range tracks {
+		al := standing[i]
+		if al.PID == "" {
+			continue
+		}
+		f.AlbumPID, f.AlbumTitle, f.AlbumArtist, f.AlbumYear, f.AlbumCompilation = al.PID, al.Title, al.AlbumArtist, al.Year, al.Compilation
+		f.AlbumArtists = al.AlbumArtists
+		v := *views[f]
+		v.Album, v.Year = al.Title, al.Year
+		// A host writes the album artist the plan gives it. Without one the file keeps its own, which
+		// is what an organize files it by.
+		if f.at != nil {
+			v.AlbumArtist, v.Compilation = cmp.Or(al.AlbumArtist, v.AlbumArtist), al.Compilation
+		}
+		if !al.InFolder {
+			views[f] = &v
+			if f.at != nil {
+				folder[f] = al.Folder
 			}
-			root := string(f.Library.Root)
-			if k := identity.AlbumKey(f.tags.MBReleaseID, releaseGroupKey(f.tags), 0, identity.AlbumFolder(root, filepath.Join(root, rel))); k != "" {
-				dest[f] = k
-				albums = append(albums, k)
+			continue
+		}
+		beside[f] = &v
+		joining = append(joining, f)
+	}
+	// An album found by the folder the file would land in is left by a file laid out in
+	// another, as one is where the album has been given a year or a title its files have not been
+	// moved by yet. The file then goes where the album was found.
+	for _, partly := range []bool{false, true} {
+		for _, f := range joining {
+			if partly {
+				v := *views[f]
+				v.Album = beside[f].Album
+				beside[f] = &v
 			}
 		}
-	}
-	titles, err := s.store.AlbumTitles(ctx, albums)
-	if err != nil {
-		return err
-	}
-	pids, err := s.store.AlbumPIDs(ctx, albums)
-	if err != nil {
-		return err
+		landing, err := s.albumsLed(ctx, joining, beside)
+		if err != nil {
+			return err
+		}
+		var apart []*staged
+		for i, f := range joining {
+			if landing[i].PID == f.AlbumPID {
+				views[f] = beside[f]
+			} else {
+				apart = append(apart, f)
+			}
+		}
+		joining = apart
 	}
 	for _, f := range tracks {
-		f.AlbumPID = pids[dest[f]]
 		view := views[f]
-		if title := titles[dest[f]]; title != "" {
-			view.Album = title
-		}
-		if view.Year == f.tags.Year && view.Album == f.tags.Album && view.AlbumArtist == scan.AlbumFiledUnder(f.tags) && view.Artist == scan.TrackArtist(f.tags) {
+		if view.Year == f.tags.Year && view.Album == f.tags.Album && view.AlbumArtist == scan.AlbumFiledUnder(f.tags) &&
+			view.Artist == scan.TrackArtist(f.tags) && view.Compilation == f.tags.Compilation && folder[f] == "" {
 			continue
 		}
 		rel, err := organize.RenderRelPath(f.prof, view)
@@ -110,9 +160,104 @@ func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged,
 			f.Refuse(OutcomeQuarantine, HoldNoDestination, "no destination: "+err.Error(), nil)
 			continue
 		}
+		root := string(f.Library.Root)
+		if at := folder[f]; at != "" && pathx.CollisionKey(identity.AlbumFolder(root, filepath.Join(root, rel))) != pathx.CollisionKey(at) {
+			rel = pathx.RelUnder(root, filepath.Join(at, filepath.Base(rel)))
+		}
 		f.rel, f.RelDst = rel, rel
 	}
 	return nil
+}
+
+// partNamesakes parts the files of one name into the albums they are of, since a disc has one
+// song at each number: two self-titled records, say, handed over as one upload. The files of a
+// folder with no such clash stay together, any others go by the year each states, and those of
+// one year are one album. The larger albums come first, and what is left, a song or a folder
+// dated apart by a reissue, joins the first that has its numbers free.
+func partNamesakes(req Request, files []*staged) [][]*staged {
+	clash := func(a, b []*staged) bool {
+		held := map[[2]int][]string{}
+		for _, f := range a {
+			at := [2]int{f.tags.DiscNo, f.tags.TrackNo}
+			held[at] = append(held[at], identity.TitleKey(f.tags.Title))
+		}
+		return slices.ContainsFunc(b, func(f *staged) bool {
+			return f.tags.TrackNo > 0 && slices.ContainsFunc(held[[2]int{f.tags.DiscNo, f.tags.TrackNo}],
+				func(title string) bool { return title != identity.TitleKey(f.tags.Title) })
+		})
+	}
+	if !clash(files, files) {
+		return [][]*staged{files}
+	}
+	var folders []string
+	in := map[string][]*staged{}
+	for _, f := range files {
+		dir := identity.AlbumFolder(stagingRoot(req.Source, f.Src), f.Src)
+		if in[dir] == nil {
+			folders = append(folders, dir)
+		}
+		in[dir] = append(in[dir], f)
+	}
+	var years []int
+	of := map[int][]*staged{}
+	add := func(year int, files ...*staged) {
+		if of[year] == nil {
+			years = append(years, year)
+		}
+		of[year] = append(of[year], files...)
+	}
+	for _, dir := range folders {
+		if together := in[dir]; !clash(together, together) {
+			stated := make([]int, len(together))
+			for i, f := range together {
+				stated[i] = f.tags.Year
+			}
+			add(model.AlbumYear(stated), together...)
+			continue
+		}
+		for _, f := range in[dir] {
+			add(f.tags.Year, f)
+		}
+	}
+	slices.SortStableFunc(years, func(a, b int) int { return cmp.Compare(len(of[b]), len(of[a])) })
+	var albums [][]*staged
+	for _, year := range years {
+		i := slices.IndexFunc(albums, func(al []*staged) bool { return !clash(al, of[year]) })
+		if i < 0 {
+			albums = append(albums, of[year])
+		} else {
+			albums[i] = append(albums[i], of[year]...)
+		}
+	}
+	return albums
+}
+
+// albumsLed asks which album each track would join laid out by its view, the zero one for a track
+// of no album or none that renders.
+func (s *Service) albumsLed(ctx context.Context, tracks []*staged, views map[*staged]*model.ItemView) ([]model.StandingAlbum, error) {
+	out := make([]model.StandingAlbum, len(tracks))
+	var asks []model.AlbumAsk
+	var of []int
+	for i, f := range tracks {
+		rel, err := organize.RenderRelPath(f.prof, views[f])
+		if err != nil {
+			continue
+		}
+		ask := model.AlbumAsk{Track: scan.TrackFromTags(f.tags), Path: []byte(filepath.Join(string(f.Library.Root), rel))}
+		if f.at != nil {
+			ask.PID, ask.Given = f.at.AlbumPID, strings.TrimSpace(f.at.ReleaseID) != ""
+			ask.Named = strings.TrimSpace(f.at.Album) != "" || len(f.at.AlbumArtists) > 0
+		}
+		asks, of = append(asks, ask), append(of, i)
+	}
+	led, err := s.store.AlbumsLed(ctx, asks)
+	if err != nil {
+		return nil, err
+	}
+	for i, al := range led {
+		out[of[i]] = al
+	}
+	return out, nil
 }
 
 // anyUnit is the unit of a refused file no tag could be read from: whatever unit it belongs
@@ -120,9 +265,10 @@ func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged,
 const anyUnit = "*"
 
 // planUnits gives the files of a plan that holds units the unit each lands with, whether it
-// imports or was refused before it had a destination: a track its album, by its album title
-// alone, so the tracks of one album share it however fully each is tagged and wherever a
-// host handed each over from; a refused book part its book, unless it is a copy or another
+// imports or was refused before it had a destination: a track its album, by the album or the
+// release its host placed it by (Place), else by its album title alone, so the tracks of one
+// album share it however fully each is tagged and wherever a host handed each over from; a
+// refused book part its book, unless it is a copy or another
 // encoding of one of the book's parts (copyOfPart), which holds nothing as a copy of a part
 // never does; a refused file no tag could be read from anyUnit. An importable book part has
 // its book's unit from the numbering, which runs first.
@@ -133,7 +279,10 @@ func (s *Service) planUnits(ctx context.Context, files []*staged) {
 		case f.Code == HoldUnreadable:
 			f.Unit = anyUnit
 		case f.Kind == model.KindTrack:
-			if album := identity.TitleKey(albumTitle(f.tags)); album != "" {
+			given := f.at != nil && (f.at.AlbumPID != "" || strings.TrimSpace(f.at.ReleaseID) != "")
+			if given && f.at.AlbumPID != "" {
+				f.Unit = "album\x00pid:" + string(f.at.AlbumPID)
+			} else if album := identity.TitleKey(albumTitle(f.tags)); album != "" && !given {
 				f.Unit = "album\x00" + album
 			} else if id := strings.TrimSpace(f.tags.MBReleaseID); id != "" {
 				f.Unit = "album\x00mbid:" + strings.ToLower(id)

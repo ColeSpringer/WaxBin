@@ -71,7 +71,7 @@ func TestDetachFilePreservesPlayState(t *testing.T) {
 	seedPlayState(t, ctx, st, r.ItemPID)
 
 	seq0, _ := st.LatestChangeSeq(ctx)
-	if _, err := st.DetachFile(ctx, r.FilePID, model.DeletePermanent); err != nil {
+	if _, err := st.DetachFile(ctx, r.FilePID, model.ArchivePermanent, ""); err != nil {
 		t.Fatalf("DetachFile: %v", err)
 	}
 

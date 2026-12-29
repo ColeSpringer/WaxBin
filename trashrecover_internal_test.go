@@ -44,8 +44,8 @@ func TestATrashMoveCutOffByACrashRestores(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(root, model.TrashDirName, string(model.NewPID()), "song.mp3")
-	pending := model.TrashPending{PID: model.NewPID(), FilePID: f.PID, TrashPath: []byte(dst), TrashDisplay: dst}
-	if err := lib.store.PlanTrash(ctx, pending); err != nil {
+	pending := model.FilePending{PID: model.NewPID(), Kind: model.PendingTrash, FilePID: f.PID, Dst: []byte(dst), DstDisplay: dst}
+	if err := lib.store.RecordPending(ctx, pending); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {

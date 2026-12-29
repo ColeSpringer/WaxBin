@@ -507,3 +507,74 @@ func TestACopiedMoveThatCannotRemoveEitherFileSaysACopyIsLeft(t *testing.T) {
 		}
 	}
 }
+
+// TestACopiedMoveAsksBeforeItsSourceGoes: a source written to while it was copied stays, and
+// the copy of what it was goes. One still the same moves.
+func TestACopiedMoveAsksBeforeItsSourceGoes(t *testing.T) {
+	t.Parallel()
+	changed := errors.New("written to since")
+	for _, answer := range []error{changed, nil} {
+		src, dst := copyFixture(t)
+		asked := 0
+		err := copyThenRemove(src, dst, removeIf(src, func() error {
+			asked++
+			if _, err := os.Stat(dst); err != nil {
+				t.Errorf("asked with no copy made: %v", err)
+			}
+			return answer
+		}))
+		if !errors.Is(err, answer) || asked != 1 {
+			t.Fatalf("err = %v after %d questions, want %v after one", err, asked, answer)
+		}
+		kept, gone := src, dst
+		if answer == nil {
+			kept, gone = dst, src
+		}
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s is gone: %v", kept, err)
+		}
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Errorf("%s is still there (err %v)", gone, err)
+		}
+	}
+}
+
+// TestACopyHasItsNameOnlyWhole: a copy is written beside its destination and takes that name once
+// it is whole, so what a crash cut off is never taken for the file. The next copy clears such a
+// piece away, one that fails leaves none, and a file that came to stand there is not written over.
+func TestACopyHasItsNameOnlyWhole(t *testing.T) {
+	t.Parallel()
+	src, dst := copyFixture(t)
+	part := PartOf(dst)
+	if filepath.Dir(part) != filepath.Dir(dst) || part == dst || !IsJunk(part) || PartOf(dst) != part || PartOf(src+"2") == PartOf(src) {
+		t.Fatalf("part of %s = %s, want one name of its own beside it, and junk", dst, part)
+	}
+	write := func(p, content string) {
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(part, "a longer piece of something")
+	if err := Copy(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(dst); err != nil || string(b) != "audio" {
+		t.Errorf("copy = %q (err %v), want the file", b, err)
+	}
+	if err := copyContents(src, dst); !errors.Is(err, ErrExist) {
+		t.Errorf("over a file that arrived: %v, want ErrExist", err)
+	}
+	if err := Copy(filepath.Join(filepath.Dir(src), "none"), dst+"2"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("no source: %v", err)
+	}
+	if left, err := os.ReadDir(filepath.Dir(dst)); err != nil || len(left) != 1 {
+		t.Errorf("beside the copy: %v (err %v), want nothing", left, err)
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Stat(dst); err != nil || got.Mode() != info.Mode() {
+		t.Errorf("mode = %v (err %v), want the source's %v", got.Mode(), err, info.Mode())
+	}
+}

@@ -24,7 +24,7 @@ type plannedTrash struct {
 	src, dst string
 	item     model.PID
 	file     model.PID
-	pending  model.TrashPending
+	pending  model.FilePending
 }
 
 func planTrashFixture(t *testing.T) *plannedTrash {
@@ -47,9 +47,9 @@ func planTrashFixture(t *testing.T) *plannedTrash {
 		t.Fatalf("put: %v", err)
 	}
 	f.item, f.file = r.ItemPID, r.FilePID
-	f.pending = model.TrashPending{PID: model.NewPID(), FilePID: r.FilePID, Reason: "dedup",
-		TrashPath: []byte(f.dst), TrashDisplay: f.dst, JobPID: "JOB"}
-	if err := st.PlanTrash(ctx, f.pending); err != nil {
+	f.pending = model.FilePending{PID: model.NewPID(), Kind: model.PendingTrash, FilePID: r.FilePID, Reason: "dedup",
+		Dst: []byte(f.dst), DstDisplay: f.dst, JobPID: "JOB"}
+	if err := st.RecordPending(ctx, f.pending); err != nil {
 		t.Fatalf("plan trash: %v", err)
 	}
 	return f
@@ -85,7 +85,7 @@ func (f *plannedTrash) reopenAfterClose(t *testing.T) *sqlite.Store {
 func pendingRows(t *testing.T, db string) int {
 	t.Helper()
 	var n int
-	if err := roConn(t, db).QueryRow("SELECT COUNT(*) FROM trash_pending").Scan(&n); err != nil {
+	if err := roConn(t, db).QueryRow("SELECT COUNT(*) FROM file_pending").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -133,19 +133,19 @@ func TestTrashFileTakesOverItsPendingRow(t *testing.T) {
 	f.checkFinished(t, f.st)
 }
 
-// TestAbortTrashDropsThePendingRow: a move that did not happen leaves no record, and a
+// TestDropPendingDropsTheRow: a move that did not happen leaves no record, and a
 // plan for a file the catalog does not hold is refused.
-func TestAbortTrashDropsThePendingRow(t *testing.T) {
+func TestDropPendingDropsTheRow(t *testing.T) {
 	t.Parallel()
 	f := planTrashFixture(t)
-	if err := f.st.AbortTrash(context.Background(), f.pending.PID); err != nil {
+	if err := f.st.DropPending(context.Background(), f.pending.PID); err != nil {
 		t.Fatalf("abort: %v", err)
 	}
 	if n := pendingRows(t, f.db); n != 0 {
 		t.Fatalf("%d pending rows after the abort, want none", n)
 	}
-	err := f.st.PlanTrash(context.Background(), model.TrashPending{PID: model.NewPID(), FilePID: "NOSUCHFILE",
-		TrashPath: []byte(f.dst), TrashDisplay: f.dst})
+	err := f.st.RecordPending(context.Background(), model.FilePending{PID: model.NewPID(), Kind: model.PendingTrash, FilePID: "NOSUCHFILE",
+		Dst: []byte(f.dst), DstDisplay: f.dst})
 	if !waxerr.Is(err, waxerr.CodeNotFound) {
 		t.Fatalf("plan for an unknown file: err = %v, want CodeNotFound", err)
 	}
@@ -173,7 +173,7 @@ func TestRecoverTrashFinishesAMoveWhoseRowNeverLanded(t *testing.T) {
 func TestRecoverTrashFinishesWithoutTheFileRow(t *testing.T) {
 	t.Parallel()
 	f := planTrashFixture(t)
-	if _, err := f.st.DetachFile(context.Background(), f.file, model.DeletePermanent); err != nil {
+	if _, err := f.st.DetachFile(context.Background(), f.file, model.ArchivePermanent, ""); err != nil {
 		t.Fatalf("detach: %v", err)
 	}
 	f.move(t)
@@ -202,8 +202,8 @@ func TestRecoverTrashOfARipDescribesOneReadingOfTheFile(t *testing.T) {
 			rips, paths := ripCopies(t, st, lib, dir, 1)
 			planned := vtItems(t, st)
 			dst := filepath.Join(dir, model.TrashDirName, "01ENTRY", "album.flac")
-			pending := model.TrashPending{PID: model.NewPID(), FilePID: rips[0].FilePID, TrashPath: []byte(dst), TrashDisplay: dst}
-			if err := st.PlanTrash(ctx, pending); err != nil {
+			pending := model.FilePending{PID: model.NewPID(), Kind: model.PendingTrash, FilePID: rips[0].FilePID, Dst: []byte(dst), DstDisplay: dst}
+			if err := st.RecordPending(ctx, pending); err != nil {
 				t.Fatal(err)
 			}
 			again := vtrackInput(lib.ID, paths[0], "sha256:VE", "sha256:VC1b", 600, [][2]int64{{0, 9}, {9, 25}, {27, 0}})
@@ -219,7 +219,7 @@ func TestRecoverTrashOfARipDescribesOneReadingOfTheFile(t *testing.T) {
 				t.Fatal(err)
 			}
 			if rowGone {
-				if _, err := st.DetachFile(ctx, rips[0].FilePID, model.DeletePermanent); err != nil {
+				if _, err := st.DetachFile(ctx, rips[0].FilePID, model.ArchivePermanent, ""); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -439,7 +439,7 @@ func TestRecoverTrashKeepsARowItCannotSettle(t *testing.T) {
 func pendingPaths(t *testing.T, db string) (orig, origShown, trashed, trashShown string) {
 	t.Helper()
 	var o, tr []byte
-	if err := roConn(t, db).QueryRow("SELECT orig_path, orig_display, trash_path, trash_display FROM trash_pending").
+	if err := roConn(t, db).QueryRow("SELECT orig_path, orig_display, dst_path, dst_display FROM file_pending").
 		Scan(&o, &origShown, &tr, &trashShown); err != nil {
 		t.Fatal(err)
 	}

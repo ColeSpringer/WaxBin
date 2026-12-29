@@ -197,16 +197,7 @@ func TestFoldedKeysNameTheirSurvivors(t *testing.T) {
 	b := putTrack(t, st, lib.ID, trackSpec{path: "/lib/Beatles/Help (2)/2.flac", essence: "e2", content: "c2", title: "Yesterday", artist: "Beatles", album: "Help", trackNo: 2})
 	putBook(t, st, lib.ID, bookSpec{path: "/lib/b/1.m4b", essence: "be1", content: "bc1", title: "Dune", author: "Frank Herbert"})
 	putBook(t, st, lib.ID, bookSpec{path: "/lib/b/2.m4b", essence: "be2", content: "bc2", title: "Children of Dune", author: "F. Herbert"})
-	albumOf := func(item model.PID) (model.PID, string) {
-		t.Helper()
-		var pid, key string
-		if err := st.rdb().QueryRowContext(ctx, `SELECT al.pid, al.match_key FROM album al JOIN track t ON t.album_id = al.id
-			JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?`, string(item)).Scan(&pid, &key); err != nil {
-			t.Fatal(err)
-		}
-		return model.PID(pid), key
-	}
-	loserAlbum, loserKey := albumOf(b.ItemPID)
+	loserAlbum := albumPIDByItem(t, st, b.ItemPID)
 	for _, m := range []struct {
 		et              model.MergeEntity
 		survivor, loser model.PID
@@ -227,9 +218,9 @@ func TestFoldedKeysNameTheirSurvivors(t *testing.T) {
 	if err != nil || names["beatles"] != "The Beatles" || names["the beatles"] != "The Beatles" {
 		t.Errorf("ArtistNames = %v (err %v), want both keys naming The Beatles", names, err)
 	}
-	titles, err := st.AlbumTitles(ctx, []string{loserKey})
-	if err != nil || titles[loserKey] != "Help" {
-		t.Errorf("AlbumTitles of the merged-away key = %v (err %v), want the survivor's title", titles, err)
+	led, err := st.AlbumsLed(ctx, []model.AlbumAsk{{Track: model.Track{Artist: "Beatles", Album: "Help"}, Path: []byte("/lib/Beatles/Help (2)/3.flac")}})
+	if err != nil || led[0].PID != survivorAlbum {
+		t.Errorf("the album of the merged-away key = %+v (err %v), want the survivor %s", led, err, survivorAlbum)
 	}
 	tracks, err := st.ItemsByArtistKey(ctx, "beatles")
 	if err != nil || len(tracks) != 2 {

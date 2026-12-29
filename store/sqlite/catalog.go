@@ -405,6 +405,9 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 		// One resolution of the item key serves the relink, the overlay and the item
 		// write, unless the essence re-key below moves a key.
 		key, err := resolveItemTx(ctx, tx, s.log, in.Item.Kind, in.Item.IdentityKey, bookAdoptKey{})
+		if err == nil {
+			key, err = archivedItemTx(ctx, tx, in.Item.Kind, in.Item.IdentityKey, in.File.EssenceHash, key)
+		}
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}

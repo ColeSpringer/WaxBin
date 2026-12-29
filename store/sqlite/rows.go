@@ -195,7 +195,7 @@ const itemCountSelect = `SELECT COUNT(*)` + itemJoins
 const fileSelect = `SELECT id, pid, library_id, path, display_path, rel_path, kind, size,
 	mtime_ns, content_hash, essence_hash, analyzed_essence, analysis_version,
 	container, codec, duration_ms, bitrate, sample_rate, channels, bit_depth,
-	scan_state, first_seen, last_seen FROM file`
+	scan_state, first_seen, last_seen, staged_name FROM file`
 
 // fileFactCols reads a file's facts (alias f) in fileFactDests' order, for every read
 // returning an ItemFileRef.
@@ -312,7 +312,7 @@ func scanFile(sc rowScanner) (*model.File, error) {
 		&f.ID, &f.PID, &f.LibraryID, &f.Path, &f.DisplayPath, &f.RelPath, &f.Kind, &f.Size,
 		&f.MTimeNS, &f.ContentHash, &essence, &analyzedEssence, &analysisVersion,
 		&container, &codec, &duration, &bitrate, &sampleRate, &channels, &bitDepth,
-		&f.ScanState, &f.FirstSeen, &f.LastSeen,
+		&f.ScanState, &f.FirstSeen, &f.LastSeen, &f.StagedName,
 	); err != nil {
 		return nil, err
 	}
@@ -435,12 +435,12 @@ func insertFileRow(ctx context.Context, tx *sql.Tx, libraryID int64, pid model.P
 	r, err := tx.ExecContext(ctx, `INSERT INTO file
 		(pid, library_id, path, display_path, rel_path, kind, size, mtime_ns,
 		 content_hash, essence_hash, container, codec, duration_ms, bitrate,
-		 sample_rate, channels, bit_depth, scan_state, artist_mbids, album_artist_mbids, first_seen, last_seen)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 sample_rate, channels, bit_depth, scan_state, artist_mbids, album_artist_mbids, first_seen, last_seen, staged_name)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		string(pid), libraryID, f.Path, f.DisplayPath, f.RelPath, string(f.Kind), f.Size, f.MTimeNS,
 		f.ContentHash, nullStr(f.EssenceHash), nullStr(f.Container), nullStr(f.Codec),
 		nullInt64(f.DurationMS), nullInt(f.Bitrate), nullInt(f.SampleRate), nullInt(f.Channels),
-		nullInt(f.BitDepth), scanStateOr(f.ScanState), ids.artist, ids.albumArtist, now, now)
+		nullInt(f.BitDepth), scanStateOr(f.ScanState), ids.artist, ids.albumArtist, now, now, f.StagedName)
 	if err != nil {
 		return 0, err
 	}
@@ -448,7 +448,7 @@ func insertFileRow(ctx context.Context, tx *sql.Tx, libraryID int64, pid model.P
 	if err != nil || f.EssenceHash == "" {
 		return id, err
 	}
-	// The audio is cataloged again, so what its removed library left of it is done.
+	// The audio is cataloged again, which ends the record its last file left.
 	if _, err := tx.ExecContext(ctx, "DELETE FROM removed_file WHERE essence_hash = ?", f.EssenceHash); err != nil {
 		return 0, err
 	}
@@ -469,12 +469,12 @@ func updateFileRow(ctx context.Context, tx *sql.Tx, id int64, f model.File, ids 
 		path=?, display_path=?, rel_path=?, kind=?, size=?, mtime_ns=?,
 		content_hash=?, essence_hash=?, container=?, codec=?, duration_ms=?,
 		bitrate=?, sample_rate=?, channels=?, bit_depth=?, scan_state=?,
-		artist_mbids=?, album_artist_mbids=?, last_seen=?
+		artist_mbids=?, album_artist_mbids=?, last_seen=?, staged_name=?
 		WHERE id=?`,
 		f.Path, f.DisplayPath, f.RelPath, string(f.Kind), f.Size, f.MTimeNS,
 		f.ContentHash, nullStr(f.EssenceHash), nullStr(f.Container), nullStr(f.Codec),
 		nullInt64(f.DurationMS), nullInt(f.Bitrate), nullInt(f.SampleRate), nullInt(f.Channels),
-		nullInt(f.BitDepth), scanStateOr(f.ScanState), ids.artist, ids.albumArtist, now, id)
+		nullInt(f.BitDepth), scanStateOr(f.ScanState), ids.artist, ids.albumArtist, now, f.StagedName, id)
 	return err
 }
 

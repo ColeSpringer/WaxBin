@@ -192,7 +192,7 @@ func emitImportPlan(cmd *cobra.Command, g *globals, plan *inbox.Plan) error {
 			fmt.Fprintf(w, "             book %s\n", a.BookPID)
 		}
 		if a.AlbumPID != "" {
-			fmt.Fprintf(w, "             album %s\n", a.AlbumPID)
+			fmt.Fprintf(w, "             album %s: %s\n", a.AlbumPID, albumLine(a))
 		}
 	}
 	fmt.Fprintln(w, "(review; pass --apply to import)")
@@ -248,9 +248,24 @@ func emitImportReport(cmd *cobra.Command, g *globals, src string, rep *inbox.Rep
 	return nil
 }
 
+// albumLine says how the album a track joins is filed.
+func albumLine(a inbox.Action) string {
+	s := a.AlbumTitle
+	if a.AlbumArtist != "" {
+		s = a.AlbumArtist + " - " + s
+	}
+	if a.AlbumYear != 0 {
+		s += fmt.Sprintf(" (%d)", a.AlbumYear)
+	}
+	return s
+}
+
 // importedFile is one imported file's outcome in the JSON report.
 type importedFile struct {
 	Path           string            `json:"path"`
+	Src            string            `json:"src"`
+	FilePID        string            `json:"filePid,omitempty"`
+	EssenceHash    string            `json:"essenceHash,omitempty"`
 	ItemPID        string            `json:"itemPid,omitempty"`
 	Verdict        string            `json:"verdict"`
 	AttachedAsCopy bool              `json:"attachedAsCopy"`
@@ -263,7 +278,7 @@ type importedFile struct {
 func importedFiles(fs []inbox.FileOutcome) []importedFile {
 	out := make([]importedFile, len(fs))
 	for i, f := range fs {
-		out[i] = importedFile{Path: f.Path, ItemPID: string(f.ItemPID), Verdict: string(f.Verdict),
+		out[i] = importedFile{Path: f.Path, Src: f.Src, FilePID: string(f.FilePID), EssenceHash: f.EssenceHash, ItemPID: string(f.ItemPID), Verdict: string(f.Verdict),
 			AttachedAsCopy: f.AttachedAsCopy, Relinked: f.Relinked, Absorbed: pidMapStrings(f.Absorbed), Restores: string(f.Restores),
 			Assigned: f.Assigned}
 	}
@@ -282,12 +297,18 @@ func importPlanJSON(plan *inbox.Plan) any {
 		Assigned bool            `json:"assigned,omitempty"`
 		BookPID  string          `json:"bookPid,omitempty"`
 		AlbumPID string          `json:"albumPid,omitempty"`
+		// How the album is filed, there with its pid.
+		AlbumTitle       string   `json:"albumTitle,omitempty"`
+		AlbumArtist      string   `json:"albumArtist,omitempty"`
+		AlbumArtists     []string `json:"albumArtists,omitempty"`
+		AlbumYear        int      `json:"albumYear,omitempty"`
+		AlbumCompilation bool     `json:"albumCompilation,omitempty"`
 	}
 	actions := make([]actionJSON, 0, len(plan.Actions))
 	for _, a := range plan.Actions {
 		actions = append(actions, actionJSON{Src: a.Src, Dst: a.Dst, Outcome: string(a.Outcome), Code: string(a.Code),
 			Reason: a.Reason, Occupant: a.Occupant, Restores: string(a.Restores), Assigned: a.Assign != nil, BookPID: string(a.BookPID),
-			AlbumPID: string(a.AlbumPID)})
+			AlbumPID: string(a.AlbumPID), AlbumTitle: a.AlbumTitle, AlbumArtist: a.AlbumArtist, AlbumArtists: a.AlbumArtists, AlbumYear: a.AlbumYear, AlbumCompilation: a.AlbumCompilation})
 	}
 	return struct {
 		Source     string `json:"source"`
