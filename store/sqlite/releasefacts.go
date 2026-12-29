@@ -98,7 +98,7 @@ func (s *Store) fillAlbumFactsTx(ctx context.Context, tx *sql.Tx, in model.Album
 			return err
 		}
 	}
-	_, _, err := settleAlbumsTx(ctx, tx, []int64{in.AlbumID})
+	_, err := settleAlbumsTx(ctx, tx, []int64{in.AlbumID})
 	return err
 }
 
@@ -159,7 +159,7 @@ func dropFoundTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64
 		}
 		return groupMovedTx(ctx, tx, id)
 	}
-	if _, _, err := settleAlbumsTx(ctx, tx, []int64{id}); err != nil {
+	if _, err := settleAlbumsTx(ctx, tx, []int64{id}); err != nil {
 		return err
 	}
 	return entityMovedTx(ctx, tx, "album", id)

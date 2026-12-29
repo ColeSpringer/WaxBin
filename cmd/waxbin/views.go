@@ -393,6 +393,31 @@ type bucketView struct {
 	Unknown   bool   `json:"unknown,omitempty"`
 	EntityPID string `json:"entityPid,omitempty"`
 	ArtHash   string `json:"artHash,omitempty"`
+	// Album is an album bucket's own (read.AlbumBucket), absent on every other dimension.
+	Album *albumBucketView `json:"album,omitempty"`
+}
+
+// albumBucketView is the JSON shape of read.AlbumBucket.
+type albumBucketView struct {
+	AddedNS      int64                `json:"addedNs"`
+	Year         int                  `json:"year,omitempty"`
+	OriginalDate string               `json:"originalDate,omitempty"`
+	AlbumArtist  string               `json:"albumArtist,omitempty"`
+	AlbumArtists []creditedArtistView `json:"albumArtists,omitempty"`
+}
+
+// creditedArtistView is one artist an album is credited to.
+type creditedArtistView struct {
+	PID  string `json:"pid"`
+	Name string `json:"name"`
+}
+
+func creditedArtistViews(artists []read.CreditedArtist) []creditedArtistView {
+	var out []creditedArtistView
+	for _, a := range artists {
+		out = append(out, creditedArtistView{PID: string(a.PID), Name: a.Name})
+	}
+	return out
 }
 
 type facetView struct {
@@ -595,10 +620,15 @@ func hitViews(hits []read.SearchHit) []searchHitView {
 func bucketViews(buckets []read.Bucket) []bucketView {
 	out := make([]bucketView, 0, len(buckets))
 	for _, b := range buckets {
-		out = append(out, bucketView{
+		v := bucketView{
 			Key: b.Key, Display: b.Display, Count: b.Count, Unknown: b.IsUnknown, EntityPID: string(b.EntityPID),
 			ArtHash: b.ArtHash,
-		})
+		}
+		if a := b.Album; a != nil {
+			v.Album = &albumBucketView{AddedNS: a.AddedNS, Year: a.Year, OriginalDate: a.OriginalDate,
+				AlbumArtist: a.AlbumArtist, AlbumArtists: creditedArtistViews(a.AlbumArtists)}
+		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -631,8 +661,10 @@ type derivedView struct {
 	BookDurationDrift       int `json:"bookDurationDrift"`
 	BookISBNKeyDrift        int `json:"bookIsbnKeyDrift"`
 	AlbumYearDrift          int `json:"albumYearDrift"`
+	AlbumCreditDrift        int `json:"albumCreditDrift"`
 	AlbumValueDrift         int `json:"albumValueDrift"`
 	OriginalDateDrift       int `json:"originalDateDrift"`
+	ComposerDrift           int `json:"composerDrift"`
 	ReleaseYearDrift        int `json:"releaseYearDrift"`
 	CoverDrift              int `json:"coverDrift"`
 	SortSpellingDrift       int `json:"sortSpellingDrift"`
@@ -669,8 +701,10 @@ type refreshView struct {
 	BookDurations      int `json:"bookDurations"`
 	ISBNKeys           int `json:"isbnKeys"`
 	AlbumYears         int `json:"albumYears"`
+	AlbumCredits       int `json:"albumCredits"`
 	AlbumValues        int `json:"albumValues"`
 	OriginalDates      int `json:"originalDates"`
+	Composers          int `json:"composers"`
 	ReleaseYears       int `json:"releaseYears"`
 	Covers             int `json:"covers"`
 	PlaylistsCompacted int `json:"playlistsCompacted"`
@@ -692,7 +726,7 @@ func toDerivedView(r *sqlite.DerivedReport) derivedView {
 		ArtistRollupDrift: r.ArtistRollupDrift, GenreRollupDrift: r.GenreRollupDrift,
 		ReleaseGroupRollupDrift: r.ReleaseGroupRollupDrift, SortKeyDrift: r.SortKeyDrift,
 		BookDurationDrift: r.BookDurationDrift, BookISBNKeyDrift: r.BookISBNKeyDrift,
-		AlbumYearDrift: r.AlbumYearDrift, AlbumValueDrift: r.AlbumValueDrift, OriginalDateDrift: r.OriginalDateDrift, ReleaseYearDrift: r.ReleaseYearDrift, CoverDrift: r.CoverDrift,
+		AlbumYearDrift: r.AlbumYearDrift, AlbumCreditDrift: r.AlbumCreditDrift, AlbumValueDrift: r.AlbumValueDrift, OriginalDateDrift: r.OriginalDateDrift, ComposerDrift: r.ComposerDrift, ReleaseYearDrift: r.ReleaseYearDrift, CoverDrift: r.CoverDrift,
 		SortSpellingDrift:     r.SortSpellingDrift,
 		PlaylistPositionDrift: r.PlaylistPositionDrift, RollupsPending: r.RollupsPending,
 		OrphanArtSources:            r.OrphanArtSources,

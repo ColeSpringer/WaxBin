@@ -57,11 +57,11 @@ func (s *Store) EntityByPID(ctx context.Context, kind read.EntityKind, pid model
 		err = s.rstmts.queryRowContext(ctx, s.rdb(), `SELECT al.id, al.title, al.sort_key, COALESCE(al.mbid,''),
 			COALESCE(al.year,0), COALESCE(rg.original_date,''), COALESCE(rg.pid,''),
 			COALESCE(al.barcode,''), COALESCE(al.label,''), COALESCE(al.catalog_number,''),
-			COALESCE(al.media,''), COALESCE(al.country,'')
+			COALESCE(al.media,''), COALESCE(al.country,''), al.album_artist
 			FROM album al LEFT JOIN release_group rg ON rg.id = al.release_group_id
 			WHERE al.pid = ?`, string(pid)).
 			Scan(&id, &info.Name, &info.SortKey, &info.MBID, &info.Year, &info.OriginalDate, &rgPID,
-				&info.Barcode, &info.Label, &info.CatalogNumber, &info.Media, &info.Country)
+				&info.Barcode, &info.Label, &info.CatalogNumber, &info.Media, &info.Country, &info.AlbumArtist)
 	case read.EntityGenre:
 		err = s.rstmts.queryRowContext(ctx, s.rdb(), `SELECT g.id, g.name, g.sort_key,
 			COALESCE(gr.track_count,0), COALESCE(gr.total_duration_ms,0)
@@ -111,6 +111,13 @@ func (s *Store) EntityByPID(ctx context.Context, kind read.EntityKind, pid model
 		}
 		info.Aliases = aliases[id]
 	}
+	if kind == read.EntityAlbum {
+		credited, err := s.albumArtists(ctx, []model.PID{pid}, op)
+		if err != nil {
+			return nil, err
+		}
+		info.AlbumArtists = credited[pid]
+	}
 	if err := s.fillEntityArt(ctx, kind, []model.PID{pid}, func(model.PID) *read.EntityInfo { return info }, op); err != nil {
 		return nil, err
 	}
@@ -158,6 +165,33 @@ func (s *Store) artistAliases(ctx context.Context, ids []int64, op string) (map[
 	}
 	return out, nil
 }
+
+// albumArtists lists the artists each album is credited to, in the order its credit names them, for
+// the albums whose tracks state an album artist.
+func (s *Store) albumArtists(ctx context.Context, pids []model.PID, op string) (map[model.PID][]read.CreditedArtist, error) {
+	out := map[model.PID][]read.CreditedArtist{}
+	rows, err := s.rstmts.queryContext(ctx, s.rdb(), albumArtistsStmt, pidArray(pids))
+	if err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var album model.PID
+		var a read.CreditedArtist
+		if err := rows.Scan(&album, &a.PID, &a.Name); err != nil {
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		out[album] = append(out[album], a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	return out, nil
+}
+
+const albumArtistsStmt = `SELECT al.pid, a.pid, a.name FROM album al
+	JOIN item_contributor ic ON ic.item_id = al.credit_item_id AND ic.role = 'album_artist' JOIN artist a ON a.id = ic.artist_id
+	WHERE al.pid IN ` + inArray + ` ORDER BY al.id, ic.position`
 
 // entityTable returns the table backing an entity kind. The value is a constant
 // chosen by a validated kind, never caller text, so it is safe to concatenate.
@@ -628,6 +662,17 @@ func (s *Store) EntityByPIDs(ctx context.Context, kind read.EntityKind, pids []m
 				}
 			}
 		}
+		if kind == read.EntityAlbum {
+			credited, err := s.albumArtists(ctx, chunk, op)
+			if err != nil {
+				return err
+			}
+			for pid, artists := range credited {
+				if info := out[pid]; info != nil {
+					info.AlbumArtists = artists
+				}
+			}
+		}
 		return s.fillEntityArt(ctx, kind, chunk, func(pid model.PID) *read.EntityInfo { return out[pid] }, op)
 	})
 	if err != nil {
@@ -678,7 +723,7 @@ func (s *Store) entityBaseBatch(ctx context.Context, kind read.EntityKind, chunk
 		stmt = `SELECT al.id, al.pid, al.title, al.sort_key, COALESCE(al.mbid,''),
 			COALESCE(al.year,0), COALESCE(rg.original_date,''), COALESCE(rg.pid,''),
 			COALESCE(al.barcode,''), COALESCE(al.label,''), COALESCE(al.catalog_number,''),
-			COALESCE(al.media,''), COALESCE(al.country,'')
+			COALESCE(al.media,''), COALESCE(al.country,''), al.album_artist
 			FROM album al LEFT JOIN release_group rg ON rg.id = al.release_group_id
 			WHERE al.pid IN ` + inArray
 		scan = func(rows *sql.Rows) (int64, *read.EntityInfo, error) {
@@ -686,7 +731,7 @@ func (s *Store) entityBaseBatch(ctx context.Context, kind read.EntityKind, chunk
 			var rgPID string
 			info := &read.EntityInfo{}
 			err := rows.Scan(&id, &info.PID, &info.Name, &info.SortKey, &info.MBID, &info.Year, &info.OriginalDate, &rgPID,
-				&info.Barcode, &info.Label, &info.CatalogNumber, &info.Media, &info.Country)
+				&info.Barcode, &info.Label, &info.CatalogNumber, &info.Media, &info.Country, &info.AlbumArtist)
 			info.ReleaseGroupPID = model.PID(rgPID)
 			return id, info, err
 		}

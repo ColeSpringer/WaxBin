@@ -190,7 +190,7 @@ func TestHotReadsWriteTheirLimit(t *testing.T) {
 	stmts["search by sort key"] = limited{itemsBySortKeyQ("", 11), "LIMIT 11"}
 	stmts["search artists"] = limited{artistByName.q("''", trackCredited(""), 1, 10), "LIMIT 10"}
 	stmts["search book people"] = limited{artistByName.q("''", bookCredited(""), 1, 10), "LIMIT 10"}
-	stmts["search albums"] = limited{albumByName.q(albumSubtitle(""), albumHeld(""), 1, 10), "LIMIT 10"}
+	stmts["search albums"] = limited{albumByName.q("''", albumHeld(""), 1, 10), "LIMIT 10"}
 	stmts["search series"] = limited{seriesByName.q("''", seriesHeld(""), 1, 10), "LIMIT 10"}
 	stmts["search shows"] = limited{podcastByName.q("pod.author", "", 1, 10), "LIMIT 10"}
 	stmts["search transcripts"] = limited{transcriptsStmt("", 0, 30), "LIMIT 30"}
@@ -217,13 +217,13 @@ func TestSearchRunsCachedStatements(t *testing.T) {
 	}
 	search("alpha")
 	// The match; the artists, the book people (one statement for both roles), the albums,
-	// the series and the shows by name; and the transcripts. Then the art walks its hits
+	// the series and the shows by name; who the albums are by; and the transcripts. Then the art walks its hits
 	// make, which for a coverless track, its artist and its album are seven: the track's
 	// and the artist's own rows, the album's by id and by pid, its members' covers, the
 	// rows above it, and the track's genre.
 	prepared := st.rstmts.stats().prepares
-	if prepared != 14 {
-		t.Fatalf("the search prepared %d statements through the cache, want its 14", prepared)
+	if prepared != 15 {
+		t.Fatalf("the search prepared %d statements through the cache, want its 15", prepared)
 	}
 	for _, q := range []string{"alpha", "song", "beta"} {
 		search(q)
@@ -292,13 +292,14 @@ func TestEntityReadsRunCachedStatements(t *testing.T) {
 	}
 	reads()
 	// The page's walk, its batch of albums, their live counts and their libraries; the
-	// lookup's album, count and libraries; and the art walk the two share for a
-	// coverless album: its own row, its members' covers, and the rows above it.
-	if got := st.rstmts.stats().prepares; got != 10 {
-		t.Fatalf("the reads prepared %d statements through the cache, want their 10", got)
+	// lookup's album, count and libraries; the artists of an album's credit, which the two
+	// share, and the art walk they share for a coverless album: its own row, its members'
+	// covers, and the rows above it.
+	if got := st.rstmts.stats().prepares; got != 11 {
+		t.Fatalf("the reads prepared %d statements through the cache, want their 11", got)
 	}
 	reads()
-	if got := st.rstmts.stats().prepares; got != 10 {
-		t.Errorf("prepares after the same reads again = %d, want 10", got)
+	if got := st.rstmts.stats().prepares; got != 11 {
+		t.Errorf("prepares after the same reads again = %d, want 11", got)
 	}
 }

@@ -794,7 +794,10 @@ func upsertTrack(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track) 
 		nullInt(tr.TrackNo), nullInt(tr.TrackTotal), nullInt(tr.DiscNo), nullInt(tr.DiscTotal),
 		nullInt(tr.Year), nullInt(tr.BPM), tr.Genre, boolInt(tr.Compilation), tr.ISRC, nullStr(tr.MBID),
 		tr.Media, tr.Label, tr.Barcode, tr.CatalogNumber, tr.Country, tr.OriginalDate)
-	return err
+	if err != nil {
+		return err
+	}
+	return writeComposersTx(ctx, tx, itemID, tr.Composer)
 }
 
 // linkPrimaryFile makes fileID the primary file of itemID and detaches it from

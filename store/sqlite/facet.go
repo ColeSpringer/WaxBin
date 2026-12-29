@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/colespringer/waxbin/model"
@@ -39,6 +41,8 @@ type facetSpec struct {
 	// It holds the predicate rather than a flag because the two scopes are mutually
 	// exclusive and a pair of booleans could encode a state that means nothing.
 	kindWhere string
+	// added has each bucket carry when the latest of its items was added (read.AlbumBucket).
+	added bool
 }
 
 // Kind scopes shared by the facet specs. notEpisodes is the music dimensions' scope;
@@ -120,7 +124,7 @@ func facetSpecFor(g read.GroupBy, userID int64) (facetSpec, bool) {
 		// out entirely rather than piling them into that bucket.
 		return facetSpec{
 			groupBy: "t.album_id", keyExpr: "alb.pid", display: "alb.title", sortExpr: "alb.sort_key",
-			entity: true, unknown: read.NonAlbum, kindWhere: notEpisodes,
+			entity: true, unknown: read.NonAlbum, kindWhere: notEpisodes, added: true,
 		}, true
 	case read.GroupReleaseGroup:
 		// The dimension above album: a record's editions under one release group.
@@ -280,7 +284,7 @@ func facetSpecFor(g read.GroupBy, userID int64) (facetSpec, bool) {
 //
 // Each bucket of a dimension whose entities hold art carries the cover it resolves
 // (read.Bucket.ArtHash), from one art walk over the buckets returned, so a limit bounds
-// that as well.
+// that as well, and an album's what a list of albums needs (read.AlbumBucket).
 func (s *Store) Facet(ctx context.Context, q query.Query, g read.GroupBy, order read.FacetOrder, limit int, userPID model.PID) (*read.FacetResult, error) {
 	const op = "store.Facet"
 	res, err := s.facet(ctx, q, g, order, limit, userPID, op)
@@ -290,7 +294,57 @@ func (s *Store) Facet(ctx context.Context, q query.Query, g read.GroupBy, order 
 	if err := s.fillBucketArt(ctx, g, res.Buckets, op); err != nil {
 		return nil, err
 	}
+	if g == read.GroupAlbum {
+		if err := s.fillAlbumBuckets(ctx, res.Buckets, op); err != nil {
+			return nil, err
+		}
+	}
 	return res, nil
+}
+
+// fillAlbumBuckets sets what an album's bucket carries of the album's own. The facet's statement
+// reads a row for each item, where this reads one for each album.
+func (s *Store) fillAlbumBuckets(ctx context.Context, buckets []read.Bucket, op string) error {
+	albums := map[model.PID]*read.AlbumBucket{}
+	for _, b := range buckets {
+		if b.Album != nil {
+			albums[b.EntityPID] = b.Album
+		}
+	}
+	if len(albums) == 0 {
+		return nil
+	}
+	pids := slices.Collect(maps.Keys(albums))
+	rows, err := s.rstmts.queryContext(ctx, s.rdb(), `SELECT al.pid, COALESCE(al.year, 0), COALESCE(rg.original_date, ''), al.album_artist
+		FROM album al LEFT JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid IN `+inArray, pidArray(pids))
+	if err != nil {
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid model.PID
+		var a read.AlbumBucket
+		if err := rows.Scan(&pid, &a.Year, &a.OriginalDate, &a.AlbumArtist); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if b := albums[pid]; b != nil {
+			a.AddedNS = b.AddedNS
+			*b = a
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	credited, err := s.albumArtists(ctx, pids, op)
+	if err != nil {
+		return err
+	}
+	for pid, artists := range credited {
+		if b := albums[pid]; b != nil {
+			b.AlbumArtists = artists
+		}
+	}
+	return nil
 }
 
 // fillBucketArt sets ArtHash on the buckets of a dimension whose entities hold art.
@@ -318,7 +372,7 @@ func (s *Store) fillBucketArt(ctx context.Context, g read.GroupBy, buckets []rea
 	return nil
 }
 
-// facet is Facet without the buckets' covers, for a caller that reads the covers of the
+// facet is Facet without the buckets' covers and what is an album's own, for a caller that reads the covers of the
 // few buckets it keeps (Stats).
 func (s *Store) facet(ctx context.Context, q query.Query, g read.GroupBy, order read.FacetOrder, limit int, userPID model.PID, op string) (*read.FacetResult, error) {
 	fm, ok := fieldMapFor(q.Entity)
@@ -384,9 +438,13 @@ func (s *Store) facet(ctx context.Context, q query.Query, g read.GroupBy, order 
 	if limit > 0 {
 		limitClause = " LIMIT ?"
 	}
+	extra := ""
+	if spec.added {
+		extra = ", MAX(pi.created_at)"
+	}
 	stmt := fmt.Sprintf(
-		"SELECT %s, %s, COUNT(DISTINCT pi.id)%s%s%s WHERE %s GROUP BY %s ORDER BY %s%s",
-		spec.keyExpr, spec.display, itemJoins, userJoin, spec.join, where, spec.groupBy, orderBy, limitClause)
+		"SELECT %s, %s, COUNT(DISTINCT pi.id)%s%s%s%s WHERE %s GROUP BY %s ORDER BY %s%s",
+		spec.keyExpr, spec.display, extra, itemJoins, userJoin, spec.join, where, spec.groupBy, orderBy, limitClause)
 
 	// Assemble args in clause order: user id (the join ON clause), then the facet
 	// dimension join's args (spec.joinArgs, e.g. the tag key), then the WHERE args, and
@@ -410,7 +468,12 @@ func (s *Store) facet(ctx context.Context, q query.Query, g read.GroupBy, order 
 	for rows.Next() {
 		var key, display sql.NullString
 		var count int
-		if err := rows.Scan(&key, &display, &count); err != nil {
+		var album read.AlbumBucket
+		dests := []any{&key, &display, &count}
+		if spec.added {
+			dests = append(dests, &album.AddedNS)
+		}
+		if err := rows.Scan(dests...); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		b := read.Bucket{Key: key.String, Display: display.String, Count: count}
@@ -420,6 +483,9 @@ func (s *Store) facet(ctx context.Context, q query.Query, g read.GroupBy, order 
 			b.Key = ""
 		} else if spec.entity {
 			b.EntityPID = model.PID(key.String)
+			if spec.added {
+				b.Album = &album
+			}
 		}
 		res.Buckets = append(res.Buckets, b)
 	}
@@ -507,7 +573,7 @@ func (s *Store) queryPageStmt(ctx context.Context, q query.Query, cursor read.Cu
 	if !ok {
 		return "", nil, waxerr.New(waxerr.CodeInvalid, op, "unsupported query entity: "+string(q.Entity))
 	}
-	c, err := query.Compile(q, fm)
+	c, err := query.Compile(q, walkedFields{fm})
 	if err != nil {
 		return "", nil, err
 	}

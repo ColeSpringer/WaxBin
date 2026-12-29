@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1981,5 +1982,72 @@ func TestNSPWithPlaylistCarriesTheNameAndDescription(t *testing.T) {
 	}
 	if _, err := NSPWithPlaylist([]byte("not json"), "x", ""); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("a document that is not JSON: err = %v, want CodeInvalid", err)
+	}
+}
+
+// TestNSPYearIsTheOriginalYear: Navidrome's year is the original release's wherever a file states
+// one, which WaxBin calls original_year, in a rule and in a sort, both ways.
+func TestNSPYearIsTheOriginalYear(t *testing.T) {
+	doc := []byte(`{"all":[{"inTheRange":{"year":[1970,1979]}}],"sort":"year","order":"desc"}`)
+	im, err := ImportNSP(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := query.New(query.EntityItems).WhereRange("original_year", query.OpInRange, float64(1970), float64(1979)).OrderBy("original_year", true).Build()
+	if !reflect.DeepEqual(im.Rule.Sorts, want.Sorts) || !strings.Contains(ruleText(t, im.Rule), `"field":"original_year"`) || strings.Contains(ruleText(t, im.Rule), `"field":"year"`) {
+		t.Errorf("imported %s, want original_year in the rule and the sort", ruleText(t, im.Rule))
+	}
+	out, err := ExportNSP(im.Rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a, b any
+	if json.Unmarshal(doc, &a) != nil || json.Unmarshal(out, &b) != nil || !reflect.DeepEqual(a, b) {
+		t.Errorf("exported %s, want the document imported", out)
+	}
+}
+
+func ruleText(t *testing.T, q query.Query) string {
+	t.Helper()
+	b, err := query.MarshalRule(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestNSPEditionYearIsAGapOfItsOwn: WaxBin's year is the edition's, which no field of Navidrome's
+// holds, and the report says which field to use instead. The near-misses stay refused on import.
+func TestNSPEditionYearIsAGapOfItsOwn(t *testing.T) {
+	q := query.New(query.EntityItems).Where("artist", query.OpIs, "Queen").Where("year", query.OpGt, 2000).OrderBy("year", false).Build()
+	rep := CheckNSPExport(q)
+	if len(rep.Gaps) != 2 || rep.Gaps[0].Kind != NSPGapField || rep.Gaps[1].Kind != NSPGapSort {
+		t.Fatalf("gaps = %+v, want the condition's and the sort's", rep.Gaps)
+	}
+	for _, g := range rep.Gaps {
+		if g.Code != NSPReasonEditionYear || g.Field != "year" || !strings.Contains(g.Reason, "original_year") {
+			t.Errorf("gap = %+v, want %s naming original_year", g, NSPReasonEditionYear)
+		}
+	}
+	if _, err := ExportNSP(q); err == nil || err.Error() == "" || !strings.Contains(err.Error(), "original_year") {
+		t.Errorf("export: err = %v, want the first gap's sentence", err)
+	}
+	part, err := ExportNSPPartial(q)
+	if err != nil || strings.Contains(string(part.Data), "year") {
+		t.Errorf("a partial export holds %s (err %v), want no year", part.Data, err)
+	}
+	for _, f := range []string{"originalyear", "originaldate", "releaseyear", "releasedate", "date"} {
+		rep, err := CheckNSPImport([]byte(`{"all":[{"is":{"artist":"Queen"}},{"gt":{"` + f + `":1970}}]}`))
+		if err != nil || len(rep.Gaps) != 1 || rep.Gaps[0].Code != NSPReasonUnsupportedField {
+			t.Errorf("%s: gaps %+v (err %v), want it unsupported", f, rep.Gaps, err)
+		}
+	}
+	for _, f := range NSPExportableFields() {
+		if f == "year" {
+			t.Error("year is listed as exportable")
+		}
+	}
+	if !slices.Contains(NSPExportableFields(), "original_year") || !slices.Contains(NSPImportableFields(), "year") {
+		t.Error("original_year is not listed as exportable, or Navidrome's year as importable")
 	}
 }

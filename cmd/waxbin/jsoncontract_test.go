@@ -225,6 +225,7 @@ func TestEveryCommandAnswersJSON(t *testing.T) {
 		{args: []string{"entity", "list", "artist"}},
 		{args: []string{"entity", "show", "artist", p(fx.artist)}},
 		{args: []string{"entity", "info", "artist", p(fx.artist)}},
+		{args: []string{"entity", "find", "--artist", "Artist", "--title", "Album"}},
 		{args: []string{"entity", "state", "artist", p(fx.artist)}},
 		{args: []string{"entity", "stars", "artist"}},
 		{args: []string{"entity", "ratings", "artist"}},

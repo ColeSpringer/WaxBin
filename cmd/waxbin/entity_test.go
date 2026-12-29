@@ -40,6 +40,18 @@ func TestEntityInfoViewJSON(t *testing.T) {
 		t.Errorf("json = %s\nwant %s", b, want)
 	}
 
+	album := &read.EntityInfo{Kind: read.EntityAlbum, PID: "al1", Name: "Hits", SortKey: "hits", AlbumArtist: "Queen feat. David Bowie",
+		AlbumArtists: []read.CreditedArtist{{PID: "a1", Name: "Queen"}, {PID: "a2", Name: "David Bowie"}}, ReleaseGroupPID: "rg1", ItemCount: 1}
+	if b, err = json.Marshal(toEntityInfoView(album)); err != nil {
+		t.Fatal(err)
+	}
+	want = `{"kind":"album","pid":"al1","name":"Hits","sortKey":"hits","albumArtist":"Queen feat. David Bowie",` +
+		`"albumArtists":[{"pid":"a1","name":"Queen"},{"pid":"a2","name":"David Bowie"}],"releaseGroupPid":"rg1",` +
+		`"itemCount":1,"totalDurationMs":0,"libraryPids":[],"primaryLibraryPids":[]}`
+	if string(b) != want {
+		t.Errorf("json = %s\nwant %s", b, want)
+	}
+
 	minimal := &read.EntityInfo{Kind: read.EntityGenre, PID: "g1", Name: "Rock", SortKey: "rock", ItemCount: 3}
 	b, err = json.Marshal(toEntityInfoView(minimal))
 	if err != nil {
@@ -47,6 +59,25 @@ func TestEntityInfoViewJSON(t *testing.T) {
 	}
 	want = `{"kind":"genre","pid":"g1","name":"Rock","sortKey":"rock","itemCount":3,` +
 		`"totalDurationMs":0,"libraryPids":[],"primaryLibraryPids":[]}`
+	if string(b) != want {
+		t.Errorf("json = %s\nwant %s", b, want)
+	}
+}
+
+// TestAlbumBucketViewJSON: an album's bucket says when it was added and released and whose it is, and
+// one of another dimension carries no such object.
+func TestAlbumBucketViewJSON(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(bucketViews([]read.Bucket{
+		{Key: "al1", Display: "Hits", Count: 2, EntityPID: "al1", Album: &read.AlbumBucket{AddedNS: 900, Year: 2011, OriginalDate: "1981-10-26",
+			AlbumArtist: "Queen", AlbumArtists: []read.CreditedArtist{{PID: "a1", Name: "Queen"}}}},
+		{Key: "g1", Display: "Rock", Count: 1, EntityPID: "g1"},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"key":"al1","display":"Hits","count":2,"entityPid":"al1","album":{"addedNs":900,"year":2011,"originalDate":"1981-10-26",` +
+		`"albumArtist":"Queen","albumArtists":[{"pid":"a1","name":"Queen"}]}},{"key":"g1","display":"Rock","count":1,"entityPid":"g1"}]`
 	if string(b) != want {
 		t.Errorf("json = %s\nwant %s", b, want)
 	}

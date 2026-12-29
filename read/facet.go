@@ -27,6 +27,21 @@ type Bucket struct {
 	// is, on the dimensions GroupBy.ArtEntity names. Empty on the rest, on an unknown
 	// bucket, and for an entity that resolves no cover.
 	ArtHash string
+	// Album is what a list of albums is ordered and labelled by, on the album dimension; nil on
+	// every other one and on the bucket of items with no album.
+	Album *AlbumBucket
+}
+
+// AlbumBucket is what an album's bucket carries beside its count.
+type AlbumBucket struct {
+	// AddedNS is when the latest of the items the bucket counts was added (the added field), so
+	// a query kept to one library says nothing of a song in another.
+	AddedNS int64
+	// The rest is the album's own, as EntityInfo gives it.
+	Year         int
+	OriginalDate string
+	AlbumArtist  string
+	AlbumArtists []CreditedArtist
 }
 
 // FacetResult is the grouped, counted answer for one Query and dimension.

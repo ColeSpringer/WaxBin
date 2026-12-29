@@ -128,7 +128,7 @@ func TestQueryShuffleSortsNarrowRows(t *testing.T) {
 	for name, q := range map[string]query.Query{
 		"draw": draw,
 		"filtered draw": query.New(query.EntityItems).Limit(4).Offset(1).LimitBy(query.LimitRandom).Seed(42).
-			Where("artist", query.OpIs, "X").Build(),
+			Where("year", query.OpGte, 0).Build(),
 		"budget":    hour,
 		"megabytes": query.New(query.EntityItems).Limit(60).LimitBy(query.LimitMegabytes).Seed(42).Build(),
 	} {

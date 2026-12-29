@@ -522,6 +522,9 @@ func syncCreditDenormTx(ctx context.Context, tx *sql.Tx, itemID int64, kind stri
 			_, err = tx.ExecContext(ctx, `UPDATE track SET composer = ?1,
 				composer_sort = CASE WHEN composer = ?1 THEN composer_sort ELSE '' END WHERE item_id = ?2`, display, itemID)
 		}
+		if err == nil {
+			err = writeComposersTx(ctx, tx, itemID, display)
+		}
 	case kind == string(model.KindBook) && role == model.RoleAuthor:
 		sortLocked, lerr := fieldLockedTx(ctx, tx, itemID, "author_sort")
 		if lerr != nil {

@@ -774,3 +774,31 @@ func TestBracketsAreReadOnce(t *testing.T) {
 		t.Errorf("a key of %d bytes", len(got))
 	}
 }
+
+// TestCreditReadings: a text alone may be one artist, a credit with a guest, or one a person parted
+// at its other marks. Whoever it credits, it begins with one of its firsts.
+func TestCreditReadings(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		text   string
+		want   [][]string
+		firsts []string
+	}{
+		{"", nil, nil},
+		{" - ", nil, nil},
+		{"Queen", [][]string{{"Queen"}}, []string{"Queen"}},
+		{"Queen feat. David Bowie", [][]string{{"Queen feat. David Bowie"}, {"Queen", "David Bowie"}}, []string{"Queen", "Queen feat. David Bowie"}},
+		{"A; B", [][]string{{"A; B"}, {"A", "B"}}, []string{"A", "A; B"}},
+		{"Simon & Garfunkel", [][]string{{"Simon & Garfunkel"}, {"Simon", "Garfunkel"}}, []string{"Simon", "Simon & Garfunkel"}},
+		{"Alpha, Beta feat. Gamma", [][]string{{"Alpha, Beta feat. Gamma"}, {"Alpha, Beta", "Gamma"}, {"Alpha", "Beta", "Gamma"}},
+			[]string{"Alpha", "Alpha, Beta", "Alpha, Beta feat. Gamma"}},
+		{"Tyler, The Creator", [][]string{{"Tyler, The Creator"}, {"Tyler", "The Creator"}}, []string{"Tyler", "Tyler, The Creator"}},
+	} {
+		if got := CreditReadings(c.text); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("CreditReadings(%q) = %q, want %q", c.text, got, c.want)
+		}
+		if got := CreditFirsts(c.text); !reflect.DeepEqual(got, c.firsts) {
+			t.Errorf("CreditFirsts(%q) = %q, want %q", c.text, got, c.firsts)
+		}
+	}
+}

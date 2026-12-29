@@ -21,8 +21,10 @@ type DerivedReport struct {
 	BookDurationDrift       int // books whose stored total_duration_ms != summed parts
 	BookISBNKeyDrift        int // books whose stored isbn_key != identity.ISBNKey(isbn)
 	AlbumYearDrift          int // albums whose year is not their members' (model.AlbumYear)
+	AlbumCreditDrift        int // albums whose album artist is not the one their members state (mostCredited)
 	AlbumValueDrift         int // albums whose label, barcode, catalog number, country or medium is not what their members and curation give
 	OriginalDateDrift       int // release groups whose original date is not, likewise
+	ComposerDrift           int // tracks whose track_composer rows are not the names their composer reads as
 	ReleaseYearDrift        int // items whose release_year != their track's or book's year
 	// Items whose cover from disk is not the one their files state (settleFrontTx), which
 	// a write that moved a file and settled no cover leaves behind.
@@ -70,8 +72,8 @@ func (r DerivedReport) Consistent() bool {
 	return r.SortKeyDrift == 0 && r.ItemsMissingFTS == 0 && r.OrphanFTSRows == 0 &&
 		r.ArtistRollupDrift == 0 && r.GenreRollupDrift == 0 &&
 		r.ReleaseGroupRollupDrift == 0 && r.BookDurationDrift == 0 &&
-		r.BookISBNKeyDrift == 0 && r.AlbumYearDrift == 0 && r.AlbumValueDrift == 0 && r.OriginalDateDrift == 0 &&
-		r.ReleaseYearDrift == 0 && r.SortSpellingDrift == 0 &&
+		r.BookISBNKeyDrift == 0 && r.AlbumYearDrift == 0 && r.AlbumCreditDrift == 0 && r.AlbumValueDrift == 0 && r.OriginalDateDrift == 0 &&
+		r.ComposerDrift == 0 && r.ReleaseYearDrift == 0 && r.SortSpellingDrift == 0 &&
 		r.CoverDrift == 0
 }
 
@@ -134,6 +136,11 @@ func (s *Store) VerifyDerived(ctx context.Context) (*DerivedReport, error) {
 	if err := s.verifyValues(ctx, rep); err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
+	composers, err := composerMoves(ctx, s.rdb())
+	if err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	rep.ComposerDrift = len(composers)
 	// The derived spellings settle with the rollups, so the same pending rule applies.
 	for _, sp := range entitySpellings {
 		var n int
@@ -180,7 +187,7 @@ func (s *Store) VerifyDerived(ctx context.Context) (*DerivedReport, error) {
 	return rep, nil
 }
 
-// verifyValues counts the albums and release groups whose year, values or original date are not
+// verifyValues counts the albums and release groups whose year, credit, values or original date are not
 // what the repair would make them (albumMoves, groupMoves). They settle with the rollups, so
 // while a scan runs those it has yet to settle are left out. It takes several statements, read in
 // one transaction: a scan writing between two of them would look like drift.
@@ -195,8 +202,11 @@ func (s *Store) verifyValues(ctx context.Context, rep *DerivedReport) error {
 		moves func(context.Context, queryer, []int64) ([]derivedMove, error)
 		count func([]derivedMove)
 	}{
-		{"album", albumMoves, func(m []derivedMove) { rep.AlbumYearDrift, rep.AlbumValueDrift = countMoves(m) }},
-		{"release_group", groupMoves, func(m []derivedMove) { _, rep.OriginalDateDrift = countMoves(m) }},
+		{"album", albumMoves, func(m []derivedMove) {
+			n := countMoves(m)
+			rep.AlbumYearDrift, rep.AlbumCreditDrift, rep.AlbumValueDrift = n.years, n.credits, n.values
+		}},
+		{"release_group", groupMoves, func(m []derivedMove) { rep.OriginalDateDrift = countMoves(m).values }},
 	} {
 		ids, err := queryInt64sTx(ctx, tx, "SELECT e.id FROM "+d.table+" e WHERE NOT ("+settlePending(d.table, "e.id")+
 			" AND EXISTS (SELECT 1 FROM lease WHERE scope = ?))", model.FSMutateScope)

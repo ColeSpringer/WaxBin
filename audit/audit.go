@@ -592,8 +592,10 @@ func driftParts(d model.DerivedDrift) []string {
 	addPart(d.BookDurationDrift, "book-duration")
 	addPart(d.BookISBNKeyDrift, "book-isbn-key")
 	addPart(d.AlbumYearDrift, "album-year")
+	addPart(d.AlbumCreditDrift, "album-credit")
 	addPart(d.AlbumValueDrift, "album-value")
 	addPart(d.OriginalDateDrift, "original-date")
+	addPart(d.ComposerDrift, "composer")
 	addPart(d.ReleaseYearDrift, "release-year")
 	addPart(d.CoverDrift, "cover")
 	return p

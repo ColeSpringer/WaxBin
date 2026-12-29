@@ -372,7 +372,7 @@ func TestSearchValidatesOptionsBeforeTheQuery(t *testing.T) {
 func TestSearchStmtZeroPathGolden(t *testing.T) {
 	t.Parallel()
 	want := `SELECT r.pid, r.kind, r.title,
-		COALESCE(NULLIF(t.artist,''), bk.author, pod.title, ''), COALESCE(t.album_artist, pod.author, ''),
+		COALESCE(NULLIF(t.artist,''), bk.author, pod.title, ''), COALESCE(pod.author, ''),
 		COALESCE(al.pid, ser.pid, pod.pid, ''), COALESCE(al.title, ser.name, pod.title, ''),
 		COALESCE(art.pid,''), COALESCE(art.name,''), COALESCE(aart.pid,''), COALESCE(aart.name,''),
 		COALESCE(ic.role,''), COALESCE(ca.pid,''), COALESCE(ca.name,''), r.score
@@ -1141,11 +1141,9 @@ func TestSearchByNamePlans(t *testing.T) {
 		if strings.Contains(artists, "SCAN art") {
 			t.Errorf("artist lookup scans the table:\n%s", artists)
 		}
-		// The album's subtitle reads its first kept track in the index's own order, so
-		// the one sort is the statement's.
-		albums := plan(albumByName.q(albumSubtitle(narrow), albumHeld(narrow), 2, 5), args, named, args)
+		albums := plan(albumByName.q("''", albumHeld(narrow), 2, 5), named, args)
 		for _, want := range []string{"MULTI-INDEX OR", "album_title_joined_key", "album_title_key",
-			"SEARCH t USING COVERING INDEX track_album_id (album_id=?)", "SEARCH t USING INDEX track_album_id (album_id=?)"} {
+			"SEARCH t USING COVERING INDEX track_album_id (album_id=?)"} {
 			if !strings.Contains(albums, want) {
 				t.Errorf("album lookup plan lacks %q:\n%s", want, albums)
 			}
@@ -1153,7 +1151,13 @@ func TestSearchByNamePlans(t *testing.T) {
 		if n := strings.Count(albums, "TEMP B-TREE"); n != 1 {
 			t.Errorf("album lookup sorts %d times, want once:\n%s", n, albums)
 		}
-		bySort := plan(albumByName.q(albumSubtitle(narrow), albumHeld(narrow), 0, 5), args, named[:1], args)
+		credits := plan(albumCreditsQ(narrow), args, []any{pidArray([]model.PID{"a", "b"})})
+		for _, want := range []string{"SEARCH al USING INDEX sqlite_autoindex_album_1 (pid=?)", "SEARCH t USING INDEX track_album_id (album_id=?)"} {
+			if !strings.Contains(credits, want) {
+				t.Errorf("album credit plan lacks %q:\n%s", want, credits)
+			}
+		}
+		bySort := plan(albumByName.q("''", albumHeld(narrow), 0, 5), named[:1], args)
 		if !strings.Contains(bySort, "SEARCH al USING INDEX album_title_key") {
 			t.Errorf("album lookup by sort key alone does not seek album_title_key:\n%s", bySort)
 		}

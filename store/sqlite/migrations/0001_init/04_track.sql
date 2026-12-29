@@ -67,6 +67,16 @@ CREATE INDEX track_artist_id       ON track(artist_id);
 CREATE INDEX track_album_artist_id ON track(album_artist_id);
 -- An album's own tracks come off this ahead of the held ones, each in the order cataloged.
 CREATE INDEX track_album_id        ON track(album_id, album_held);
+-- The people a track's composer text names, in order, so that a rule finds one of several by its
+-- key: a scan keeps composers as text and makes no artist of them.
+CREATE TABLE track_composer (
+  item_id   INTEGER NOT NULL REFERENCES track(item_id) ON DELETE CASCADE,
+  position  INTEGER NOT NULL,
+  name      TEXT    NOT NULL,
+  match_key TEXT    NOT NULL,
+  PRIMARY KEY (item_id, position)
+) WITHOUT ROWID;
+CREATE INDEX track_composer_key ON track_composer(match_key);
 -- Recording-MBID lookup for cross-catalog ResolveRef (the strong-id rung). Partial
 -- + COLLATE NOCASE keeps the index tiny (most tracks have no recording id) and
 -- matches the case-insensitive lookup, since MBID case is the only cross-catalog

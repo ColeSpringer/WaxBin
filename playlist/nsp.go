@@ -79,9 +79,21 @@ import (
 // WaxBin's mbid carries a book's release id beside a track's recording.
 //
 // artist, albumartist, composer and genre are not rows of Navidrome's static table,
-// since it registers its role and tag names at start (AddRoles, AddTagNames).
+// since it registers its role and tag names at start (AddRoles, AddTagNames). A rule on one
+// is asked of each artist, composer or genre of a song on both sides, though a substring of a
+// credit is looked for in its text here too ("feat."). A song that states no album
+// artist has one for both: Various Artists on a compilation, else its artist, the first of several
+// here and each of them in Navidrome.
 //
-// The near-misses are refused on purpose. hascoverart is an embedded-art flag where
+// year is the year the work first came out: Navidrome takes a song's year from its original date
+// where the file states one and no release date, and from its date otherwise. That is
+// original_year here, on every file but one that states all three dates. WaxBin's own year is
+// the edition's (2011 for a remaster of 1973), which no field of Navidrome's holds, so it has a
+// gap of its own (NSPReasonEditionYear).
+//
+// The near-misses are refused on purpose. originalyear, originaldate, releaseyear and releasedate
+// are 0 or empty where a file states no such date, and WaxBin's original_year and original_date let
+// the year stand in there; date is the recording's, which WaxBin does not keep. hascoverart is an embedded-art flag where
 // WaxBin's has_art counts a folder cover too; datemodified moves on catalog writes
 // where Navidrome's does not; filetype and codec are a suffix against a container and
 // two codec vocabularies; missing is a file flag against WaxBin's state text; the
@@ -95,7 +107,7 @@ var nspFieldToWB = map[string]string{
 	"albumartist":          "album_artist",
 	"composer":             "composer",
 	"genre":                "genre",
-	"year":                 "year",
+	"year":                 "original_year",
 	"tracknumber":          "track_no",
 	"discnumber":           "disc_no",
 	"bpm":                  "bpm",
@@ -1010,7 +1022,7 @@ func (e *nspExporter) walk(q query.Query) (map[string]any, query.Query, bool) {
 			nspField, ok = wbDateFieldToNSP[s.Field]
 		}
 		if !ok {
-			e.rep.gap(NSPGap{Kind: NSPGapSort, Code: NSPReasonUnsupportedSortField, Path: "/sorts/0", Field: s.Field})
+			e.rep.gap(NSPGap{Kind: NSPGapSort, Code: nspNoField(s.Field, NSPReasonUnsupportedSortField), Path: "/sorts/0", Field: s.Field})
 		}
 		// .nsp carries one sort key, so the later terms have nowhere to go, each a gap of
 		// its own at its own pointer. A gap and not a note because CompileAt joins every
@@ -1125,6 +1137,15 @@ func (e *nspExporter) children(nodes []query.Node) ([]any, []query.Node, bool) {
 	return arr, kept, true
 }
 
+// nspNoField is the code for a WaxBin field .nsp has no name for: other, but for the year, which
+// a person takes for Navidrome's.
+func nspNoField(field string, other NSPReason) NSPReason {
+	if model.CanonicalQueryField(field) == "year" {
+		return NSPReasonEditionYear
+	}
+	return other
+}
+
 // not renders a negation. The only shape .nsp can express is notContains.
 func (e *nspExporter) not(n query.Not) (map[string]any, query.Node, bool) {
 	c, isCond := n.Node.(query.Cond)
@@ -1146,7 +1167,7 @@ func (e *nspExporter) not(n query.Not) (map[string]any, query.Node, bool) {
 	}
 	field, ok := wbFieldToNSP[c.Field]
 	if !ok {
-		e.rep.gap(NSPGap{Kind: NSPGapField, Code: NSPReasonUnsupportedField, Field: c.Field, Path: e.at()})
+		e.rep.gap(NSPGap{Kind: NSPGapField, Code: nspNoField(c.Field, NSPReasonUnsupportedField), Field: c.Field, Path: e.at()})
 		return nil, nil, false
 	}
 	if nspScaledFields[model.CanonicalQueryField(c.Field)] {
@@ -1170,7 +1191,7 @@ func (e *nspExporter) cond(c query.Cond) (map[string]any, query.Node, bool) {
 	}
 	field, ok := wbFieldToNSP[c.Field]
 	if !ok {
-		e.rep.gap(NSPGap{Kind: NSPGapField, Code: NSPReasonUnsupportedField, Field: c.Field, Path: e.at()})
+		e.rep.gap(NSPGap{Kind: NSPGapField, Code: nspNoField(c.Field, NSPReasonUnsupportedField), Field: c.Field, Path: e.at()})
 		return nil, nil, false
 	}
 	if c.Op == query.OpIsMissing || c.Op == query.OpIsPresent {

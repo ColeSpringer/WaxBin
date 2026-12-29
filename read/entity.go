@@ -59,7 +59,7 @@ func EntityKinds() []EntityKind {
 // (track-based for the first two, so a book or a credit places an artist in
 // LibraryPIDs without raising its ItemCount; item-based for genre), and from
 // live indexed aggregates for album and series, which have no rollup rows. While a scan
-// runs, the rollup counts, an album's Year and the sort spellings the albums, release
+// runs, the rollup counts, an album's Year and AlbumArtist and the sort spellings the albums, release
 // groups and artists derive from their members (so their SortKey) trail its writes until
 // its next settle, every few thousand files and at its end.
 type EntityInfo struct {
@@ -95,6 +95,14 @@ type EntityInfo struct {
 	CatalogNumber string
 	Media         string
 	Country       string
+
+	// AlbumArtist is who an album is credited to, as its tracks state it ("Queen feat. David
+	// Bowie"), and AlbumArtists the artists that credit names, in its order. Where the tracks
+	// disagree it is by the artist most of them name first, as the release group's artist is,
+	// and then by the text most of those have. Album only, and empty where no track states an
+	// album artist: the release group's artist then says whose the album is filed as.
+	AlbumArtist  string
+	AlbumArtists []CreditedArtist
 
 	// Parent links, filled where the schema has one: a release group's primary
 	// artist and an album's release group.
@@ -141,6 +149,12 @@ type EntityInfo struct {
 	ArtHash string
 }
 
+// CreditedArtist is one artist of a credit, by the name the catalog keeps for it.
+type CreditedArtist struct {
+	PID  model.PID
+	Name string
+}
+
 // EntityPage is one keyset-paginated window of entity summaries in collation order
 // (the generated sort_key, then pid as a tiebreak), the entity-side twin of
 // read.Page. It enumerates the entities that exist rather than the entities matching
@@ -167,4 +181,16 @@ type EntityPage struct {
 	Entities []*EntityInfo
 	Next     Cursor
 	HasMore  bool
+}
+
+// AlbumRef asks which albums a catalog holds (Library.FindAlbums), in one of three ways: by the
+// MusicBrainz id of a release, by the id of a release group, or by an album artist and a title.
+type AlbumRef struct {
+	ReleaseID      string
+	ReleaseGroupID string
+	// AlbumArtist and Title are read as a file's tags are: "AC/DC" and "ac dc" are one name, a name
+	// merged into another artist's or album's finds that one, and "Various Artists" finds a
+	// compilation that names nobody.
+	AlbumArtist string
+	Title       string
 }

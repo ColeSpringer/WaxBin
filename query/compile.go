@@ -40,6 +40,10 @@ type Column struct {
 	// condition on a value (is, in, contains and the rest of what a SetColumn takes) asks it
 	// of each of them, while presence and sorting read Expr.
 	Each *SetColumn
+	// List, when non-nil, marks a text column whose Expr shows several names as one (see
+	// ListColumn): is, isNot, in, notIn, contains, startsWith and endsWith ask for an item by
+	// one of its names, and presence, sorting and every other operator read Expr.
+	List *ListColumn
 	// Member, when non-nil, marks a column an item matches through any of several rows,
 	// compiled to an id membership test the planner drives off the value's index (see
 	// MemberColumn). Expr and Kind are ignored when Member is non-nil.
@@ -83,6 +87,26 @@ type Column struct {
 type MemberColumn struct {
 	IDExpr string // the outer item id, e.g. "pi.id"
 	Sub    string // e.g. "SELECT e.item_id FROM item_file e JOIN ... WHERE l.pid"
+}
+
+// ListColumn describes the names behind a text field that shows several as one: an item's genres,
+// the artists of its credit. Each is a row of a related table, keyed as the caller folds a name, so a
+// condition compiles to "<IDExpr> IN (<select>)", which seeks as a MemberColumn's does. isNot and
+// notIn are the opposites of is and in: an item with the name among others is left out, and one with
+// no name is kept.
+//
+// The functions read the values, which keeps the folding out of this package. The SELECT they return
+// is of item ids and, like Expr, is emitted verbatim: it must never contain caller-supplied text,
+// which goes into the args, in the order of its placeholders.
+type ListColumn struct {
+	IDExpr string // the outer item id, e.g. "pi.id"
+	// Named selects the items that have what any of values names. A value that names nothing, an empty
+	// one or a filler, comes back in rest and is compared with Expr. The SELECT is "" when they all do.
+	Named func(values []string) (sel string, args []any, rest []string)
+	// Like selects the items with a name op finds value in. pattern is the LIKE pattern of the two,
+	// to be written with the ESCAPE clause a LikeEscape'd one takes. text says that Expr can show value
+	// where no one name does, and is asked too.
+	Like func(op Op, value, pattern string) (sel string, args []any, text bool)
 }
 
 // SetColumn describes a set-membership field: one whose value lives in a related
@@ -349,6 +373,11 @@ func compileCond(c Cond, fields Fields, sb *strings.Builder, args *[]any, nu *bo
 	if col.Member != nil {
 		return compileMemberCond(c, col.Member, sb, args)
 	}
+	if col.List != nil {
+		if done, err := compileListCond(c, col, sb, args); done || err != nil {
+			return err
+		}
+	}
 	// A value-lowered column (an identity handle) compares an internal id against a
 	// subquery resolving the caller's pid, and accepts only the operators that
 	// comparison can answer; see Column.ValueSub.
@@ -610,6 +639,73 @@ func compileMemberCond(c Cond, m *MemberColumn, sb *strings.Builder, args *[]any
 	return nil
 }
 
+// compileListCond compiles a condition that asks a ListColumn for one of its names, and reports
+// false for one that is asked of the column's text instead.
+func compileListCond(c Cond, col Column, sb *strings.Builder, args *[]any) (bool, error) {
+	list := col.List
+	switch c.Op {
+	case OpIs, OpIsNot, OpIn, OpNotIn:
+		values := c.Values
+		if c.Op == OpIs || c.Op == OpIsNot {
+			values = []any{c.Value}
+		}
+		var names []string
+		var plain []any
+		for _, v := range values {
+			if v == nil {
+				plain = append(plain, v)
+			} else {
+				names = append(names, fmt.Sprint(v))
+			}
+		}
+		sel, selArgs, rest := list.Named(names)
+		for _, v := range rest {
+			plain = append(plain, v)
+		}
+		if c.Op == OpIsNot || c.Op == OpNotIn {
+			sb.WriteString("NOT ")
+		}
+		sb.WriteString("(")
+		if sel != "" {
+			writeAll(sb, list.IDExpr, " IN (", sel, ")")
+			*args = append(*args, selArgs...)
+		}
+		if len(plain) > 0 {
+			if sel != "" {
+				sb.WriteString(" OR ")
+			}
+			writeAll(sb, col.Expr, " IN ", placeholderList(len(plain)))
+			*args = append(*args, plain...)
+		}
+		sb.WriteString(")")
+		return true, nil
+	case OpContains, OpStartsWith, OpEndsWith:
+		value := fmt.Sprint(c.Value)
+		if value == "" {
+			return false, nil
+		}
+		pattern, err := likeArg(c)
+		if err != nil {
+			return false, err
+		}
+		sel, selArgs, text := list.Like(c.Op, value, pattern)
+		for _, a := range selArgs {
+			if p, ok := a.(string); ok && len(p) > MaxLikePatternBytes {
+				return false, tooLongPattern(c, len(p))
+			}
+		}
+		if text {
+			writeAll(sb, "(", list.IDExpr, " IN (", sel, ") OR ", likeExpr(col.Expr), ")")
+			*args = append(append(*args, selArgs...), pattern)
+			return true, nil
+		}
+		writeAll(sb, list.IDExpr, " IN (", sel, ")")
+		*args = append(*args, selArgs...)
+		return true, nil
+	}
+	return false, nil
+}
+
 // checkSetValues bounds a set-membership list and rejects a nil element, which
 // decodes straight out of a rule doc ({"values":["a",null]}) and would compile to a
 // NULL bind matching nothing. Rejecting it uniformly names the caller bug instead of
@@ -667,10 +763,14 @@ func likeArg(c Cond) (string, error) {
 		p = "%" + p
 	}
 	if len(p) > MaxLikePatternBytes {
-		return "", waxerr.New(waxerr.CodeInvalid, "query.Compile",
-			fmt.Sprintf("%s on %q makes a %d-byte LIKE pattern, over the %d-byte limit", c.Op, c.Field, len(p), MaxLikePatternBytes))
+		return "", tooLongPattern(c, len(p))
 	}
 	return p, nil
+}
+
+func tooLongPattern(c Cond, n int) error {
+	return waxerr.New(waxerr.CodeInvalid, "query.Compile",
+		fmt.Sprintf("%s on %q makes a %d-byte LIKE pattern, over the %d-byte limit", c.Op, c.Field, n, MaxLikePatternBytes))
 }
 
 var likeReplacer = strings.NewReplacer(

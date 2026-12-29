@@ -1042,6 +1042,9 @@ func (s *Store) queryItemsStmt(ctx context.Context, q query.Query, userPID model
 	if !ok {
 		return "", nil, nil, waxerr.New(waxerr.CodeInvalid, op, "unsupported query entity: "+string(q.Entity))
 	}
+	if q.Limit > 0 && q.LimitMode == query.LimitCount && walksOrder(q, fm) {
+		fm = walkedFields{fm}
+	}
 	c, err := query.Compile(q, fm)
 	if err != nil {
 		return "", nil, nil, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strings"
 
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
@@ -119,17 +120,67 @@ type valueMove struct {
 	moot           bool
 }
 
-// derivedMove is an entity some value of which moved. The years are an album's.
+// statedCredit is who an album is credited to: the album artist as a track of it states it, that
+// track, whose contributor rows name the artists, and their ids in order, since a tagger's second id
+// or a person can part a credit under the text it had. It is the zero one where no track states any.
+type statedCredit struct {
+	text    string
+	item    int64
+	artists string
+}
+
+// creditVote is the album artist one member of an album states, and the first artist it names.
+type creditVote struct {
+	statedCredit
+	artist int64
+}
+
+// mostCredited is the credit of an album whose members state these: by the artist most of them name
+// first, as its release group's is (settleGroupArtistsTx), then by the text most of those have. A
+// tie goes to the member cataloged first.
+func mostCredited(votes []creditVote) statedCredit {
+	artist, ok := mostCommon(votes, func(v creditVote) int64 { return v.artist })
+	if !ok {
+		return statedCredit{}
+	}
+	votes = slices.DeleteFunc(slices.Clone(votes), func(v creditVote) bool { return v.artist != artist.artist })
+	text, _ := mostCommon(votes, func(v creditVote) string { return v.text })
+	return text.statedCredit
+}
+
+// mostCommon is the vote with the lowest item among those of the most common key.
+func mostCommon[K comparable](votes []creditVote, key func(creditVote) K) (creditVote, bool) {
+	counts := map[K]int{}
+	first := map[K]creditVote{}
+	for _, v := range votes {
+		k := key(v)
+		counts[k]++
+		if f, ok := first[k]; !ok || v.item < f.item {
+			first[k] = v
+		}
+	}
+	var best creditVote
+	most := 0
+	for k, n := range counts {
+		if n > most || n == most && first[k].item < best.item {
+			best, most = first[k], n
+		}
+	}
+	return best, most > 0
+}
+
+// derivedMove is an entity some value of which moved. The years and the credits are an album's.
 type derivedMove struct {
-	id            int64
-	pid           model.PID
-	yearWas, year int
-	values        []valueMove
+	id                int64
+	pid               model.PID
+	yearWas, year     int
+	creditWas, credit statedCredit
+	values            []valueMove
 }
 
 // moved reports a value that is not the one the column holds.
 func (m derivedMove) moved() bool {
-	return m.year != m.yearWas || slices.ContainsFunc(m.values, func(v valueMove) bool { return v.is != v.was })
+	return m.year != m.yearWas || m.credit != m.creditWas || slices.ContainsFunc(m.values, func(v valueMove) bool { return v.is != v.was })
 }
 
 // mostStated is the value most of the members that state one carry, given in disc order, the
@@ -159,24 +210,25 @@ type statedField struct {
 	row                   curatedValue
 }
 
-// statedEntity is an entity with every such field, and for an album its year and the one its
-// members give it.
+// statedEntity is an entity with every such field, and for an album its year and credit and those
+// its members give it.
 type statedEntity struct {
-	id            int64
-	pid           model.PID
-	yearWas, year int
-	fields        []statedField
+	id                int64
+	pid               model.PID
+	yearWas, year     int
+	creditWas, credit statedCredit
+	fields            []statedField
 }
 
 // move works out what of the entity is not as its members and its curation rows give it.
 func (e statedEntity) move() (derivedMove, bool) {
-	m := derivedMove{id: e.id, pid: e.pid, yearWas: e.yearWas, year: e.year}
+	m := derivedMove{id: e.id, pid: e.pid, yearWas: e.yearWas, year: e.year, creditWas: e.creditWas, credit: e.credit}
 	for _, f := range e.fields {
 		if is, moot := f.row.stands(f.held, f.said); is != f.held || moot {
 			m.values = append(m.values, valueMove{field: f.name, was: f.held, is: is, moot: moot})
 		}
 	}
-	return m, m.year != m.yearWas || len(m.values) > 0
+	return m, m.year != m.yearWas || m.credit != m.creditWas || len(m.values) > 0
 }
 
 // movesOf reads entities with stated and returns those that moved.
@@ -202,7 +254,7 @@ func groupMoves(ctx context.Context, q queryer, ids []int64) ([]derivedMove, err
 	return movesOf(ctx, q, ids, statedGroups)
 }
 
-// statedAlbums reads albums with their year and values (albumValueFields). The year is
+// statedAlbums reads albums with their year, credit and values (albumValueFields). The year is
 // model.AlbumYear's of the years the members carry, the medium every one they are on in disc
 // order, and any other value the one most of them state, a list compared whole. A value a file is
 // to give up is not one it states. A locked album whose files all name another release keeps the
@@ -211,6 +263,7 @@ func statedAlbums(ctx context.Context, q queryer, ids []int64) ([]statedEntity, 
 	type album struct {
 		statedEntity
 		years    []int
+		credits  []creditVote
 		own, all [][]string // by field, what the members with a say state, and every member
 		say      bool
 	}
@@ -233,14 +286,14 @@ func statedAlbums(ctx context.Context, q queryer, ids []int64) ([]statedEntity, 
 	}
 	albums := map[int64]*album{}
 	var order []*album
-	err = queryEach(ctx, q, `SELECT al.id, al.pid, COALESCE(al.year, 0), COALESCE(ec.field, ''), COALESCE(ec.locked, 0), COALESCE(ec.found, 0), COALESCE(ec.value, '')`+held+`
+	err = queryEach(ctx, q, `SELECT al.id, al.pid, COALESCE(al.year, 0), al.album_artist, COALESCE(al.credit_item_id, 0), al.credit_artists, COALESCE(ec.field, ''), COALESCE(ec.locked, 0), COALESCE(ec.found, 0), COALESCE(ec.value, '')`+held+`
 		FROM album al LEFT JOIN entity_curation ec ON ec.entity_type = 'album' AND ec.entity_id = al.id AND ec.field IN (`+fields[1:]+`)
 		WHERE al.id IN `+inArray+` ORDER BY al.id`, []any{idArray(ids)}, func(scan func(...any) error) error {
 		a := &album{own: make([][]string, n), all: make([][]string, n)}
 		a.fields = make([]statedField, n)
 		row := curatedValue{has: true}
 		var field string
-		dests := []any{&a.id, &a.pid, &a.yearWas, &field, &row.locked, &row.found, &row.value}
+		dests := []any{&a.id, &a.pid, &a.yearWas, &a.creditWas.text, &a.creditWas.item, &a.creditWas.artists, &field, &row.locked, &row.found, &row.value}
 		for i, f := range albumValueFields {
 			a.fields[i].name = f
 			dests = append(dests, &a.fields[i].held)
@@ -259,14 +312,15 @@ func statedAlbums(ctx context.Context, q queryer, ids []int64) ([]statedEntity, 
 	if err != nil {
 		return nil, err
 	}
-	err = queryEach(ctx, q, `SELECT t.album_id, t.item_id, COALESCE(t.year, 0), `+namesAnother("album", "t.album_id", "release_mbid")+stated+` FROM track t `+votingMembers+`
+	err = queryEach(ctx, q, `SELECT t.album_id, t.item_id, COALESCE(t.year, 0), t.album_artist, CASE WHEN `+statesNoAlbumArtist("t")+` THEN 0 ELSE COALESCE(t.album_artist_id, 0) END, `+namesAnother("album", "t.album_id", "release_mbid")+stated+` FROM track t `+votingMembers+`
 		WHERE t.album_id IN `+inArray+`
 		ORDER BY t.album_id, COALESCE(t.disc_no, 1), t.track_no IS NULL, t.track_no, t.item_id`, []any{idArray(ids)}, func(scan func(...any) error) error {
 		var id, item int64
 		var year int
 		var another bool
 		values := make([]string, n)
-		dests := []any{&id, &item, &year, &another}
+		var by creditVote
+		dests := []any{&id, &item, &year, &by.text, &by.artist, &another}
 		for i := range values {
 			dests = append(dests, &values[i])
 		}
@@ -282,6 +336,10 @@ func statedAlbums(ctx context.Context, q queryer, ids []int64) ([]statedEntity, 
 			values[i] = withoutStrip(s.field, values[i], s.values)
 		}
 		a.years = append(a.years, year)
+		if by.artist != 0 {
+			by.item = item
+			a.credits = append(a.credits, by)
+		}
 		a.say = a.say || !another
 		for i, v := range values {
 			a.all[i] = append(a.all[i], v)
@@ -289,6 +347,27 @@ func statedAlbums(ctx context.Context, q queryer, ids []int64) ([]statedEntity, 
 				a.own[i] = append(a.own[i], v)
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	of := map[int64]*album{} // by the track each is credited by
+	var items []int64
+	for _, a := range order {
+		if a.credit = mostCredited(a.credits); a.credit.item != 0 {
+			of[a.credit.item], items = a, append(items, a.credit.item)
+		}
+	}
+	err = queryEach(ctx, q, `SELECT item_id, artist_id FROM item_contributor WHERE role = 'album_artist' AND item_id IN `+inArray+`
+		ORDER BY item_id, position`, []any{idArray(items)}, func(scan func(...any) error) error {
+		var item int64
+		var artist string
+		if err := scan(&item, &artist); err != nil {
+			return err
+		}
+		c := &of[item].credit
+		c.artists = strings.TrimSpace(c.artists + " " + artist)
 		return nil
 	})
 	if err != nil {
@@ -380,7 +459,7 @@ func queryEach(ctx context.Context, q queryer, stmt string, args []any, fn func(
 	return rows.Err()
 }
 
-// deriveAlbumsTx settles the albums' years and values and what their files owe of them, and
+// deriveAlbumsTx settles the albums' years, credits and values and what their files owe of them, and
 // returns the albums a column of which moved, with no delta of its own for them.
 //
 // A value the release match can decide by, landing or changing, is new evidence: the marker of a
@@ -394,6 +473,12 @@ func deriveAlbumsTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]derivedMove
 	for _, m := range moves {
 		if m.year != m.yearWas {
 			if _, err := tx.ExecContext(ctx, "UPDATE album SET year = ? WHERE id = ?", nullInt(m.year), m.id); err != nil {
+				return nil, err
+			}
+		}
+		if m.credit != m.creditWas {
+			if _, err := tx.ExecContext(ctx, "UPDATE album SET album_artist = ?, credit_item_id = ?, credit_artists = ? WHERE id = ?",
+				m.credit.text, nullInt64(m.credit.item), m.credit.artists, m.id); err != nil {
 				return nil, err
 			}
 		}
@@ -558,20 +643,18 @@ func writeValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table 
 	return nil
 }
 
-// settleAlbumsTx is deriveAlbumsTx with a delta for each album that moved. It returns how many
-// years and how many albums' values did.
-func settleAlbumsTx(ctx context.Context, tx *sql.Tx, ids []int64) (years, values int, err error) {
+// settleAlbumsTx is deriveAlbumsTx with a delta for each album that moved, which it counts.
+func settleAlbumsTx(ctx context.Context, tx *sql.Tx, ids []int64) (moveCounts, error) {
 	moves, err := deriveAlbumsTx(ctx, tx, ids)
 	if err != nil {
-		return 0, 0, err
+		return moveCounts{}, err
 	}
 	for _, m := range moves {
 		if err := appendChange(ctx, tx, "album", m.pid, model.OpUpdate); err != nil {
-			return 0, 0, err
+			return moveCounts{}, err
 		}
 	}
-	years, values = countMoves(moves)
-	return years, values, nil
+	return countMoves(moves), nil
 }
 
 // settleGroupsTx is settleAlbumsTx for the release groups' original dates. The items of one that
@@ -609,7 +692,7 @@ func settleValuesOfTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id 
 	groups := []int64{id}
 	switch et {
 	case model.MergeAlbum:
-		if _, _, err := settleAlbumsTx(ctx, tx, []int64{id}); err != nil {
+		if _, err := settleAlbumsTx(ctx, tx, []int64{id}); err != nil {
 			return err
 		}
 		var err error
@@ -624,15 +707,21 @@ func settleValuesOfTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id 
 	return err
 }
 
-// countMoves counts the entities whose year and whose values moved.
-func countMoves(moves []derivedMove) (years, values int) {
+// moveCounts counts the entities whose year, whose credit and whose values moved.
+type moveCounts struct{ years, credits, values int }
+
+func countMoves(moves []derivedMove) moveCounts {
+	var n moveCounts
 	for _, m := range moves {
 		if m.year != m.yearWas {
-			years++
+			n.years++
+		}
+		if m.credit != m.creditWas {
+			n.credits++
 		}
 		if slices.ContainsFunc(m.values, func(v valueMove) bool { return v.is != v.was }) {
-			values++
+			n.values++
 		}
 	}
-	return years, values
+	return n
 }

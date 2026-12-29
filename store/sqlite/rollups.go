@@ -22,7 +22,7 @@ import (
 // to zero tracks. A full-catalog rebuild remains available for repair and verification.
 
 // affectedRollups accumulates the entity ids whose rollups a write must refresh, and
-// the albums whose maintained year and values it must (settleAlbumsTx). deferred marks them
+// the albums whose maintained year, credit and values it must (settleAlbumsTx). deferred marks them
 // dirty instead (PutScannedTrackInput.DeferRollups). fresh holds, by table, the albums,
 // release groups and artists the write created, which are keyed from their members
 // whether or not it defers.
@@ -269,7 +269,7 @@ var rollupKinds = []rollupKind{
 		}, func(r *model.RollupSettle) *int { return &r.Genres }},
 	{"album", func(a *affectedRollups) map[int64]bool { return a.albums },
 		func(ctx context.Context, tx *sql.Tx, ids []int64, _ int64) error {
-			if _, _, err := settleAlbumsTx(ctx, tx, ids); err != nil {
+			if _, err := settleAlbumsTx(ctx, tx, ids); err != nil {
 				return err
 			}
 			_, _, err := settleSpellingsTx(ctx, tx, albumSpelling, ids)
@@ -279,7 +279,7 @@ var rollupKinds = []rollupKind{
 }
 
 // maintainRollupsTx recomputes rollups for the affected entities inside the
-// caller's transaction, the affected albums' years and values and release groups' original
+// caller's transaction, the affected albums' years, credits and values and release groups' original
 // dates (derivedvalues.go), and the derived sort spellings of the affected albums, release
 // groups and artists (entityspelling.go). Each row is deleted and
 // reinserted from a base-table aggregation scoped to its id, so touched entities with
@@ -404,7 +404,7 @@ func refreshRollupSubset(ctx context.Context, tx *sql.Tx, idList []int64, select
 }
 
 // RefreshRollups recomputes every rollup from the base tables in one transaction,
-// plus each book's denormalized total duration and ISBN key, each album's year and values,
+// plus each book's denormalized total duration and ISBN key, each album's year, credit and values,
 // each release group's original date, each item's release year and each derived sort
 // spelling, and renumbers each static playlist whose positions are not its listing indexes,
 // reporting what it rewrote. Per-write maintenance keeps them current during normal
@@ -433,14 +433,19 @@ func (s *Store) RefreshRollups(ctx context.Context) (*model.RefreshReport, error
 		if err != nil {
 			return err
 		}
-		if rep.AlbumYears, rep.AlbumValues, err = settleAlbumsTx(ctx, tx, albums); err != nil {
+		moved, err := settleAlbumsTx(ctx, tx, albums)
+		if err != nil {
 			return err
 		}
+		rep.AlbumYears, rep.AlbumCredits, rep.AlbumValues = moved.years, moved.credits, moved.values
 		groups, err := queryInt64sTx(ctx, tx, "SELECT id FROM release_group")
 		if err != nil {
 			return err
 		}
 		if rep.OriginalDates, err = settleGroupsTx(ctx, tx, groups); err != nil {
+			return err
+		}
+		if rep.Composers, err = refreshAllComposersTx(ctx, tx); err != nil {
 			return err
 		}
 		if rep.ReleaseYears, err = refreshAllReleaseYearsTx(ctx, tx); err != nil {

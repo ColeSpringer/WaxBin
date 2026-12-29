@@ -945,7 +945,8 @@ type Catalog interface {
 
 	// RefreshRollups recomputes the maintained catalog-structural rollups
 	// (per artist/release_group/genre), each book's denormalized total duration and ISBN
-	// key, each album's and item's year from the base tables, and renumbers drifted
+	// key, each album's year, credit and values, each track's composers and each item's
+	// year from the base tables, and renumbers drifted
 	// playlist positions, reporting what it rewrote. Writes maintain these as they go (a
 	// scan through its settles); this is the repair path for db verify drift, so it must
 	// cover every maintained value the drift report names or `db verify --fix` reports

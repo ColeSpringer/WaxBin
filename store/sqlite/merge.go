@@ -666,6 +666,16 @@ func repointArtist(ctx context.Context, tx *sql.Tx, sid, lid int64, keepName boo
 		return 0, err
 	}
 
+	// The albums crediting the loser, a guest on one included, are credited to the survivor from here.
+	albums, err := queryInt64sTx(ctx, tx, `SELECT DISTINCT t.album_id FROM item_contributor ic JOIN track t ON t.item_id = ic.item_id
+		WHERE ic.artist_id = ? AND ic.role = 'album_artist' AND t.album_id IS NOT NULL`, lid)
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range albums {
+		aff.albums[id] = true
+	}
+
 	// Plain re-points (no unique constraint to collide with).
 	for _, q := range []string{
 		"UPDATE track SET artist_id = ? WHERE artist_id = ?",

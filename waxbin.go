@@ -1233,6 +1233,16 @@ func (l *Library) EntityByPIDs(ctx context.Context, kind read.EntityKind, pids [
 	return l.store.EntityByPIDs(ctx, kind, pids)
 }
 
+// FindAlbums returns the albums that answer to each of refs, in the order asked, as pids for
+// EntityByPIDs: whether the catalog holds a release, in that edition or another, when all a host
+// has is a MusicBrainz id or an album artist and a title. A ref can find several albums, those of
+// a release group's editions or of one name in several folders, which come in the order they were
+// cataloged, or none. An album whose tracks are all deleted is found too, its ItemCount saying so.
+// A ref that asks in two ways at once, or by an id that is no UUID, is CodeInvalid.
+func (l *Library) FindAlbums(ctx context.Context, refs []read.AlbumRef) ([][]model.PID, error) {
+	return l.store.FindAlbums(ctx, refs)
+}
+
 // EntityPage enumerates one kind's entities in collation order, keyset-paginated: an
 // empty cursor for the first page, the returned Next for each one after. It is the
 // alphabetical index a facet cannot be, since paging a facet would re-run the whole
@@ -2008,7 +2018,8 @@ func (l *Library) VerifyDerived(ctx context.Context) (*sqlite.DerivedReport, err
 }
 
 // RefreshRollups recomputes the maintained rollups, every book's denormalized total
-// duration and ISBN key and every album's and item's year, and renumbers drifted
+// duration and ISBN key, every album's year, credit and values, every track's composers
+// and every item's year, and renumbers drifted
 // playlist positions, reporting what it rewrote: the repair for the drift VerifyDerived
 // can report.
 func (l *Library) RefreshRollups(ctx context.Context) (*model.RefreshReport, error) {

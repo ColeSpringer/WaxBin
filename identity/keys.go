@@ -433,6 +433,36 @@ func SplitPerformerCredit(s string) []string {
 	return out
 }
 
+// CreditReadings returns the lists of artists text may be the credit of, for a caller who has the
+// text alone: one artist, those SplitPerformerCredit finds in it, and those between all its marks
+// (CreditParts), as a person parts "Simon & Garfunkel" or writes "Queen, David Bowie". It is nil for
+// text naming nobody.
+func CreditReadings(text string) [][]string {
+	text = strings.TrimSpace(text)
+	if NameKey(text) == "" {
+		return nil
+	}
+	out := [][]string{{text}}
+	for _, names := range [][]string{SplitPerformerCredit(text), CreditParts(text)} {
+		if len(names) > 1 && !slices.ContainsFunc(out, func(o []string) bool { return slices.Equal(o, names) }) {
+			out = append(out, names)
+		}
+	}
+	return out
+}
+
+// CreditFirsts returns each name text can begin with, from its start to one of its marks or its end:
+// whichever people it credits, the first is one of these ("Tyler", "Tyler, The Creator").
+func CreditFirsts(text string) []string {
+	var out []string
+	for _, sp := range spansBetween(displayMarks, text) {
+		if first := strings.TrimSpace(text[:sp.End]); NameKey(first) != "" {
+			out = append(out, first)
+		}
+	}
+	return out
+}
+
 // PerformerNames is the artists a music credit names: those stated one by one, else what
 // SplitPerformerCredit makes of its text, else the whole text where that is several names and the
 // file lists one id for them, which overrules the split ("Earth, Wind & Fire").

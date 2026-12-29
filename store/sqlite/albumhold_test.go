@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/read"
 )
 
 // heldFixture scans an album of two songs, One by Alpha in /lib/one, and a song Solo by Beta in
@@ -233,7 +234,8 @@ func TestAGuestIsNotAskedAbout(t *testing.T) {
 	if got[0].ArtistName != "Queen" || got[0].FilePath != "/lib/one/1.flac" {
 		t.Errorf("the group is asked for by %q and the sound of %s, want Queen and its own song", got[0].ArtistName, got[0].FilePath)
 	}
-	if by := scalarStr(t, st, "SELECT "+albumSubtitle("")+" FROM album al WHERE al.id = ?", album); by != "Queen" {
-		t.Errorf("a search names the album as one by %q, want Queen", by)
+	// A compilation naming no album artist is filed under Various Artists, whoever the guest names.
+	if hits := search(t, st, "greatest hits", read.SearchOptions{}).Albums; len(hits) != 1 || hits[0].Subtitle != "Various Artists" {
+		t.Errorf("a search finds the albums %+v, want the one by Various Artists", hits)
 	}
 }

@@ -39,8 +39,8 @@ func searchFetchCap(limit int) int {
 // pid, kind, title, score) rows already cut to its limit, and order restates its order
 // over those columns, so that SQLite reads the rows in the order they come and sorts only
 // an item's own credits. A row holds the item's own fields and the entities it brings to
-// the groups, by their own names: the album, series or show it sits in with that one's
-// byline (a track's album artist, a show's author), its first artist or author, a
+// the groups, by their own names: the album, series or show it sits in with a show's author
+// (its byline), its first artist or author, a
 // track's first album artist where that is someone else, and one other artist it credits.
 // So an item repeats once for each credit, a track's artist credit before its other
 // credits, its further album artists after them and each role in credited order, and comes
@@ -49,7 +49,7 @@ func searchFetchCap(limit int) int {
 // drift.
 func searchRowsQ(ranked, order string) string {
 	return `SELECT r.pid, r.kind, r.title,
-		COALESCE(NULLIF(t.artist,''), bk.author, pod.title, ''), COALESCE(t.album_artist, pod.author, ''),
+		COALESCE(NULLIF(t.artist,''), bk.author, pod.title, ''), COALESCE(pod.author, ''),
 		COALESCE(al.pid, ser.pid, pod.pid, ''), COALESCE(al.title, ser.name, pod.title, ''),
 		COALESCE(art.pid,''), COALESCE(art.name,''), COALESCE(aart.pid,''), COALESCE(aart.name,''),
 		COALESCE(ic.role,''), COALESCE(ca.pid,''), COALESCE(ca.name,''), r.score
@@ -331,8 +331,13 @@ func (s *Store) Search(ctx context.Context, queryStr string, opt read.SearchOpti
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	g.rankEntities()
-	if err := s.fillSeriesAuthors(ctx, res.Series, sc); err != nil {
-		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	for _, by := range []struct {
+		hits []read.SearchHit
+		q    func(narrow string) string
+	}{{res.Series, seriesAuthorsQ}, {res.Albums, albumCreditsQ}} {
+		if err := s.fillSubtitles(ctx, by.hits, by.q, sc); err != nil {
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 	}
 
 	// Append transcript-body hits to the Episodes group, after the metadata hits, so
@@ -502,7 +507,7 @@ func (g *searchGroups) addItem(r *itemRow) {
 		}
 		g.podcasts.add(in)
 	// A book forms its own group, keyed by title with its author as the subtitle. Its
-	// series is subtitled once the group is cut (fillSeriesAuthors).
+	// series is subtitled once the group is cut (fillSubtitles), as a track's album is.
 	case string(model.KindBook):
 		if len(res.Books) < g.limit {
 			res.Books = append(res.Books, hit)
@@ -512,9 +517,6 @@ func (g *searchGroups) addItem(r *itemRow) {
 	default:
 		if len(res.Tracks) < g.limit {
 			res.Tracks = append(res.Tracks, hit)
-		}
-		if r.byline == "" {
-			in.Subtitle = r.subtitle
 		}
 		g.albums.add(in)
 		g.artists.add(r.entity(r.firstPID, r.firstName))
@@ -728,9 +730,7 @@ func (s *Store) searchEntitiesByName(ctx context.Context, query string, limit in
 	if g.q.sort == "" {
 		return nil
 	}
-	// The album's subtitle is in the select list, so its narrowing binds first.
-	if err := lookup(&g.albums, albumByName.q(albumSubtitle(narrow), albumHeld(narrow), len(keys), limit),
-		narrowArgs, keys, sortKey, narrowArgs); err != nil {
+	if err := lookup(&g.albums, albumByName.q("''", albumHeld(narrow), len(keys), limit), keys, sortKey, narrowArgs); err != nil {
 		return err
 	}
 	if err := lookup(&g.series, seriesByName.q("''", seriesHeld(narrow), len(keys), limit), keys, sortKey, narrowArgs); err != nil {
@@ -852,11 +852,18 @@ func firstItem(col, from, itemID, order, where, narrow string) string {
 			WHERE ` + where + ` ORDER BY ` + order + ` LIMIT 1), '')`
 }
 
-// albumSubtitle renders an album's artist for a hit found by the album itself rather
-// than through one of its tracks, as a track hit renders it. A track somebody put on the album is no
-// word for that while the album has another.
-func albumSubtitle(narrow string) string {
-	return firstItem("COALESCE(NULLIF(t.album_artist,''), t.artist)", "track t", "t.item_id", "t.album_held, t.item_id", "t.album_id = al.id", narrow)
+// albumCreditsQ reads who each album of a bound pid array is by, binding the narrowing's args first:
+// the album artist it is credited to, else the artist it is filed under, else what its first track
+// says. A track the narrowing keeps has to say so, as in firstItem, and one somebody put on the album
+// is asked last.
+func albumCreditsQ(narrow string) string {
+	const credited, filed = `(al.album_artist <> '' AND t.album_artist = al.album_artist)`,
+		`(al.album_artist = '' AND t.album_artist_id = rg.primary_artist_id)`
+	return `SELECT al.pid, ` + firstItem(
+		`CASE WHEN `+credited+` THEN al.album_artist WHEN `+filed+` THEN ra.name ELSE COALESCE(NULLIF(t.album_artist,''), t.artist) END`,
+		"track t", "t.item_id", credited+` DESC, `+filed+` DESC, t.album_held, t.item_id`, "t.album_id = al.id", narrow) + `
+		FROM album al LEFT JOIN release_group rg ON rg.id = al.release_group_id LEFT JOIN artist ra ON ra.id = rg.primary_artist_id
+		WHERE al.pid IN ` + inArray
 }
 
 // seriesAuthorsQ reads the author of each series of a bound pid array, binding the
@@ -866,9 +873,10 @@ func seriesAuthorsQ(narrow string) string {
 		FROM series ser WHERE ser.pid IN ` + inArray
 }
 
-// fillSeriesAuthors subtitles each series hit with the author of the first of its books
-// the narrowing keeps, so a series reads the same whichever of its books found it.
-func (s *Store) fillSeriesAuthors(ctx context.Context, hits []read.SearchHit, sc searchScope) error {
+// fillSubtitles subtitles the hits of one entity group with what q, a statement over the narrowing
+// and a bound pid array (seriesAuthorsQ, albumCreditsQ), reads for each, so that an entity reads the
+// same whichever of its items found it.
+func (s *Store) fillSubtitles(ctx context.Context, hits []read.SearchHit, q func(narrow string) string, sc searchScope) error {
 	if len(hits) == 0 {
 		return nil
 	}
@@ -877,24 +885,24 @@ func (s *Store) fillSeriesAuthors(ctx context.Context, hits []read.SearchHit, sc
 	for i, h := range hits {
 		pids[i] = h.PID
 	}
-	rows, err := s.rstmts.queryContext(ctx, s.rdb(), seriesAuthorsQ(narrow), append(narrowArgs, pidArray(pids))...)
+	rows, err := s.rstmts.queryContext(ctx, s.rdb(), q(narrow), append(narrowArgs, pidArray(pids))...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	authors := make(map[model.PID]string, len(hits))
+	subtitles := make(map[model.PID]string, len(hits))
 	for rows.Next() {
-		var pid, author string
-		if err := rows.Scan(&pid, &author); err != nil {
+		var pid, subtitle string
+		if err := rows.Scan(&pid, &subtitle); err != nil {
 			return err
 		}
-		authors[model.PID(pid)] = author
+		subtitles[model.PID(pid)] = subtitle
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	for i := range hits {
-		hits[i].Subtitle = authors[hits[i].PID]
+		hits[i].Subtitle = subtitles[hits[i].PID]
 	}
 	return nil
 }

@@ -42,13 +42,14 @@ func newEntityCmd(g *globals) *cobra.Command {
 			"rename moves the key itself. Renamable types: album, release_group, artist.\n" +
 			"`entity lock` and `entity unlock` lock and unlock those fields as they stand.\n" +
 			"`entity info` reads those three plus genre and series.\n" +
+			"`entity find` finds albums by a MusicBrainz id, or by album artist and title.\n" +
 			"Star-able types (star/rate/state/stars/ratings): artist, release_group, album, genre.\n" +
 			"`entity folds` and `entity unfold` list and forget the keys folded into an " +
 			"entity: artist, release_group, album, genre, series.",
 	}
 	cmd.AddCommand(
 		newEntityEditCmd(g), newEntityLockCmd(g, true), newEntityLockCmd(g, false), newEntityRenameCmd(g), newEntityShowCmd(g), newEntityInfoCmd(g),
-		newEntityListCmd(g),
+		newEntityListCmd(g), newEntityFindCmd(g),
 		newEntityStarCmd(g), newEntityRateCmd(g), newEntityStateCmd(g), newEntityStarsCmd(g), newEntityRatingsCmd(g),
 		newEntityFoldsCmd(g), newEntityUnfoldCmd(g),
 	)
@@ -694,6 +695,12 @@ func newEntityInfoCmd(g *globals) *cobra.Command {
 			if info.Country != "" {
 				fmt.Fprintf(tw, "COUNTRY\t%s\n", info.Country)
 			}
+			if info.AlbumArtist != "" {
+				fmt.Fprintf(tw, "ALBUM ARTIST\t%s\n", info.AlbumArtist)
+				for _, a := range info.AlbumArtists {
+					fmt.Fprintf(tw, "CREDITED\t%s %s\n", a.PID, a.Name)
+				}
+			}
 			if info.ArtistPID != "" {
 				fmt.Fprintf(tw, "ARTIST\t%s\n", info.ArtistPID)
 			}
@@ -1005,25 +1012,28 @@ func toEntityPlayStateView(st *model.EntityPlayState) entityPlayStateView {
 
 // entityInfoView is the JSON shape for an entity summary.
 type entityInfoView struct {
-	Kind              string   `json:"kind"`
-	PID               string   `json:"pid"`
-	Name              string   `json:"name"`
-	SortKey           string   `json:"sortKey"`
-	MBID              string   `json:"mbid,omitempty"`
-	Type              string   `json:"type,omitempty"`
-	Year              int      `json:"year,omitempty"`
-	OriginalDate      string   `json:"originalDate,omitempty"`
-	Barcode           string   `json:"barcode,omitempty"`
-	Label             string   `json:"label,omitempty"`
-	CatalogNumber     string   `json:"catalogNumber,omitempty"`
-	Media             string   `json:"media,omitempty"`
-	Country           string   `json:"country,omitempty"`
-	ArtistPID         string   `json:"artistPid,omitempty"`
-	ReleaseGroupPID   string   `json:"releaseGroupPid,omitempty"`
-	ItemCount         int      `json:"itemCount"`
-	ReleaseGroupCount int      `json:"releaseGroupCount,omitempty"`
-	TotalDurationMS   int64    `json:"totalDurationMs"`
-	LibraryPIDs       []string `json:"libraryPids"`
+	Kind          string `json:"kind"`
+	PID           string `json:"pid"`
+	Name          string `json:"name"`
+	SortKey       string `json:"sortKey"`
+	MBID          string `json:"mbid,omitempty"`
+	Type          string `json:"type,omitempty"`
+	Year          int    `json:"year,omitempty"`
+	OriginalDate  string `json:"originalDate,omitempty"`
+	Barcode       string `json:"barcode,omitempty"`
+	Label         string `json:"label,omitempty"`
+	CatalogNumber string `json:"catalogNumber,omitempty"`
+	Media         string `json:"media,omitempty"`
+	Country       string `json:"country,omitempty"`
+	// AlbumArtist and AlbumArtists are who an album is credited to (read.EntityInfo.AlbumArtist).
+	AlbumArtist       string               `json:"albumArtist,omitempty"`
+	AlbumArtists      []creditedArtistView `json:"albumArtists,omitempty"`
+	ArtistPID         string               `json:"artistPid,omitempty"`
+	ReleaseGroupPID   string               `json:"releaseGroupPid,omitempty"`
+	ItemCount         int                  `json:"itemCount"`
+	ReleaseGroupCount int                  `json:"releaseGroupCount,omitempty"`
+	TotalDurationMS   int64                `json:"totalDurationMs"`
+	LibraryPIDs       []string             `json:"libraryPids"`
 	// PrimaryLibraryPIDs are the libraries among libraryPids holding a member's primary
 	// file, the ones the members are placed in (read.EntityInfo.PrimaryLibraryPIDs).
 	PrimaryLibraryPIDs []string `json:"primaryLibraryPids"`
@@ -1044,6 +1054,7 @@ func toEntityInfoView(info *read.EntityInfo) entityInfoView {
 		MBID: info.MBID, Type: info.Type, Year: info.Year, OriginalDate: info.OriginalDate,
 		Barcode: info.Barcode, Label: info.Label, CatalogNumber: info.CatalogNumber,
 		Media: info.Media, Country: info.Country,
+		AlbumArtist: info.AlbumArtist, AlbumArtists: creditedArtistViews(info.AlbumArtists),
 		ArtistPID: string(info.ArtistPID), ReleaseGroupPID: string(info.ReleaseGroupPID),
 		ItemCount: info.ItemCount, ReleaseGroupCount: info.ReleaseGroupCount,
 		TotalDurationMS: info.TotalDurationMS, LibraryPIDs: strs(info.LibraryPIDs),

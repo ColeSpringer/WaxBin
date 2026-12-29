@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 
+	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/query"
 	"github.com/colespringer/waxbin/waxerr"
@@ -95,6 +96,14 @@ const (
 // audiobook; `--album "My Show"` finds its episodes). The track-only entity
 // excludes books/episodes via entityPredicate, so for it these still resolve to the
 // track columns.
+//
+// artist, album_artist, genre and composer show several names as one text where an item has several.
+// A condition on a name is asked of each (nameColumn), under the key the catalog files it by, so
+// `genre is Rock` finds "Rock; Dub" and not "Punk Rock", and `artist is Queen` finds "Queen feat.
+// David Bowie". A value naming several asks for all of them, or for the text as it stands, and one
+// naming nothing, an empty one or a filler, for the text alone. contains, startsWith and endsWith
+// look within one genre or composer at a time; of a credit they read the text beside the names,
+// which holds more than those ("feat."). Sorting, presence and the ordered operators read the text.
 //
 // The user-state fields (starred, rating, play_count, and the rest) read the ps
 // alias and carry NeedsUser. When a query references one, the compiler sets
@@ -259,11 +268,11 @@ var itemFields = query.FieldMap{
 	"sort_key":     {Expr: "pi.sort_key", Kind: query.KindText},
 	"added":        {Expr: "pi.created_at", Kind: query.KindTime},
 	"updated_at":   {Expr: "pi.updated_at", Kind: query.KindTime},
-	"artist":       {Expr: "COALESCE(NULLIF(t.artist,''), bk.author, pod.title, '')", Kind: query.KindText},
-	"album_artist": {Expr: "COALESCE(NULLIF(t.album_artist,''), bk.author, pod.title, '')", Kind: query.KindText},
+	"artist":       nameColumn("COALESCE(NULLIF(t.artist,''), bk.author, pod.title, '')", creditWays, true, creditRows("artist")),
+	"album_artist": nameColumn("COALESCE(NULLIF(t.album_artist,''), bk.author, pod.title, '')", creditWays, true, creditRows("album_artist"), filedRows),
 	"album":        {Expr: "COALESCE(NULLIF(t.album,''), srs.name, pod.title, '')", Kind: query.KindText},
 	"podcast":      {Expr: "COALESCE(pod.title, '')", Kind: query.KindText},
-	"genre":        {Expr: "COALESCE(NULLIF(t.genre,''), bk.genre, '')", Kind: query.KindText},
+	"genre":        nameColumn("COALESCE(NULLIF(t.genre,''), bk.genre, '')", oneWay(identity.SplitGenres, identity.MatchKey), false, genreRows),
 	// What archived an item (model.ArchiveReason), '' unless it is archived.
 	"archive_reason": {Expr: archiveReasonExpr, Kind: query.KindText},
 	// composer_sort and author_sort read the keys beside the spellings the item view
@@ -272,7 +281,7 @@ var itemFields = query.FieldMap{
 	// the album field names (a book's series, an episode's show), and title_sort is the
 	// sort_key alias (model.QueryFieldAliases).
 	"album_sort":    {Expr: "COALESCE(alb.sort_key, srs.sort_key, pod.sort_key, '')", Kind: query.KindText},
-	"composer":      {Expr: "COALESCE(t.composer,'')", Kind: query.KindText},
+	"composer":      nameColumn("COALESCE(t.composer,'')", oneWay(identity.SplitCredits, identity.NameKey), false, composerRows),
 	"composer_sort": {Expr: "COALESCE(t.composer_sort_key,'')", Kind: query.KindText},
 	"author_sort":   {Expr: "COALESCE(bk.author_sort_key,'')", Kind: query.KindText},
 	// A book's author and narrator displays as its row shows them, '' for every other
@@ -558,6 +567,31 @@ func fieldMapFor(e query.Entity) (query.Fields, bool) {
 	default:
 		return nil, false
 	}
+}
+
+// walksOrder reports whether a query's rows come off an index in its order, so that a capped one can
+// stop early: by the sort key, which is the default, or by when they were added.
+func walksOrder(q query.Query, fm query.Fields) bool {
+	if len(q.Sorts) == 0 {
+		return true
+	}
+	c, _ := fm.Column(q.Sorts[0].Field)
+	return c.Expr == "pi.sort_key" || c.Expr == "pi.created_at"
+}
+
+// walkedFields is the fields for a statement that walks an order and stops at its limit: a page, a
+// browse list, a capped sort (walksOrder). A name's items are tested as the walk meets them there (the "+" keeps
+// SQLite off the id), since starting from the name would read and sort all of them for one page.
+type walkedFields struct{ query.Fields }
+
+func (f walkedFields) Column(field string) (query.Column, bool) {
+	c, ok := f.Fields.Column(field)
+	if c.List != nil {
+		list := *c.List
+		list.IDExpr = "+" + list.IDExpr
+		c.List = &list
+	}
+	return c, ok
 }
 
 // hasFilePredicate scopes a compiled item query to the items with a file, through the

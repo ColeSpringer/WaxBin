@@ -117,12 +117,18 @@ CREATE TABLE album (
   catalog_number   TEXT,                 -- every catalog number, likewise
   media            TEXT,                 -- each physical medium in disc order, e.g. "CD; DVD"
   country          TEXT,                 -- release country as tagged, e.g. "GB", "US & Europe"
+  -- Who its tracks credit it to, kept with those: the album artist most of them state, '' where
+  -- none does, the track whose credit names the artists, and those.
+  album_artist     TEXT    NOT NULL DEFAULT '',
+  credit_item_id   INTEGER REFERENCES playable_item(id) ON DELETE SET NULL,
+  credit_artists   TEXT    NOT NULL DEFAULT '',  -- their ids in order, to tell when they change under one text
   match_key        TEXT    NOT NULL UNIQUE
 );
 CREATE INDEX album_rg   ON album(release_group_id);
 CREATE INDEX album_sort ON album(sort_key);
 CREATE INDEX album_title_key ON album(title_key);
 CREATE INDEX album_title_joined_key ON album(title_joined_key);
+CREATE INDEX album_credit_item ON album(credit_item_id);
 -- See release_group_mbid: same role, same reason for staying non-unique and for the
 -- predicate stopping at IS NOT NULL.
 CREATE INDEX album_mbid ON album(mbid) WHERE mbid IS NOT NULL;

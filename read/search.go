@@ -80,10 +80,12 @@ type SearchHit struct {
 	Kind string
 	// Title is the primary display: an item's title, or an entity's own name.
 	Title string
-	// Subtitle is the secondary display: the artist for a track or an album, the author
-	// for a book, the show for an episode and the show's own author for a podcast. A
-	// series takes the author of the first of its books the search's narrowing keeps,
-	// whichever book found it. Empty for an artist, an author and a narrator.
+	// Subtitle is the secondary display: the artist for a track, the author for a book,
+	// the show for an episode and the show's own author for a podcast. An album takes who it
+	// is credited to (EntityInfo.AlbumArtist), else the artist it is filed under, and a
+	// series the author of its first book, whichever track or book found it; both go by what
+	// the search's narrowing keeps, so neither names somebody out of another library. Empty
+	// for an artist, an author and a narrator.
 	Subtitle string
 	Score    float64 // bm25; lower is a better match
 	// Exact marks an entity hit whose own name is the query: the same key once spaces are

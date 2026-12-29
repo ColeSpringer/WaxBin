@@ -35,7 +35,7 @@ func newQueryCmd(g *globals) *cobra.Command {
 		Aliases: []string{"ls"},
 		Short:   "Select items with the shared query engine",
 		Long: "Builds a query from flags (or a JSON rule document via --rule) and " +
-			"returns matching items. Text flags match by substring; year/kind/genre match exactly. " +
+			"returns matching items. Text flags match by substring; year and kind match exactly, and genre one whole name. " +
 			"With --page-size, results are paged in collation-correct order using a keyset --cursor.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// The keyset-paged read ignores limit modes entirely (the canonical
@@ -89,7 +89,7 @@ func newQueryCmd(g *globals) *cobra.Command {
 	f.StringVar(&title, "title", "", "match title (substring)")
 	f.StringVar(&artist, "artist", "", "match artist (substring)")
 	f.StringVar(&album, "album", "", "match album (substring)")
-	f.StringVar(&genre, "genre", "", "match genre (exact)")
+	f.StringVar(&genre, "genre", "", "match one of an item's genres, by name in any case or punctuation")
 	f.StringVar(&kind, "kind", "", "match kind ("+kindList()+", exact)")
 	f.StringVar(&source, "source", "", "match acquisition source: local|rss|youtube|manual (exact)")
 	f.IntVar(&year, "year", 0, "match year (exact)")

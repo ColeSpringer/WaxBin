@@ -89,7 +89,7 @@ func newKindCmd(g *globals) *cobra.Command {
 	f.StringVar(&qf.title, "title", "", "select items whose title matches (substring)")
 	f.StringVar(&qf.artist, "artist", "", "select items whose artist matches (substring)")
 	f.StringVar(&qf.album, "album", "", "select items whose album matches (substring)")
-	f.StringVar(&qf.genre, "genre", "", "select items with this genre (exact)")
+	f.StringVar(&qf.genre, "genre", "", "select items with this genre, others beside it or not, by name in any case or punctuation")
 	f.StringVar(&qf.kind, "kind", "", "select items of this kind ("+kindList()+", exact)")
 	f.StringVar(&qf.source, "source", "", "select items with this acquisition source (exact)")
 	f.IntVar(&qf.year, "year", 0, "select items of this year (exact)")

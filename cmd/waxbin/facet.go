@@ -80,7 +80,7 @@ func newFacetCmd(g *globals) *cobra.Command {
 	f.StringVar(&title, "title", "", "match title (substring)")
 	f.StringVar(&artist, "artist", "", "match artist (substring)")
 	f.StringVar(&album, "album", "", "match album (substring)")
-	f.StringVar(&genre, "genre", "", "match genre (exact)")
+	f.StringVar(&genre, "genre", "", "match one of an item's genres, by name in any case or punctuation")
 	f.StringVar(&kind, "kind", "", "match kind ("+kindList()+", exact)")
 	f.IntVar(&year, "year", 0, "match year (exact)")
 	f.StringArrayVar(&libraries, "library", nil, "restrict to items with a file in a library, copies included, by pid or registered root path (repeatable)")

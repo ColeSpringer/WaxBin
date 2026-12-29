@@ -243,7 +243,7 @@ func (s *Store) browseFilter(ctx context.Context, opt read.BrowseOptions, specUs
 	if !ok {
 		return "", nil, browseCompiled{}, waxerr.New(waxerr.CodeInvalid, op, "unsupported query entity: "+string(q.Entity))
 	}
-	c, err := query.Compile(query.Query{Entity: q.Entity, Where: q.Where}, fm)
+	c, err := query.Compile(query.Query{Entity: q.Entity, Where: q.Where}, walkedFields{fm})
 	if err != nil {
 		return "", nil, browseCompiled{}, err
 	}
