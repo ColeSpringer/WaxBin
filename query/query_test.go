@@ -138,6 +138,24 @@ func TestCompilePresenceTextVsInt(t *testing.T) {
 	}
 }
 
+// TestCompileNumberOnText: a rule can give a year or an album called 1999 as a JSON number. SQLite sorts every
+// number below every text, so text is asked for it as text.
+func TestCompileNumberOnText(t *testing.T) {
+	for _, n := range []any{1999, int64(1999), float64(1999)} {
+		q := query.New(query.EntityItems).Where("title", query.OpGt, n).WhereValues("artist", query.OpIn, "A", n).Where("year", query.OpIs, n).Build()
+		c, err := query.Compile(q, testFields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []any{"1999", "A", "1999", n}; !reflect.DeepEqual(c.Args, want) {
+			t.Errorf("%T: args = %#v, want %#v", n, c.Args, want)
+		}
+		if again, err := query.Compile(q, testFields); err != nil || !reflect.DeepEqual(c, again) {
+			t.Errorf("%T: compiled again it reads %#v (err %v), want %#v", n, again, err, c)
+		}
+	}
+}
+
 func TestCompileOrNot(t *testing.T) {
 	q := query.New(query.EntityItems).WhereNode(query.Or{Nodes: []query.Node{
 		query.Cond{Field: "artist", Op: query.OpIs, Value: "A"},

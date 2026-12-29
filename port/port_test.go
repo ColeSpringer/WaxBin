@@ -18,7 +18,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	t.Parallel()
 	libs := []*model.Library{{PID: "L1", DisplayRoot: "/music", Mode: model.ModeManaged, Profile: "waxbin-native"}}
 	items := []*model.ItemView{{PID: "I1", Kind: model.KindTrack, State: model.StatePresent, Title: "Song", Artist: "A",
-		MBID: "rec-1", ISRC: "USRC17607839", BPM: 128, Media: "CD", OriginalDate: "1973-03"}}
+		MBID: "rec-1", ISRC: "USRC17607839", BPM: 128, Media: "CD", Year: 2011, Date: "2011-09-26", OriginalDate: "1973-03"}}
 	rating := 80
 	plays := []model.PlayState{{UserPID: "U1", ItemPID: "I1", PlayCount: 2, Starred: true, HasRating: true, Rating: rating}}
 	sessions := []model.PlaySession{
@@ -54,8 +54,11 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if got.Items[0].Media != "CD" || got.Items[0].OriginalDate != "1973-03" {
 		t.Errorf("medium and original date round-trip = %q and %q, want CD and 1973-03", got.Items[0].Media, got.Items[0].OriginalDate)
 	}
-	if port.ExportVersion != 12 {
-		t.Errorf("ExportVersion = %d, want 12 now that the medium and the original date are carried", port.ExportVersion)
+	if got.Items[0].Year != 2011 || got.Items[0].Date != "2011-09-26" {
+		t.Errorf("year and date round-trip = %d and %q, want 2011 and 2011-09-26", got.Items[0].Year, got.Items[0].Date)
+	}
+	if port.ExportVersion != 13 {
+		t.Errorf("ExportVersion = %d, want 13 now that the date is carried", port.ExportVersion)
 	}
 	if got.PlayState[0].Rating == nil || *got.PlayState[0].Rating != 80 {
 		t.Fatalf("rating round-trip wrong: %+v", got.PlayState[0])

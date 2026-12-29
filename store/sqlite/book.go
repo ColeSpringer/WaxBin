@@ -320,6 +320,11 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 		// primary a title the put re-derives settles its provenance here; the other fields
 		// settle below.
 		ownsMeta := created || role == bookPrimaryRole
+		if !ownsMeta { // the year the newest list goes by is the book's too
+			if _, err := tx.ExecContext(ctx, "UPDATE playable_item SET release_year = COALESCE((SELECT year FROM book WHERE item_id = ?1), 0) WHERE id = ?1", itemID); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
 		ownsTitle := created || (ownsMeta && !in.Adopted)
 		if ownsMeta && !ownsTitle {
 			parts, err := queryInt64sTx(ctx, tx, "SELECT file_id FROM item_file WHERE item_id = ? AND role IN ('primary', 'part')", itemID)
@@ -597,20 +602,20 @@ func upsertBook(ctx context.Context, tx *sql.Tx, itemID int64, b model.Book, aff
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO book
 		(item_id, subtitle, author, author_sort, author_sort_key, author_id, narrator, series_id, series_seq,
-		 series_seq_sort, year, publisher, asin, isbn, isbn_key, edition, abridged, description, genre, mbid,
+		 series_seq_sort, date, publisher, asin, isbn, isbn_key, edition, abridged, description, genre, mbid,
 		 track_total)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(item_id) DO UPDATE SET
 			subtitle=excluded.subtitle, author=excluded.author, author_sort=excluded.author_sort,
 			author_sort_key=excluded.author_sort_key,
 			author_id=excluded.author_id, narrator=excluded.narrator, series_id=excluded.series_id,
-			series_seq=excluded.series_seq, series_seq_sort=excluded.series_seq_sort, year=excluded.year,
+			series_seq=excluded.series_seq, series_seq_sort=excluded.series_seq_sort, date=excluded.date,
 			publisher=excluded.publisher, asin=excluded.asin, isbn=excluded.isbn,
 			isbn_key=excluded.isbn_key, edition=excluded.edition,
 			abridged=excluded.abridged, description=excluded.description, genre=excluded.genre, mbid=excluded.mbid,
 			track_total=excluded.track_total`,
 		itemID, b.Subtitle, author, b.AuthorSort, authorSortKey(b.AuthorSort, author), nullInt64(authorID), b.Narrator, nullInt64(seriesID),
-		b.SeriesSeq, model.SortKey(b.SeriesSeq), nullInt(b.Year), b.Publisher, b.ASIN, b.ISBN,
+		b.SeriesSeq, model.SortKey(b.SeriesSeq), model.DateOf(b.Date, b.Year), b.Publisher, b.ASIN, b.ISBN,
 		identity.ISBNKey(b.ISBN), b.Edition, nullBool(b.Abridged), b.Description, b.Genre,
 		nullStr(b.MBID), nullInt(b.TrackTotal)); err != nil {
 		return err

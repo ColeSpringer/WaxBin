@@ -1,6 +1,9 @@
 package model
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // This file holds the external-identifier normalizers (ISRC, ISBN, ASIN,
 // barcode) behind the edit surfaces. Validation is an edit-surface contract:
@@ -258,8 +261,8 @@ func IsMBID(s string) bool {
 
 // NormalizeIdentifierField dispatches a field edit's value to the matching
 // identifier normalizer. A field without an identifier format passes its value
-// through unchanged (ok is always true for it), so callers can run every edited
-// field through one call. mbid is not here; it is a shape check rather than a
+// through unchanged (ok is always true for it), but for a number of 0, which is none
+// and clears it, so callers can run every edited field through one call. mbid is not here; it is a shape check rather than a
 // normalizer, so the edit sites call IsMBID.
 func NormalizeIdentifierField(field, value string) (string, bool) {
 	switch field {
@@ -275,8 +278,13 @@ func NormalizeIdentifierField(field, value string) (string, bool) {
 		return NormalizeCountry(value)
 	case "label", "catalog_number":
 		return JoinEditionValues([]string{value}), true
-	case "original_date":
+	case "date", "original_date":
 		return value, value == "" || ValidPartialDate(value)
+	case "year", "track_no", "track_total", "disc_no", "disc_total", "bpm":
+		if n, err := strconv.Atoi(value); err == nil && n == 0 {
+			return "", true
+		}
+		return value, true
 	default:
 		return value, true
 	}

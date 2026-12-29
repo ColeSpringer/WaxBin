@@ -2007,6 +2007,35 @@ func TestNSPYearIsTheOriginalYear(t *testing.T) {
 	}
 }
 
+// TestNSPDateIsTheOriginalDate: Navidrome reads a song's year off its date, so the two go together.
+// A year can be given as a number, and a window of days has no form here.
+func TestNSPDateIsTheOriginalDate(t *testing.T) {
+	doc := []byte(`{"all":[{"after":{"date":"1973-03-01"}},{"startsWith":{"date":"1973"}},{"inTheRange":{"date":["1970","1979-12-31"]}}],"sort":"date","order":"desc"}`)
+	im, err := ImportNSP(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rule := ruleText(t, im.Rule); strings.Count(rule, `"original_date"`) != 4 || strings.Contains(rule, `"date"`) {
+		t.Errorf("imported %s, want original_date throughout", rule)
+	}
+	out, err := ExportNSP(im.Rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a, b any
+	if json.Unmarshal(doc, &a) != nil || json.Unmarshal(out, &b) != nil || !reflect.DeepEqual(a, b) {
+		t.Errorf("exported %s, want the document imported", out)
+	}
+	im, err = ImportNSP([]byte(`{"all":[{"gt":{"date":1970}}]}`))
+	if err != nil || !strings.Contains(ruleText(t, im.Rule), `"field":"original_date","op":"gt","value":1970`) {
+		t.Errorf("a year as a number: %s (err %v), want it as given", ruleText(t, im.Rule), err)
+	}
+	rep, err := CheckNSPImport([]byte(`{"all":[{"inTheLast":{"date":30}}]}`))
+	if err != nil || len(rep.Gaps) == 0 || rep.Gaps[0].Code != NSPReasonUnsupportedOperator {
+		t.Errorf("a window of days: gaps %+v (err %v), want the operator refused", rep.Gaps, err)
+	}
+}
+
 func ruleText(t *testing.T, q query.Query) string {
 	t.Helper()
 	b, err := query.MarshalRule(q)
@@ -2017,8 +2046,13 @@ func ruleText(t *testing.T, q query.Query) string {
 }
 
 // TestNSPEditionYearIsAGapOfItsOwn: WaxBin's year is the edition's, which no field of Navidrome's
-// holds, and the report says which field to use instead. The near-misses stay refused on import.
+// holds, and the report says which field to use instead, as it does for the date. The near-misses
+// stay refused on import.
 func TestNSPEditionYearIsAGapOfItsOwn(t *testing.T) {
+	dated := CheckNSPExport(query.New(query.EntityItems).Where("date", query.OpGt, "2000").Build())
+	if len(dated.Gaps) != 1 || dated.Gaps[0].Code != NSPReasonEditionYear || !strings.Contains(dated.Gaps[0].Reason, "its date is original_date") {
+		t.Errorf("a rule on the date: gaps %+v, want the edition's, naming original_date", dated.Gaps)
+	}
 	q := query.New(query.EntityItems).Where("artist", query.OpIs, "Queen").Where("year", query.OpGt, 2000).OrderBy("year", false).Build()
 	rep := CheckNSPExport(q)
 	if len(rep.Gaps) != 2 || rep.Gaps[0].Kind != NSPGapField || rep.Gaps[1].Kind != NSPGapSort {
@@ -2036,7 +2070,7 @@ func TestNSPEditionYearIsAGapOfItsOwn(t *testing.T) {
 	if err != nil || strings.Contains(string(part.Data), "year") {
 		t.Errorf("a partial export holds %s (err %v), want no year", part.Data, err)
 	}
-	for _, f := range []string{"originalyear", "originaldate", "releaseyear", "releasedate", "date"} {
+	for _, f := range []string{"originalyear", "originaldate", "releaseyear", "releasedate"} {
 		rep, err := CheckNSPImport([]byte(`{"all":[{"is":{"artist":"Queen"}},{"gt":{"` + f + `":1970}}]}`))
 		if err != nil || len(rep.Gaps) != 1 || rep.Gaps[0].Code != NSPReasonUnsupportedField {
 			t.Errorf("%s: gaps %+v (err %v), want it unsupported", f, rep.Gaps, err)

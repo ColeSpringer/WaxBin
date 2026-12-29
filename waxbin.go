@@ -2283,7 +2283,8 @@ type LockOptions struct {
 
 // Lock marks item fields as protected from enrichment and organize tag write-back, all of
 // them or, where one is not a field of the item, none. A field locked already is recorded
-// as locked by opts.By from then on.
+// as locked by opts.By from then on. A lock on year lets a file change the day within it,
+// which one on date holds.
 func (l *Library) Lock(ctx context.Context, pid model.PID, opts LockOptions, fields ...string) error {
 	return l.store.LockFields(ctx, pid, opts.By, fields...)
 }
@@ -2414,14 +2415,21 @@ func (l *Library) EditField(ctx context.Context, itemPID model.PID, field, value
 // those ids, which the write of the title carries. One that names the album those ids lead to,
 // or one keyed on a release id with songs of the same names beside it, puts the track there.
 //
+// year and date name one value, the item's release date (model.ItemView.Date). year says the
+// year alone: a date in that year keeps its day, in the catalog and in the file, and one in
+// another year is replaced. date sets exactly what it is given, a year, a month or a day, so
+// sending back what ItemView.Date held before an edit undoes the edit. Undone by either, it gives
+// each file the date that file had, and a book given the date it has leaves its other parts theirs:
+// chapters can come out on days of their own. A date cleared first is set on every part.
+//
 // With opts.WriteBack set, the values are also written into the backing files' on-disk
 // tags. A tag a scan reads as the value sent is left as it stands, since it can say more than
-// the catalog shows: the day of a date, a second comment, genres in a value each. Otherwise
-// a track writes every edited scalar to its file, the artist and album artist one value per
-// name where the catalog credits several that the text does not split into; a book writes the
-// audiobook tags a scan reads back (title to ALBUM, author to ALBUMARTIST, narrator to
-// NARRATOR and COMPOSER, series and sequence to GROUPING, the rest under the keys
-// meta.BookFieldTagKeys names) across all its parts.
+// the catalog shows: a second comment, genres in a value each. Otherwise a track writes every
+// edited scalar to its file, the artist and album artist one value per name where the catalog
+// credits several that the text does not split into; a book writes the audiobook tags a scan
+// reads back (title to ALBUM, author to ALBUMARTIST, narrator to NARRATOR and COMPOSER, series
+// and sequence to GROUPING, the rest under the keys meta.BookFieldTagKeys names) across all its
+// parts.
 //
 // The lists a file keeps beside its artist and album artist, the MusicBrainz ids and the names
 // one by one (ARTISTS, ALBUMARTISTS), go with the people credited, since a reader pairs them
@@ -2929,6 +2937,7 @@ func (l *Library) writeBackFiles(ctx context.Context, op string, origin model.Di
 			Cover:           coverAfterWrite(covers, roots, file, fw),
 			ReleaseIDs:      res.ReleaseIDs,
 			Edition:         res.Edition,
+			Date:            res.Date,
 			Credits:         res.Credits,
 		}); err != nil {
 			l.log.Warn("edit file-state update", "path", path, "err", err)
@@ -3035,7 +3044,7 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 		lists := map[string][]string{}
 		if len(edits) > 0 {
 			written := withNumberTotals(edits, item)
-			tagEdits, err = tagEditsForFields(written)
+			tagEdits, err = tagEditsForFields(written, item.Date)
 			if err != nil {
 				return err
 			}
@@ -3139,7 +3148,7 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 				}
 				credited = append(credited, c)
 			}
-			tagEdits = bookTagEditsForFields(written, seriesSeq)
+			tagEdits = bookTagEditsForFields(written, seriesSeq, item.Date)
 			settles = slices.Collect(maps.Keys(edits))
 		}
 		for _, r := range roles {
@@ -3199,7 +3208,31 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 		strips = model.BookReleaseFields()
 		reanchor = reanchor || l.stripsOwed(ctx, files, nil, "asin", "isbn") > 0
 	}
-	cut := l.stripOwed(ctx, op, files, strips, tagEdits, credited, refusals, settles, wbErr)
+	var dates map[model.PID]string
+	_, year := edits["year"]
+	if _, date := edits["date"]; year || date {
+		if dates, err = l.store.FileDates(ctx, itemPID); err != nil {
+			return writeBackSetupFailure(itemPID, all, err)
+		}
+	}
+	// The files that keep a date of their own are written apart from the rest.
+	var cut error
+	for rest := files; len(rest) > 0 && cut == nil; {
+		date, own := dates[rest[0].FilePID]
+		var group, after []model.ItemFileRef
+		for _, ref := range rest {
+			if dates[ref.FilePID] == date {
+				group = append(group, ref)
+			} else {
+				after = append(after, ref)
+			}
+		}
+		written := tagEdits
+		if own {
+			written = onDate(tagEdits, date)
+		}
+		cut, rest = l.stripOwed(ctx, op, group, strips, written, credited, refusals, settles, wbErr), after
+	}
 	if album.Off && cut == nil {
 		// The last of an album's own songs to be taken off its release took those put on it along.
 		guests, err := l.store.GuestFiles(ctx, itemPID)
@@ -3376,9 +3409,10 @@ func (l *Library) reanchorBookIdentity(ctx context.Context, itemPID, filePID mod
 // bookTagEditsForFields maps committed book field edits to the on-disk tags the
 // audiobook scanner reads back, so a book edit round-trips through a rescan. seriesSeq
 // is the book's current sequence, folded into the GROUPING value only when "series" is
-// among the edits. A value empty after trimming clears its tag, and with it any key the
-// reader folds into the same field (meta.BookFieldClearKeys).
-func bookTagEditsForFields(edits map[string]string, seriesSeq string) []meta.TagEdit {
+// among the edits, and date the one the edit left it with (yearTagEdit). A value empty after
+// trimming clears its tag, and with it any key the reader folds into the same field
+// (meta.BookFieldClearKeys).
+func bookTagEditsForFields(edits map[string]string, seriesSeq, date string) []meta.TagEdit {
 	out := make([]meta.TagEdit, 0, len(edits))
 	add := func(key, value string) {
 		e := meta.TagEdit{Key: key, Book: true}
@@ -3394,6 +3428,13 @@ func bookTagEditsForFields(edits map[string]string, seriesSeq string) []meta.Tag
 		// normalizes; a value that fails its check is written as given, matching there.
 		if v, ok := model.NormalizeIdentifierField(field, strings.TrimSpace(value)); ok {
 			value = v
+		}
+		if field == "year" && strings.TrimSpace(value) != "" {
+			if e, ok := yearTagEdit(edits, date); ok {
+				e.Book = true
+				out = append(out, e)
+			}
+			continue
 		}
 		if field == "series" {
 			// The series name and sequence share one GROUPING tag; pack them so a rescan
@@ -3479,9 +3520,9 @@ func (l *Library) recordWriteBackDrift(ctx context.Context, origin model.Diagnos
 // trimmed and identifier-normalized the same way the store persisted them, so neither
 // whitespace nor an identifier's separators can put the tag out of step with the
 // column. An empty value clears the tag, and any other key the reader folds into the
-// field (meta.TrackFieldClearKeys). An unmapped field is a programming error and returns
-// CodeInternal.
-func tagEditsForFields(edits map[string]string) ([]meta.TagEdit, error) {
+// field (meta.TrackFieldClearKeys). date is the one the edit left the track with
+// (yearTagEdit). An unmapped field is a programming error and returns CodeInternal.
+func tagEditsForFields(edits map[string]string, date string) ([]meta.TagEdit, error) {
 	out := make([]meta.TagEdit, 0, len(edits))
 	for field, value := range edits {
 		key, ok := meta.TagKeyForField(field)
@@ -3498,6 +3539,11 @@ func tagEditsForFields(edits map[string]string) ([]meta.TagEdit, error) {
 			// The store already rejected a malformed identifier before commit, so the
 			// normalization here cannot fail; it just reproduces the stored form.
 			e.Values = []string{v}
+			if field == "year" {
+				if e, ok = yearTagEdit(edits, date); !ok {
+					continue
+				}
+			}
 		}
 		out = append(out, e)
 		if len(e.Values) == 0 {
@@ -3507,6 +3553,24 @@ func tagEditsForFields(edits map[string]string) ([]meta.TagEdit, error) {
 		}
 	}
 	return out, nil
+}
+
+// yearTagEdit is the write of an edited year, beside the date the edit left the item with, whose day
+// a file of another year takes too. ok is false where the edit gives the date itself, which says it.
+func yearTagEdit(edits map[string]string, date string) (e meta.TagEdit, ok bool) {
+	if _, dated := edits["date"]; dated {
+		return e, false
+	}
+	year, _ := strconv.Atoi(strings.TrimSpace(edits["year"])) // the store parsed it
+	return meta.YearEdit(year, date), true
+}
+
+// onDate is an item's edits as a file with a date of its own takes them: that date in place of the
+// item's, or of the clear of an item that has none.
+func onDate(edits []meta.TagEdit, date string) []meta.TagEdit {
+	dates := append(meta.TrackFieldClearKeys("date"), meta.DateTagKey)
+	out := slices.DeleteFunc(slices.Clone(edits), func(e meta.TagEdit) bool { return slices.Contains(dates, e.Key) })
+	return append(out, meta.TagEdit{Key: meta.DateTagKey, Values: []string{date}})
 }
 
 // withNumberTotals adds, beside a written track or disc number, the total the catalog

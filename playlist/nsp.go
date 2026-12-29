@@ -87,19 +87,19 @@ import (
 //
 // year is the year the work first came out: Navidrome takes a song's year from its original date
 // where the file states one and no release date, and from its date otherwise. That is
-// original_year here, on every file but one that states all three dates. WaxBin's own year is
-// the edition's (2011 for a remaster of 1973), which no field of Navidrome's holds, so it has a
-// gap of its own (NSPReasonEditionYear).
+// original_year here, on every file but one that states all three dates, and Navidrome's date, the
+// one that year is of, is original_date. WaxBin's own year and date are the edition's (2011 for a
+// remaster of 1973), which no field of Navidrome's holds, so they have a gap of their own
+// (NSPReasonEditionYear).
 //
 // The near-misses are refused on purpose. originalyear, originaldate, releaseyear and releasedate
 // are 0 or empty where a file states no such date, and WaxBin's original_year and original_date let
-// the year stand in there; date is the recording's, which WaxBin does not keep. hascoverart is an embedded-art flag where
-// WaxBin's has_art counts a folder cover too; datemodified moves on catalog writes
-// where Navidrome's does not; filetype and codec are a suffix against a container and
-// two codec vocabularies; missing is a file flag against WaxBin's state text; the
-// artist and release-track mbz_* ids have no bound alias (see the artist MBID note in
-// store/sqlite/fields.go); explicitstatus is a text status against WaxBin's
-// episode-only 0/1 probe.
+// the item's own stand in there. hascoverart is an embedded-art flag where WaxBin's has_art
+// counts a folder cover too; datemodified moves on catalog writes where Navidrome's does
+// not; filetype and codec are a suffix against a container and two codec vocabularies;
+// missing is a file flag against WaxBin's state text; the artist and release-track mbz_* ids
+// have no bound alias (see the artist MBID note in store/sqlite/fields.go); explicitstatus is
+// a text status against WaxBin's episode-only 0/1 probe.
 var nspFieldToWB = map[string]string{
 	"title":                "title",
 	"album":                "album",
@@ -108,6 +108,7 @@ var nspFieldToWB = map[string]string{
 	"composer":             "composer",
 	"genre":                "genre",
 	"year":                 "original_year",
+	"date":                 "original_date",
 	"tracknumber":          "track_no",
 	"discnumber":           "disc_no",
 	"bpm":                  "bpm",
@@ -1137,10 +1138,11 @@ func (e *nspExporter) children(nodes []query.Node) ([]any, []query.Node, bool) {
 	return arr, kept, true
 }
 
-// nspNoField is the code for a WaxBin field .nsp has no name for: other, but for the year, which
-// a person takes for Navidrome's.
+// nspNoField is the code for a WaxBin field .nsp has no name for: other, but for the year and the
+// date, which a person takes for Navidrome's.
 func nspNoField(field string, other NSPReason) NSPReason {
-	if model.CanonicalQueryField(field) == "year" {
+	switch model.CanonicalQueryField(field) {
+	case "year", "date":
 		return NSPReasonEditionYear
 	}
 	return other

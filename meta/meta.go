@@ -7,6 +7,7 @@ package meta
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/colespringer/waxbin/model"
@@ -131,38 +132,17 @@ func normalizeContainer(c string) string {
 	return s
 }
 
-// firstYear returns the leading 4-digit year of the first non-empty date string,
-// or 0 when none parse. WaxLabel dates are ISO-8601 partials ("2024",
-// "2024-05", "2024-05-03").
-func firstYear(dates ...string) int {
-	for _, d := range dates {
-		if y := leadingYear(d); y > 0 {
-			return y
-		}
+// releaseDate is the date a file gives its release, a year, a month or a day and "" for none, from
+// the values of its date, release date and original date tags. The date leads, and a release date that
+// agrees says it more closely: a podcast's file gives its year in the one and its day in the other,
+// where iTunes reads it. unstated says the original date gave it, which stands in where nothing says
+// when the release came out.
+func releaseDate(date, release, original []string) (given string, unstated bool) {
+	if given = model.LeadingDate(slices.Concat(date, release)); given != "" {
+		return given, false
 	}
-	return 0
-}
-
-// leadingYear parses a 4-digit year prefix, requiring exactly four digits before
-// any separator so a bare "24" is not misread as the year 24.
-func leadingYear(s string) int {
-	s = strings.TrimSpace(s)
-	if len(s) < 4 {
-		return 0
-	}
-	y := 0
-	for i := range 4 {
-		c := s[i]
-		if c < '0' || c > '9' {
-			return 0
-		}
-		y = y*10 + int(c-'0')
-	}
-	// A fifth digit means this is not a year (e.g. a raw timestamp).
-	if len(s) > 4 && s[4] >= '0' && s[4] <= '9' {
-		return 0
-	}
-	return y
+	given = model.LeadingDate(original)
+	return given, given != ""
 }
 
 // first returns the first element of s, or "" when empty.

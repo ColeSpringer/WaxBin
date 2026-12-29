@@ -567,7 +567,8 @@ func creditDisplay(role model.ContributorRole, names []string) string {
 // the two spellings. A scan reads them as one column (trackColumnOf, settleRederivedTx),
 // so the rest of the catalog does too: a lock on either spelling holds both
 // (lockedFieldSetTx, fieldLockedTx), and a write through one settles the other's
-// provenance row (supersedeTwinTx).
+// provenance row (supersedeTwinTx). An item's year and date pair up the same way (twinOf),
+// except that a scan tells them apart: a lock on the year lets the file change the day.
 
 // twinTable is the table holding each plain spelling's column, which is the kind of item too.
 var twinTable = map[string]string{"artist": "track", "album_artist": "track", "composer": "track", "author": "book", "narrator": "book"}
@@ -578,14 +579,15 @@ var twinTable = map[string]string{"artist": "track", "album_artist": "track", "c
 // it; its lock moves onto field's row with whoever set it unless the write set field's lock
 // itself, so a column locked through either spelling stays locked. A twin row that still
 // describes the column stays, and a lock it holds goes when the write unlocked the column
-// and is the write's when the write locked it. A composer
+// and is the write's when the write locked it. One on a year holds no day, so a date set
+// over it takes the lock too. A composer
 // credit retired this way takes its contributor rows (and their names in the search row)
 // with it, since a track's composer list only ever comes from that credit
 // (settleRederivedTx); the other credits re-split with the plain edit that superseded
 // them. kept says the write set the column to the value it held, which retires nothing: a
 // credit naming the people the file's own text names leaves that text in the column.
 func supersedeTwinTx(ctx context.Context, tx *sql.Tx, itemID int64, field string, own model.Attribution, lock model.LockWrite, kept bool, affected *affectedRollups) error {
-	twin, ok := owedTwins[field]
+	twin, ok := twinOf(field)
 	if !ok {
 		return nil
 	}
@@ -604,8 +606,18 @@ func supersedeTwinTx(ctx context.Context, tx *sql.Tx, itemID int64, field string
 	if _, credit := model.CutCreditPrefix(field); credit {
 		col = twin
 	}
+	q := "SELECT " + col + " FROM " + twinTable[col] + " WHERE item_id = ?1"
+	if col == "year" || col == "date" {
+		q = "SELECT date FROM track WHERE item_id = ?1 UNION ALL SELECT date FROM book WHERE item_id = ?1"
+	}
 	var column string
-	if err := tx.QueryRowContext(ctx, "SELECT "+col+" FROM "+twinTable[col]+" WHERE item_id = ?", itemID).Scan(&column); err != nil {
+	if err := tx.QueryRowContext(ctx, q, itemID).Scan(&column); err != nil {
+		return err
+	}
+	takeLock := func() error {
+		_, err := tx.ExecContext(ctx, `UPDATE field_provenance SET locked = 1, lock_source = ?3, lock_provider = ?4
+			WHERE item_id = ?1 AND field = ?2 AND locked = 0`,
+			itemID, field, string(holder.Source), nullStr(holder.Provider))
 		return err
 	}
 	if kept || value.Valid && twinReproduces(twin, value.String, column) {
@@ -613,11 +625,13 @@ func supersedeTwinTx(ctx context.Context, tx *sql.Tx, itemID int64, field string
 			return nil
 		}
 		var err error
-		switch lock.Change {
-		case model.LockOff:
+		switch {
+		case lock.Change == model.LockOff:
 			_, err = itemFieldKey(itemID, twin).unlockTx(ctx, tx)
-		case model.LockOn:
+		case lock.Change == model.LockOn:
 			_, err = itemFieldKey(itemID, twin).lockTx(ctx, tx, model.SourceTag, lock.Holder(own), nowNS())
+		case field == "date" && !kept:
+			err = takeLock()
 		}
 		return err
 	}
@@ -625,9 +639,7 @@ func supersedeTwinTx(ctx context.Context, tx *sql.Tx, itemID int64, field string
 		return err
 	}
 	if locked && lock.Change == model.LockUnchanged {
-		if _, err := tx.ExecContext(ctx, `UPDATE field_provenance SET locked = 1, lock_source = ?3, lock_provider = ?4
-			WHERE item_id = ?1 AND field = ?2 AND locked = 0`,
-			itemID, field, string(holder.Source), nullStr(holder.Provider)); err != nil {
+		if err := takeLock(); err != nil {
 			return err
 		}
 	}
@@ -651,8 +663,11 @@ func supersedeTwinTx(ctx context.Context, tx *sql.Tx, itemID int64, field string
 
 // twinReproduces reports whether a twin's recorded value writes the column as it
 // stands: a credit's "; "-joined list displayed the way syncCreditDenormTx displays it,
-// or a plain field's value as is.
+// a year of the date there, or a plain field's value as is.
 func twinReproduces(twin, value, column string) bool {
+	if twin == "year" {
+		return yearNumber(value) == model.DateYear(column)
+	}
 	role, credit := model.CutCreditPrefix(twin)
 	if !credit {
 		return value == column

@@ -48,7 +48,7 @@ func TestTagKeyForField(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
 		"title": "TITLE", "artist": "ARTIST", "album": "ALBUM", "album_artist": "ALBUMARTIST",
-		"composer": "COMPOSER", "comment": "COMMENT", "genre": "GENRE", "year": "DATE",
+		"composer": "COMPOSER", "comment": "COMMENT", "genre": "GENRE", "year": "RECORDINGDATE", "date": "RECORDINGDATE",
 		"track_no": "TRACKNUMBER", "disc_no": "DISCNUMBER",
 		"track_total": "TRACKTOTAL", "disc_total": "DISCTOTAL",
 	}
@@ -488,7 +488,12 @@ func TestApplyLeavesAValueReadFromAnotherKey(t *testing.T) {
 			}
 			key, _ := TagKeyForField(c.field)
 			for _, v := range []string{c.same, c.other} {
-				res, err := NewWriter().Apply(ctx, p, []TagEdit{{Key: key, Values: []string{v}}})
+				e := TagEdit{Key: key, Values: []string{v}}
+				if c.field == "year" {
+					year, _ := strconv.Atoi(v)
+					e = YearEdit(year, "")
+				}
+				res, err := NewWriter().Apply(ctx, p, []TagEdit{e})
 				if err != nil {
 					t.Fatal(err)
 				}

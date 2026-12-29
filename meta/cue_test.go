@@ -45,8 +45,8 @@ func TestParseCueSheet(t *testing.T) {
 	if s.Title != "The Album" || s.Performer != "Album Performer" {
 		t.Errorf("album = %q by %q, want The Album by Album Performer", s.Title, s.Performer)
 	}
-	if s.Genre != "Jazz" || s.Year != 1997 {
-		t.Errorf("genre/year = %q/%d, want Jazz/1997", s.Genre, s.Year)
+	if s.Genre != "Jazz" || s.Date != "1997" {
+		t.Errorf("genre/date = %q/%q, want Jazz/1997", s.Genre, s.Date)
 	}
 	if len(s.Tracks) != 2 {
 		t.Fatalf("tracks = %d, want 2", len(s.Tracks))
@@ -353,7 +353,7 @@ func TestParseCueChaptersSkipDataTracks(t *testing.T) {
 }
 
 // TestParseCueSheetTrimsQuotedPadding: whitespace padding inside quoted values is
-// stripped from album/track fields and the REM DATE year, not just the outer quotes.
+// stripped from album/track fields and the REM DATE, not just the outer quotes.
 // Upstream keeps a quoted run verbatim, so the trimming is this adapter's.
 func TestParseCueSheetTrimsQuotedPadding(t *testing.T) {
 	t.Parallel()
@@ -369,9 +369,9 @@ func TestParseCueSheetTrimsQuotedPadding(t *testing.T) {
 	if s == nil {
 		t.Fatal("ParseCueSheet returned nil")
 	}
-	if s.Performer != "Padded Band" || s.Title != "Spaced Album" || s.Genre != "Jazz" || s.Year != 1999 {
-		t.Errorf("album = perf %q title %q genre %q year %d, want Padded Band/Spaced Album/Jazz/1999",
-			s.Performer, s.Title, s.Genre, s.Year)
+	if s.Performer != "Padded Band" || s.Title != "Spaced Album" || s.Genre != "Jazz" || s.Date != "1999" {
+		t.Errorf("album = perf %q title %q genre %q date %q, want Padded Band/Spaced Album/Jazz/1999",
+			s.Performer, s.Title, s.Genre, s.Date)
 	}
 	if len(s.Tracks) != 1 || s.Tracks[0].Title != "Padded Track" || s.Tracks[0].Performer != "Solo" {
 		t.Errorf("track = %+v, want title Padded Track performer Solo", s.Tracks)

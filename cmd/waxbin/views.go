@@ -113,7 +113,9 @@ type itemView struct {
 	Disc        int    `json:"disc,omitempty"`
 	DiscTotal   int    `json:"discTotal,omitempty"`
 	Year        int    `json:"year,omitempty"`
-	Genre       string `json:"genre,omitempty"`
+	// The release date the year is of, as closely as it is known: a year, a month or a day.
+	Date  string `json:"date,omitempty"`
+	Genre string `json:"genre,omitempty"`
 	// What archived the item (see model.ItemView), absent unless it is archived.
 	ArchiveReason string `json:"archiveReason,omitempty"`
 	// Entity handles: the effective artist/album-artist/album/release-group/podcast/
@@ -210,7 +212,7 @@ func toItemView(v *model.ItemView) itemView {
 	out := itemView{
 		PID: string(v.PID), Kind: string(v.Kind), State: string(v.State), ArchiveReason: string(v.ArchiveReason),
 		Title: v.Title, Artist: v.Artist, AlbumArtist: v.AlbumArtist, Album: v.Album, Track: v.TrackNo,
-		TrackTotal: v.TrackTotal, Disc: v.DiscNo, DiscTotal: v.DiscTotal, Year: v.Year, Genre: v.Genre,
+		TrackTotal: v.TrackTotal, Disc: v.DiscNo, DiscTotal: v.DiscTotal, Year: v.Year, Date: v.Date, Genre: v.Genre,
 		ArtistPID: string(v.ArtistPID), AlbumArtistPID: string(v.AlbumArtistPID),
 		AlbumPID: string(v.AlbumPID), ReleaseGroupPID: string(v.ReleaseGroupPID),
 		PodcastPID: string(v.PodcastPID), SeriesPID: string(v.SeriesPID), LibraryPID: string(v.LibraryPID),
@@ -312,6 +314,7 @@ type bookView struct {
 	SeriesPID       string         `json:"seriesPid,omitempty"`
 	SeriesSeq       string         `json:"seriesSeq,omitempty"`
 	Year            int            `json:"year,omitempty"`
+	Date            string         `json:"date,omitempty"` // as in an item's view
 	Publisher       string         `json:"publisher,omitempty"`
 	ASIN            string         `json:"asin,omitempty"`
 	ISBN            string         `json:"isbn,omitempty"`
@@ -330,7 +333,7 @@ func toBookView(d *model.BookDetail) bookView {
 		Authors: d.Authors, AuthorSort: d.Item.AuthorSort,
 		Narrators: d.Narrators, Translators: d.Translators, Editors: d.Editors,
 		Series: d.Series, SeriesPID: string(d.SeriesPID), SeriesSeq: d.SeriesSeq,
-		Year: d.Item.Year, Publisher: d.Publisher, ASIN: d.ASIN, ISBN: d.ISBN, Edition: d.Edition,
+		Year: d.Item.Year, Date: d.Item.Date, Publisher: d.Publisher, ASIN: d.ASIN, ISBN: d.ISBN, Edition: d.Edition,
 		Abridged: d.Abridged, Description: d.Description, TotalDurationMS: d.TotalDurationMS,
 		IdentityHeld: d.IdentityHeld, Chapters: chapterViews(d.Chapters),
 	}

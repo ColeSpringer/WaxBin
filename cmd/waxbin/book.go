@@ -64,6 +64,7 @@ func newBookCmd(g *globals) *cobra.Command {
 			}
 			if d.Item.Year != 0 {
 				fmt.Fprintf(w, "year:         %d\n", d.Item.Year)
+				printDay(w, d.Item.Date)
 			}
 			if d.Publisher != "" {
 				fmt.Fprintf(w, "publisher:    %s\n", d.Publisher)

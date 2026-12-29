@@ -93,6 +93,14 @@ CREATE TABLE file (
   -- found and spelled the same way, one a line in the credits' order.
   artist_mbids       TEXT NOT NULL DEFAULT '',
   album_artist_mbids TEXT NOT NULL DEFAULT '',
+  -- The release date the file's tags give, or the sheet of a rip, found the same way: a year,
+  -- a month or a day, '' for none.
+  release_date       TEXT NOT NULL DEFAULT '',
+  -- What release_date was before a tag write of ours put another there, NULL where none did.
+  -- An edit that gives the item its primary file's own date or year back gives each of its files
+  -- its own. A clear drops it, as does a read that finds the file changed, whose own tags are
+  -- the word on it then.
+  release_date_was   TEXT,
   container    TEXT,
   codec        TEXT,
   duration_ms  INTEGER,

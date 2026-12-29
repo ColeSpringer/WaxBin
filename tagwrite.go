@@ -238,8 +238,8 @@ func r128Gain(rgDB float64) int {
 }
 
 // writeEnrichmentTags mirrors what enrichment filled into the backing files: every item
-// field with an on-disk tag key (a track's genre, bpm, isrc, composer and year, a book's
-// asin, isbn, publisher, genre, year and narrator) plus an album's label, barcode, catalog
+// field with an on-disk tag key (a track's genre, bpm, isrc, composer and date, a book's
+// asin, isbn, publisher, genre, date and narrator) plus an album's label, barcode, catalog
 // number and country and the album and release-group ids it matched, fanned across the members.
 // An id the edition tier decided is not written, nor what it brought, and an id goes on every
 // member file or none (enrichedIDJoins in the store). Off by default, and it runs at the end of
@@ -871,6 +871,7 @@ func (l *Library) writeEnrichmentFile(ctx context.Context, w *meta.Writer, r mod
 		NewContentHash:  res.ContentHash,
 		ReleaseIDs:      res.ReleaseIDs,
 		Edition:         res.Edition,
+		Date:            res.Date,
 	}); err != nil {
 		// The tags landed; only the file row's size/mtime/hash did not follow, which
 		// the next scan repairs. Not a write failure.
@@ -930,8 +931,8 @@ func (l *Library) settleEnrichmentWrite(ctx context.Context, filePID model.PID, 
 // ids from every member, so it is never owed one. The rest go through
 // writeEnrichmentFile as a row with no fields of its own.
 //
-// An album's year needs nothing here: it lands as each member's own year provenance and
-// rides the item path as DATE.
+// An album's year needs nothing here: it lands as each member's own provenance, of its year or
+// its date, and rides the item path as DATE.
 func (l *Library) writeEnrichmentAlbumFiles(ctx context.Context, w *meta.Writer, leftover map[model.PID]model.EnrichedAlbumFile, held idHold, c *enrichWriteCounts) error {
 	// Sorted, so one pass writes the leftovers in a stable order.
 	for _, pid := range slices.Sorted(maps.Keys(leftover)) {
@@ -989,8 +990,8 @@ type enrichWriteCounts struct {
 // write is reproducible regardless of Go's map ordering. Every field listed has an
 // on-disk tag key the scanner reads back.
 var enrichmentTagFields = map[model.Kind][]string{
-	model.KindTrack: {"bpm", "composer", "genre", "isrc", "year"},
-	model.KindBook:  {"asin", "description", "edition", "genre", "isbn", "narrator", "publisher", "subtitle", "year"},
+	model.KindTrack: {"bpm", "composer", "date", "genre", "isrc", "year"},
+	model.KindBook:  {"asin", "date", "description", "edition", "genre", "isbn", "narrator", "publisher", "subtitle", "year"},
 }
 
 // enrichmentOwedKeys names the catalog fields an enrichment row's edits write, which is
@@ -1022,6 +1023,13 @@ func enrichmentEdits(r model.EnrichedTagRow) []meta.TagEdit {
 	}
 	for _, field := range enrichmentTagFields[r.Kind] {
 		value := r.Fields[field]
+		if field == "year" && value != "" {
+			if e, ok := yearTagEdit(r.Fields, ""); ok {
+				e.Book = r.Kind == model.KindBook
+				out = append(out, e)
+			}
+			continue
+		}
 		if r.Kind == model.KindBook {
 			if keys, ok := meta.BookFieldTagKeys(field); ok {
 				add(keys, value)

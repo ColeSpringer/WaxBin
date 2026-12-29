@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -2335,7 +2336,7 @@ type logger interface {
 // settle the file past the other's and lose them.
 //
 // The /*SCOPE*/ marker takes a scoped run's reach clause; see enrichWriteScopeClause.
-const enrichedTagSelect = `WITH ` + enrichedIDHeldSets + `
+var enrichedTagSelect = `WITH ` + enrichedIDHeldSets + `
 	SELECT pi.pid, f.pid, f.library_id, pi.kind, f.path, f.size, f.mtime_ns,
 		CASE WHEN itf.role = 'primary' THEN 1 ELSE 0 END,
 		CASE WHEN ` + fileSharedOrVirtualExpr + ` THEN 1 ELSE 0 END, CASE WHEN ` + guestTrack + ` THEN 1 ELSE 0 END,
@@ -2343,9 +2344,9 @@ const enrichedTagSelect = `WITH ` + enrichedIDHeldSets + `
 		` + foundAlbumValues + `, f.enrich_settled_at,
 		` + enrichedIDCols + `,
 		COALESCE(t.genre,''), COALESCE(NULLIF(CAST(t.bpm AS TEXT),'0'),''),
-		COALESCE(t.isrc,''), COALESCE(t.composer,''), COALESCE(NULLIF(CAST(t.year AS TEXT),'0'),''),
+		COALESCE(t.isrc,''), COALESCE(t.composer,''), COALESCE(CAST(t.year AS TEXT),''), COALESCE(t.date,''),
 		COALESCE(bk.asin,''), COALESCE(bk.isbn,''), COALESCE(bk.publisher,''),
-		COALESCE(bk.genre,''), COALESCE(NULLIF(CAST(bk.year AS TEXT),'0'),''), COALESCE(` + narratorsApart + `, bk.narrator,''),
+		COALESCE(bk.genre,''), COALESCE(CAST(bk.year AS TEXT),''), COALESCE(bk.date,''), COALESCE(` + narratorsApart + `, bk.narrator,''),
 		COALESCE(bk.subtitle,''), COALESCE(bk.edition,''), COALESCE(bk.description,'')
 	FROM playable_item pi
 	JOIN item_file itf ON itf.item_id = pi.id AND itf.start_frames IS NULL
@@ -2353,7 +2354,7 @@ const enrichedTagSelect = `WITH ` + enrichedIDHeldSets + `
 	JOIN library flib ON flib.id = f.library_id AND flib.read_only = ?
 	JOIN (SELECT item_id, GROUP_CONCAT(field) AS fields, MAX(updated_at) AS newest,
 	             GROUP_CONCAT(CASE WHEN provider = '` + enrichProviderMusicBrainz + `' THEN field END) AS released
-	      FROM field_provenance WHERE source = 'enrichment' AND locked = 0
+	      FROM field_provenance fp WHERE ` + freeFill + `
 	      GROUP BY item_id) fpw ON fpw.item_id = pi.id
 	LEFT JOIN book bk ON bk.item_id = pi.id
 	LEFT JOIN track t ON t.item_id = pi.id
@@ -2364,6 +2365,11 @@ const enrichedTagSelect = `WITH ` + enrichedIDHeldSets + `
 	       OR ` + foundAlbumValuesOwed + `
 	       OR ` + enrichedIDsOwed + `)/*SCOPE*/
 	ORDER BY pi.id, CASE WHEN itf.role = 'primary' THEN 0 ELSE 1 END, itf.position, f.id`
+
+// freeFill is true of a provenance row fp of a value enrichment filled that no lock holds, under
+// either of the names it goes by (twinOf).
+var freeFill = `fp.source = 'enrichment' AND fp.locked = 0 AND NOT EXISTS (SELECT 1 FROM field_provenance lk
+	WHERE lk.item_id = fp.item_id AND lk.locked = 1 AND lk.field = ` + twinOfSQL("fp.field") + `)`
 
 // narratorsApart is the names of the item pi's narrators as the scanner splits them apart,
 // where it has several: the column joins them with a comma, which reads back as one person.
@@ -2553,8 +2559,8 @@ func enrichWriteScopeClause(scope *model.EnrichScope, itemCol, albumCol string) 
 // enrichedTagFieldOrder is the field each scanned value column belongs to, per kind. It
 // is the one place the select's column order and the field names are tied together.
 var enrichedTagFieldOrder = map[model.Kind][]string{
-	model.KindTrack: {"genre", "bpm", "isrc", "composer", "year"},
-	model.KindBook:  {"asin", "isbn", "publisher", "genre", "year", "narrator", "subtitle", "edition", "description"},
+	model.KindTrack: {"genre", "bpm", "isrc", "composer", "year", "date"},
+	model.KindBook:  {"asin", "isbn", "publisher", "genre", "year", "date", "narrator", "subtitle", "edition", "description"},
 }
 
 // EnrichmentWriteback returns the files owed an enrichment write, with the values to
@@ -2584,12 +2590,12 @@ func (s *Store) enrichmentWriteback(ctx context.Context, scope *model.EnrichScop
 		var primary, shared int
 		var written, released string
 		var ids enrichedIDs
-		var trackGenre, bpm, isrc, composer, trackYear string
-		var asin, isbn, publisher, bookGenre, bookYear, narrator, subtitle, edition, description string
+		var trackGenre, bpm, isrc, composer, trackYear, trackDate string
+		var asin, isbn, publisher, bookGenre, bookYear, bookDate, narrator, subtitle, edition, description string
 		dests := append([]any{&r.ItemPID, &r.FilePID, &r.LibraryID, &r.Kind, &r.Path, &r.Size, &r.MTimeNS,
 			&primary, &shared, &r.Guest, &written, &r.Newest, &released, &r.ReleaseMBID, enrichedValues{&r.AlbumValues}, &r.SettledAt}, ids.dests()...)
-		if err := rows.Scan(append(dests, &trackGenre, &bpm, &isrc, &composer, &trackYear,
-			&asin, &isbn, &publisher, &bookGenre, &bookYear, &narrator,
+		if err := rows.Scan(append(dests, &trackGenre, &bpm, &isrc, &composer, &trackYear, &trackDate,
+			&asin, &isbn, &publisher, &bookGenre, &bookYear, &bookDate, &narrator,
 			&subtitle, &edition, &description)...); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -2597,9 +2603,9 @@ func (s *Store) enrichmentWriteback(ctx context.Context, scope *model.EnrichScop
 		r.Shared = shared == 1
 		r.AlbumMBID, r.AlbumMBIDAt = ids.album.owed()
 		r.ReleaseGroupMBID, r.ReleaseGroupMBIDAt = ids.group.owed()
-		values := []string{trackGenre, bpm, isrc, composer, trackYear}
+		values := []string{trackGenre, bpm, isrc, composer, trackYear, trackDate}
 		if r.Kind == model.KindBook {
-			values = []string{asin, isbn, publisher, bookGenre, bookYear, narrator, subtitle, edition, description}
+			values = []string{asin, isbn, publisher, bookGenre, bookYear, bookDate, narrator, subtitle, edition, description}
 		}
 		enriched := make(map[string]bool, 8)
 		for f := range strings.SplitSeq(written, ",") {
@@ -2766,6 +2772,9 @@ func (s *Store) ApplyItemFields(ctx context.Context, in model.ItemFieldsEnrichme
 			now := nowNS()
 			for _, f := range fields {
 				p := in.Providers[f]
+				if f == "date" {
+					p = in.Providers["year"] // filledDate
+				}
 				if p == "" || p == provider {
 					continue
 				}
@@ -2831,11 +2840,8 @@ func (s *Store) acceptedItemFieldsTx(ctx context.Context, tx *sql.Tx, in model.I
 		if !itemFieldEmpty(kind, f, &track, &book) {
 			continue
 		}
-		// A provider handing back a full release date must not burn the marker on a
-		// parse failure, so a leading four-digit year is folded out before the edit
-		// vocabulary sees it.
 		if f == "year" {
-			v = leadingYear(v)
+			f, v = filledDate(v)
 		}
 		// One key at a time: normalizeEdits rejects the whole map on a malformed
 		// identifier, which for a batch of provider guesses should cost that key alone.
@@ -2843,6 +2849,9 @@ func (s *Store) acceptedItemFieldsTx(ctx context.Context, tx *sql.Tx, in model.I
 		if err != nil || len(names) == 0 {
 			s.log.Warn("enrichment: skipping a malformed field value", "field", f, "value", v, "item", in.PID, "err", err)
 			continue
+		}
+		if one[f] == "" {
+			continue // a 0, as a provider gives a year it does not know
 		}
 		scratchTrack, scratchBook := track, book
 		switch kind {
@@ -2899,27 +2908,15 @@ func itemFieldEmpty(kind, field string, tr *model.Track, bk *model.Book) bool {
 	return false
 }
 
-// leadingYear folds a provider's release date down to the year the edit vocabulary
-// parses. A four-digit prefix is taken as the year ("1975-09-12" is 1975); anything else
-// passes through unchanged so a genuinely malformed value still fails validation and is
-// reported as one.
-func leadingYear(v string) string {
-	v = strings.TrimSpace(v)
-	if len(v) < 4 {
-		return v
+// filledDate is the field a provider's year fills and the value: the whole date where it gave one,
+// as a catalog of audiobooks does ("2017-11-14T00:00:00.000Z"), else the year. A value that is
+// neither passes through, and fails validation as itself.
+func filledDate(v string) (field, value string) {
+	d := model.PartialDate(v)
+	if len(d) > 4 {
+		return "date", d
 	}
-	for i := range 4 {
-		if v[i] < '0' || v[i] > '9' {
-			return v
-		}
-	}
-	if len(v) == 4 {
-		return v
-	}
-	if c := v[4]; c >= '0' && c <= '9' {
-		return v
-	}
-	return v[:4]
+	return "year", cmp.Or(d, strings.TrimSpace(v))
 }
 
 // AlbumsNeedingFields returns the next keyset page of albums missing a label or a year,
@@ -2964,12 +2961,12 @@ func (s *Store) AlbumsNeedingFields(ctx context.Context, opts model.EnrichQueueO
 // provider, the way every other entity-rung enrichment value lands. It survives a forced
 // rescan for as long as no member's file states a label (curatedValue.stands).
 //
-// year fills every member that has no year and no lock on it, each taking a provenance
-// row naming the provider, so the write-back can put the year in its file, and the
-// album's year follows its members (settleAlbumsTx). A member whose year is locked
-// takes nothing, so an album whose members all lock theirs gets no year. It fills nothing
-// on an album that already has a year, which comes from its members. The year keys
-// nothing, so the fill moves no album.
+// year, with the day where the provider gives one (filledDate), fills every member that has
+// no year and no lock on it, each taking a provenance row naming the provider, so the
+// write-back can put it in its file, and the album's year follows its members
+// (settleAlbumsTx). A member whose year is locked takes nothing, so an album whose members
+// all lock theirs gets no year. It fills nothing on an album that already has a year, which
+// comes from its members. The year keys nothing, so the fill moves no album.
 //
 // Like label, a filled year survives a rescan of members whose files say nothing for it,
 // since each member keeps an enrichment fill until its file states one
@@ -3000,7 +2997,7 @@ func (s *Store) ApplyAlbumFields(ctx context.Context, in model.AlbumFieldsEnrich
 		// filled members move it; only the label is the album row's write here.
 		var wrote bool
 		if v := strings.TrimSpace(in.Fields["year"]); v != "" && !curYear.Valid {
-			if err := s.applyAlbumYearTx(ctx, tx, in, leadingYear(v), provider, op); err != nil {
+			if err := s.applyAlbumYearTx(ctx, tx, in, v, provider, op); err != nil {
 				return err
 			}
 		}
@@ -3035,11 +3032,12 @@ func (s *Store) ApplyAlbumFields(ctx context.Context, in model.AlbumFieldsEnrich
 // (votingMembers), so they are neither asked nor filled, and any other member carrying a year
 // refuses the fill, since the album's year is its members' wherever they have one.
 func (s *Store) applyAlbumYearTx(ctx context.Context, tx *sql.Tx, in model.AlbumFieldsEnrichment, year, provider, op string) error {
-	if n, err := strconv.Atoi(year); err != nil || n <= 0 {
+	field, value := filledDate(year)
+	if model.DateYear(value) == 0 {
 		s.log.Warn("enrichment: skipping a malformed album year", "value", year, "album", in.PID)
 		return nil
 	}
-	names, norm, err := normalizeEdits(map[string]string{"year": year}, op)
+	names, norm, err := normalizeEdits(map[string]string{field: value}, op)
 	if err != nil {
 		s.log.Warn("enrichment: skipping a malformed album year", "value", year, "album", in.PID, "err", err)
 		return nil

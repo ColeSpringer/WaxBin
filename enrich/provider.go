@@ -151,7 +151,8 @@ const (
 	// The engine applies only the keys in the target's fill set (model.EnrichFillFields
 	// for an item, model.AlbumFillFields for an album), fill-when-empty, lock-respecting,
 	// and stamped with the provider's name; everything else in the map is ignored, so a
-	// provider returns what it found rather than pre-filtering.
+	// provider returns what it found rather than pre-filtering. A year can be a whole date
+	// ("2017-11-14"), which fills the item's date to the day.
 	CapFields
 	// CapArtistAuxArt supplies an artist's auxiliary art, the background, and gates the
 	// auxiliary half of the artist-art backfill, the artist rung's CapAuxArt. A provider

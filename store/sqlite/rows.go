@@ -188,7 +188,7 @@ const itemViewCols = `pi.pid, pi.kind, pi.state, pi.title,
 	COALESCE((SELECT vapm.mbid FROM artist vapm WHERE vapm.id = ` + itemArtistIDExpr + `),''),
 	COALESCE((SELECT vaapm.mbid FROM artist vaapm WHERE vaapm.id = ` + itemAlbumArtistIDExpr + `),''),
 	t.bpm, bk.track_total, f.size, f.bitrate, pi.created_at, pi.title_sort, COALESCE(t.album_sort,''),
-	COALESCE(t.album_artist_sort,''), COALESCE(t.media,''), COALESCE(rg.original_date,''), ` + archiveReasonExpr + `,
+	COALESCE(t.album_artist_sort,''), COALESCE(t.media,''), COALESCE(rg.original_date,''), ` + itemDateExpr + `, ` + archiveReasonExpr + `,
 	CASE WHEN ` + trimApplies + ` THEN t.trim_start_ms END, t.trim_end_ms, f.duration_ms`
 
 const itemSelect = `SELECT ` + itemViewCols + itemJoins
@@ -202,7 +202,7 @@ const itemCountSelect = `SELECT COUNT(*)` + itemJoins
 const fileSelect = `SELECT id, pid, library_id, path, display_path, rel_path, kind, size,
 	mtime_ns, content_hash, essence_hash, analyzed_essence, analysis_version,
 	container, codec, duration_ms, bitrate, sample_rate, channels, bit_depth,
-	scan_state, first_seen, last_seen, staged_name FROM file`
+	scan_state, first_seen, last_seen, staged_name, release_date FROM file`
 
 // fileFactCols reads a file's facts (alias f) in fileFactDests' order, for every read
 // returning an ItemFileRef.
@@ -247,7 +247,7 @@ func itemViewDests(v *model.ItemView, n *itemViewNulls) []any {
 		&n.seriesPID, &n.libraryPID,
 		&v.MBID, &v.ISRC, &v.AlbumMBID, &v.ReleaseGroupMBID, &v.ArtistMBID, &v.AlbumArtistMBID,
 		&n.bpm, &n.partTotal, &n.fileSize, &n.bitrate, &v.CreatedAt, &v.TitleSort, &v.AlbumSort,
-		&v.AlbumArtistSort, &v.Media, &v.OriginalDate, &v.ArchiveReason,
+		&v.AlbumArtistSort, &v.Media, &v.OriginalDate, &v.Date, &v.ArchiveReason,
 		&n.trimStart, &n.trimEnd, &n.fileDur,
 	}
 }
@@ -326,7 +326,7 @@ func scanFile(sc rowScanner) (*model.File, error) {
 		&f.ID, &f.PID, &f.LibraryID, &f.Path, &f.DisplayPath, &f.RelPath, &f.Kind, &f.Size,
 		&f.MTimeNS, &f.ContentHash, &essence, &analyzedEssence, &analysisVersion,
 		&container, &codec, &duration, &bitrate, &sampleRate, &channels, &bitDepth,
-		&f.ScanState, &f.FirstSeen, &f.LastSeen, &f.StagedName,
+		&f.ScanState, &f.FirstSeen, &f.LastSeen, &f.StagedName, &f.ReleaseDate,
 	); err != nil {
 		return nil, err
 	}
@@ -449,12 +449,12 @@ func insertFileRow(ctx context.Context, tx *sql.Tx, libraryID int64, pid model.P
 	r, err := tx.ExecContext(ctx, `INSERT INTO file
 		(pid, library_id, path, display_path, rel_path, kind, size, mtime_ns,
 		 content_hash, essence_hash, container, codec, duration_ms, bitrate,
-		 sample_rate, channels, bit_depth, scan_state, artist_mbids, album_artist_mbids, first_seen, last_seen, staged_name)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 sample_rate, channels, bit_depth, scan_state, artist_mbids, album_artist_mbids, first_seen, last_seen, staged_name, release_date)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		string(pid), libraryID, f.Path, f.DisplayPath, f.RelPath, string(f.Kind), f.Size, f.MTimeNS,
 		f.ContentHash, nullStr(f.EssenceHash), nullStr(f.Container), nullStr(f.Codec),
 		nullInt64(f.DurationMS), nullInt(f.Bitrate), nullInt(f.SampleRate), nullInt(f.Channels),
-		nullInt(f.BitDepth), scanStateOr(f.ScanState), ids.artist, ids.albumArtist, now, now, f.StagedName)
+		nullInt(f.BitDepth), scanStateOr(f.ScanState), ids.artist, ids.albumArtist, now, now, f.StagedName, f.ReleaseDate)
 	if err != nil {
 		return 0, err
 	}
@@ -483,12 +483,13 @@ func updateFileRow(ctx context.Context, tx *sql.Tx, id int64, f model.File, ids 
 		path=?, display_path=?, rel_path=?, kind=?, size=?, mtime_ns=?,
 		content_hash=?, essence_hash=?, container=?, codec=?, duration_ms=?,
 		bitrate=?, sample_rate=?, channels=?, bit_depth=?, scan_state=?,
-		artist_mbids=?, album_artist_mbids=?, last_seen=?, staged_name=?
+		artist_mbids=?, album_artist_mbids=?, last_seen=?, staged_name=?, release_date=?,
+		release_date_was=CASE WHEN ? THEN NULL ELSE release_date_was END
 		WHERE id=?`,
 		f.Path, f.DisplayPath, f.RelPath, string(f.Kind), f.Size, f.MTimeNS,
 		f.ContentHash, nullStr(f.EssenceHash), nullStr(f.Container), nullStr(f.Codec),
 		nullInt64(f.DurationMS), nullInt(f.Bitrate), nullInt(f.SampleRate), nullInt(f.Channels),
-		nullInt(f.BitDepth), scanStateOr(f.ScanState), ids.artist, ids.albumArtist, now, f.StagedName, id)
+		nullInt(f.BitDepth), scanStateOr(f.ScanState), ids.artist, ids.albumArtist, now, f.StagedName, f.ReleaseDate, changed, id)
 	return err
 }
 
@@ -790,7 +791,7 @@ func upsertTrack(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track) 
 	_, err := tx.ExecContext(ctx, `INSERT INTO track
 		(item_id, artist, artist_sort, artist_sort_key, album, album_sort, album_artist, album_artist_sort,
 		 composer, composer_sort, composer_sort_key, comment, track_no, track_total, disc_no, disc_total,
-		 year, bpm, genre, compilation, isrc, mbid, media, label, barcode, catalog_number, country, original_date)
+		 date, bpm, genre, compilation, isrc, mbid, media, label, barcode, catalog_number, country, original_date)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(item_id) DO UPDATE SET
 			artist=excluded.artist, artist_sort=excluded.artist_sort,
@@ -799,14 +800,14 @@ func upsertTrack(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track) 
 			composer=excluded.composer,
 			composer_sort=excluded.composer_sort, composer_sort_key=excluded.composer_sort_key,
 			comment=excluded.comment, track_no=excluded.track_no, track_total=excluded.track_total,
-			disc_no=excluded.disc_no, disc_total=excluded.disc_total, year=excluded.year, bpm=excluded.bpm,
+			disc_no=excluded.disc_no, disc_total=excluded.disc_total, date=excluded.date, bpm=excluded.bpm,
 			genre=excluded.genre, compilation=excluded.compilation, isrc=excluded.isrc, mbid=excluded.mbid,
 			media=excluded.media, label=excluded.label, barcode=excluded.barcode,
 			catalog_number=excluded.catalog_number, country=excluded.country, original_date=excluded.original_date`,
 		itemID, tr.Artist, tr.ArtistSort, artistSortKey(tr), tr.Album, tr.AlbumSort, tr.AlbumArtist,
 		tr.AlbumArtistSort, tr.Composer, tr.ComposerSort, composerSortKey(tr), tr.Comment,
 		nullInt(tr.TrackNo), nullInt(tr.TrackTotal), nullInt(tr.DiscNo), nullInt(tr.DiscTotal),
-		nullInt(tr.Year), nullInt(tr.BPM), tr.Genre, boolInt(tr.Compilation), tr.ISRC, nullStr(tr.MBID),
+		model.DateOf(tr.Date, tr.Year), nullInt(tr.BPM), tr.Genre, boolInt(tr.Compilation), tr.ISRC, nullStr(tr.MBID),
 		tr.Media, tr.Label, tr.Barcode, tr.CatalogNumber, tr.Country, tr.OriginalDate)
 	if err != nil {
 		return err

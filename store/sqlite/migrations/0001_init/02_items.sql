@@ -11,7 +11,7 @@ CREATE TABLE playable_item (
   title_key    TEXT    NOT NULL DEFAULT '',  -- the title alone folded (model.SortKey), what a lookup by title compares
   identity_key TEXT,                     -- entity-identity key (package identity)
   -- The track's or book's year, 0 when it has none and for an episode, kept here so the
-  -- newest list walks an index; upsertTrack and upsertBook write it beside the year.
+  -- newest list walks an index; it is written beside the date the year is read off.
   release_year INTEGER NOT NULL DEFAULT 0,
   created_at   INTEGER NOT NULL,
   updated_at   INTEGER NOT NULL,

@@ -132,6 +132,9 @@ type File struct {
 	// StagedName is the name an import took the file from, below the folder it was staged in,
 	// empty for a file under a name of its own. A scan reads off it what the tags do not state.
 	StagedName string
+	// ReleaseDate is the date the file's own tags give (Tags.Date), or a rip's sheet, whatever
+	// its item's was edited to.
+	ReleaseDate string
 }
 
 // FileOccupant is a cataloged file as an import weighs it: what stands at a destination,
@@ -202,6 +205,7 @@ type Track struct {
 	DiscNo          int
 	DiscTotal       int
 	Year            int
+	Date            string   // the release date Year is of (DateOf), a year, a month or a day
 	Genre           string   // joined display of Genres (the denormalized column)
 	Genres          []string // individual genres, resolved into item_genre links
 	// Artists is the credit list someone stated: a repeated ARTIST frame, or a curated
@@ -274,6 +278,7 @@ type Tags struct {
 	DiscNo      int
 	DiscTotal   int
 	Year        int
+	Date        string   // the date Year is of, a year, a month or a day (LeadingDate)
 	Genre       string   // joined display of Genres
 	Genres      []string // split genres, normalized into entities downstream
 	Compilation bool
@@ -297,7 +302,8 @@ type Tags struct {
 	Media         string
 	Country       string
 	OriginalDate  string
-	// YearUnstated says that no tag gives the release's year, and Year is OriginalDate's.
+	// YearUnstated says that no tag gives the release's date, and Date and Year are the original
+	// date's.
 	YearUnstated bool
 
 	// Sort spellings from tags. Each orders what it spells (see PlayableItem.TitleSort
@@ -442,6 +448,10 @@ type ItemView struct {
 	DiscNo      int
 	DiscTotal   int
 	Year        int
+	// Date is the release date Year is of, as closely as the file or an edit gives it: a year, a
+	// month or a day ("2019", "2019-03", "2019-03-08"), "" for none. The date edit field sets it as
+	// it stands here. An episode has none, PubDateNS being its date.
+	Date        string
 	Genre       string
 	Compilation bool // a multi-artist compilation (drives Various Artists layout)
 

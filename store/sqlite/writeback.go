@@ -222,9 +222,23 @@ func (s *Store) MemberFiles(ctx context.Context, items []model.PID) ([]model.Ite
 
 // writtenEditionTx gives the track a file is the primary of what a write left the file stating of
 // its edition and its original date, as the next scan of it would read, and settles its album and
-// release group from it. A year that was the file's goes on being so, where the original date is
-// all the file has to give one; a locked year stays, and the file owes it.
-func writtenEditionTx(ctx context.Context, tx *sql.Tx, fileID int64, ed model.FileEdition) error {
+// release group from it. Either is nil for a write that named none. A release date that was the
+// file's goes on being so, as where the original date is all the file has to give one; a locked one
+// stays, and the file owes it (heldDateTx).
+func writtenEditionTx(ctx context.Context, tx *sql.Tx, fileID int64, ed *model.FileEdition, date *string) error {
+	if ed == nil && date == nil {
+		return nil
+	}
+	var dateWas, dateIs string
+	if err := tx.QueryRowContext(ctx, "SELECT release_date FROM file WHERE id = ?", fileID).Scan(&dateWas); err != nil {
+		return err
+	}
+	if dateIs = dateWas; date != nil {
+		dateIs = *date
+	}
+	if err := wroteDateTx(ctx, tx, fileID, dateIs); err != nil {
+		return err
+	}
 	items, err := queryInt64sTx(ctx, tx, `SELECT t.item_id FROM item_file jf JOIN track t ON t.item_id = jf.item_id
 		WHERE jf.file_id = ? AND jf.role = 'primary'`, fileID)
 	if err != nil {
@@ -237,37 +251,38 @@ func writtenEditionTx(ctx context.Context, tx *sql.Tx, fileID int64, ed model.Fi
 			return err
 		}
 		is := was
-		is.Label, is.CatalogNumber, is.Barcode, is.Country, is.OriginalDate = ed.Label, ed.CatalogNumber, ed.Barcode, ed.Country, ed.OriginalDate
-		if ed.Year != ed.YearWas && was.Year == ed.YearWas {
-			locked, err := fieldLockedTx(ctx, tx, item, "year")
+		if ed != nil {
+			is.Label, is.CatalogNumber, is.Barcode, is.Country, is.OriginalDate = ed.Label, ed.CatalogNumber, ed.Barcode, ed.Country, ed.OriginalDate
+		}
+		if dateIs != dateWas && was.Date == dateWas {
+			held, by, err := heldDateTx(ctx, tx, item, dateIs)
 			if err != nil {
 				return err
 			}
-			if locked {
-				var by model.Attribution
-				if err := tx.QueryRowContext(ctx, "SELECT source, COALESCE(provider, '') FROM field_provenance WHERE item_id = ? AND field = 'year'", item).
-					Scan(&by.Source, &by.Provider); err != nil {
-					return err
-				}
-				if err := noteOwedTx(ctx, tx, []int64{fileID}, []string{"year"}, by); err != nil {
+			if held != "" {
+				if err := noteOwedTx(ctx, tx, []int64{fileID}, []string{held}, by); err != nil {
 					return err
 				}
 			} else {
-				is.Year = ed.Year
-				if _, err := retireProvenanceTx(ctx, tx, item, []string{"year"}, true); err != nil {
+				is.Date, is.Year = dateIs, model.DateYear(dateIs)
+				gone := []string{"date"}
+				if is.Year != was.Year {
+					gone = append(gone, "year")
+				}
+				if _, err := retireProvenanceTx(ctx, tx, item, gone, true); err != nil {
 					return err
 				}
 			}
 		}
 		moved := false
-		for _, f := range append([]string{"year", originalDateField}, albumValueFields...) {
+		for _, f := range append([]string{"date", originalDateField}, albumValueFields...) {
 			moved = moved || scanFieldValue(f, itemTitle{}, was) != scanFieldValue(f, itemTitle{}, is)
 		}
 		if !moved {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE track SET label = ?, catalog_number = ?, barcode = ?, country = ?, original_date = ?, year = ? WHERE item_id = ?`,
-			is.Label, is.CatalogNumber, is.Barcode, is.Country, is.OriginalDate, nullInt(is.Year), item); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE track SET label = ?, catalog_number = ?, barcode = ?, country = ?, original_date = ?, date = ? WHERE item_id = ?`,
+			is.Label, is.CatalogNumber, is.Barcode, is.Country, is.OriginalDate, is.Date, item); err != nil {
 			return err
 		}
 		if err := setReleaseYearTx(ctx, tx, item, is.Year); err != nil {
@@ -280,8 +295,8 @@ func writtenEditionTx(ctx context.Context, tx *sql.Tx, fileID int64, ed model.Fi
 			return err
 		}
 	}
-	if affected.empty() {
-		return nil
+	if err := settleStatedDatesTx(ctx, tx, "file_id = ?1", fileID); err != nil || affected.empty() {
+		return err
 	}
 	return maintainRollupsTx(ctx, tx, affected, nowNS())
 }

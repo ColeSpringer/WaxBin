@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -447,6 +448,9 @@ func (s *Store) SettleTagWriteOwed(ctx context.Context, filePID model.PID, field
 }
 
 func settleTagWriteOwedTx(ctx context.Context, tx *sql.Tx, fileID int64, fields []string) error {
+	if slices.Contains(fields, "date") {
+		fields = append(slices.Clone(fields), "year") // which the tag says too
+	}
 	if err := deleteOwedTx(ctx, tx, "file_id = ?", fileID, withOwedTwins(fields)); err != nil {
 		return err
 	}
@@ -468,7 +472,30 @@ var owedTwins = func() map[string]string {
 	return twins
 }()
 
-// withOwedTwins adds the other spelling of each field that has one.
+// twinOf returns the other name of the column field names: a credit's plain field and back
+// (owedTwins), and an item's date for its year and back.
+func twinOf(field string) (string, bool) {
+	switch field {
+	case "year":
+		return "date", true
+	case "date":
+		return "year", true
+	}
+	twin, ok := owedTwins[field]
+	return twin, ok
+}
+
+// twinOfSQL is twinOf of the field col holds, NULL for one that goes by a single name.
+func twinOfSQL(col string) string {
+	var b strings.Builder
+	b.WriteString("CASE " + col + " WHEN 'year' THEN 'date' WHEN 'date' THEN 'year'")
+	for _, f := range slices.Sorted(maps.Keys(owedTwins)) {
+		b.WriteString(" WHEN '" + f + "' THEN '" + owedTwins[f] + "'")
+	}
+	return b.String() + " END"
+}
+
+// withOwedTwins adds the other spelling of each credit and plain field that has one.
 func withOwedTwins(fields []string) []string {
 	out := slices.Clone(fields)
 	for _, f := range fields {
@@ -550,7 +577,9 @@ type scanSettle struct {
 // artist without it (settleArtistIDOwedTx). A value a track keeps for its album or its release
 // group goes once the file states the one they hold (statesEntityValueTx). An entity's sort and
 // an album's cover are never re-derived by a scan, so only the write-back that lands them pays
-// those; an item that moves off the entity drops them (dropLeftEntityOwedTx).
+// those; an item that moves off the entity drops them (dropLeftEntityOwedTx). A year or a date
+// goes once the file says the one a write would leave it with (fileDateExpr), its original date
+// giving it included.
 func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s scanSettle) error {
 	owed, err := owedFieldsTx(ctx, tx, fileID)
 	if err != nil {
@@ -581,13 +610,13 @@ func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s
 	var locked map[string]bool
 	lockedFields := func() (map[string]bool, error) {
 		if locked == nil && s.preserveLocks {
-			m, err := lockedFieldSetTx(ctx, tx, itemID)
+			m, err := lockedRowsTx(ctx, tx, itemID)
 			if err != nil {
 				return nil, err
 			}
-			if m == nil {
-				m = map[string]bool{}
-			}
+			day := m["date"]
+			withTwinLocks(m)
+			m["date"] = day // which a lock on the year leaves to the file
 			locked = m
 		}
 		return locked, nil
@@ -600,6 +629,21 @@ func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s
 		}
 		l, err := lockedFields()
 		return l[col], err
+	}
+	// paid settles a field this file says, on every file once the put re-derived it from the
+	// first part of a book.
+	paid := func(f string) error {
+		if !s.bookRederived {
+			here = append(here, f)
+			return nil
+		}
+		l, err := lockedFields()
+		if l[f] {
+			here = append(here, f)
+		} else {
+			everywhere = append(everywhere, f)
+		}
+		return err
 	}
 	var stored *model.Book
 	// The item's custom tags and the file's, by canonical key, read on the first owed tag.
@@ -662,6 +706,21 @@ func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s
 			if scanFieldValue(f, s.fileTitle, model.Track{}) == scanFieldValue(f, s.title, model.Track{}) && !held {
 				here = append(here, f)
 			}
+		case f == "year" || f == "date":
+			// A clear leaves the original date, so a file with only that one has taken it.
+			year := s.track.Year
+			if s.isBook {
+				if err := tx.QueryRowContext(ctx, "SELECT COALESCE(year, 0) FROM book WHERE item_id = ?", itemID).Scan(&year); err != nil {
+					return err
+				}
+			}
+			says, err := fileSaysDateTx(ctx, tx, fileID, itemID, f)
+			if err == nil && (says || year == 0 && slices.Contains(s.derived, f)) {
+				err = paid(f)
+			}
+			if err != nil {
+				return err
+			}
 		case s.isBook:
 			col := bookOwedColumn(f)
 			if col == "" {
@@ -680,17 +739,9 @@ func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s
 			if !bookFileAgrees(col, s.fileBook, *stored) {
 				continue
 			}
-			if s.bookRederived {
-				l, err := lockedFields()
-				if err != nil {
-					return err
-				}
-				if !l[f] {
-					everywhere = append(everywhere, f)
-					continue
-				}
+			if err := paid(f); err != nil {
+				return err
 			}
-			here = append(here, f)
 		default:
 			col := trackColumnOf(f)
 			if !slices.Contains(scanFields, col) || scanFieldValue(col, s.fileTitle, s.fileTrack) != scanFieldValue(col, s.title, s.track) {
@@ -753,9 +804,9 @@ func oweLockedEditsTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, boo
 // trackTagKeys and bookTagKeys are the tags a write-back puts an item's fields in where that is not
 // the field's own name. A test holds them to meta's.
 var (
-	trackTagKeys = map[string]string{"year": "DATE", "track_no": "TRACKNUMBER", "disc_no": "DISCNUMBER", "mbid": "MUSICBRAINZ_TRACKID"}
+	trackTagKeys = map[string]string{"year": "RECORDINGDATE", "date": "RECORDINGDATE", "track_no": "TRACKNUMBER", "disc_no": "DISCNUMBER", "mbid": "MUSICBRAINZ_TRACKID"}
 	bookTagKeys  = map[string]string{"title": "ALBUM", "title_sort": "ALBUMSORT", "author": "ALBUMARTIST", "author_sort": "ALBUMARTISTSORT",
-		"series": "GROUPING", "year": "DATE", "publisher": "LABEL", "mbid": "MUSICBRAINZ_ALBUMID"}
+		"series": "GROUPING", "year": "RECORDINGDATE", "date": "RECORDINGDATE", "publisher": "LABEL", "mbid": "MUSICBRAINZ_ALBUMID"}
 )
 
 // itemTagKey is the tag a write-back puts a field of an item in, which a value it lost is recorded

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"strconv"
 
 	"github.com/colespringer/waxbin/model"
@@ -54,6 +55,7 @@ func newShowCmd(g *globals) *cobra.Command {
 			fmt.Fprintf(w, "album:        %s\n", v.Album)
 			fmt.Fprintf(w, "track/disc:   %s / %s\n", numberOf(v.TrackNo, v.TrackTotal), numberOf(v.DiscNo, v.DiscTotal))
 			fmt.Fprintf(w, "year:         %d\n", v.Year)
+			printDay(w, v.Date)
 			fmt.Fprintf(w, "genre:        %s\n", v.Genre)
 			fmt.Fprintf(w, "codec:        %s\n", v.Codec)
 			fmt.Fprintf(w, "duration(ms): %d\n", v.DurationMS)
@@ -88,6 +90,13 @@ func newShowCmd(g *globals) *cobra.Command {
 			}
 			return nil
 		},
+	}
+}
+
+// printDay prints a release date under its year, where it says more.
+func printDay(w io.Writer, date string) {
+	if len(date) > 4 {
+		fmt.Fprintf(w, "date:         %s\n", date)
 	}
 }
 

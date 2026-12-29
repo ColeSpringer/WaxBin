@@ -197,6 +197,19 @@ func TestReadLegacyOnlyTagsFallback(t *testing.T) {
 	}
 }
 
+// TestReadLegacyOnlyDate: foobar2000 dates an MP3 in its APEv2 tag, to the day where it is known.
+func TestReadLegacyOnlyDate(t *testing.T) {
+	t.Parallel()
+	p := writeTemp(t, "ape.mp3", append(testaudio.DefaultAudio(), testaudio.APEv2Tag(testaudio.APEv2Item("Year", false, []byte("2019-03-08")))...))
+	fm, err := NewReader().Read(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fm.Tags.Date != "2019-03-08" || fm.Tags.Year != 2019 {
+		t.Errorf("dated %q, year %d, want 2019-03-08 and 2019", fm.Tags.Date, fm.Tags.Year)
+	}
+}
+
 // TestReadLegacyOnlyCover: a cover that only a legacy container holds, an APEv2 tag on
 // an MP3 (foobar2000's APEv2 tagging) or a stray ID3v2 tag ahead of a FLAC, is the file's
 // cover when its own tags hold none, as a legacy title is its title, and the diagnostic

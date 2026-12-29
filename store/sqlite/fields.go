@@ -37,6 +37,14 @@ func eachEditionValue(expr string) query.Column {
 // deliberately does not use it; see GroupYear.
 const itemYearExpr = "COALESCE(t.year, bk.year, ep.year)"
 
+// itemDateExpr is the release date an item's year is of (model.ItemView.Date), empty for none and for
+// an episode, whose date the published field reads.
+const itemDateExpr = "COALESCE(NULLIF(t.date,''), bk.date, '')"
+
+// itemDatedExpr is itemDateExpr for a rule, NULL for none as the year is, so a comparison leaves an
+// undated item out. Empty text would come before every date.
+const itemDatedExpr = "COALESCE(NULLIF(t.date,''), NULLIF(bk.date,''))"
+
 // archiveReasonExpr is an item's archive reason, shared by the field and itemViewCols:
 // the stored one, except that an item the trash archived reads purge once no active trash
 // entry restores it. That half is read rather than stored, so a path that drops or
@@ -297,10 +305,11 @@ var itemFields = query.FieldMap{
 	"series_seq":      {Expr: "COALESCE(bk.series_seq,'')", Kind: query.KindText},
 	"series_seq_sort": {Expr: "COALESCE(bk.series_seq_sort,'')", Kind: query.KindText},
 	"year":            {Expr: itemYearExpr, Kind: query.KindInt},
-	// When the item's release group first came out, its own year standing in where nothing
-	// says. The date is text, a year, a month or a day, which sorts as it reads; the year is
-	// for comparing years.
-	"original_date": {Expr: "COALESCE(NULLIF(rg.original_date,''), CASE WHEN " + itemYearExpr + " > 0 THEN printf('%04d', " + itemYearExpr + ") END, '')", Kind: query.KindText},
+	"date":            {Expr: itemDatedExpr, Kind: query.KindText},
+	// When the item's release group first came out, its own date standing in where nothing
+	// says. A date is text, a year, a month or a day, which sorts as it reads; the year is
+	// for comparing years. Either is NULL where there is none.
+	"original_date": {Expr: "COALESCE(NULLIF(rg.original_date,''), " + itemDatedExpr + ", CASE WHEN ep.year > 0 THEN printf('%04d', ep.year) END)", Kind: query.KindText},
 	"original_year": {Expr: "COALESCE(CAST(substr(NULLIF(rg.original_date,''), 1, 4) AS INTEGER), " + itemYearExpr + ")", Kind: query.KindInt},
 	"track_no":      {Expr: "t.track_no", Kind: query.KindInt},
 	"disc_no":       {Expr: "t.disc_no", Kind: query.KindInt},

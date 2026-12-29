@@ -2,6 +2,7 @@ package query
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -344,6 +345,9 @@ func compileCond(c Cond, fields Fields, sb *strings.Builder, args *[]any, nu *bo
 	if col.NeedsUser {
 		*nu = true
 	}
+	if col.Kind == KindText {
+		c = withNumbersAsText(c)
+	}
 	// Decided once here, so the three column helpers below can assume a validated,
 	// non-empty list.
 	if c.Op == OpIn || c.Op == OpNotIn {
@@ -460,6 +464,30 @@ func compileCond(c Cond, fields Fields, sb *strings.Builder, args *[]any, nu *bo
 			fmt.Sprintf("unsupported operator %q", c.Op))
 	}
 	return nil
+}
+
+// withNumbersAsText is a condition on text with the numbers it gives, a year or an album called
+// 1999, as text. SQLite puts every number below every text, so an unconverted one is less than all of
+// a column and equal to none of it.
+func withNumbersAsText(c Cond) Cond {
+	text := func(v any) any {
+		switch n := v.(type) {
+		case int, int64:
+			return fmt.Sprint(n)
+		case float64:
+			return strconv.FormatFloat(n, 'f', -1, 64)
+		}
+		return v
+	}
+	c.Value = text(c.Value)
+	if len(c.Values) > 0 {
+		values := make([]any, len(c.Values))
+		for i, v := range c.Values {
+			values[i] = text(v)
+		}
+		c.Values = values
+	}
+	return c
 }
 
 // compileValueSubCond compiles a condition against a value-lowered column (an

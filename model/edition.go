@@ -2,6 +2,7 @@ package model
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -41,24 +42,61 @@ func ValidPartialDate(s string) bool {
 	return false
 }
 
-// MostPreciseDate is the finest date among values, the first of several as fine, and "" where
-// none is one. What follows a date (the time of a timestamp) is left out.
+// PartialDate is the date text begins with, a year, a month or a day (ValidPartialDate), as finely
+// as it gives one, and "" for none. What follows a date (the time of a timestamp) is left out. A
+// day is read without its hyphens too, as yt-dlp writes one ("20190308").
+func PartialDate(text string) string {
+	text = strings.TrimSpace(text)
+	opens := func(n int) bool {
+		return len(text) == n || len(text) > n && (text[n] < '0' || text[n] > '9')
+	}
+	if opens(8) {
+		if day, err := time.Parse("20060102", text[:8]); err == nil && day.Year() > 0 {
+			return day.Format(time.DateOnly)
+		}
+	}
+	for _, layout := range partialDateLayouts {
+		if n := len(layout); opens(n) && ValidPartialDate(text[:n]) {
+			return text[:n]
+		}
+	}
+	return ""
+}
+
+// MostPreciseDate is the finest date among values (PartialDate), the first of several as fine, and
+// "" where none is one.
 func MostPreciseDate(values []string) string {
 	best := ""
 	for _, v := range values {
-		v = strings.TrimSpace(v)
-		for _, layout := range partialDateLayouts {
-			n := len(layout)
-			if len(v) < n || len(v) > n && v[n] >= '0' && v[n] <= '9' || !ValidPartialDate(v[:n]) {
-				continue
-			}
-			if n > len(best) {
-				best = v[:n]
-			}
-			break
+		if d := PartialDate(v); len(d) > len(best) {
+			best = d
 		}
 	}
 	return best
+}
+
+// LeadingDate is the date the first of values to hold one gives, as closely as a later one that
+// agrees with it does: beets writes a file's year beside its day.
+func LeadingDate(values []string) string {
+	best := ""
+	for _, v := range values {
+		if d := PartialDate(v); strings.HasPrefix(d, best) {
+			best = d
+		}
+	}
+	return best
+}
+
+// DateOf is the release date of an item of year: date where that falls in the year, else the year
+// alone, "" for none.
+func DateOf(date string, year int) string {
+	switch {
+	case year <= 0:
+		return ""
+	case DateYear(date) == year:
+		return date
+	}
+	return fmt.Sprintf("%04d", year)
 }
 
 // OriginalDateOf is the original date a release group takes from those its files state, empty

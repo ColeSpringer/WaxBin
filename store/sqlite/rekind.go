@@ -338,8 +338,8 @@ func (s *Store) FolderStanding(ctx context.Context, libraryID int64, root, folde
 // for a put of kind whose key no item holds: the item keeps its pid and everything keyed
 // by it (play state, bookmarks, playlist entries, sessions, the queue, acquisition, custom
 // tags, cover) and takes key, while what only the old kind had goes: its subtype row (the
-// genre and year carry into the new one), contributors, chapters or lyrics, enrichment
-// markers, and the provenance and owed rows of any field but genre, year, art, acquisition,
+// genre and date carry into the new one), contributors, chapters or lyrics, enrichment
+// markers, and the provenance and owed rows of any field but genre, year, date, art, acquisition,
 // a custom tag or an art role. A title or an mbid means another thing on each kind (a
 // song's title against a book's, a recording against a release), and the kind lock pinned
 // the kind that is gone. The entities the item leaves are refreshed here; the put that
@@ -385,9 +385,8 @@ func rekindItemForFileTx(ctx context.Context, tx *sql.Tx, fileID int64, kind mod
 		affected.artists[id] = true
 	}
 
-	var genre string
-	var year sql.NullInt64
-	if err := tx.QueryRowContext(ctx, "SELECT genre, year FROM "+from+" WHERE item_id = ?", itemID).Scan(&genre, &year); err != nil &&
+	var genre, date string
+	if err := tx.QueryRowContext(ctx, "SELECT genre, date FROM "+from+" WHERE item_id = ?", itemID).Scan(&genre, &date); err != nil &&
 		!errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
@@ -396,8 +395,8 @@ func rekindItemForFileTx(ctx context.Context, tx *sql.Tx, fileID int64, kind mod
 			return 0, err
 		}
 	}
-	keepField := `field IN ('genre', 'year', 'art', 'acquisition') OR field LIKE 'tag.%' OR field LIKE 'art.%'`
-	keepOwed := `tag_key IN ('genre', 'year', 'art', 'acquisition') OR tag_key LIKE 'tag.%'`
+	keepField := `field IN ('genre', 'year', 'date', 'art', 'acquisition') OR field LIKE 'tag.%' OR field LIKE 'art.%'`
+	keepOwed := `tag_key IN ('genre', 'year', 'date', 'art', 'acquisition') OR tag_key LIKE 'tag.%'`
 	// Leaving a book takes its chapters and assignments, entering one a track's lyrics.
 	shed := []string{"DELETE FROM lyrics WHERE item_id = ?"}
 	if from == string(model.KindBook) {
@@ -408,7 +407,7 @@ func rekindItemForFileTx(ctx context.Context, tx *sql.Tx, fileID int64, kind mod
 		args []any
 	}{
 		{"DELETE FROM " + from + " WHERE item_id = ?", []any{itemID}},
-		{"INSERT INTO " + string(kind) + "(item_id, genre, year) VALUES (?, ?, ?)", []any{itemID, genre, year}},
+		{"INSERT INTO " + string(kind) + "(item_id, genre, date) VALUES (?, ?, ?)", []any{itemID, genre, date}},
 		{"DELETE FROM item_contributor WHERE item_id = ?", []any{itemID}},
 		{"DELETE FROM entity_enrichment WHERE entity_type IN ('book', 'lyrics', 'fields') AND entity_id = ?", []any{itemID}},
 		{"DELETE FROM field_provenance WHERE item_id = ? AND NOT (" + keepField + ")", []any{itemID}},

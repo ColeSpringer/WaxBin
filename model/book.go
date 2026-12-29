@@ -18,6 +18,7 @@ type Book struct {
 	Series      string // series name (display)
 	SeriesSeq   string // decimal/string sequence within the series ("1", "1.5")
 	Year        int
+	Date        string // the release date Year is of (DateOf), a year, a month or a day
 	Publisher   string
 	ASIN        string // Audible identifier
 	ISBN        string

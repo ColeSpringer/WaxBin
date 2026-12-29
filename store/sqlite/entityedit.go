@@ -177,7 +177,7 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		case originalDateField:
 			if v != "" && !model.ValidPartialDate(v) {
 				return nil, waxerr.New(waxerr.CodeInvalid, op,
-					"invalid original_date value: "+v+" (want a year, a month or a day: 1973, 1973-03 or 1973-03-01)")
+					"invalid original_date value: "+v+wantDate)
 			}
 		}
 		norm[f] = v

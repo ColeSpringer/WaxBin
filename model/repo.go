@@ -68,8 +68,9 @@ type PutScannedTrackInput struct {
 	PreserveLocks bool
 	// Derived names the fields whose scanned value the file's own tags do not state: a
 	// title from the file name, a fill from a sort tag, the file name or the folders, or a
-	// year from the original date, which a year enrichment found outlasts.
-	// A locked field holding such a value is still owed to the file (DiagTagWriteOwed).
+	// year and date from the original date, which one enrichment found outlasts.
+	// A locked field holding such a value is still owed to the file (DiagTagWriteOwed),
+	// except the year and the date: a write leaves the original date to give them.
 	Derived []string
 	// CustomTags are the file's non-standard tag frames WaxBin's typed model does not
 	// map (keyed by canonical uppercase key), persisted into item_tag so they are
@@ -168,8 +169,8 @@ type PutScannedBookInput struct {
 	// PreserveLocks keeps a user-locked book field from being re-derived from tags on
 	// a forced rescan (see PutScannedTrackInput.PreserveLocks).
 	PreserveLocks bool
-	// Derived is PutScannedTrackInput.Derived; a book's only one is a title taken from
-	// the file name.
+	// Derived is PutScannedTrackInput.Derived; a book's are a title taken from the file
+	// name or its folder, and a year and date from the original date.
 	Derived []string
 	// CustomTags are this file's non-standard tag frames (see
 	// PutScannedTrackInput.CustomTags). A multi-file book takes them from the primary
@@ -705,6 +706,9 @@ type FileStateUpdate struct {
 	// Edition is set by a write that changed what the file's tags say of its edition or its
 	// original date, and is what they say from then on, as the file's track keeps it.
 	Edition *FileEdition
+	// Date is set by a write that named a date, and is the release date a scan reads in the
+	// file from then on, which the original date gives where it has no other.
+	Date *string
 	// Credits is what the write did to the lists the file keeps beside its artist credits.
 	// They are recorded for a file read since the write too, whose row the update leaves.
 	Credits []CreditWrite
@@ -715,11 +719,9 @@ type FileStateUpdate struct {
 type ReleaseIDs struct{ Release, Group string }
 
 // FileEdition is what a file's tags state of its edition and its original date once a write is
-// in, as a scan reads them. Year is the year a scan reads, which the original date gives where
-// the file has no other, and YearWas the one it read before the write.
+// in, as a scan reads them.
 type FileEdition struct {
 	Label, CatalogNumber, Barcode, Country, OriginalDate string
-	Year, YearWas                                        int
 }
 
 // FileCover is the cover a file states, in its tags or beside it: a picture, or none.

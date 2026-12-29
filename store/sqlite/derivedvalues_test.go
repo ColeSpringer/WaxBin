@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/colespringer/waxbin/model"
@@ -438,29 +439,36 @@ func TestALockedAlbumKeepsItsValuesThroughAnotherReleasesTags(t *testing.T) {
 }
 
 // TestAWrittenFilesTrackSaysWhatTheFileDoes: a write-back leaves the track with what a scan would
-// read, the year too where the original date is all the file has to give one.
+// read, the date too where the original date is all the file has to give one.
 func TestAWrittenFilesTrackSaysWhatTheFileDoes(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name      string
-		year      int // the track's before
-		was, is   int // the file's
-		lock      bool
-		want      int
-		owesAYear bool
+		name    string
+		date    string // the track's before
+		was, is string // the file's
+		lock    string
+		want    string
+		owes    string
 	}{
-		{"a year of its own", 2011, 2011, 2011, false, 2011, false},
-		{"the original date's", 1973, 1973, 1972, false, 1972, false},
-		{"the original date's, locked", 1973, 1973, 1972, true, 1973, true},
-		{"edited in the catalog alone", 1999, 1973, 1972, false, 1999, false},
+		{"a date of its own", "2011-09-26", "2011-09-26", "2011-09-26", "", "2011-09-26", ""},
+		{"the original date's", "1973", "1973", "1972-05", "", "1972-05", ""},
+		{"the original date's, with its year locked", "1973", "1973", "1972-05", "year", "1973", "year"},
+		{"a day of the locked year", "1973", "1973", "1973-03-01", "year", "1973-03-01", ""},
+		{"the original date's, locked", "1973", "1973", "1973-03-01", "date", "1973", "date"},
+		{"edited in the catalog alone", "1999", "1973", "1972-05", "", "1999", "date"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			st, lib := entityFixture(t)
 			ctx := context.Background()
-			res := putTrack(t, st, lib.ID, moonTrack(1, 0, func(s *trackSpec) { s.year, s.originalDate = c.year, "1973" }))
-			if c.lock {
-				if err := st.LockFields(ctx, res.ItemPID, userAttr, "year"); err != nil {
+			res := putTrack(t, st, lib.ID, moonTrack(1, 0, func(s *trackSpec) { s.date, s.originalDate = c.was, "1973" }))
+			if c.date != c.was {
+				if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{"date": c.date}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.lock != "" {
+				if err := st.LockFields(ctx, res.ItemPID, userAttr, c.lock); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -470,18 +478,19 @@ func TestAWrittenFilesTrackSaysWhatTheFileDoes(t *testing.T) {
 			}
 			if _, err := st.UpdateFileStateIfUnchanged(ctx, model.FileStateUpdate{FilePID: f.PID, ExpectedSize: f.Size, ExpectedMTimeNS: f.MTimeNS,
 				NewSize: f.Size, NewMTimeNS: f.MTimeNS + 1, NewContentHash: "written",
-				Edition: &model.FileEdition{Label: "Harvest; EMI", OriginalDate: "1972-05", Year: c.is, YearWas: c.was}}); err != nil {
+				Edition: &model.FileEdition{Label: "Harvest; EMI", OriginalDate: "1972-05"}, Date: &c.is}); err != nil {
 				t.Fatal(err)
 			}
 			v, err := st.ItemByPID(ctx, res.ItemPID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if v.Year != c.want || v.OriginalDate != "1972-05" || albumValue(t, st, "label") != "Harvest; EMI" {
-				t.Errorf("year %d, original date %q, label %q, want %d, 1972-05 and Harvest; EMI", v.Year, v.OriginalDate, albumValue(t, st, "label"), c.want)
+			if v.Date != c.want || v.Year != model.DateYear(c.want) || v.OriginalDate != "1972-05" || albumValue(t, st, "label") != "Harvest; EMI" {
+				t.Errorf("date %q, original date %q, label %q, want %q, 1972-05 and Harvest; EMI", v.Date, v.OriginalDate, albumValue(t, st, "label"), c.want)
 			}
-			if owes := slices.Contains(owedOf(t, st, res.FilePID), "year"); owes != c.owesAYear {
-				t.Errorf("the file owes a year: %v, want %v", owes, c.owesAYear)
+			owed := slices.DeleteFunc(owedOf(t, st, res.FilePID), func(k string) bool { return k != "year" && k != "date" })
+			if strings.Join(owed, " ") != c.owes {
+				t.Errorf("the file owes %q of its date, want %q", owed, c.owes)
 			}
 			assertVerifyClean(t, st)
 		})

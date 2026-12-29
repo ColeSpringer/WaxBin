@@ -30,6 +30,7 @@ type bookSpec struct {
 	mbid, publisher        string
 	preserveLocks          bool
 	year                   int
+	date                   string // the release date, year's in place of it
 	genres                 []string
 	position               int
 	durationMS             int64
@@ -56,6 +57,9 @@ func bookSpecInput(libID int64, s bookSpec) model.PutScannedBookInput {
 	if len(s.genres) > 0 {
 		genre = s.genres[0]
 	}
+	if s.date != "" {
+		s.year = model.DateYear(s.date)
+	}
 	// The names and displays are settled the way the scanner settles them
 	// (scan.bookInput), so a joint credit in author alone names two people.
 	authors, author := s.authors, identity.JoinCredits(s.authors)
@@ -68,7 +72,7 @@ func bookSpecInput(libID int64, s bookSpec) model.PutScannedBookInput {
 			Path: []byte(s.path), DisplayPath: s.path, RelPath: []byte(filepath.Base(s.path)),
 			Kind: model.FileAudio, Size: int64(len(s.content)), MTimeNS: 1,
 			ContentHash: s.content, EssenceHash: s.essence, DurationMS: s.durationMS,
-			ScanState: model.ScanIndexed,
+			ScanState: model.ScanIndexed, ReleaseDate: model.DateOf(s.date, s.year),
 		},
 		Item: model.PlayableItem{
 			Kind: model.KindBook, State: model.StatePresent, Title: s.title,
@@ -78,7 +82,7 @@ func bookSpecInput(libID int64, s bookSpec) model.PutScannedBookInput {
 			Author: author, AuthorSort: s.authorSort, Authors: authors,
 			Narrators: s.narrators, Narrator: identity.JoinCredits(s.narrators),
 			Series: s.series, SeriesSeq: s.seq,
-			ASIN: s.asin, ISBN: s.isbn, Edition: s.edition, MBID: s.mbid, Year: s.year,
+			ASIN: s.asin, ISBN: s.isbn, Edition: s.edition, MBID: s.mbid, Year: s.year, Date: s.date,
 			Publisher: s.publisher, Genres: s.genres, Genre: genre,
 		},
 		Position:      s.position,

@@ -48,6 +48,7 @@ type trackSpec struct {
 	artistSort, composerSort              string
 	titleSort, albumSort, albumArtistSort string
 	year                                  int
+	date                                  string // the release date, year's in place of it
 	bpm                                   int
 	discTotal                             int
 	trackNo, discNo                       int
@@ -85,6 +86,9 @@ func trackSpecInput(libID int64, s trackSpec) model.PutScannedTrackInput {
 	if rel == "" {
 		rel = filepath.Base(s.path)
 	}
+	if s.date != "" {
+		s.year = model.DateYear(s.date)
+	}
 	return model.PutScannedTrackInput{
 		LibraryID:     libID,
 		PreserveLocks: s.preserveLocks,
@@ -93,7 +97,7 @@ func trackSpecInput(libID int64, s trackSpec) model.PutScannedTrackInput {
 			Path: []byte(s.path), DisplayPath: s.path, RelPath: []byte(rel),
 			Kind: model.FileAudio, Size: int64(len(s.content)), MTimeNS: 1,
 			ContentHash: s.content, EssenceHash: s.essence, DurationMS: s.durationMS,
-			ScanState: model.ScanIndexed,
+			ScanState: model.ScanIndexed, ReleaseDate: model.DateOf(s.date, s.year),
 		},
 		Item: model.PlayableItem{
 			Kind: model.KindTrack, State: model.StatePresent, Title: s.title,
@@ -106,6 +110,7 @@ func trackSpecInput(libID int64, s trackSpec) model.PutScannedTrackInput {
 			Genre:            s.genre,
 			Genres:           identity.SplitGenres(s.genre),
 			Year:             s.year,
+			Date:             s.date,
 			BPM:              s.bpm,
 			DiscTotal:        s.discTotal,
 			TrackNo:          s.trackNo,

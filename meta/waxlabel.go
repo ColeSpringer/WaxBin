@@ -351,9 +351,8 @@ func readFailure(err error) error {
 }
 
 // tagsFromDoc projects a WaxLabel Document into WaxBin's Tags, normalizing codec
-// names, joining the genre list for the denormalized column, and resolving a
-// single display year from the available date fields. fields is the caller's
-// already-projected tag view; doc supplies only the stream properties.
+// names, joining the genre list for the denormalized column, and resolving one release
+// date from those a file can state. fields is the caller's already-projected tag view.
 func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 	props := doc.Properties()
 	at := props.First()
@@ -372,7 +371,6 @@ func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 		TrackTotal:      fields.TrackTotal,
 		DiscNo:          fields.DiscNumber,
 		DiscTotal:       fields.DiscTotal,
-		Year:            firstYear(fields.RecordingDate, fields.ReleaseDate, fields.OriginalDate),
 		Genres:          trimAll(fields.Genres),
 		Compilation:     fields.Compilation,
 		ISRC:            strings.TrimSpace(fields.ISRC),
@@ -413,13 +411,19 @@ func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 			AcquiredAt: parseAcquiredAt(fields.AcquisitionDate),
 		},
 	}
-	t.YearUnstated = t.Year > 0 && firstYear(fields.RecordingDate, fields.ReleaseDate) == 0
+	t.Date, t.YearUnstated = dateFromDoc(doc)
+	t.Year = model.DateYear(t.Date)
 	t.Genre = joinValues(t.Genres)
 	if at.Bitrate > 0 {
 		t.Bitrate = at.Bitrate / 1000 // bits/sec -> kbps for display
 	}
 	t.Custom = customTagsFromDoc(doc)
 	return t
+}
+
+// dateFromDoc is releaseDate of a parsed file.
+func dateFromDoc(doc *waxlabel.Document) (date string, unstated bool) {
+	return releaseDate(allTags(doc, tag.RecordingDate), allTags(doc, tag.ReleaseDate), allTags(doc, tag.OriginalDate))
 }
 
 // tbpmKey is the ID3 tempo frame's name, which ffmpeg writes a converted MP3's tempo under
@@ -768,8 +772,9 @@ func applyLegacyFallback(t *model.Tags, doc *waxlabel.Document) []tag.Key {
 		t.Genres = allVals(tag.Genre)
 		t.Genre = joinValues(t.Genres)
 	}
-	if t.Year == 0 {
-		t.Year = firstYear(firstVal(tag.RecordingDate))
+	if t.Date == "" {
+		t.Date = model.LeadingDate(allVals(tag.RecordingDate))
+		t.Year = model.DateYear(t.Date)
 	}
 	// ParseNumPair matches tag.Project's convention: it trims, and every error
 	// (including overflow) yields 0 rather than a partial value.
@@ -1268,8 +1273,8 @@ var (
 // sort title outranks the file name and the name's number prefix is stripped.
 //
 // It returns the catalog fields whose value the file's own tags do not state (a title
-// from the file name counts, and a year the original date gave) and one diagnostic reporting what it did, nil when there is
-// nothing to say.
+// from the file name counts, and a year and date the original date gave) and one diagnostic
+// reporting what it did, nil when there is nothing to say.
 //
 // A sort value with a comma is left alone: it is the inverted form ("Paak, Anderson",
 // "Wall, The"), and as a display name it would mint the wrong entity. A number is taken
@@ -1281,7 +1286,7 @@ func DisplayFallbacks(t *model.Tags, root, path string, titleFromName bool) ([]s
 		derived = append(derived, "title")
 	}
 	if t.YearUnstated {
-		derived = append(derived, "year")
+		derived = append(derived, "year", "date")
 	}
 	fill := func(field, label string, dst *string, sortValue string) bool {
 		switch {

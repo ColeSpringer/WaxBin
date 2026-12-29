@@ -1175,7 +1175,7 @@ func TestAlbumFillsStayWithTheirAlbum(t *testing.T) {
 	twoPID := putTrack(t, st, lib.ID, two).ItemPID
 	if err := st.ApplyAlbumFields(ctx, model.AlbumFieldsEnrichment{AlbumID: int64(scalarInt(t, st, "SELECT id FROM album")),
 		PID: model.PID(scalarStr(t, st, "SELECT pid FROM album")), Matched: true, Provider: "mb",
-		Fields: map[string]string{"year": "1990"}}); err != nil {
+		Fields: map[string]string{"year": "1990-06-01"}}); err != nil {
 		t.Fatalf("fill year: %v", err)
 	}
 	if err := st.ApplyReleaseGroupEnrichment(ctx, model.ReleaseGroupEnrichment{ReleaseGroupID: int64(scalarInt(t, st, "SELECT id FROM release_group")),
@@ -1184,8 +1184,8 @@ func TestAlbumFillsStayWithTheirAlbum(t *testing.T) {
 		t.Fatalf("fill genre: %v", err)
 	}
 	for _, pid := range []model.PID{onePID, twoPID} {
-		if y, g := trackColumn(t, st, pid, "year"), trackColumn(t, st, pid, "genre"); y != "1990" || g != "Synthpop" {
-			t.Fatalf("%s before = year %q genre %q, want the fills", pid, y, g)
+		if y, g := trackColumn(t, st, pid, "date"), trackColumn(t, st, pid, "genre"); y != "1990-06-01" || g != "Synthpop" {
+			t.Fatalf("%s before = date %q genre %q, want the fills", pid, y, g)
 		}
 	}
 
@@ -1201,8 +1201,8 @@ func TestAlbumFillsStayWithTheirAlbum(t *testing.T) {
 		two.content = fmt.Sprint("c2", i)
 		two.albumArt, two.albumArtists = identity.JoinCredits(artists), artists
 		putTrack(t, st, lib.ID, two)
-		if y, g := trackColumn(t, st, twoPID, "year"), trackColumn(t, st, twoPID, "genre"); y != "1990" || g != "Synthpop" {
-			t.Errorf("member that stayed, stating album artists %q = year %q genre %q, want the fills kept", artists, y, g)
+		if y, g := trackColumn(t, st, twoPID, "date"), trackColumn(t, st, twoPID, "genre"); y != "1990-06-01" || g != "Synthpop" {
+			t.Errorf("member that stayed, stating album artists %q = date %q genre %q, want the fills kept", artists, y, g)
 		}
 	}
 }

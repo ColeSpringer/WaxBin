@@ -216,6 +216,7 @@ var MetadataFields = map[string]bool{
 	"composer_sort": true,
 	"genre":         true,
 	"year":          true,
+	"date":          true,
 	"track_no":      true,
 	"track_total":   true,
 	"disc_no":       true,

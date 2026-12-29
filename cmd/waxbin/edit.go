@@ -56,7 +56,9 @@ func newEditCmd(g *globals) *cobra.Command {
 			"folder; with --write-back the album's ids come off their files, which without it put them back at a later scan. An album title that is neither the track's nor the " +
 			"album's takes a track off too. The album has to be in the track's library.\n\n" +
 			"Track fields: title, title_sort, artist, album_artist, album, album_sort, composer, composer_sort, " +
-			"comment, genre, year, track_no, track_total, disc_no, disc_total, bpm, isrc, mbid, compilation, media. " +
+			"comment, genre, year, date, track_no, track_total, disc_no, disc_total, bpm, isrc, mbid, compilation, media. " +
+			"date is the release date, a year, a month or a day (2019, 2019-03 or 2019-03-08), and year its year: " +
+			"setting the year that a date is in already leaves its day alone. " +
 			"A track_no or disc_no edited past a total it does not name clears that total, unless the total is locked. " +
 			"A title, album or composer edit drops the sort spelling beside it unless that spelling is locked or edited with it, " +
 			"and an artist or album_artist edit drops that name's spelling, which has no field of its own to lock. " +
@@ -64,7 +66,7 @@ func newEditCmd(g *globals) *cobra.Command {
 			"With --write-back, that also clears the release's ids from the file. The MusicBrainz ids a file lists beside " +
 			"its artist or album artist go with the people credited: what an edit to others takes off comes back once the " +
 			"same people are credited again.\n" +
-			"Book fields: title, title_sort, author, author_sort, narrator, series, subtitle, genre, year, " +
+			"Book fields: title, title_sort, author, author_sort, narrator, series, subtitle, genre, year, date, " +
 			"asin, isbn, publisher, edition, description, mbid. A title or author edit drops title_sort or author_sort " +
 			"the same way.",
 		RunE: func(cmd *cobra.Command, args []string) error {

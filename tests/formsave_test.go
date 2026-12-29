@@ -145,6 +145,45 @@ func TestAFormSavedAsItStandsLeavesTheFile(t *testing.T) {
 	}
 }
 
+// TestAFormOfZerosLeavesTheFile: a form shows the numbers a song has none of as 0, as it does a hidden
+// track's, whose file says 0. Saved as it stands it writes no 0 in and takes none out. A number the file
+// does say is cleared by one.
+func TestAFormOfZerosLeavesTheFile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	zeros := map[string]string{"track_no": "0", "track_total": "0", "disc_no": "0", "disc_total": "0", "bpm": "0", "year": "0"}
+	for _, name := range []string{"song.flac", "v24.mp3", "v23.mp3", "song.m4a"} {
+		for _, numbers := range [][][]string{{{"COMMENT", "no numbers"}}, {{"TRACKNUMBER", "0"}},
+			{{"TRACKNUMBER", "3"}, {"TRACKTOTAL", "9"}, {"DISCNUMBER", "1"}, {"DISCTOTAL", "2"}, {"BPM", "120"}, {"DATE", "2019"}}} {
+			lib, path, pid := datedItem(t, ctx, name)
+			tagFile(t, ctx, path, append([][]string{{"TRACKNUMBER"}, {"TRACKTOTAL"}}, numbers...)) // the fixtures have some
+			scanLib(t, ctx, lib)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := lib.EditFields(ctx, pid, zeros, writeBack); err != nil {
+				t.Fatal(err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(numbers) == 1 && !bytes.Equal(before, after) {
+				t.Errorf("%s with %v: a form of zeros left %+v", name, numbers, fileTags(t, ctx, path))
+			}
+			for _, kv := range numbers {
+				if got := rawTag(t, ctx, path, kv[0]); len(numbers) > 1 && len(got) != 0 {
+					t.Errorf("%s: %s reads %q once cleared by a 0", name, kv[0], got)
+				}
+			}
+			if owed := owedOn(t, ctx, lib, pid); len(owed) != 0 {
+				t.Errorf("%s with %v: the file owes %v", name, numbers, owed)
+			}
+		}
+	}
+}
+
 // TestACreditSavedAsItStandsLeavesTheFile: a credit editor sends every role back as the
 // catalog lists it, with write-back. The catalog goes on showing the people as the file puts
 // them ("feat."), once a merge has given one of them another name too, so the file goes on

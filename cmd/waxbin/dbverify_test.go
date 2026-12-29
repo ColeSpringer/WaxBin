@@ -25,7 +25,7 @@ func TestDBVerifyReportsAndFixesAlbumYearDrift(t *testing.T) {
 	}
 	// Closed on a failure too: an open handle on Windows keeps the temp dir from going.
 	t.Cleanup(func() { _ = raw.Close() })
-	if _, err := raw.Exec("UPDATE track SET year = 2015; UPDATE album SET year = 1900"); err != nil {
+	if _, err := raw.Exec("UPDATE track SET date = '2015'; UPDATE album SET year = 1900"); err != nil {
 		t.Fatalf("set the years by hand: %v", err)
 	}
 	_ = raw.Close()

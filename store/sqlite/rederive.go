@@ -24,7 +24,7 @@ import (
 // surface of their own, but a put that changes only one still changes the item.
 var scanFields = []string{
 	"title", "title_sort", "artist", "artist_sort", "album", "album_sort", "album_artist", "album_artist_sort",
-	"composer", "composer_sort", "comment", "genre", "year", "track_no", "track_total", "disc_no", "disc_total",
+	"composer", "composer_sort", "comment", "genre", "year", "date", "track_no", "track_total", "disc_no", "disc_total",
 	"bpm", "isrc", "mbid", "compilation", "media", "label", "barcode", "catalog_number", "country", "original_date",
 }
 
@@ -58,6 +58,8 @@ func scanFieldValue(field string, it itemTitle, tr model.Track) string {
 		return tr.Genre
 	case "year":
 		return strconv.Itoa(tr.Year)
+	case "date":
+		return model.DateOf(tr.Date, tr.Year)
 	case "track_no":
 		return strconv.Itoa(tr.TrackNo)
 	case "track_total":
@@ -237,8 +239,8 @@ func settleRederivedTx(ctx context.Context, tx *sql.Tx, itemID int64, fields []s
 func dropMootEnrichmentDriftTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64) error {
 	var owed bool
 	err := tx.QueryRowContext(ctx, `SELECT
-		EXISTS (SELECT 1 FROM field_provenance fp WHERE fp.item_id = ? AND fp.source = 'enrichment'
-		        AND fp.locked = 0 AND fp.updated_at > f.enrich_settled_at)
+		EXISTS (SELECT 1 FROM field_provenance fp WHERE fp.item_id = ? AND `+freeFill+`
+		        AND fp.updated_at > f.enrich_settled_at)
 		OR EXISTS (SELECT 1 FROM track t JOIN album al ON al.id = t.album_id
 		           `+enrichedIDJoins+`
 		           WHERE t.item_id = ? AND (`+foundAlbumValuesOwed+` OR `+enrichedIDsOwedOne+`))
@@ -283,7 +285,7 @@ func retireProvenanceTx(ctx context.Context, tx *sql.Tx, itemID int64, fields []
 // changed. The title is upsertItem's, settled on every put. The two credits with no
 // column of their own compare as their name lists.
 var bookScanFields = []string{
-	"author", "author_sort", "narrator", "series", "subtitle", "genre", "year", "publisher",
+	"author", "author_sort", "narrator", "series", "subtitle", "genre", "year", "date", "publisher",
 	"asin", "isbn", "edition", "description", "mbid", "credit.translator", "credit.editor",
 }
 
@@ -311,6 +313,8 @@ func bookFieldValue(field string, b model.Book) string {
 		return b.Genre
 	case "year":
 		return strconv.Itoa(b.Year)
+	case "date":
+		return model.DateOf(b.Date, b.Year)
 	case "publisher":
 		return b.Publisher
 	case "asin":

@@ -58,7 +58,7 @@ const (
 	NSPReasonNegation        NSPReason = "negation" // Field when the negated node is a condition
 	// Field.
 	NSPReasonUnsupportedField NSPReason = "unsupported_field" // Field
-	// WaxBin's year on export, the edition's, under Field or Sort. Field.
+	// WaxBin's year or date on export, the edition's, under Field or Sort. Field.
 	NSPReasonEditionYear NSPReason = "edition_year"
 	// Operator, all Field and Op.
 	NSPReasonDateOperator        NSPReason = "date_operator"        // anything but inTheLast/notInTheLast on a date
@@ -251,7 +251,7 @@ func (g NSPGap) sentence(dir NSPDirection) string {
 	case NSPReasonUnsupportedField:
 		return "nsp: unsupported field: " + g.Field
 	case NSPReasonEditionYear:
-		return "nsp: year is the edition's, which Navidrome has no field for; its year is original_year here"
+		return "nsp: " + g.Field + " is the edition's, which Navidrome has no field for; its " + g.Field + " is original_" + g.Field + " here"
 	case NSPReasonDateOperator:
 		field := g.Field
 		if name, ok := wbDateFieldToNSP[field]; ok && !imp {

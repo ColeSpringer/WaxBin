@@ -43,7 +43,7 @@ func TestRekindTrackToBookKeepsTheItem(t *testing.T) {
 	ctx := context.Background()
 	const path = "/lib/Tolkien/The Hobbit/01.mp3"
 	tr := putTrack(t, st, lib.ID, trackSpec{path: path, essence: "rk1", content: "rkc1", title: "Chapter One",
-		artist: "Tolkien", album: "The Hobbit", genre: "Fantasy", year: 1937})
+		artist: "Tolkien", album: "The Hobbit", genre: "Fantasy", date: "1937-09-21"})
 	pid := tr.ItemPID
 
 	other, err := st.CreateUser(ctx, "other")
@@ -82,8 +82,8 @@ func TestRekindTrackToBookKeepsTheItem(t *testing.T) {
 			t.Fatalf("provenance %s: %v", field, err)
 		}
 	}
-	if err := st.LockFields(ctx, pid, model.Attribution{}, "genre"); err != nil {
-		t.Fatalf("lock genre: %v", err)
+	if err := st.LockFields(ctx, pid, model.Attribution{}, "genre", "date"); err != nil {
+		t.Fatalf("lock genre and date: %v", err)
 	}
 	// What only a track holds: lyrics, a book-owned key as a custom tag, an owed album, and
 	// an enrichment marker for the track's fields.
@@ -121,6 +121,9 @@ func TestRekindTrackToBookKeepsTheItem(t *testing.T) {
 	v, err := st.ItemByPID(ctx, pid)
 	if err != nil || v.Kind != model.KindBook || v.Title != "The Hobbit" {
 		t.Fatalf("item = %+v (err %v), want the book", v, err)
+	}
+	if v.Date != "1937-09-21" || provenanceRows(t, st, pid, "date") != 1 {
+		t.Errorf("the book is dated %q, want the track's locked 1937-09-21 over its own 1937", v.Date)
 	}
 	for _, c := range []struct {
 		table, col string

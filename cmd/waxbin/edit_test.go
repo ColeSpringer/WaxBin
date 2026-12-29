@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -347,5 +349,53 @@ func TestEditOffAnAlbumSaysWhatIsLeft(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestEditSetsADate: the date field takes the day, show prints it under the year where there is one,
+// and setting that year again leaves it.
+func TestEditSetsADate(t *testing.T) {
+	t.Parallel()
+	db, root, pid := creditCLIFixture(t)
+	shown := func() (year int, date, text string) {
+		t.Helper()
+		out, err := runCLIJSON(t, db, root, "show", string(pid))
+		var env struct {
+			Data struct {
+				Item struct {
+					Year int    `json:"year"`
+					Date string `json:"date"`
+				} `json:"item"`
+			} `json:"data"`
+		}
+		if err == nil {
+			err = json.Unmarshal([]byte(out), &env)
+		}
+		if err != nil {
+			t.Fatalf("show: %v\n%s", err, out)
+		}
+		cmd := newRootCmd(&globals{})
+		var plain bytes.Buffer
+		cmd.SetOut(&plain)
+		cmd.SetArgs([]string{"--db", db, "--root", root + ":managed:waxbin-native", "show", string(pid)})
+		if err := cmd.ExecuteContext(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return env.Data.Item.Year, env.Data.Item.Date, plain.String()
+	}
+	for _, c := range []struct {
+		set, date string
+		line      bool
+	}{{"date=2019-03-08", "2019-03-08", true}, {"year=2019", "2019-03-08", true}, {"year=2021", "2021", false}} {
+		if out, err := runCLIJSON(t, db, root, "edit", string(pid), "--set", c.set, "--force", "--write-back"); err != nil {
+			t.Fatalf("%s: %v\n%s", c.set, err, out)
+		}
+		year, date, text := shown()
+		if date != c.date || year != model.DateYear(c.date) || strings.Contains(text, "date:         "+c.date) != c.line {
+			t.Errorf("after %s: year %d, date %q, want %q; printed\n%s", c.set, year, date, c.date, text)
+		}
+	}
+	if _, err := runCLIJSON(t, db, root, "edit", string(pid), "--set", "year=2019-03-08", "--force"); err == nil || !strings.Contains(err.Error(), "field date") {
+		t.Errorf("a day given as the year: err = %v, want it to name the date field", err)
 	}
 }

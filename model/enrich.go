@@ -566,7 +566,8 @@ type AlbumFieldsEnrichment struct {
 // so filling one would be undone and could restore a locked value), and comment, which
 // is the listener's own note rather than a fact about the recording. A track's year is
 // out too: it is its release's, which the album rung fills (AlbumFillFields), where a
-// recording's would be its first release and would then vote in its album's year.
+// recording's would be its first release and would then vote in its album's year. The date
+// is given under year, whose value can be a whole one.
 //
 // A kind with no fields walk returns nil.
 func EnrichFillFields(kind Kind) map[string]bool {

@@ -57,7 +57,8 @@ func changedTx(ctx context.Context, tx *sql.Tx, q string, args ...any) (bool, er
 // (a person's where by names nobody), in one transaction: a field that is not the item's
 // refuses them all (CodeInvalid). The row's own source and value stay as they are. The last to
 // lock a field is the one recorded, on whichever of its two spellings is locked (lockSpellings),
-// and a call that changes nothing announces nothing.
+// and a call that changes nothing announces nothing. A date is locked itself beside a locked year,
+// which holds no day.
 func (s *Store) LockFields(ctx context.Context, itemPID model.PID, by model.Attribution, fields ...string) error {
 	const op = "store.LockFields"
 	by, err := checkLockHolder(by, op)
@@ -71,8 +72,8 @@ func (s *Store) LockFields(ctx context.Context, itemPID model.PID, by model.Attr
 		if err != nil {
 			return false, err
 		}
-		if len(on) == 0 {
-			on = []string{field}
+		if len(on) == 0 || field == "date" && !slices.Contains(on, field) {
+			on = append(on, field)
 		}
 		changed := false
 		for _, f := range on {
@@ -115,6 +116,9 @@ func (s *Store) UnlockFields(ctx context.Context, itemPID model.PID, fields ...s
 // it say they were answered while the lock refused the answer.
 func emptyUnlockedItemTx(ctx context.Context, tx *sql.Tx, itemID int64, kind, field string) error {
 	col := trackColumnOf(field)
+	if col == "date" {
+		col = "year" // what the lookups fill
+	}
 	table, of := map[string]string{string(model.KindTrack): "track", string(model.KindBook): "book"}[kind], ""
 	var markers []string
 	switch {

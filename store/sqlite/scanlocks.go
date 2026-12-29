@@ -27,36 +27,40 @@ import (
 // An unlocked item therefore costs an empty index probe, and a catalog with no locks
 // costs nothing.
 
-// lockedFieldSetTx returns the set of an item's locked fields, a credit's twin included
-// (withTwinLocks), draining its cursor before returning so the caller can write to the
-// same transaction.
+// lockedFieldSetTx returns the set of an item's fields a lock holds against a write, a credit's
+// twin included (withTwinLocks).
 func lockedFieldSetTx(ctx context.Context, tx *sql.Tx, itemID int64) (map[string]bool, error) {
+	out, err := lockedRowsTx(ctx, tx, itemID)
+	withTwinLocks(out)
+	return out, err
+}
+
+// lockedRowsTx returns the set of an item's fields locked by name, draining its cursor before
+// returning so the caller can write to the same transaction.
+func lockedRowsTx(ctx context.Context, tx *sql.Tx, itemID int64) (map[string]bool, error) {
 	rows, err := tx.QueryContext(ctx,
 		"SELECT field FROM field_provenance WHERE item_id=? AND locked=1", itemID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out map[string]bool
+	out := map[string]bool{}
 	for rows.Next() {
 		var field string
 		if err := rows.Scan(&field); err != nil {
 			return nil, err
 		}
-		if out == nil {
-			out = map[string]bool{}
-		}
 		out[field] = true
 	}
-	withTwinLocks(out)
 	return out, rows.Err()
 }
 
-// withTwinLocks marks the twin of each locked spelling locked too: a credit and the field
-// it fills share one column (owedTwins), so a lock on either holds both.
+// withTwinLocks marks the twin of each locked spelling locked too: the two share one column
+// (twinOf), so a lock on either holds both against a write. A read of the file goes by the rows
+// themselves, since a lock on the year alone leaves it the day.
 func withTwinLocks(locked map[string]bool) {
 	for f := range locked {
-		if twin, ok := owedTwins[f]; ok {
+		if twin, ok := twinOf(f); ok {
 			locked[twin] = true
 		}
 	}
@@ -65,7 +69,7 @@ func withTwinLocks(locked map[string]bool) {
 // lockSpellings returns the spellings whose locks hold field: itself, and its twin when
 // it has one.
 func lockSpellings(field string) []string {
-	if twin, ok := owedTwins[field]; ok {
+	if twin, ok := twinOf(field); ok {
 		return []string{field, twin}
 	}
 	return []string{field}
@@ -321,7 +325,7 @@ func overlayStoredTrackTx(ctx context.Context, tx *sql.Tx, log logger, fileID, b
 		tr.DiscTotal = 0
 	}
 
-	// A year or genre filled for an album belongs to that album, so a file retagged onto
+	// A date or genre filled for an album belongs to that album, so a file retagged onto
 	// another one leaves them behind.
 	sameAlbum, err := sameAlbumTagsTx(ctx, tx, *tr, cur)
 	if err != nil {
@@ -333,7 +337,7 @@ func overlayStoredTrackTx(ctx context.Context, tx *sql.Tx, log logger, fileID, b
 		if !trackFillHolds(col, rows, curTitle, cur) || !trackFieldSilent(col, *tr, derived) {
 			continue
 		}
-		if (col == "year" || col == "genre") && !sameAlbum {
+		if (col == "year" || col == "date" || col == "genre") && !sameAlbum {
 			continue
 		}
 		if col == "title" {
@@ -356,11 +360,12 @@ func overlayStoredTrackTx(ctx context.Context, tx *sql.Tx, log logger, fileID, b
 
 // fillRowsHold reports whether the fill rows behind a column still describe what it
 // holds: no row on any of its fields comes from another source (a later edit owns it), and
-// a row recording a value reproduces the stored column.
+// a row recording a value reproduces the stored column. A row that only carries a lock says
+// nothing of where the value came from.
 func fillRowsHold(fields []string, rows map[string]storedRow, reproduces func(field, value string) bool) bool {
 	for _, f := range fields {
 		r, ok := rows[f]
-		if !ok {
+		if !ok || r.source == string(model.SourceTag) && !r.value.Valid {
 			continue
 		}
 		if !fillSource(r.source) {
@@ -471,7 +476,12 @@ func copyTrackField(tr *model.Track, cur model.Track, field string) {
 	case "genre":
 		tr.Genre, tr.Genres = cur.Genre, cur.Genres
 	case "year":
-		tr.Year = cur.Year
+		// The day of that year is the file's to say.
+		if tr.Year != cur.Year {
+			tr.Year, tr.Date = cur.Year, cur.Date
+		}
+	case "date":
+		tr.Year, tr.Date = cur.Year, cur.Date
 	case "track_no":
 		tr.TrackNo = cur.TrackNo
 	case "disc_no":
@@ -593,14 +603,7 @@ func overlayStoredBookTx(ctx context.Context, tx *sql.Tx, log logger, fileID, ba
 
 // bookFillHolds is trackFillHolds for a book. A title row records no value to reproduce.
 func bookFillHolds(col string, rows map[string]storedRow, cur model.Book) bool {
-	fields := []string{col}
-	switch col {
-	case "author":
-		fields = append(fields, model.CreditField(model.RoleAuthor))
-	case "narrator":
-		fields = append(fields, model.CreditField(model.RoleNarrator))
-	}
-	return fillRowsHold(fields, rows, func(f, value string) bool {
+	return fillRowsHold(lockSpellings(col), rows, func(f, value string) bool {
 		if f == "title" {
 			return true
 		}
@@ -658,7 +661,11 @@ func copyBookField(b *model.Book, cur model.Book, field string) {
 	case "genre":
 		b.Genre, b.Genres = cur.Genre, cur.Genres
 	case "year":
-		b.Year = cur.Year
+		if b.Year != cur.Year { // see copyTrackField
+			b.Year, b.Date = cur.Year, cur.Date
+		}
+	case "date":
+		b.Year, b.Date = cur.Year, cur.Date
 	case "publisher":
 		b.Publisher = cur.Publisher
 	case "asin":

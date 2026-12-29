@@ -41,7 +41,8 @@ CREATE TABLE book (
   series_id       INTEGER REFERENCES series(id) ON DELETE SET NULL,
   series_seq      TEXT    NOT NULL DEFAULT '',   -- decimal/string sequence ("1", "1.5")
   series_seq_sort TEXT    NOT NULL DEFAULT '',   -- zero-padded form for ordering
-  year            INTEGER,
+  date            TEXT    NOT NULL DEFAULT '',   -- the release date stated: a year, a month or a day
+  year            INTEGER GENERATED ALWAYS AS (CAST(NULLIF(substr(date, 1, 4), '') AS INTEGER)) STORED,
   publisher       TEXT    NOT NULL DEFAULT '',
   asin            TEXT    NOT NULL DEFAULT '',
   isbn            TEXT    NOT NULL DEFAULT '',   -- raw, as the tag spelled it

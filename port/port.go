@@ -47,7 +47,8 @@ const ExportFormat = "waxbin-export"
 // Version 11 adds what archived an archived item, additive again.
 // Version 12 adds a track's medium, its release group's original date and its trim, additive
 // again.
-const ExportVersion = 12
+// Version 13 adds the date a year is of, additive again.
+const ExportVersion = 13
 
 // Manifest is the versioned header of a logical export.
 type Manifest struct {
@@ -106,11 +107,13 @@ type ItemExport struct {
 	// ArchiveReason is what archived the item (model.ArchiveReason), absent unless it is.
 	ArchiveReason string `json:"archiveReason,omitempty"`
 	// PartTotal is the number of parts a book's primary file says it has.
-	PartTotal int    `json:"partTotal,omitempty"`
-	Year      int    `json:"year,omitempty"`
-	Genre     string `json:"genre,omitempty"`
-	BPM       int    `json:"bpm,omitempty"`
-	Media     string `json:"media,omitempty"`
+	PartTotal int `json:"partTotal,omitempty"`
+	Year      int `json:"year,omitempty"`
+	// Date is the release date Year is of, a year, a month or a day.
+	Date  string `json:"date,omitempty"`
+	Genre string `json:"genre,omitempty"`
+	BPM   int    `json:"bpm,omitempty"`
+	Media string `json:"media,omitempty"`
 	// OriginalDate is when the item's release group first came out, a year, a month or a day.
 	OriginalDate string `json:"originalDate,omitempty"`
 	RelPath      string `json:"relPath,omitempty"`
@@ -212,7 +215,7 @@ func BuildSnapshot(schemaVersion int, createdAt int64, libs []*model.Library, it
 			PID: string(it.PID), Kind: string(it.Kind), State: string(it.State), Title: it.Title,
 			ArchiveReason: string(it.ArchiveReason), Artist: it.Artist, AlbumArtist: it.AlbumArtist, Album: it.Album,
 			TrackNo: it.TrackNo, TrackTotal: it.TrackTotal, DiscNo: it.DiscNo, DiscTotal: it.DiscTotal,
-			PartTotal: it.PartTotal, Year: it.Year, Genre: it.Genre, BPM: it.BPM, Media: it.Media, OriginalDate: it.OriginalDate,
+			PartTotal: it.PartTotal, Year: it.Year, Date: it.Date, Genre: it.Genre, BPM: it.BPM, Media: it.Media, OriginalDate: it.OriginalDate,
 			MBID: it.MBID, ISRC: it.ISRC,
 			TitleSort: it.TitleSort, ArtistSort: it.ArtistSort, AlbumSort: it.AlbumSort, AlbumArtistSort: it.AlbumArtistSort,
 			ComposerSort: it.ComposerSort, AuthorSort: it.AuthorSort,

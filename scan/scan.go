@@ -1178,6 +1178,7 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 		BitDepth:    tags.BitDepth,
 		ScanState:   model.ScanIndexed,
 		StagedName:  sc.stagedName,
+		ReleaseDate: tags.Date,
 	}
 	// A file under another name than the catalog left it was renamed by hand, and goes by that. One
 	// whose folder was has the name still.
@@ -1200,7 +1201,7 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 
 	// A track's empty display fields fall back to its sort tags, file name and (when the
 	// library opts in) folders. derived names what the file's tags do not state, which for
-	// a book is its title when no album tag names it.
+	// a book is its title when no album tag names it, and a date the original one gives.
 	var derived []string
 	switch {
 	case !isBook:
@@ -1216,6 +1217,9 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 		derived = []string{"title"}
 	case album == "" && (fm.TitleFromName || adopt != nil || folderTitled):
 		derived = []string{"title"}
+	}
+	if isBook && tags.YearUnstated {
+		derived = append(derived, "year", "date") // as DisplayFallbacks says of a track
 	}
 	// A sibling .cue is examined when the file carries no embedded chapters. A book
 	// applies its tracks as chapters; a non-book single file with a multi-track .cue is
@@ -1296,9 +1300,17 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 		disposition = "the sheet was not applied"
 		if len(kept) >= 2 {
 			rip, disposition = kept, "the existing tracks were kept"
+			was, err := s.cat.FileByPath(ctx, []byte(path))
+			if err != nil {
+				return err
+			}
+			if was != nil {
+				file.ReleaseDate = was.ReleaseDate // which the sheet can have given
+			}
 		}
 	case len(carve) >= 2:
 		rip = carvedTracks(essenceHash, tags, cueSheet, carve)
+		file.ReleaseDate = rip[0].Track.Date // which the sheet can give
 	}
 	// Reported here rather than on the rip path, so it stays visible whichever path
 	// the file then takes: a sheet left with fewer than two carvable tracks never
@@ -1637,6 +1649,7 @@ func bookInput(libraryID int64, file model.File, tags model.Tags, essenceHash st
 			Series:      tags.Series,
 			SeriesSeq:   tags.SeriesSeq,
 			Year:        tags.Year,
+			Date:        tags.Date,
 			Publisher:   tags.Publisher,
 			ASIN:        tags.ASIN,
 			ISBN:        tags.ISBN,
@@ -1685,18 +1698,15 @@ func partPlace(tags *model.Tags, root, path string, managed bool, given *int) pl
 }
 
 // carvedTracks composes a rip's windows and its .cue sheet into virtual tracks.
-// Album-level fields prefer the cue header and fall back to the file's own tags, and
-// each track's performer falls back to the album artist. Identity is offset-anchored
-// via VirtualTrackKey, so a rescan re-keys the same tracks and a per-track title
-// retag does not fork identity.
+// Album-level fields prefer the cue header and fall back to the file's own tags, which also
+// give the day in the year a header states, and each track's performer falls back to the
+// album artist. Identity is offset-anchored via VirtualTrackKey, so a rescan re-keys the same
+// tracks and a per-track title retag does not fork identity.
 func carvedTracks(essenceHash string, tags model.Tags, sheet *meta.CueSheet, windows []meta.CueWindow) []model.VirtualTrack {
 	album := firstNonEmpty(sheet.Title, tags.Album, tags.Title)
 	albumArtist := firstNonEmpty(sheet.Performer, tags.AlbumArtist, tags.Artist)
 	genre := firstNonEmpty(sheet.Genre, tags.Genre)
-	year := sheet.Year
-	if year == 0 {
-		year = tags.Year
-	}
+	date := model.LeadingDate([]string{sheet.Date, tags.Date})
 
 	tracks := make([]model.VirtualTrack, 0, len(windows))
 	for _, w := range windows {
@@ -1709,7 +1719,7 @@ func carvedTracks(essenceHash string, tags model.Tags, sheet *meta.CueSheet, win
 			Item: model.PlayableItem{Title: title, IdentityKey: identity.VirtualTrackKey(essenceHash, ct.Number, w.StartFrames)},
 			Track: model.Track{
 				Artist: firstNonEmpty(ct.Performer, albumArtist), Album: album, AlbumArtist: albumArtist,
-				TrackNo: ct.Number, TrackTotal: sheet.TrackTotal, Year: year, Genre: genre,
+				TrackNo: ct.Number, TrackTotal: sheet.TrackTotal, Year: model.DateYear(date), Date: date, Genre: genre,
 				Compilation: tags.Compilation,
 			},
 			StartFrames: w.StartFrames,
@@ -1854,6 +1864,7 @@ func TrackFromTags(tags model.Tags) model.Track {
 		DiscNo:           tags.DiscNo,
 		DiscTotal:        tags.DiscTotal,
 		Year:             tags.Year,
+		Date:             tags.Date,
 		Genre:            tags.Genre,
 		Genres:           tags.Genres,
 		Compilation:      tags.Compilation,

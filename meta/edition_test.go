@@ -149,7 +149,7 @@ func TestAnEditionListSavedAsItStandsLeavesTheFile(t *testing.T) {
 		if slices.ContainsFunc(res.Warnings, func(w model.TagWriteWarning) bool { return w.Unrepresented }) {
 			t.Errorf("%s: two labels reported lost: %+v", ext, res.Warnings)
 		}
-		want := model.FileEdition{Label: "Harvest; EMI", CatalogNumber: "A 1; B 2", OriginalDate: "1973-03-01", Year: 1973, YearWas: 1973}
+		want := model.FileEdition{Label: "Harvest; EMI", CatalogNumber: "A 1; B 2", OriginalDate: "1973-03-01"}
 		if res.Edition == nil || *res.Edition != want {
 			t.Errorf("%s: the write leaves the file stating %+v, want %+v", ext, res.Edition, want)
 		}
@@ -240,6 +240,39 @@ func TestAWriteCanceledAsItLandsSaysWhatTheFileStates(t *testing.T) {
 	}
 }
 
+// TestReadsTheDateAsTaggersWriteIt: a file gives its date to the day where any value under the first
+// key to hold one does, and its year from the same.
+func TestReadsTheDateAsTaggersWriteIt(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		tags     [][]string
+		want     string
+		unstated bool
+	}{
+		"a rip's day":                {[][]string{{"DATE", "2019-03-08"}}, "2019-03-08", false},
+		"yt-dlp's upload date":       {[][]string{{"DATE", "20190308"}}, "2019-03-08", false},
+		"an iTunes purchase":         {[][]string{{"DATE", "2005-09-27T07:00:00Z"}}, "2005-09-27", false},
+		"beets' year and day":        {[][]string{{"DATE", "2011", "2011-09-26"}}, "2011-09-26", false},
+		"the year before a release":  {[][]string{{"DATE", "2011"}, {"RELEASEDATE", "2019-03-08"}}, "2011", false},
+		"the release date alone":     {[][]string{{"RELEASEDATE", "2019-03-08"}, {"ORIGINALDATE", "1973"}}, "2019-03-08", false},
+		"a remaster's own date":      {[][]string{{"DATE", "2011-09-26"}, {"ORIGINALDATE", "1973-03-01"}}, "2011-09-26", false},
+		"the original date alone":    {[][]string{{"ORIGINALDATE", "1973", "1973-03-01"}}, "1973-03-01", true},
+		"a date nobody can read":     {[][]string{{"DATE", "unknown"}, {"ORIGINALDATE", "1973"}}, "1973", true},
+		"a run of digits is no date": {[][]string{{"DATE", "1552003200"}}, "", false},
+	} {
+		for _, ext := range []string{".flac", ".m4a"} {
+			edits := make([]TagEdit, len(c.tags))
+			for i, kv := range c.tags {
+				edits[i] = TagEdit{Key: kv[0], Values: kv[1:]}
+			}
+			tags := tagsOf(t, editionFile(t, ext, edits))
+			if tags.Date != c.want || tags.Year != model.DateYear(c.want) || tags.YearUnstated != c.unstated {
+				t.Errorf("%s in a %s: dated %q, year %d, unstated %v, want %q and %v", name, ext, tags.Date, tags.Year, tags.YearUnstated, c.want, c.unstated)
+			}
+		}
+	}
+}
+
 // TestAYearFromTheOriginalDateIsNotStated: the original date stands in for a year no tag gives,
 // which the scan has to know from one that does.
 func TestAYearFromTheOriginalDateIsNotStated(t *testing.T) {
@@ -256,8 +289,10 @@ func TestAYearFromTheOriginalDateIsNotStated(t *testing.T) {
 		path := editionFile(t, ".flac", append([]TagEdit{{Key: "TITLE", Values: []string{"Time"}}}, c.edits...))
 		tags := tagsOf(t, path)
 		derived, d := DisplayFallbacks(&tags, filepath.Dir(path), path, false)
-		if got := slices.Contains(derived, "year"); got != c.want || d != nil {
-			t.Errorf("%s: year among the fields not stated: %v (diagnostic %v), want %v and none", name, got, d, c.want)
+		for _, f := range []string{"year", "date"} {
+			if got := slices.Contains(derived, f); got != c.want || d != nil {
+				t.Errorf("%s: %s among the fields not stated: %v (diagnostic %v), want %v and none", name, f, got, d, c.want)
+			}
 		}
 	}
 }

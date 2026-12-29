@@ -493,10 +493,10 @@ func TestAReleaseIDPutBackInTheFilesGivesThemTheirSay(t *testing.T) {
 	check("the id put back", "Capitol", "2003")
 }
 
-// TestAFoundYearStaysBesideAWrittenOriginalDate: enrichment gives an undated song its release's
-// year, and the group's original date is then written into the file, which has no other date. The
-// year goes on being the release's.
-func TestAFoundYearStaysBesideAWrittenOriginalDate(t *testing.T) {
+// TestAFoundDateStaysBesideAWrittenOriginalDate: enrichment gives an undated song its release's
+// date, and the group's original date is then written into the file, which has no other. The song's
+// goes on being the release's.
+func TestAFoundDateStaysBesideAWrittenOriginalDate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
@@ -504,7 +504,7 @@ func TestAFoundYearStaysBesideAWrittenOriginalDate(t *testing.T) {
 	fields := &enrich.Mock{ProviderName: "discogs", Caps: enrich.CapFields,
 		EnrichFunc: func(_ context.Context, req enrich.Request) (*enrich.Candidate, error) {
 			if req.Type == enrich.TargetRelease {
-				return &enrich.Candidate{Fields: map[string]string{"year": "2011"}}, nil
+				return &enrich.Candidate{Fields: map[string]string{"year": "2011-09-26"}}, nil
 			}
 			return nil, nil
 		}}
@@ -521,8 +521,8 @@ func TestAFoundYearStaysBesideAWrittenOriginalDate(t *testing.T) {
 	years := func(what string) {
 		t.Helper()
 		album := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album")
-		if n := catalogScalar[int](t, ctx, db, "SELECT COUNT(*) FROM track WHERE year = 2011"); n != 3 || album.Year != 2011 {
-			t.Errorf("%s: %d of 3 songs and the album at %d, want 2011 throughout", what, n, album.Year)
+		if n := catalogScalar[int](t, ctx, db, "SELECT COUNT(*) FROM track WHERE date = '2011-09-26'"); n != 3 || album.Year != 2011 {
+			t.Errorf("%s: %d of 3 songs and the album at %d, want 2011-09-26 and its year", what, n, album.Year)
 		}
 		verifyClean(t, ctx, lib)
 	}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/colespringer/waxflow/cue"
@@ -25,7 +24,7 @@ type CueSheet struct {
 	Title     string // album title (a TITLE line before the first TRACK)
 	Performer string // album artist (a PERFORMER line before the first TRACK)
 	Genre     string // REM GENRE
-	Year      int    // REM DATE (leading four-digit year)
+	Date      string // REM DATE, a year, a month or a day
 	// File is the FILE name as the sheet spells it, empty for the implied file.
 	File   string
 	Tracks []CueTrack
@@ -162,7 +161,7 @@ func ParseCueSheet(text string) (*CueSheet, error) {
 		out.Genre = strings.TrimSpace(g)
 	}
 	if d, ok := sheet.Rem("DATE"); ok {
-		out.Year = cueYear(d)
+		out.Date = model.PartialDate(d)
 	}
 	var tracks []cue.Track
 	if len(sheet.Files) > 0 {
@@ -361,19 +360,4 @@ func cueRefusal(err error) string {
 		return strings.TrimPrefix(fe.Error(), "cue: ")
 	}
 	return err.Error()
-}
-
-// cueYear extracts a leading four-digit year from a REM DATE value ("1998" or
-// "1998-05-01"), returning 0 when there is none. It trims its own input: a quoted
-// REM DATE keeps whatever padding sat inside the quotes.
-func cueYear(s string) int {
-	s = strings.TrimSpace(s)
-	if len(s) < 4 {
-		return 0
-	}
-	n, err := strconv.Atoi(s[:4])
-	if err != nil {
-		return 0
-	}
-	return n
 }

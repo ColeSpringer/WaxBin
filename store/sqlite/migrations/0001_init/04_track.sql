@@ -8,7 +8,9 @@
 -- id when known. artist_sort and composer_sort are the sort spellings the file or an
 -- edit states, '' when none; each *_sort_key is what a sorted list compares, the
 -- spelling folded through model.SortKey or, with none, the name it sorts in place of
--- (the artist, else the album artist; the composer). media through original_date are
+-- (the artist, else the album artist; the composer). date is the release date the file or an
+-- edit gives, as finely as it does ("2019", "2019-03", "2019-03-08"), '' for none, and year is
+-- read off it. media through original_date are
 -- what the track's own file states of its edition: its album takes the first five from
 -- what its tracks state and its release group the last, a year, a month or a day. label
 -- and catalog_number hold every value the file states, joined with "; ". album_held marks
@@ -43,7 +45,8 @@ CREATE TABLE track (
   track_total  INTEGER,
   disc_no      INTEGER,
   disc_total   INTEGER,
-  year         INTEGER,
+  date         TEXT    NOT NULL DEFAULT '',
+  year         INTEGER GENERATED ALWAYS AS (CAST(NULLIF(substr(date, 1, 4), '') AS INTEGER)) STORED,
   bpm          INTEGER,
   genre        TEXT    NOT NULL DEFAULT '',
   compilation  INTEGER NOT NULL DEFAULT 0,

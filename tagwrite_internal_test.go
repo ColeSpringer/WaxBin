@@ -33,7 +33,7 @@ import (
 func TestBookTagEditsClearDescriptionClearsTheLongForm(t *testing.T) {
 	t.Parallel()
 	cleared := map[string]bool{}
-	for _, e := range bookTagEditsForFields(map[string]string{"description": ""}, "") {
+	for _, e := range bookTagEditsForFields(map[string]string{"description": ""}, "", "") {
 		if len(e.Values) != 0 {
 			t.Errorf("clear wrote %s=%v, want an empty edit", e.Key, e.Values)
 		}
@@ -42,7 +42,7 @@ func TestBookTagEditsClearDescriptionClearsTheLongForm(t *testing.T) {
 	if !cleared["DESCRIPTION"] || !cleared["LONGDESCRIPTION"] || len(cleared) != 2 {
 		t.Errorf("a description clear touched %v, want DESCRIPTION and LONGDESCRIPTION", cleared)
 	}
-	set := bookTagEditsForFields(map[string]string{"description": "Short."}, "")
+	set := bookTagEditsForFields(map[string]string{"description": "Short."}, "", "")
 	if len(set) != 1 || set[0].Key != "DESCRIPTION" || len(set[0].Values) != 1 || set[0].Values[0] != "Short." {
 		t.Errorf("a description set produced %+v, want DESCRIPTION alone", set)
 	}
@@ -54,7 +54,7 @@ func TestBookTagEditsClearDescriptionClearsTheLongForm(t *testing.T) {
 func TestBookTagEditsClearTitleSortClearsTitleSort(t *testing.T) {
 	t.Parallel()
 	cleared := map[string]bool{}
-	for _, e := range bookTagEditsForFields(map[string]string{"title_sort": ""}, "") {
+	for _, e := range bookTagEditsForFields(map[string]string{"title_sort": ""}, "", "") {
 		if len(e.Values) != 0 {
 			t.Errorf("clear wrote %s=%v, want an empty edit", e.Key, e.Values)
 		}
@@ -63,7 +63,7 @@ func TestBookTagEditsClearTitleSortClearsTitleSort(t *testing.T) {
 	if !cleared["ALBUMSORT"] || !cleared["TITLESORT"] || len(cleared) != 2 {
 		t.Errorf("a title_sort clear touched %v, want ALBUMSORT and TITLESORT", cleared)
 	}
-	set := bookTagEditsForFields(map[string]string{"title_sort": "Tokyo Story"}, "")
+	set := bookTagEditsForFields(map[string]string{"title_sort": "Tokyo Story"}, "", "")
 	if len(set) != 1 || set[0].Key != "ALBUMSORT" || len(set[0].Values) != 1 || set[0].Values[0] != "Tokyo Story" {
 		t.Errorf("a title_sort set produced %+v, want ALBUMSORT alone", set)
 	}

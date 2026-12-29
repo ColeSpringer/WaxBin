@@ -577,10 +577,8 @@ func (s *Store) UpdateFileStateIfUnchanged(ctx context.Context, in model.FileSta
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			// The edition ahead of the ids, which settle the album by what its tracks say.
-			if in.Edition != nil {
-				if err := writtenEditionTx(ctx, tx, fileID, *in.Edition); err != nil {
-					return waxerr.Wrap(waxerr.CodeIO, op, err)
-				}
+			if err := writtenEditionTx(ctx, tx, fileID, in.Edition, in.Date); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 			if in.ReleaseIDs != nil {
 				if err := s.writtenReleaseIDsTx(ctx, tx, fileID, *in.ReleaseIDs); err != nil {

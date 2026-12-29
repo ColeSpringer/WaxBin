@@ -512,6 +512,21 @@ func TestCarvedTracksTakeTheRipsAlbumSpellings(t *testing.T) {
 	}
 }
 
+// TestCarvedTracksTakeTheRipsDay: a ripper writes the year alone into the sheet, and a tagger the
+// release's day into the file. A sheet of another year stands as it is.
+func TestCarvedTracksTakeTheRipsDay(t *testing.T) {
+	t.Parallel()
+	windows := []meta.CueWindow{{Track: meta.CueTrack{Number: 1, Title: "In the Flesh?"}}}
+	for _, c := range []struct{ sheet, tags, want string }{
+		{"1979", "1979-11-30", "1979-11-30"}, {"", "1979-11-30", "1979-11-30"}, {"1994", "1979-11-30", "1994"}, {"1979", "", "1979"}, {"", "", ""},
+	} {
+		tr := carvedTracks("e", model.Tags{Date: c.tags, Year: model.DateYear(c.tags)}, &meta.CueSheet{Date: c.sheet}, windows)[0].Track
+		if tr.Date != c.want || tr.Year != model.DateYear(c.want) {
+			t.Errorf("a sheet of %q over tags of %q: dated %q, year %d, want %q", c.sheet, c.tags, tr.Date, tr.Year, c.want)
+		}
+	}
+}
+
 // TestCarvedTracksCarryTheDiscsTrackTotal: every track a sheet carves is numbered out of
 // the disc's total, the hidden track ahead of track 1 included, as a split of the rip
 // would tag it.

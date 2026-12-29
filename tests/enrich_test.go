@@ -815,8 +815,8 @@ func TestEnrichmentWritesBookFieldsToDisk(t *testing.T) {
 		t.Fatalf("re-read file: %v", err)
 	}
 	meta.PromoteBookFields(&fm.Tags)
-	if fm.Tags.Year != 1937 {
-		t.Errorf("file year = %d, want the folded 1937", fm.Tags.Year)
+	if fm.Tags.Date != "1937-09-21" {
+		t.Errorf("file date = %q, want the provider's day", fm.Tags.Date)
 	}
 	if fm.Tags.Publisher != "HarperCollins" {
 		t.Errorf("file publisher = %q, want the enriched value", fm.Tags.Publisher)

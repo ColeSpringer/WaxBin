@@ -18,7 +18,7 @@ import (
 // trackEditFields are the fields editable on a track item.
 var trackEditFields = map[string]bool{
 	"title": true, "title_sort": true, "artist": true, "album_artist": true, "album": true, "album_sort": true,
-	"composer": true, "composer_sort": true, "comment": true, "genre": true, "year": true,
+	"composer": true, "composer_sort": true, "comment": true, "genre": true, "year": true, "date": true,
 	"track_no": true, "track_total": true, "disc_no": true, "disc_total": true, "bpm": true,
 	"isrc": true, "mbid": true, "compilation": true, "media": true,
 }
@@ -26,7 +26,7 @@ var trackEditFields = map[string]bool{
 // bookEditFields are the fields editable on a book item.
 var bookEditFields = map[string]bool{
 	"title": true, "title_sort": true, "author": true, "author_sort": true, "narrator": true, "series": true,
-	"subtitle": true, "genre": true, "year": true,
+	"subtitle": true, "genre": true, "year": true, "date": true,
 	"asin": true, "isbn": true, "publisher": true, "edition": true,
 	"description": true, "mbid": true,
 }
@@ -41,7 +41,7 @@ var editEntityFields = map[string]bool{
 
 // albumVoteFields are the track fields an album takes its year and its medium from, and the
 // ones that say which of its tracks comes first (albumMoves). An edit of one marks the album.
-var albumVoteFields = map[string]bool{"year": true, "media": true, "disc_no": true, "track_no": true}
+var albumVoteFields = map[string]bool{"year": true, "date": true, "media": true, "disc_no": true, "track_no": true}
 
 // editKeyFields are the track fields that participate in the album-chain identity keys
 // (albumChainKeys), so editing any of them can move a member onto another entity chain
@@ -101,7 +101,8 @@ func (s *Store) EditItemField(ctx context.Context, itemPID model.PID, field, val
 // caller, and the facade's tag write-back mirrors it. The external-identifier
 // fields (isrc, isbn, asin) additionally normalize to their canonical stored
 // form here, ahead of the norm map being built, so provenance records the
-// normalized value; a malformed identifier rejects the whole edit.
+// normalized value; a malformed identifier rejects the whole edit, as a date that is
+// none does, and a year beside a date of another.
 func normalizeEdits(edits map[string]string, op string) ([]string, map[string]string, error) {
 	if len(edits) == 0 {
 		return nil, nil, waxerr.New(waxerr.CodeInvalid, op, "no fields to edit")
@@ -119,11 +120,28 @@ func normalizeEdits(edits map[string]string, op string) ([]string, map[string]st
 		trimmed := strings.TrimSpace(edits[f])
 		v, ok := model.NormalizeIdentifierField(f, trimmed)
 		if !ok {
-			return nil, nil, waxerr.New(waxerr.CodeInvalid, op, "invalid "+f+" value: "+trimmed)
+			msg := "invalid " + f + " value: " + trimmed
+			if f == "date" {
+				msg += wantDate
+			}
+			return nil, nil, waxerr.New(waxerr.CodeInvalid, op, msg)
 		}
 		norm[f] = v
 	}
+	date, dated := norm["date"]
+	if year, ok := norm["year"]; ok && dated && yearNumber(year) != model.DateYear(date) {
+		return nil, nil, waxerr.New(waxerr.CodeInvalid, op, "year "+strconv.Quote(year)+" is not that of the date "+strconv.Quote(date)+" beside it")
+	}
 	return fields, norm, nil
+}
+
+// wantDate ends the refusal of a date with what one looks like.
+const wantDate = " (want a year, a month or a day: 2019, 2019-03 or 2019-03-08)"
+
+// yearNumber is the year a value gives, 0 for none and for what is no number.
+func yearNumber(value string) int {
+	n, _ := strconv.Atoi(value)
+	return n
 }
 
 // EditItemFields applies metadata-field edits to a track or book item in one
@@ -374,7 +392,7 @@ func applyItemEditTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry, a
 	case string(model.KindTrack):
 		cleared, kept, err = editTrackFieldsTx(ctx, tx, log, e, op, affected)
 	case string(model.KindBook):
-		err = editBookFieldsTx(ctx, tx, e.itemID, e.fields, e.norm, op, affected)
+		kept, err = editBookFieldsTx(ctx, tx, e.itemID, e.fields, e.norm, op, affected)
 	case string(model.KindEpisode):
 		err = editEpisodeFieldsTx(ctx, tx, e.itemID, e.fields, e.norm, op)
 	}
@@ -427,7 +445,8 @@ func entryValuesTx(ctx context.Context, tx *sql.Tx, entries []editEntry) ([]map[
 }
 
 // noteOwedEntryTx records what an applied entry changed as owed to its item's files: each
-// field whose stored value moved from before, and each total the apply cleared.
+// field whose stored value moved from before, and each total the apply cleared. A year or a date is
+// owed by the files alone that a write of it would change (fileDateExpr).
 func noteOwedEntryTx(ctx context.Context, tx *sql.Tx, e editEntry, before map[string]string, cleared []string, attr model.Attribution) error {
 	if before == nil {
 		return nil
@@ -442,7 +461,17 @@ func noteOwedEntryTx(ctx context.Context, tx *sql.Tx, e editEntry, before map[st
 			changed = append(changed, f)
 		}
 	}
-	return noteOwedItemTx(ctx, tx, e.itemID, e.kind, changed, attr)
+	dates := slices.ContainsFunc(e.fields, func(f string) bool { return f == "year" || f == "date" })
+	if dates && slices.Contains(changed, "year") {
+		// The date owed until now is not the item's any more.
+		if err := deleteOwedTx(ctx, tx, "file_id IN (SELECT file_id FROM item_file WHERE item_id = ?)", e.itemID, []string{"date"}); err != nil {
+			return err
+		}
+	}
+	if err := noteOwedItemTx(ctx, tx, e.itemID, e.kind, changed, attr); err != nil || !dates {
+		return err
+	}
+	return settleStatedDatesTx(ctx, tx, "item_id = ?1", e.itemID)
 }
 
 // editFieldValuesTx reads the stored values of an item's edited fields, as the strings
@@ -660,6 +689,13 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 		}
 	}
 
+	// A new year finds the file's own day again, where the file gives one of it or did.
+	if tr.Year != loaded.Year && tr.Date == "" {
+		if tr.Date, err = statedDateTx(ctx, tx, itemID, tr.Year); err != nil {
+			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+	}
+
 	// A composer, album or title edit drops the spelling beside it, but a locked spelling
 	// the edit did not name is curated state it must not clobber. The lock validation
 	// above checks only the target fields, so probe the side-cleared one here and restore
@@ -874,13 +910,14 @@ func editKeepsAlbumTx(ctx context.Context, tx *sql.Tx, itemID int64, from filing
 // updates the title on playable_item, and re-upserts the book, which re-resolves the
 // contributor artists and series, rebuilds the item genres and FTS row, and refreshes
 // the touched entities' rollups. Reusing upsertBook, the scanner's own book writer,
-// means a user edit resolves identity the same way a scan does.
-func editBookFieldsTx(ctx context.Context, tx *sql.Tx, itemID int64, fields []string, edits map[string]string, op string, affected *affectedRollups) error {
+// means a user edit resolves identity the same way a scan does. It returns the fields whose
+// value was the one the book held, as editTrackFieldsTx does.
+func editBookFieldsTx(ctx context.Context, tx *sql.Tx, itemID int64, fields []string, edits map[string]string, op string, affected *affectedRollups) (map[string]bool, error) {
 	b, title, err := loadBookForEditTx(ctx, tx, itemID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	origAuthorSort := b.AuthorSort
+	loaded := b
 
 	var touchTitle, touchBook, editedAuthor, editedAuthorSort bool
 	newTitle := title
@@ -891,11 +928,20 @@ func editBookFieldsTx(ctx context.Context, tx *sql.Tx, itemID int64, fields []st
 			continue
 		}
 		if err := applyBookEdit(&b, f, edits[f], op); err != nil {
-			return err
+			return nil, err
 		}
 		touchBook = true
 		editedAuthor = editedAuthor || f == "author"
 		editedAuthorSort = editedAuthorSort || f == "author_sort"
+	}
+	if b.Year != loaded.Year && b.Date == "" { // see editTrackFieldsTx
+		if b.Date, err = statedDateTx(ctx, tx, itemID, b.Year); err != nil {
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+	}
+	kept := map[string]bool{}
+	for _, f := range fields {
+		kept[f] = bookFieldValue(f, b) == bookFieldValue(f, loaded)
 	}
 	// The value recorded for a credit-backed field is the display the column holds,
 	// not the text typed, so the row goes on describing the column: a later credit
@@ -915,16 +961,16 @@ func editBookFieldsTx(ctx context.Context, tx *sql.Tx, itemID int64, fields []st
 	if editedAuthor && !editedAuthorSort {
 		locked, err := fieldLockedTx(ctx, tx, itemID, "author_sort")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if locked {
-			b.AuthorSort = origAuthorSort
+			b.AuthorSort = loaded.AuthorSort
 		}
 	}
 	if newTitle.title != title.title && !slices.Contains(fields, "title_sort") {
 		locked, err := fieldLockedTx(ctx, tx, itemID, "title_sort")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if locked {
 			newTitle.sort = title.sort
@@ -933,7 +979,7 @@ func editBookFieldsTx(ctx context.Context, tx *sql.Tx, itemID int64, fields []st
 
 	if touchTitle {
 		if err := writeItemTitleTx(ctx, tx, itemID, newTitle); err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
 
@@ -944,27 +990,27 @@ func editBookFieldsTx(ctx context.Context, tx *sql.Tx, itemID int64, fields []st
 		// genres, and rebuilds the book FTS row from the title updated above. Collecting
 		// genres before and after keeps the genre rollup current; the caller finalizes.
 		if err := affected.collect(ctx, tx, itemID); err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := dropBookFactsTx(ctx, tx, itemID, &b, fields, nil, 0); err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := upsertBook(ctx, tx, itemID, b, affected); err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := setReleaseYearTx(ctx, tx, itemID, b.Year); err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := affected.collect(ctx, tx, itemID); err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	case touchTitle:
 		// The book row is not rewritten, so the row indexes the author it stores.
 		if err := syncBookSearchFTS(ctx, tx, itemID, b, b.Author); err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
-	return nil
+	return kept, nil
 }
 
 // numberTotals pairs each numbering field with the total that qualifies it.
@@ -1073,11 +1119,16 @@ func applyTrackEdit(tr *model.Track, field, value, op string) error {
 		}
 		tr.Compilation = b
 	case "year":
-		n, err := parseIntField(value, "year", op)
+		n, err := parseYearField(value, op)
 		if err != nil {
 			return err
 		}
-		tr.Year = n
+		// A date of that year already goes on saying the day.
+		if n != tr.Year {
+			tr.Year, tr.Date = n, ""
+		}
+	case "date":
+		tr.Year, tr.Date = model.DateYear(value), value
 	case "track_no":
 		n, err := parseIntField(value, "track_no", op)
 		if err != nil {
@@ -1186,11 +1237,15 @@ func applyBookEdit(b *model.Book, field, value, op string) error {
 		}
 		b.MBID = value
 	case "year":
-		n, err := parseIntField(value, "year", op)
+		n, err := parseYearField(value, op)
 		if err != nil {
 			return err
 		}
-		b.Year = n
+		if n != b.Year { // see applyTrackEdit
+			b.Year, b.Date = n, ""
+		}
+	case "date":
+		b.Year, b.Date = model.DateYear(value), value
 	default:
 		// Unreachable: the caller validated field against bookEditFields and split off
 		// title.
@@ -1216,6 +1271,18 @@ func parseIntField(value, field, op string) (int, error) {
 		return 0, waxerr.New(waxerr.CodeInvalid, op, "field "+field+" cannot be negative: "+value)
 	}
 	return n, nil
+}
+
+// parseYearField is parseIntField for a year, which a file states in four digits.
+func parseYearField(value, op string) (int, error) {
+	if len(value) > 4 && model.ValidPartialDate(value) {
+		return 0, waxerr.New(waxerr.CodeInvalid, op, "field year takes a year alone, and field date the day: "+value)
+	}
+	n, err := parseIntField(value, "year", op)
+	if err == nil && n > 9999 {
+		return 0, waxerr.New(waxerr.CodeInvalid, op, "field year is out of range: "+value)
+	}
+	return n, err
 }
 
 // parseBoolField parses a boolean field value via the shared model vocabulary. An
@@ -1335,11 +1402,11 @@ func readTrackColumnsTx(ctx context.Context, q queryer, itemID int64) (model.Tra
 	var compilation int
 	var mbid sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT artist, artist_sort, album, album_sort, album_artist, album_artist_sort,
-		composer, composer_sort, comment, track_no, track_total, disc_no, disc_total, year, bpm, genre, compilation,
+		composer, composer_sort, comment, track_no, track_total, disc_no, disc_total, year, date, bpm, genre, compilation,
 		isrc, mbid, media, label, barcode, catalog_number, country, original_date
 		FROM track WHERE item_id = ?`, itemID).Scan(
 		&tr.Artist, &tr.ArtistSort, &tr.Album, &tr.AlbumSort, &tr.AlbumArtist, &tr.AlbumArtistSort,
-		&tr.Composer, &tr.ComposerSort, &tr.Comment, &trackNo, &trackTotal, &discNo, &discTotal, &year, &bpm,
+		&tr.Composer, &tr.ComposerSort, &tr.Comment, &trackNo, &trackTotal, &discNo, &discTotal, &year, &tr.Date, &bpm,
 		&tr.Genre, &compilation, &tr.ISRC, &mbid, &tr.Media, &tr.Label, &tr.Barcode, &tr.CatalogNumber,
 		&tr.Country, &tr.OriginalDate)
 	if err != nil {
@@ -1486,10 +1553,10 @@ func loadBookForEditTx(ctx context.Context, tx *sql.Tx, itemID int64) (model.Boo
 	var seriesID, year, abridged, trackTotal sql.NullInt64
 	var mbid sql.NullString
 	err := tx.QueryRowContext(ctx, `SELECT subtitle, author, author_sort, narrator, series_id,
-		series_seq, year, publisher, asin, isbn, edition, abridged, description, genre, mbid, track_total
+		series_seq, year, date, publisher, asin, isbn, edition, abridged, description, genre, mbid, track_total
 		FROM book WHERE item_id = ?`, itemID).Scan(
 		&b.Subtitle, &b.Author, &b.AuthorSort, &b.Narrator, &seriesID,
-		&b.SeriesSeq, &year, &b.Publisher, &b.ASIN, &b.ISBN, &b.Edition, &abridged, &b.Description, &b.Genre, &mbid, &trackTotal)
+		&b.SeriesSeq, &year, &b.Date, &b.Publisher, &b.ASIN, &b.ISBN, &b.Edition, &abridged, &b.Description, &b.Genre, &mbid, &trackTotal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, itemTitle{}, waxerr.New(waxerr.CodeNotFound, "store.EditItemFields", "item has no book row")
 	}

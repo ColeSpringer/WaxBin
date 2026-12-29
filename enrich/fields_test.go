@@ -285,8 +285,8 @@ func TestBookFieldsDispatchesCapBookMeta(t *testing.T) {
 	if got := scalarStr(t, db, "SELECT publisher FROM book"); got != "Ace Books" {
 		t.Errorf("publisher = %q, want the dedicated slot's value", got)
 	}
-	if got := scalarStr(t, db, "SELECT CAST(year AS TEXT) FROM book"); got != "1984" {
-		t.Errorf("year = %q, want a full date folded to its year", got)
+	if got := scalarStr(t, db, "SELECT date || ' ' || year FROM book"); got != "1984-07-01 1984" {
+		t.Errorf("date and year = %q, want the provider's day and its year", got)
 	}
 	if got := scalarStr(t, db, "SELECT narrator FROM book"); got != "Robertson Dean" {
 		t.Errorf("narrator = %q, want the Fields value", got)
@@ -481,9 +481,8 @@ func TestAlbumFieldsFillsLabelAndYear(t *testing.T) {
 	if source != "enrichment" || provider != "discogs" || value != "Harvest" {
 		t.Errorf("label curation = %s/%s/%q, want enrichment/discogs/Harvest", source, provider, value)
 	}
-	// The full release date folded to its year rather than failing the parse.
-	if n := scalarInt(t, db, "SELECT COUNT(*) FROM track WHERE year = 1975"); n != 2 {
-		t.Errorf("members carrying the year = %d, want both", n)
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM track WHERE date = '1975-09-12' AND year = 1975"); n != 2 {
+		t.Errorf("members carrying the date = %d, want both", n)
 	}
 	if got := scalarStr(t, db, "SELECT COALESCE(CAST(year AS TEXT),'') FROM album"); got != "1975" {
 		t.Errorf("album.year = %q, want 1975", got)
