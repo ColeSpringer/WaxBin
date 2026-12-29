@@ -101,7 +101,9 @@ func (s *Service) Progress(userPID, itemPID model.PID, positionMS int64) {
 // concurrent flush cannot overwrite the newer checkpoint with an older tick. asOf
 // (unix ns, nil = now) is the recorded time of a replayed or imported checkpoint:
 // the store stamps it in recorded time and never moves the stamp backwards, while
-// the position itself always applies (see the store's SetProgress).
+// the position itself always applies (see the store's SetProgress). It is on the clock the item
+// played by at that time, so one sent late from before a track was trimmed is read as of its
+// whole file. A device that had not heard of the trim yet is for the caller to convert.
 //
 // A recorded checkpoint older than a tick already buffered for the item (an import
 // landing while the same user is listening) does not replace it, or the live

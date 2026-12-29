@@ -1131,9 +1131,18 @@ func (l *Library) GCStrandedAssignments(ctx context.Context) (int, error) {
 // unsynchronized block), or CodeNotFound when it has none. Lyrics come from a
 // sibling .lrc sidecar or embedded USLT/SYLT tags, captured at scan time, from
 // SetLyrics, or from a lyrics provider; Source says which, and the catalog row is
-// authoritative for reads. Synced lines are in time order from every one of them.
+// authoritative for reads. Synced lines are in time order from every one of them. On a
+// trimmed track they are on the clock it plays by and those outside the trim are left out
+// (CodeNotFound where that is all there was), but for ones a provider found by name alone
+// (Lyrics.ByName). FileLyrics has them all.
 func (l *Library) Lyrics(ctx context.Context, pid model.PID) (*model.Lyrics, error) {
 	return l.store.LyricsByItem(ctx, pid)
+}
+
+// FileLyrics is Lyrics timed by the whole file of a trimmed track, with the lines its trim leaves
+// out: what an .lrc beside the file has to say. SetLyrics takes them back as they are.
+func (l *Library) FileLyrics(ctx context.Context, pid model.PID) (*model.Lyrics, error) {
+	return l.store.FileLyricsByItem(ctx, pid)
 }
 
 // Get returns a single item by public id.

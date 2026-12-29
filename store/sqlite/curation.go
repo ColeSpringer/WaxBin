@@ -20,7 +20,9 @@ import (
 // caller asked for on the "lyrics" field so a later scan/enrichment does not overwrite
 // it. Passing nil (or empty) lyrics clears the row. Synced lines are stored in time
 // order whatever order they are sent in, a time outside the stored range at its nearer
-// end (putLyricsTx). A locked lyrics is refused with CodeLocked unless force is set.
+// end (putLyricsTx). On a trimmed track they are on the clock it plays by, and stored on its
+// file's, but for those of the file already (Lyrics.OfFile) and those found by name. A locked lyrics is refused with CodeLocked unless
+// force is set.
 //
 // The lyrics carry their own attribution on the *model.Lyrics: an unstamped set is
 // recorded as a user edit, and one that names an origin keeps it, so an embedder that
@@ -65,9 +67,21 @@ func (s *Store) SetItemLyrics(ctx context.Context, itemPID model.PID, ly *model.
 			cp := *ly
 			attr := model.Attribution{Source: cp.Source, Provider: cp.Provider}.OrUser()
 			cp.Source, cp.Provider = attr.Source, attr.Provider
+			if len(cp.Synced) > 0 && !cp.OfFile && !foundByName(&cp) {
+				start, err := clockStartTx(ctx, tx, itemID, 0)
+				if err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+				if start > 0 {
+					cp.Synced = onFileClock(cp.Synced, start)
+				}
+			}
 			want = &cp
 		}
 		if _, err := putLyricsTx(ctx, tx, itemID, want, false, false); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if err := lyricsMatchedTx(ctx, tx, itemID); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if err := setCurationLockTx(ctx, tx, itemID, "lyrics", lyricsAttribution(want), lock); err != nil {

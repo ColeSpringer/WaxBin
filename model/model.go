@@ -531,7 +531,12 @@ type ItemView struct {
 	// day, "" where nothing says: a remaster's Year is its own. The original_date query
 	// field has the item's year stand in for one that is missing.
 	OriginalDate string
-	DurationMS   int64
+	// DurationMS is how long the item plays: a cue track its window, a trimmed track its
+	// trim, and a book all its parts. FileDurationMS leaves the trim out, so it is a trimmed
+	// track's whole file and DurationMS for anything else. A ref to the track and an M3U
+	// carry it, since another player knows of no trim.
+	DurationMS     int64
+	FileDurationMS int64
 
 	// Audiobook fields, populated for book items (empty for tracks). Author maps
 	// onto Artist for the shared read/organize paths; these carry the extras the
@@ -580,13 +585,17 @@ type ItemView struct {
 	// before combining the millisecond pair with anything: each field rounds
 	// independently, so the arithmetic across them does not close.
 	//
-	// All four are 0 for a whole-file item (Virtual is false). EndFrames (and so
-	// EndMS) is 0 when the window runs to the end of the file.
+	// All four are 0 for a whole-file item (Virtual is false) that is not Trimmed. EndFrames
+	// (and so EndMS) is 0 when the window runs to the end of the file.
 	Virtual     bool
 	StartFrames int64
 	EndFrames   int64
 	StartMS     int64
 	EndMS       int64
+	// Trimmed reports a start and an end somebody gave the track inside a file it has to
+	// itself (Library.SetTrim), in StartMS and EndMS, which hold them as given. An EndMS of 0
+	// is the file's end. Virtual and the frame pair stay unset.
+	Trimmed bool
 
 	FilePID PID
 	Path    []byte // raw bytes of the primary file path

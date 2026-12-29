@@ -59,7 +59,7 @@ func TestLyricsProvenanceRoundTrip(t *testing.T) {
 	// enrichment: a provider supplied them, and is named separately from the source.
 	fetched := putLyricTrack(t, st, lib.ID, "ess-fetched", "c3", nil)
 	err := st.ApplyLyricsEnrichment(ctx, model.LyricsEnrichment{
-		ItemID: itemRowID(t, db, fetched), PID: fetched, Matched: true,
+		ItemID: itemRowID(t, db, fetched), PID: fetched, Matched: true, DurationSec: 1,
 		Provider: "lrclib",
 		Lyrics:   &model.Lyrics{Source: model.SourceEnrichment, Provider: "lrclib", Unsynced: "fetched words"},
 	})
@@ -133,7 +133,7 @@ func TestFieldProvenanceOverlaysLyrics(t *testing.T) {
 
 	pid := putLyricTrack(t, st, lib.ID, "ess-a", "c1", nil)
 	if err := st.ApplyLyricsEnrichment(ctx, model.LyricsEnrichment{
-		ItemID: itemRowID(t, db, pid), PID: pid, Matched: true, Provider: "lrclib",
+		ItemID: itemRowID(t, db, pid), PID: pid, Matched: true, Provider: "lrclib", DurationSec: 1,
 		Lyrics: &model.Lyrics{Source: model.SourceEnrichment, Provider: "lrclib", Unsynced: "words"},
 	}); err != nil {
 		t.Fatalf("ApplyLyricsEnrichment: %v", err)

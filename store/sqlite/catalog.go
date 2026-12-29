@@ -416,6 +416,9 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 			return err
 		}
 		res.FilePID = filePID
+		if err := trimFollowsTx(ctx, tx, fileID, priorEssence, in.File.EssenceHash, res.ContentChanged); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 
 		// A book whose sole file this is, now read as a track, becomes one in place.
 		rekinded := false

@@ -367,7 +367,7 @@ func (s *Store) playBrowseSpec(ctx context.Context, list read.DiscoveryList, use
 	case read.ListInProgress:
 		// The IS NOT NULL guard is what keeps the non-NULL keyset invariant structurally
 		// true, rather than true only because position_ms > 0 implies a SetProgress write.
-		spec.where = "bps.position_ms > 0 AND bps.finished = 0 AND bps.last_progress_at IS NOT NULL"
+		spec.where = "bps.position_ms > 0 AND " + placeExpr("bps.position_ms") + " > 0 AND bps.finished = 0 AND bps.last_progress_at IS NOT NULL"
 		spec.orderExpr = "bps.last_progress_at"
 	}
 	return spec, nil

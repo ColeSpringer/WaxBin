@@ -563,8 +563,8 @@ func TestLRCLIBRetriesWithoutDurationOnMiss(t *testing.T) {
 	if res.LyricsMatched != 1 {
 		t.Fatalf("lyrics matched = %d, want 1 (name-only retry should find lyrics)", res.LyricsMatched)
 	}
-	if _, err := st.LyricsByItem(ctx, item); err != nil {
-		t.Errorf("LyricsByItem after retry: %v, want the retried lyrics", err)
+	if ly, err := st.LyricsByItem(ctx, item); err != nil || !ly.ByName {
+		t.Errorf("LyricsByItem after retry: %+v (err %v), want the retried lyrics, found by name", ly, err)
 	}
 }
 

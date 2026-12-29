@@ -111,6 +111,11 @@ CREATE INDEX item_tag_key ON item_tag(key, value, item_id);
 -- provider id such as 'lrclib' from enrichment), which left no way to tell a
 -- provider id from a sidecar kind. There is no source_url: LRCLIB's /api/get is a
 -- query endpoint, not a stable page to cite, so there would be nothing to record.
+--
+-- Times are on the file's clock, whatever trim the track has. by_name marks a provider's lines
+-- found by title and artist alone, which no length ties to the file: a trim does not move them.
+-- rematch marks a provider's lines matched for a length the track no longer has, which a pass
+-- asks for again.
 CREATE TABLE lyrics (
   item_id    INTEGER PRIMARY KEY REFERENCES playable_item(id) ON DELETE CASCADE,
   source     TEXT    NOT NULL,           -- tag (USLT/SYLT) | sidecar (.lrc) | user | enrichment
@@ -118,6 +123,8 @@ CREATE TABLE lyrics (
   synced     INTEGER NOT NULL DEFAULT 0, -- 1 when timed lines are present
   unsynced   TEXT,                       -- plain unsynchronized text (USLT)
   lines      TEXT,                       -- JSON [{"ms":N,"text":"..."}], time-ordered
+  by_name    INTEGER NOT NULL DEFAULT 0,
+  rematch    INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );
 

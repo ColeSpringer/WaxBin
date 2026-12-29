@@ -17,6 +17,8 @@ type User struct {
 // or played/finished pair last changed value, a clear included, so they survive
 // an unstar or a rating clear; a value-identical set never bumps them. They carry
 // what a sync replay guard needs to order a local change against a remote one.
+// PositionMS is on the clock the item plays by, so a trimmed track's start is 0; an export
+// has it on the clock of the item's file.
 type PlayState struct {
 	UserPID          PID
 	ItemPID          PID
@@ -66,7 +68,8 @@ type EntityPlayState struct {
 	UpdatedAt        int64 // unix nanoseconds
 }
 
-// Bookmark is a labeled position within an item (audiobooks/podcasts).
+// Bookmark is a labeled position within an item (audiobooks/podcasts), on the clock the item
+// plays by.
 type Bookmark struct {
 	PID        PID
 	ItemPID    PID

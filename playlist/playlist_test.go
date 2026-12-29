@@ -52,7 +52,7 @@ func newFakeStore() *fakeStore {
 }
 
 func (f *fakeStore) add(path string, pid model.PID, title, artist string) {
-	f.byPath[path] = &model.ItemView{PID: pid, Title: title, Artist: artist, DisplayPath: path, DurationMS: 200000}
+	f.byPath[path] = &model.ItemView{PID: pid, Title: title, Artist: artist, DisplayPath: path, DurationMS: 200000, FileDurationMS: 200000}
 }
 
 func (f *fakeStore) CreatePlaylist(_ context.Context, name, _ string, _ model.PID, kind model.PlaylistKind, _ model.PlaylistVisibility, _ *query.Query) (model.PID, error) {
@@ -380,9 +380,9 @@ func TestResolveM3U8PicksByTheEntryLabel(t *testing.T) {
 	t.Parallel()
 	fs := newFakeStore()
 	fs.shared["/rip.flac"] = []*model.ItemView{
-		{PID: "t1", Title: "Intro", Artist: "Band", DurationMS: 60000},
-		{PID: "t2", Title: "Song", Artist: "Band", DurationMS: 200000},
-		{PID: "t3", Title: "Song", Artist: "Band", DurationMS: 300000},
+		{PID: "t1", Title: "Intro", Artist: "Band", DurationMS: 60000, FileDurationMS: 60000},
+		{PID: "t2", Title: "Song", Artist: "Band", DurationMS: 200000, FileDurationMS: 200000},
+		{PID: "t3", Title: "Song", Artist: "Band", DurationMS: 300000, FileDurationMS: 300000},
 	}
 	doc := "#EXTM3U\n#EXTINF:60,Band - Intro\n/rip.flac\n#EXTINF:200,Song\n/rip.flac\n" +
 		"#EXTINF:300.4,Band - Song\n/rip.flac\n#EXTINF:-1,Band - Song\n/rip.flac\n/rip.flac\n" +
@@ -655,7 +655,7 @@ func TestResolveM3U8AnOverflowedPathNamesNothing(t *testing.T) {
 func TestResolveM3U8MergedRunsStillMerge(t *testing.T) {
 	t.Parallel()
 	fs := newFakeStore()
-	book := &model.ItemView{PID: "bk", Title: "Book", Artist: "Author", DurationMS: 200000}
+	book := &model.ItemView{PID: "bk", Title: "Book", Artist: "Author", DurationMS: 200000, FileDurationMS: 200000}
 	for _, part := range []string{"/b/p1.m4b", "/b/p3.m4b"} {
 		fs.shared[part] = []*model.ItemView{book}
 	}
@@ -734,7 +734,7 @@ func ripOf(n int) []*model.ItemView {
 	var out []*model.ItemView
 	for i := 1; i <= n; i++ {
 		out = append(out, &model.ItemView{PID: model.PID(fmt.Sprintf("t%03d", i)), Title: fmt.Sprintf("Track %d", i),
-			Artist: "Artist", DurationMS: 200000})
+			Artist: "Artist", DurationMS: 200000, FileDurationMS: 200000})
 	}
 	return out
 }

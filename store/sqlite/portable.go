@@ -155,11 +155,10 @@ func (s *Store) ItemsByAuthorKey(ctx context.Context, authorMatchKey string) ([]
 }
 
 // identitySelect builds a portable identity descriptor for each item: essence, the
-// kind-appropriate strong ids, the view-COALESCE'd artist/title/album, the effective
-// duration, and the whole-file fingerprint. The duration mirrors itemViewCols exactly
-// (a book's total across its parts, else the item's effective/window duration, else the
-// feed-declared episode duration), so an exported ref's duration agrees with the
-// ItemView it is later matched against. The fingerprint join is gated on
+// kind-appropriate strong ids, the view-COALESCE'd artist/title/album, the duration
+// without a trim, and the whole-file fingerprint. The duration is ItemView.FileDurationMS
+// (a book's total across its parts, else a cue track's window or the whole file, else the
+// feed-declared episode duration), which a ref is later matched against. The fingerprint join is gated on
 // pf.start_frames IS NULL, so a virtual/CUE track exports NO fingerprint: one shared
 // whole-file fingerprint backs N virtual tracks, and exporting it would let the
 // fingerprint rung resolve any of them to an arbitrary sibling. Virtual tracks fall to
@@ -171,7 +170,7 @@ const identitySelect = `SELECT pi.pid, pi.kind, f.essence_hash,
 	COALESCE(NULLIF(t.artist,''), bk.author, pod.title, ''),
 	pi.title,
 	COALESCE(NULLIF(t.album,''), srs.name, pod.title, ''),
-	COALESCE(bk.total_duration_ms, ` + itemEffectiveDurationExpr + `, ep.duration_ms), fp.fp, fp.algo_version,
+	COALESCE(bk.total_duration_ms, ` + itemFileDurationExpr + `, ep.duration_ms), fp.fp, fp.algo_version,
 	fp.duration_bucket` +
 	itemJoins + ` LEFT JOIN fingerprint fp ON fp.file_id = f.id AND pf.start_frames IS NULL`
 

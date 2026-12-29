@@ -298,7 +298,7 @@ func (s *Store) ReleaseGroupsNeedingEnrichment(ctx context.Context, opts model.E
 			WHERE xal.release_group_id = rg.id AND xf.role = 'primary'` + outside + `
 			ORDER BY xp.state <> 'present', xf.start_frames IS NOT NULL, xf.start_frames, xf.file_id LIMIT 1)
 		LEFT JOIN file f ON f.id = pf.file_id`
-		repCols = "COALESCE(f.pid, ''), COALESCE(f.path, X''), COALESCE(" + itemEffectiveDurationExpr + ", 0)"
+		repCols = "COALESCE(f.pid, ''), COALESCE(f.path, X''), COALESCE(" + itemFileDurationExpr + ", 0)"
 	}
 	stmt, args := w.page(`rg.id, rg.pid, rg.title, COALESCE(rg.mbid,''), `+searchArtistName+`, `+repCols+`,
 		EXISTS(SELECT 1 FROM entity_curation ec WHERE ec.entity_type = 'release_group'
@@ -1829,22 +1829,25 @@ func (s *Store) ApplyBookEnrichment(ctx context.Context, in model.BookEnrichment
 
 // lyricsNeededPredicate selects tracks eligible for a lyrics lookup: a present track
 // that carries both a title and an artist (a lyrics provider keys on both) and has no
-// lyrics row yet. Requiring a non-empty artist keeps an untagged track out of the set,
-// so a lookup that would only ever miss for lack of local metadata never writes a
-// negative marker that would then wrongly skip the track once it is retagged. It reads
-// pi (playable_item) and t (track), so a caller must join both under those aliases. The
-// kind is written +pi.kind for the reason phaseWalk gives.
+// lyrics row yet, or a provider's matched for a length it no longer has (lyrics.rematch).
+// Locked lyrics are left out, an empty set somebody holds among them. Requiring a non-empty
+// artist keeps an untagged track out of the set, so a lookup that would only ever miss for
+// lack of local metadata never writes a negative marker that would then wrongly skip the
+// track once it is retagged. It reads pi (playable_item) and t (track), so a caller must
+// join both under those aliases. The kind is written +pi.kind for the reason phaseWalk
+// gives.
 const lyricsNeededPredicate = `+pi.kind = 'track' AND pi.state = 'present' AND pi.title <> ''
 	AND COALESCE(t.artist,'') <> ''
-	AND NOT EXISTS (SELECT 1 FROM lyrics ly WHERE ly.item_id = pi.id)`
+	AND NOT EXISTS (SELECT 1 FROM lyrics ly WHERE ly.item_id = pi.id AND ly.rematch = 0)
+	AND NOT EXISTS (SELECT 1 FROM field_provenance lk WHERE lk.item_id = pi.id AND lk.field = 'lyrics' AND lk.locked = 1)`
 
-// ItemsNeedingLyrics returns the next keyset page of present tracks that have no
-// lyrics row yet (and, unless force, have not been looked up), each carrying the
-// title, artist, album, and duration a lyrics provider keys on. It mirrors the
-// entity keyset queries: a forced re-run rewrites the marker rather than removing the
-// track from the set, so the walk still advances and terminates. A non-nil ids list
-// scopes the walk to those item rowids; the fill-when-empty predicate still applies,
-// so a scoped item that already carries lyrics is not returned.
+// ItemsNeedingLyrics returns the next keyset page of the tracks lyricsNeededPredicate
+// selects (and that, unless force, have not been looked up), each carrying the title,
+// artist, album, and duration a lyrics provider keys on. It mirrors the entity keyset
+// queries: a forced re-run rewrites the marker rather than removing the track from the
+// set, so the walk still advances and terminates. A non-nil ids list scopes the walk to
+// those item rowids; the predicate still applies, so a scoped item whose lyrics stand is
+// not returned.
 func (s *Store) ItemsNeedingLyrics(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, ids []int64) ([]model.EnrichTarget, error) {
 	const op = "store.ItemsNeedingLyrics"
 	// A virtual track plays only its window of the shared file, so the duration a lyrics
@@ -1881,26 +1884,54 @@ func (s *Store) ItemsNeedingLyrics(ctx context.Context, opts model.EnrichQueueOp
 }
 
 // ApplyLyricsEnrichment attaches a track's resolved lyrics and records the
-// per-recording marker. Lyrics are written only when the item still has none
-// (fill-when-empty, re-checked inside the transaction so a sidecar added since the
-// iteration query is never clobbered); a no-match writes only the marker so the track
-// is not re-queried each run, and a lookup a provider failed is recorded as owed instead
-// (settleMarkerTx). A match emits an item change delta.
+// per-recording marker. Lyrics are written only when the item still has none, or a
+// provider's that are to be matched again (fill-when-empty, re-checked inside the
+// transaction so a sidecar added since the iteration query is never clobbered); a no-match
+// writes only the marker so the track is not re-queried each run, and a lookup a provider
+// failed is recorded as owed instead (settleMarkerTx). A match that changes the lyrics emits
+// an item change delta, and one by name alone where the lines there were matched by a length
+// counts as none. An answer to a length the track had before, trimmed or measured anew
+// while the lookup ran, writes nothing, so the next pass asks again.
 func (s *Store) ApplyLyricsEnrichment(ctx context.Context, in model.LyricsEnrichment) error {
 	const op = "store.ApplyLyricsEnrichment"
 	return s.writeAliveTx(ctx, op, "playable_item", in.ItemID, func(tx *sql.Tx) error {
+		var ms int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(`+itemDurationExpr+`, 0) FROM playable_item pi`+itemDurationJoins+` WHERE pi.id = ?`, in.ItemID).Scan(&ms); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if int(ms/1000) != in.DurationSec {
+			return nil
+		}
 		if in.Matched && in.Lyrics.HasContent() {
-			var exists int
-			if err := tx.QueryRowContext(ctx,
-				"SELECT COUNT(*) FROM lyrics WHERE item_id = ?", in.ItemID).Scan(&exists); err != nil {
+			// held are lyrics that stand, and timed ones to be matched again whose times a length
+			// gave: a song found by its name alone is no better match than those.
+			var held, timed bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM lyrics WHERE item_id = ?1 AND rematch = 0),
+				EXISTS(SELECT 1 FROM lyrics WHERE item_id = ?1 AND rematch = 1 AND by_name = 0)`, in.ItemID).Scan(&held, &timed); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if exists == 0 {
-				if _, err := putLyricsTx(ctx, tx, in.ItemID, in.Lyrics, true, false); err != nil {
+			byName := foundByName(in.Lyrics)
+			if timed && byName {
+				in.Matched, in.Provider = false, ""
+			} else if !held {
+				ly := *in.Lyrics
+				if !byName {
+					start, err := clockStartTx(ctx, tx, in.ItemID, 0)
+					if err != nil {
+						return waxerr.Wrap(waxerr.CodeIO, op, err)
+					}
+					ly.Synced = onFileClock(ly.Synced, start)
+				}
+				changed, err := putLyricsTx(ctx, tx, in.ItemID, &ly, true, false)
+				if err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
-				if err := appendChange(ctx, tx, "item", in.PID, model.OpUpdate); err != nil {
-					return err
+				if changed {
+					if err := appendChange(ctx, tx, "item", in.PID, model.OpUpdate); err != nil {
+						return err
+					}
+				} else if err := lyricsMatchedTx(ctx, tx, in.ItemID); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 			}
 		}

@@ -10,13 +10,20 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// fileTimesUsage is --file-times on the two commands that print or take an .lrc.
+const fileTimesUsage = "the times are those of the whole file, as in an .lrc beside it, and not of what a trimmed track plays"
+
 func newLyricsCmd(g *globals) *cobra.Command {
+	var fileTimes bool
 	cmd := &cobra.Command{
 		Use:   "lyrics PID",
 		Short: "Show an item's structured lyrics",
 		Long: "Prints an item's lyrics: timed (synced) lines when present, otherwise the " +
 			"unsynchronized text, under a line naming where they came from (tag|sidecar|" +
-			"user|enrichment, with the provider for a fetched lyric).",
+			"user|enrichment, with the provider for a fetched lyric).\n\n" +
+			"A trimmed track's lines are timed from where it starts, and those outside the trim are left " +
+			"out. --file-times prints them all by the whole file, which is what an .lrc beside it has to " +
+			"say for a scan to read it back.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			lib, _, err := g.openRead(cmd)
@@ -25,7 +32,11 @@ func newLyricsCmd(g *globals) *cobra.Command {
 			}
 			defer lib.Close()
 
-			ly, err := lib.Lyrics(ctx(cmd), model.PID(args[0]))
+			read := lib.Lyrics
+			if fileTimes {
+				read = lib.FileLyrics
+			}
+			ly, err := read(ctx(cmd), model.PID(args[0]))
 			if err != nil {
 				return err
 			}
@@ -44,6 +55,7 @@ func newLyricsCmd(g *globals) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&fileTimes, "file-times", false, fileTimesUsage)
 	cmd.AddCommand(newLyricsSetCmd(g))
 	return cmd
 }
@@ -57,13 +69,16 @@ func newLyricsSetCmd(g *globals) *cobra.Command {
 		force    bool
 		source   string
 		provider string
+		times    bool
 	)
 	cmd := &cobra.Command{
 		Use:   "set <pid> --file <lrc>",
 		Short: "Set (or clear) an item's lyrics from an .lrc file",
 		Long: "Sets curated lyrics on a track from an .lrc file, or --clear removes them. Timed " +
 			"lines are parsed; a file with none is stored whole as unsynchronized text, and " +
-			"untimed lyric lines in a file that has timed ones are left out, with a warning. A set locks the " +
+			"untimed lyric lines in a file that has timed ones are left out, with a warning. The times " +
+			"are from where a trimmed track starts, which suits an .lrc made for the song, or with " +
+			"--file-times from the start of its file, which suits one from beside it. A set locks the " +
 			"item's lyrics field by default so a scan does not overwrite it. The words are " +
 			"recorded as set by hand unless --source says otherwise, which is what a program " +
 			"that fetched them uses to record where they came from. There is no --source-url: " +
@@ -86,7 +101,7 @@ func newLyricsSetCmd(g *globals) *cobra.Command {
 					return waxerr.Wrapf(waxerr.CodeIO, "lyrics set", err, "reading %s", filePath)
 				}
 				synced, lost := meta.ParseLRC(string(b))
-				ly = &model.Lyrics{Source: attr.Source, Provider: attr.Provider, Synced: synced}
+				ly = &model.Lyrics{Source: attr.Source, Provider: attr.Provider, Synced: synced, OfFile: times}
 				if len(synced) == 0 {
 					ly.Unsynced = string(b)
 				}
@@ -120,6 +135,7 @@ func newLyricsSetCmd(g *globals) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&filePath, "file", "", ".lrc file to set as the lyrics")
 	f.BoolVar(&clear, "clear", false, "remove the lyrics instead of setting them")
+	f.BoolVar(&times, "file-times", false, fileTimesUsage)
 	f.BoolVar(&noLock, "no-lock", false, "unlock the lyrics field (it defaults to locked)")
 	f.BoolVar(&keepLock, "keep-lock", false, keepLockUsage("the lyrics field"))
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")

@@ -50,9 +50,15 @@ type Lyrics struct {
 	Provider string // lyrics provider id, when Source is enrichment
 	// Synced is the timed lines, nil when none. A read answers them in time order, lines
 	// sent at one time in the order their writer sent them (NormalizeSyncedLines).
-	Synced    []SyncedLine
-	Unsynced  string // plain unsynchronized text; "" when none
-	UpdatedAt int64  // unix nanoseconds
+	Synced   []SyncedLine
+	Unsynced string // plain unsynchronized text; "" when none
+	// ByName marks a provider's lines as found by title and artist alone, so they may be timed for
+	// a recording of another length. Trimming the track does not move them.
+	ByName bool
+	// OfFile has the lines timed by the whole file, whatever trim the track has, and not by what
+	// the track plays: what Library.FileLyrics answers and SetLyrics takes as it is.
+	OfFile    bool
+	UpdatedAt int64 // unix nanoseconds
 }
 
 // HasContent reports whether the lyrics carry any synced lines or unsynced text.

@@ -206,7 +206,7 @@ func sameRecording(items []*model.ItemView) bool {
 			return false
 		}
 		for _, w := range items[i+1:] {
-			if v.DurationMS > 0 && w.DurationMS > 0 && absInt64(v.DurationMS-w.DurationMS) > descriptiveDurationTolMS {
+			if v.FileDurationMS > 0 && w.FileDurationMS > 0 && absInt64(v.FileDurationMS-w.FileDurationMS) > descriptiveDurationTolMS {
 				return false
 			}
 		}
@@ -270,7 +270,7 @@ func essenceCandidates(items []*model.ItemView, ref model.PortableRef, accept mo
 	var best []*model.ItemView
 	bestDelta := int64(math.MaxInt64)
 	for _, v := range accept.Admit(cand) {
-		d := absInt64(v.DurationMS - ref.DurationMS)
+		d := absInt64(v.FileDurationMS - ref.DurationMS)
 		switch {
 		case d > essenceDurationTolMS:
 		case d < bestDelta:
@@ -457,8 +457,8 @@ func descriptiveTracks(seeds []*model.ItemView, ref model.PortableRef) []*model.
 		if !sameTitle(v.Title, ref.Title) {
 			continue
 		}
-		if v.DurationMS > 0 && ref.DurationMS > 0 &&
-			absInt64(v.DurationMS-ref.DurationMS) > descriptiveDurationTolMS {
+		if v.FileDurationMS > 0 && ref.DurationMS > 0 &&
+			absInt64(v.FileDurationMS-ref.DurationMS) > descriptiveDurationTolMS {
 			continue
 		}
 		survivors = append(survivors, v)

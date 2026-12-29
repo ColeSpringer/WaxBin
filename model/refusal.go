@@ -32,6 +32,18 @@ const (
 // library than its own (AlbumTarget, CodeInvalid).
 const ReasonAlbumOtherLibrary waxerr.Reason = "album_other_library"
 
+// The reasons a trim is refused (Library.SetTrim), each CodeInvalid.
+const (
+	ReasonTrimBook     waxerr.Reason = "trim_book"
+	ReasonTrimEpisode  waxerr.Reason = "trim_episode"
+	ReasonTrimCueTrack waxerr.Reason = "trim_cue_track" // its cue sheet says where it starts and ends
+	ReasonTrimNoFile   waxerr.Reason = "trim_no_file"   // its file is in the trash or gone
+	// ReasonTrimUnmeasured is a file whose length or sample rate is not known.
+	ReasonTrimUnmeasured waxerr.Reason = "trim_unmeasured"
+	ReasonTrimEmpty      waxerr.Reason = "trim_empty"   // the end is not past the start
+	ReasonTrimOutside    waxerr.Reason = "trim_outside" // the start or the end is not in the file
+)
+
 // DetachRefusal is the cause of a detach's refusal: the item, the album and release group it
 // sits under, each empty where there is none, and which of the two holds the MusicBrainz id
 // that ties it there, empty when no id does. It stays in process; a proxied refusal carries

@@ -103,6 +103,7 @@ func newRootCmd(g *globals) *cobra.Command {
 		newEntityCmd(g),
 		newCreditCmd(g),
 		newDetachCmd(g),
+		newTrimCmd(g),
 		newTagCmd(g),
 		newLockCmd(g),
 		newUnlockCmd(g),

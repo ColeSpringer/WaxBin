@@ -12,15 +12,20 @@
 -- what the track's own file states of its edition: its album takes the first five from
 -- what its tracks state and its release group the last, a year, a month or a day. label
 -- and catalog_number hold every value the file states, joined with "; ". album_held marks
--- a track somebody put on an album its file does not name, which has no say in those, and
--- held_own_id is the release its file named of its own then (or with none the release group),
--- '' for none, which the track goes by again once it is off. held_key is the key of the album
+-- a track somebody put on an album its file does not name, which has no say in those, held_at when
+-- it was put there, and held_own_id the release its file named of its own then (or with none the
+-- release group), '' for none, which the track goes by again once it is off. held_key is the key of the album
 -- it was put on where a merge has taken it from there, for an unfold to give it back. gone_ids
 -- is the release and the release group, a space between them, that its file named when the row of
 -- that went, as to the trash. ids_off marks a track taken off its album meanwhile, when the file
 -- could not be written: one that comes back naming those gives them up, but for held_own_id.
 -- album_gain_db and album_peak are the ReplayGain of its album (RefreshAlbumGain), which the
--- tracks of one rip need not share.
+-- tracks of one rip need not share. trim_start_ms and trim_end_ms are where somebody has the
+-- track start and end inside its file, an end of 0 being the file's, while its primary file holds
+-- the audio trim_essence, '' for no trim. clock_start_ms and clock_end_ms are the trim the track
+-- plays by, 0 and 0 for its whole file, which its places and lyrics are read by; a track with no
+-- file keeps the last (settleClockTx). clock_at is when it came to, and clock_was_ms the start before
+-- that, for a place recorded earlier and sent since.
 CREATE TABLE track (
   item_id      INTEGER PRIMARY KEY REFERENCES playable_item(id) ON DELETE CASCADE,
   artist       TEXT    NOT NULL DEFAULT '',
@@ -53,10 +58,18 @@ CREATE TABLE track (
   album_held   INTEGER NOT NULL DEFAULT 0,
   held_own_id  TEXT    NOT NULL DEFAULT '',
   held_key     TEXT    NOT NULL DEFAULT '',
+  held_at      INTEGER NOT NULL DEFAULT 0,
   gone_ids     TEXT    NOT NULL DEFAULT '',
   ids_off      INTEGER NOT NULL DEFAULT 0,
   album_gain_db REAL,
   album_peak    REAL,
+  trim_essence  TEXT    NOT NULL DEFAULT '',
+  trim_start_ms INTEGER NOT NULL DEFAULT 0,
+  trim_end_ms   INTEGER NOT NULL DEFAULT 0,
+  clock_start_ms INTEGER NOT NULL DEFAULT 0,
+  clock_end_ms   INTEGER NOT NULL DEFAULT 0,
+  clock_was_ms   INTEGER NOT NULL DEFAULT 0,
+  clock_at       INTEGER NOT NULL DEFAULT 0,
   artist_id       INTEGER REFERENCES artist(id) ON DELETE SET NULL,
   album_artist_id INTEGER REFERENCES artist(id) ON DELETE SET NULL,
   album_id        INTEGER REFERENCES album(id)  ON DELETE SET NULL

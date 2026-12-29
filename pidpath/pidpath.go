@@ -92,13 +92,20 @@ type Location struct {
 	Virtual     bool
 	StartFrames int64
 	EndFrames   int64
+
+	// Trimmed reports that the item plays from StartMS to EndMS of a Path it has to
+	// itself (waxbin.Library.SetTrim); an EndMS of 0 is the end of the file. Span
+	// converts these too.
+	Trimmed bool
+	StartMS int64
+	EndMS   int64
 }
 
-// Span converts a virtual track's window to source-timeline sample offsets: from is
-// the window's first sample, to is one past its last, and to is 0 when the window
-// runs to the end of the file. A whole-file item has no window and returns
+// Span converts a virtual track's window or a track's trim to source-timeline sample
+// offsets: from is the window's first sample, to is one past its last, and to is 0 when
+// the window runs to the end of the file. A whole-file item has no window and returns
 // (0, 0, nil), so a caller omits whichever bound comes back 0 and never has to
-// branch on Virtual. Omitting is also the only way to spell "to the end": a
+// branch on Virtual or Trimmed. Omitting is also the only way to spell "to the end": a
 // transcoder reads to=0 as the empty span, not as the whole file.
 //
 // The conversion is cue.Samples: frames times the rate over 75, exact for every
@@ -107,19 +114,25 @@ type Location struct {
 // open a gap. The int conversion is safe: every stored frame count came through
 // cue.ParseTime, whose bound fits in 32 bits.
 //
-// It fails only for a virtual track whose file has no known rate, which WaxLabel
-// leaves 0 for a header it could not read. There is deliberately no fallback:
+// A trim's milliseconds convert the same way, truncated to the sample.
+//
+// It fails only for a window in a file with no known rate, which WaxLabel leaves 0 for a
+// header it could not read. There is deliberately no fallback:
 // returning 0 would omit the bounds and serve the whole album in place of one track.
 // A whole-file item needs no bounds and so does not care about the rate, which is why
-// Virtual is checked first; the other order would reject a perfectly serviceable item
+// Virtual and Trimmed are checked first; the other order would reject a perfectly serviceable item
 // over a header field it never reads.
 func (l Location) Span() (from, to int64, err error) {
-	if !l.Virtual {
+	if !l.Virtual && !l.Trimmed {
 		return 0, 0, nil
 	}
 	if l.SampleRate <= 0 {
 		return 0, 0, waxerr.New(waxerr.CodeInvalid, "pidpath.Span",
-			fmt.Sprintf("file %s declares no sample rate; a virtual track's window cannot be converted to samples", l.FilePID))
+			fmt.Sprintf("file %s declares no sample rate; the window its item plays cannot be converted to samples", l.FilePID))
+	}
+	if l.Trimmed {
+		rate := int64(l.SampleRate)
+		return l.StartMS * rate / 1000, l.EndMS * rate / 1000, nil
 	}
 	return cue.Samples(int(l.StartFrames), l.SampleRate), cue.Samples(int(l.EndFrames), l.SampleRate), nil
 }
@@ -509,7 +522,7 @@ func (c *Cache) LocateMany(ctx context.Context, pids []model.PID) (map[model.PID
 // maps a library to its root (libraryRoots).
 func locationOf(iv *model.ItemView, roots map[model.PID]string) Location {
 	root := roots[iv.LibraryPID]
-	return Location{
+	loc := Location{
 		Path:        string(iv.Path),
 		FilePID:     iv.FilePID,
 		LibraryPID:  iv.LibraryPID,
@@ -520,6 +533,10 @@ func locationOf(iv *model.ItemView, roots map[model.PID]string) Location {
 		StartFrames: iv.StartFrames,
 		EndFrames:   iv.EndFrames,
 	}
+	if iv.Trimmed {
+		loc.Trimmed, loc.StartMS, loc.EndMS = true, iv.StartMS, iv.EndMS
+	}
+	return loc
 }
 
 // relPath is p below root as a scan stores it, and "" when p does not sit under root.

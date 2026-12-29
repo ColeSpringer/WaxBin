@@ -67,6 +67,13 @@ func newShowCmd(g *globals) *cobra.Command {
 					fmt.Fprintf(w, "window:       frames [%d, %d) of a shared file\n", v.StartFrames, v.EndFrames)
 				}
 			}
+			if v.Trimmed {
+				if v.EndMS == 0 {
+					fmt.Fprintf(w, "trim:         %s to %s, the end of its file\n", fileTimeLabel(v.StartMS), fileTimeLabel(v.FileDurationMS))
+				} else {
+					fmt.Fprintf(w, "trim:         %s of a file of %s\n", trimLabel(v.StartMS, v.EndMS), fileTimeLabel(v.FileDurationMS))
+				}
+			}
 			if ld != nil {
 				fmt.Fprintf(w, "replaygain:   track %+.2f dB (peak %.3f)", ld.TrackGainDB, ld.TrackPeak)
 				if ld.HasAlbum {

@@ -121,7 +121,8 @@ const (
 // or `gt 0`.
 //
 // position_ms is the in-progress predicate: `position_ms gt 0` with `finished is 0`,
-// which excludes a finished item whose position was never reset.
+// which excludes a finished item whose position was never reset. It reads on the clock the
+// item plays by, so one ahead of a trimmed track's start is 0.
 //
 // rating, last_played, and last_progress stay raw NULL, so isMissing and isPresent do
 // work there: an unrated, never-played, or never-touched item reads NULL. Write "never
@@ -420,7 +421,7 @@ var itemFields = query.FieldMap{
 	"starred_at":  {Expr: "ps.starred_at", Kind: query.KindTime, NeedsUser: true},
 	"rating":      {Expr: "ps.rating", Kind: query.KindInt, NeedsUser: true},
 	"play_count":  {Expr: "COALESCE(ps.play_count, 0)", Kind: query.KindInt, NeedsUser: true},
-	"position_ms": {Expr: "COALESCE(ps.position_ms, 0)", Kind: query.KindInt, NeedsUser: true},
+	"position_ms": {Expr: "COALESCE(" + placeExpr("ps.position_ms") + ", 0)", Kind: query.KindInt, NeedsUser: true},
 	"played":      {Expr: "COALESCE(ps.played, 0)", Kind: query.KindInt, NeedsUser: true},
 	"finished":    {Expr: "COALESCE(ps.finished, 0)", Kind: query.KindInt, NeedsUser: true},
 	"last_played": {Expr: "ps.last_played_at", Kind: query.KindTime, NeedsUser: true},

@@ -293,6 +293,8 @@ func TestEveryCommandAnswersJSON(t *testing.T) {
 		{args: []string{"art", "set", p(fx.one), "--clear", "--role", "back"}},
 		{args: []string{"lyrics", "set", p(fx.one), "--file", asset("one.lrc")}},
 		{args: []string{"lyrics", "set", p(fx.one), "--clear", "--force"}},
+		{args: []string{"trim", p(fx.one), "--start", "0.1"}},
+		{args: []string{"trim", p(fx.one), "--clear"}},
 		{args: []string{"chapters", "set", p(fx.book), "--file", asset("chapters.cue")}},
 		{args: []string{"chapters", "set", p(fx.book), "--clear", "--force"}},
 		{args: []string{"book", "part", "BOOKFILE", "--book", p(fx.book), "--number", "1"}},

@@ -342,6 +342,11 @@ func (c *Client) SetLyrics(ctx context.Context, itemPID model.PID, ly *model.Lyr
 	}, nil)
 }
 
+// SetTrim proxies giving a track a start and an end inside its file, both 0 for none.
+func (c *Client) SetTrim(ctx context.Context, itemPID model.PID, startMS, endMS int64) error {
+	return c.call(ctx, MethodSetTrim, SetTrimParams{ItemPID: string(itemPID), StartMS: startMS, EndMS: endMS}, nil)
+}
+
 // SetChapters proxies a chapters edit.
 func (c *Client) SetChapters(ctx context.Context, itemPID model.PID, chapters []model.Chapter, lock model.LockWrite, force bool) error {
 	return c.call(ctx, MethodSetChapters, SetChaptersParams{

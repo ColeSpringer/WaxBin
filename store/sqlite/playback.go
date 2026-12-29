@@ -24,8 +24,21 @@ import (
 // to send, as it did before the stamp existed. What the engine guarantees is that
 // the stamp never moves backwards, so an old position cannot put its item at the
 // head of the in-progress list.
+//
+// Positions are given and read on the clock the item plays by and stored on its file's, which
+// differ by where a trimmed track starts (placeExpr). One recorded at asOf is on the clock the
+// item played by then. A position of 0 is stored as 0: nobody has started, wherever the start
+// is moved to.
 func (s *Store) SetProgress(ctx context.Context, userPID, itemPID model.PID, positionMS int64, asOf *int64) error {
 	_, err := s.playStateWrite(ctx, "store.SetProgress", userPID, itemPID, func(ctx context.Context, tx *sql.Tx, userID, itemID, now int64) (bool, error) {
+		if positionMS > 0 {
+			recorded, _ := asOfRecorded(asOf)
+			start, err := clockStartTx(ctx, tx, itemID, recorded)
+			if err != nil {
+				return false, err
+			}
+			positionMS += start
+		}
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO play_state(user_id, item_id, position_ms, last_progress_at, updated_at) VALUES (?,?,?,?,?)
 			 ON CONFLICT(user_id, item_id) DO UPDATE SET position_ms=excluded.position_ms,
@@ -408,10 +421,10 @@ func (s *Store) PlayStateFor(ctx context.Context, userPID, itemPID model.PID) (*
 	st := &model.PlayState{UserPID: userPID, ItemPID: itemPID}
 	var played, finished int
 	var rating, starredAt, lastPlayed, lastProgress, ratingChanged, starredChanged, playedChanged, updatedAt sql.NullInt64
-	err = s.rdb().QueryRowContext(ctx,
-		`SELECT position_ms, played, finished, play_count, rating, starred_at, last_played_at,
-		        last_progress_at, rating_changed_at, starred_changed_at, played_changed_at, updated_at
-		 FROM play_state WHERE user_id = ? AND item_id = ?`, userID, itemID).
+	err = s.rstmts.queryRowContext(ctx, s.rdb(),
+		`SELECT `+placeExpr("ps.position_ms")+`, ps.played, ps.finished, ps.play_count, ps.rating, ps.starred_at, ps.last_played_at,
+		        ps.last_progress_at, ps.rating_changed_at, ps.starred_changed_at, ps.played_changed_at, ps.updated_at
+		 FROM play_state ps`+clockJoin("ps.item_id")+` WHERE ps.user_id = ? AND ps.item_id = ?`, userID, itemID).
 		Scan(&st.PositionMS, &played, &finished, &st.PlayCount, &rating, &starredAt, &lastPlayed,
 			&lastProgress, &ratingChanged, &starredChanged, &playedChanged, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -446,21 +459,17 @@ func (s *Store) PlayStatesForItems(ctx context.Context, itemPIDs []model.PID) (m
 	unique := uniquePIDs(itemPIDs)
 	out := make(map[model.PID][]model.PlayState)
 	err := chunkSlice(unique, idBatchSize, func(chunk []model.PID) error {
-		args := make([]any, len(chunk))
-		for i, pid := range chunk {
-			args[i] = string(pid)
-		}
 		// Each item's rows land wholly inside its own chunk, so the per-item user
 		// order below holds across the whole batch.
-		rows, err := s.rdb().QueryContext(ctx,
-			`SELECT u.pid, pi.pid, ps.position_ms, ps.played, ps.finished, ps.play_count,
+		rows, err := s.rstmts.queryContext(ctx, s.rdb(),
+			`SELECT u.pid, pi.pid, `+placeExpr("ps.position_ms")+`, ps.played, ps.finished, ps.play_count,
 			        ps.rating, ps.starred_at, ps.last_played_at, ps.last_progress_at,
 			        ps.rating_changed_at, ps.starred_changed_at, ps.played_changed_at, ps.updated_at
 			 FROM play_state ps
 			 JOIN user u ON u.id = ps.user_id
-			 JOIN playable_item pi ON pi.id = ps.item_id
-			 WHERE pi.pid IN `+placeholders(len(chunk))+`
-			 ORDER BY pi.pid, u.pid`, args...)
+			 JOIN playable_item pi ON pi.id = ps.item_id`+clockJoin("ps.item_id")+`
+			 WHERE pi.pid IN `+inArray+`
+			 ORDER BY pi.pid, u.pid`, pidArray(chunk))
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -495,7 +504,8 @@ func (s *Store) PlayStatesForItems(ctx context.Context, itemPIDs []model.PID) (m
 	return out, nil
 }
 
-// AddBookmark records a labeled position within an item for a user.
+// AddBookmark records a labeled position within an item for a user, on the clock the item plays
+// by, as SetProgress takes one.
 func (s *Store) AddBookmark(ctx context.Context, userPID, itemPID model.PID, positionMS int64, label string) (model.PID, error) {
 	const op = "store.AddBookmark"
 	pid := model.NewPID()
@@ -508,9 +518,13 @@ func (s *Store) AddBookmark(ctx context.Context, userPID, itemPID model.PID, pos
 		if err != nil {
 			return err
 		}
+		start, err := clockStartTx(ctx, tx, itemID, 0)
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 		if _, err := tx.ExecContext(ctx,
 			"INSERT INTO bookmark(pid, user_id, item_id, position_ms, label, created_at) VALUES (?,?,?,?,?,?)",
-			string(pid), userID, itemID, positionMS, label, nowNS()); err != nil {
+			string(pid), userID, itemID, positionMS+start, label, nowNS()); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		return appendChange(ctx, tx, "bookmark", pid, model.OpCreate)
@@ -532,8 +546,9 @@ func (s *Store) Bookmarks(ctx context.Context, userPID, itemPID model.PID) ([]mo
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.rdb().QueryContext(ctx,
-		"SELECT pid, position_ms, label, created_at FROM bookmark WHERE user_id=? AND item_id=? ORDER BY position_ms",
+	rows, err := s.rstmts.queryContext(ctx, s.rdb(),
+		"SELECT b.pid, "+placeExpr("b.position_ms")+", b.label, b.created_at FROM bookmark b"+clockJoin("b.item_id")+
+			" WHERE b.user_id=? AND b.item_id=? ORDER BY b.position_ms",
 		userID, itemID)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)

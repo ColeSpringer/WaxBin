@@ -397,7 +397,8 @@ type ArtistArtBackfill struct {
 }
 
 // LyricsEnrichment is the resolved lyrics for one recording (track). Lyrics are
-// filled only when the item has none, so a sidecar/embedded copy is never overwritten.
+// filled only when the item has none, so a sidecar/embedded copy is never overwritten, or in
+// place of a provider's matched before the track was trimmed.
 // Matched=false records a completed no-match so the track is not re-queried each run.
 type LyricsEnrichment struct {
 	ItemID   int64
@@ -405,6 +406,9 @@ type LyricsEnrichment struct {
 	Matched  bool
 	Lyrics   *Lyrics
 	Provider string // the provider that supplied the lyrics ("lrclib", ...)
+	// DurationSec is the length the lookup asked by (EnrichTarget.DurationSec). An answer to
+	// another than the track has by now is let go, and the track stays due.
+	DurationSec int
 	// Incomplete and Unasked settle the marker as they settle a half (ArtHalf).
 	Incomplete bool
 	Unasked    bool
@@ -598,8 +602,8 @@ func AlbumFillFields() map[string]bool {
 // The lyrics counts are held-lyrics coverage over every present track, whatever
 // supplied the lyrics (a tag, a sidecar, an edit, a provider), not marker coverage.
 // TracksLyricsAsked counts the tracks with no lyrics whose lookup answered that there are
-// none (an instrumental answers that way too). The rest of Tracks were never asked, are
-// still owed an answer, or found lyrics since removed. Under an exclusion rule the three
+// none (an instrumental answers that way too). The rest of Tracks were never asked, as one whose
+// lyrics are locked empty is not, are still owed an answer, or found lyrics since removed. Under an exclusion rule the three
 // leave out the present tracks it names, and TracksExcluded counts those.
 type EnrichmentCoverage struct {
 	Artists, ArtistsTotal             int

@@ -21,7 +21,10 @@ import (
 // lyrics carry their own provenance on the *model.Lyrics: an unstamped set is recorded
 // as a user edit. Synced lines are stored in time order whatever order they are sent
 // in, lines sent at one time in the order sent, and a time outside 0 to
-// model.MaxSyncedLineMS at the nearer end (model.NormalizeSyncedLines). lock is the
+// model.MaxSyncedLineMS at the nearer end (model.NormalizeSyncedLines). A trimmed track
+// takes them on the clock it plays by, as Lyrics gives them, and the lines it had outside the
+// trim go with the rest of the old set: an editor that is to keep them reads FileLyrics and
+// sends those back. lock is the
 // instruction for the "lyrics" field's lock and whose it is (model.LockOn.By), and its
 // zero value leaves whatever is stored alone.
 func (l *Library) SetLyrics(ctx context.Context, itemPID model.PID, ly *model.Lyrics, lock model.LockWrite, force bool) error {
@@ -38,6 +41,35 @@ func (l *Library) SetLyrics(ctx context.Context, itemPID model.PID, ly *model.Ly
 // is, as on SetLyrics.
 func (l *Library) SetChapters(ctx context.Context, itemPID model.PID, chapters []model.Chapter, lock model.LockWrite, force bool) error {
 	return l.store.SetItemChapters(ctx, itemPID, chapters, lock, force)
+}
+
+// SetTrim gives a track a start and an end inside its own file, in milliseconds of the file,
+// for one that opens with talking or runs on after the song. An end of 0 is the file's, and
+// both 0 take the trim off. The file is left alone, so a track of a read-only library takes one.
+//
+// The track then plays from its start to its end: ItemView.DurationMS, the duration_ms field,
+// the totals and Location.Span go by them, and so does the clock of its resume positions,
+// bookmarks and timed lyrics, read and written. A place outside the trim reads as its nearer
+// end, and taking the trim off gives each back. A provider's lyrics are asked for again by the
+// new length on the next enrichment pass, unless they are locked. Ones it found by name alone,
+// timed for a recording of a length of its own, do not move with the start.
+//
+// A trim belongs to the audio it was set on. A copy of it plays trimmed in its place, another
+// encoding plays whole, and the trim goes when the file comes to hold other audio or the track
+// is made a book. A file whose audio cannot be told from its tags has other audio once another
+// program writes to it. What is said of the file stays the whole file's: ItemView.FileDurationMS,
+// loudness, peaks, the fingerprint, and the length in a PortableRef or an M3U.
+//
+// It is refused (CodeInvalid) with a reason for each of a book, an episode, a cue track, a track
+// with no file, a file whose length or sample rate is unknown, an empty range, and one that is
+// not in the file (model.ReasonTrimBook and the ones beside it).
+func (l *Library) SetTrim(ctx context.Context, itemPID model.PID, startMS, endMS int64) error {
+	// A position still buffered is on the clock of before. One nobody can place any more
+	// (CodeNotFound) is dropped by the flush.
+	if err := l.playback.Flush(ctx); err != nil && !waxerr.Is(err, waxerr.CodeNotFound) {
+		return err
+	}
+	return l.store.SetTrim(ctx, itemPID, startMS, endMS)
 }
 
 // ArtEditOptions configures an artwork edit, mirroring EditOptions.

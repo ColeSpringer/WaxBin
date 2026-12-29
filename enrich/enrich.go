@@ -81,7 +81,7 @@ type Store interface {
 	ReleaseGroupsNeedingArt(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, slots model.ArtSlots, ids []int64) ([]model.EnrichTarget, error)
 	BooksNeedingEnrichment(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, ids []int64) ([]model.EnrichTarget, error)
 	// ItemsNeedingLyrics returns the next keyset page of tracks that carry no lyrics
-	// yet and that the sweep selects, each with the title, artist, album, and duration
+	// yet, or a provider's to be matched again, and that the sweep selects, each with the title, artist, album, and duration
 	// a lyrics provider keys on.
 	ItemsNeedingLyrics(ctx context.Context, opts model.EnrichQueueOptions, afterID int64, limit int, ids []int64) ([]model.EnrichTarget, error)
 	// ArtistsNeedingArtBackfill returns the next keyset page of artists with a half of
@@ -154,7 +154,7 @@ type Store interface {
 	ApplyAlbumFacts(ctx context.Context, in model.AlbumFacts) error
 	ApplyBookEnrichment(ctx context.Context, in model.BookEnrichment) error
 	// ApplyLyricsEnrichment attaches a track's resolved lyrics, only when it has none
-	// (fill-when-empty), and records the per-recording enrichment marker, settled by
+	// (fill-when-empty) or a provider's to be matched again, and records the per-recording enrichment marker, settled by
 	// Incomplete and Unasked as ApplyItemFields settles its own.
 	ApplyLyricsEnrichment(ctx context.Context, in model.LyricsEnrichment) error
 
@@ -2266,7 +2266,7 @@ func (s *Service) enrichLyrics(ctx context.Context, st *runState, t model.Enrich
 		break
 	}
 	sf = sf.among(got == nil)
-	in := model.LyricsEnrichment{ItemID: t.ID, PID: t.PID, Matched: got != nil, Lyrics: got, Provider: provider,
+	in := model.LyricsEnrichment{ItemID: t.ID, PID: t.PID, Matched: got != nil, Lyrics: got, Provider: provider, DurationSec: t.DurationSec,
 		Incomplete: st.owes(sf), Unasked: sf.unasked,
 	}
 	if err := s.store.ApplyLyricsEnrichment(ctx, in); err != nil {

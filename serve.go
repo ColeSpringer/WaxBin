@@ -359,6 +359,13 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			}
 			return nil, l.SetLyrics(ctx, model.PID(p.ItemPID), p.Lyrics, lock.By(p.LockBy.Attribution()), p.Force)
 		},
+		proxy.MethodSetTrim: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			p, err := decodeParams[proxy.SetTrimParams](raw)
+			if err != nil {
+				return nil, err
+			}
+			return nil, l.SetTrim(ctx, model.PID(p.ItemPID), p.StartMS, p.EndMS)
+		},
 		proxy.MethodSetChapters: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			p, err := decodeParams[proxy.SetChaptersParams](raw)
 			if err != nil {

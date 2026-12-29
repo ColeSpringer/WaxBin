@@ -45,7 +45,8 @@ const ExportFormat = "waxbin-export"
 // Version 10 adds the title spelling and a track's album and album-artist spellings,
 // additive again.
 // Version 11 adds what archived an archived item, additive again.
-// Version 12 adds a track's medium and its release group's original date, additive again.
+// Version 12 adds a track's medium, its release group's original date and its trim, additive
+// again.
 const ExportVersion = 12
 
 // Manifest is the versioned header of a logical export.
@@ -126,6 +127,10 @@ type ItemExport struct {
 	// album or artist id here would denormalize entity identity into every row.
 	MBID string `json:"mbid,omitempty"`
 	ISRC string `json:"isrc,omitempty"`
+	// Where a trimmed track starts and ends inside its file, in milliseconds, an absent end
+	// being the file's. The positions of its play states are on the file's clock.
+	TrimStartMS int64 `json:"trimStartMs,omitempty"`
+	TrimEndMS   int64 `json:"trimEndMs,omitempty"`
 
 	// Source is the acquisition source type and nothing else: not the url, the
 	// provider-native id, the provider, the timestamp, or the lock. Those belong to the
@@ -162,7 +167,7 @@ type CreditExport struct {
 type PlayStateExport struct {
 	UserPID          string `json:"userPid"`
 	ItemPID          string `json:"itemPid"`
-	PositionMS       int64  `json:"positionMs,omitempty"`
+	PositionMS       int64  `json:"positionMs,omitempty"` // in the item's file, whatever its trim
 	Played           bool   `json:"played,omitempty"`
 	Finished         bool   `json:"finished,omitempty"`
 	PlayCount        int    `json:"playCount,omitempty"`
@@ -211,6 +216,9 @@ func BuildSnapshot(schemaVersion int, createdAt int64, libs []*model.Library, it
 			MBID: it.MBID, ISRC: it.ISRC,
 			TitleSort: it.TitleSort, ArtistSort: it.ArtistSort, AlbumSort: it.AlbumSort, AlbumArtistSort: it.AlbumArtistSort,
 			ComposerSort: it.ComposerSort, AuthorSort: it.AuthorSort,
+		}
+		if it.Trimmed {
+			ie.TrimStartMS, ie.TrimEndMS = it.StartMS, it.EndMS
 		}
 		if it.Source != model.SourceLocal {
 			ie.Source = string(it.Source)

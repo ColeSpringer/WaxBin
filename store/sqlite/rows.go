@@ -58,14 +58,14 @@ const itemSubJoins = `
 	LEFT JOIN file f ON f.id = pf.file_id`
 
 // itemEffectiveDurationExpr is the playable duration of one item, in milliseconds,
-// given its primary item_file edge (alias pf) and backing file (alias f). A virtual
-// track carved from a shared single-file rip by a .cue sheet plays only its window
-// [start_frames, end_frames) within the file, so its duration is that window; every
-// other item plays the whole file. It is reused verbatim by the item read view, the
-// duration_ms query field, the maintained rollups, db verify's rollup-drift checks,
-// and the library stats total, so display, filter, and aggregates can never
-// disagree. Every one of those sites already binds the pf and f aliases it depends
-// on.
+// given its track row (alias t), primary item_file edge (alias pf) and backing file
+// (alias f). A virtual track carved from a shared single-file rip by a .cue sheet plays
+// only its window [start_frames, end_frames) within the file, so its duration is that
+// window, and a trimmed track (trimApplies) plays its trim; every other item plays the
+// whole file. It is reused verbatim by the item read view, the duration_ms query field,
+// the maintained rollups, db verify's rollup-drift checks, and the library stats total,
+// so display, filter, and aggregates can never disagree. itemFileDurationExpr is the same
+// without the trim, for what is said of the file.
 //
 // The window is stored in CD frames and the file's duration in milliseconds, so both
 // branches convert to milliseconds here. The frame delta converts as a unit:
@@ -84,16 +84,21 @@ const itemSubJoins = `
 // end_frames and f.duration_ms NULL) still yields NULL, since scalar MAX returns NULL
 // when any argument is NULL, so it is skipped in a SUM and COALESCEd in the view,
 // exactly as before.
-const itemEffectiveDurationExpr = `CASE WHEN pf.start_frames IS NOT NULL ` +
-	`THEN MAX(0, COALESCE((pf.end_frames - pf.start_frames) * 1000 / 75, ` +
-	`f.duration_ms - pf.start_frames * 1000 / 75)) ` +
-	`ELSE f.duration_ms END`
+const (
+	itemEffectiveDurationExpr = itemWindowDurationArm + `WHEN t.trim_essence = f.essence_hash ` +
+		`THEN MAX(0, COALESCE(NULLIF(t.trim_end_ms, 0), f.duration_ms) - t.trim_start_ms) ` +
+		`ELSE f.duration_ms END`
+	itemFileDurationExpr  = itemWindowDurationArm + `ELSE f.duration_ms END`
+	itemWindowDurationArm = `CASE WHEN pf.start_frames IS NOT NULL ` +
+		`THEN MAX(0, COALESCE((pf.end_frames - pf.start_frames) * 1000 / 75, ` +
+		`f.duration_ms - pf.start_frames * 1000 / 75)) `
+)
 
 // itemDurationJoins and itemDurationExpr read an item's (pi) duration as its view does:
 // a book's timeline total, else its primary edge's effective duration.
 const (
 	itemDurationJoins = ` LEFT JOIN item_file pf ON pf.item_id = pi.id AND pf.role = 'primary'
-	LEFT JOIN file f ON f.id = pf.file_id LEFT JOIN book bk ON bk.item_id = pi.id`
+	LEFT JOIN file f ON f.id = pf.file_id LEFT JOIN track t ON t.item_id = pi.id LEFT JOIN book bk ON bk.item_id = pi.id`
 	itemDurationExpr = `COALESCE(bk.total_duration_ms, ` + itemEffectiveDurationExpr + `)`
 )
 
@@ -105,8 +110,8 @@ const (
 // kinds that lack them, and the podcast columns (season, pub_date with its precision, and the
 // episode's own and its show's explicit flags) are empty otherwise. The duration is the
 // book's denormalized total_duration_ms (the sum of its parts), then the item's
-// effective duration (a virtual track's window, else the primary file's whole
-// duration for a downloaded episode or a track), then the feed-declared episode
+// effective duration (a virtual track's window or a track's trim, else the primary file's
+// whole duration for a downloaded episode or a track), then the feed-declared episode
 // duration (an undownloaded episode). The trailing pf.start_frames/pf.end_frames
 // expose a virtual track's offset window, and f.sample_rate rides along beside the
 // container and codec so a consumer can convert that window to samples.
@@ -142,7 +147,8 @@ const (
 // this machine's noise), nor does a book's edition (631 -> 641 us over 3). The archive
 // reason, last, probes the trash only for an item the trash archived, and a page reads in
 // the same 600 us with it as with the plain column (602 and 615 us medians over 5
-// interleaved runs). The tax also falls on readers that never want the column, since every
+// interleaved runs). A track's trim and its file's length are read off the same rows.
+// The tax also falls on readers that never want the column, since every
 // splicer of this list pays it: the playback queue, share's resolve ladders, portable's
 // identity selects, and port's export, which discards the library pid outright.
 //
@@ -182,7 +188,8 @@ const itemViewCols = `pi.pid, pi.kind, pi.state, pi.title,
 	COALESCE((SELECT vapm.mbid FROM artist vapm WHERE vapm.id = ` + itemArtistIDExpr + `),''),
 	COALESCE((SELECT vaapm.mbid FROM artist vaapm WHERE vaapm.id = ` + itemAlbumArtistIDExpr + `),''),
 	t.bpm, bk.track_total, f.size, f.bitrate, pi.created_at, pi.title_sort, COALESCE(t.album_sort,''),
-	COALESCE(t.album_artist_sort,''), COALESCE(t.media,''), COALESCE(rg.original_date,''), ` + archiveReasonExpr
+	COALESCE(t.album_artist_sort,''), COALESCE(t.media,''), COALESCE(rg.original_date,''), ` + archiveReasonExpr + `,
+	CASE WHEN ` + trimApplies + ` THEN t.trim_start_ms END, t.trim_end_ms, f.duration_ms`
 
 const itemSelect = `SELECT ` + itemViewCols + itemJoins
 
@@ -217,6 +224,7 @@ type itemViewNulls struct {
 	podcastExplicit                     sql.NullInt64
 	sampleRate, fileSize, bitrate       sql.NullInt64
 	startFrames, endFrames              sql.NullInt64
+	trimStart, trimEnd, fileDur         sql.NullInt64
 	fpid, fdisp, container, codec       sql.NullString
 	artistPID, albumArtistPID, albumPID sql.NullString
 	releaseGroupPID, podcastPID         sql.NullString
@@ -240,6 +248,7 @@ func itemViewDests(v *model.ItemView, n *itemViewNulls) []any {
 		&v.MBID, &v.ISRC, &v.AlbumMBID, &v.ReleaseGroupMBID, &v.ArtistMBID, &v.AlbumArtistMBID,
 		&n.bpm, &n.partTotal, &n.fileSize, &n.bitrate, &v.CreatedAt, &v.TitleSort, &v.AlbumSort,
 		&v.AlbumArtistSort, &v.Media, &v.OriginalDate, &v.ArchiveReason,
+		&n.trimStart, &n.trimEnd, &n.fileDur,
 	}
 }
 
@@ -279,6 +288,11 @@ func (n *itemViewNulls) apply(v *model.ItemView) {
 	v.EndFrames = n.endFrames.Int64
 	v.StartMS = model.FramesToMS(n.startFrames.Int64)
 	v.EndMS = model.FramesToMS(n.endFrames.Int64)
+	v.FileDurationMS = v.DurationMS
+	if n.trimStart.Valid {
+		v.Trimmed, v.StartMS, v.EndMS = true, n.trimStart.Int64, n.trimEnd.Int64
+		v.FileDurationMS = n.fileDur.Int64
+	}
 }
 
 func scanItemView(sc rowScanner) (*model.ItemView, error) {
@@ -844,7 +858,7 @@ func linkPrimaryFile(ctx context.Context, tx *sql.Tx, itemID, fileID int64) ([]i
 		itemID, fileID); err != nil {
 		return nil, err
 	}
-	return prev, nil
+	return prev, settleClockTx(ctx, tx, itemID)
 }
 
 // linkVirtualTrackFile attaches the shared file to a virtual-track item as its

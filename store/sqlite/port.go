@@ -106,7 +106,8 @@ func (s *Store) BackupTo(ctx context.Context, dest string) error {
 }
 
 // AllPlayStates returns every user's playback state with user and item pids, for
-// the logical export. It is ordered for a stable export.
+// the logical export. It is ordered for a stable export, and its positions are as stored, on
+// the clock of each item's file.
 func (s *Store) AllPlayStates(ctx context.Context) ([]model.PlayState, error) {
 	const op = "store.AllPlayStates"
 	rows, err := s.rdb().QueryContext(ctx, `

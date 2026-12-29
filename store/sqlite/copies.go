@@ -925,6 +925,9 @@ func reconcileOrphansTx(ctx context.Context, tx *sql.Tx, orphans []int64, dep de
 			if err := foldItemIntoTx(ctx, tx, oid, dep.into, dep.file, dep.lost[oid].window(), dep.preserveLocks, &batch); err != nil {
 				return orphaned{}, err
 			}
+			if err := foldTrimTx(ctx, tx, oid, dep.into); err != nil {
+				return orphaned{}, err
+			}
 		}
 		opid, err := deleteItemCascade(ctx, tx, oid, &batch)
 		if err != nil {
@@ -1097,7 +1100,7 @@ func bestAlternateTx(ctx context.Context, tx *sql.Tx, itemID int64, keep func(al
 // promoteTx gives an alternate the role and position of the edge it replaces and
 // re-diagnoses the item's copies against it: a whole-file item through
 // refreshCopyDiagnosticsTx, a rip track file by file, since a rip file can be one track's
-// primary and another's alternate.
+// primary and another's alternate. The new primary can start or end a track's trim.
 func promoteTx(ctx context.Context, tx *sql.Tx, itemID int64, c *altCandidate, role string, position int) (*model.PromotedFile, error) {
 	if _, err := tx.ExecContext(ctx, "UPDATE item_file SET role = ?, position = ? WHERE item_id = ? AND file_id = ? AND role = 'alternate'",
 		role, position, itemID, c.fileID); err != nil {
@@ -1117,6 +1120,9 @@ func promoteTx(ctx context.Context, tx *sql.Tx, itemID int64, c *altCandidate, r
 			}
 		}
 	} else if err := refreshCopyDiagnosticsTx(ctx, tx, itemID); err != nil {
+		return nil, err
+	}
+	if err := settleClockTx(ctx, tx, itemID); err != nil {
 		return nil, err
 	}
 	return &model.PromotedFile{FilePID: c.pid, LibraryID: c.libraryID, Path: c.path}, nil

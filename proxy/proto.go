@@ -51,7 +51,7 @@ import (
 // can lock carries lockBy, whose lock it is: an older server would drop either and record
 // somebody else's; lock_entity and unlock_entity are added methods. On 29 edit_fields,
 // edit_many_fields and the entries of edit_batch carry album, which an older server would drop and
-// then file the track by its names.
+// then file the track by its names; set_trim is an added method.
 const ProtocolVersion = 29
 
 // ReasonUnknownMethod is a server's refusal of a method it does not have, which is how a
@@ -75,6 +75,7 @@ const (
 	MethodSetCreditsBatch   = "set_credits_batch"
 	MethodSetLyrics         = "set_lyrics"
 	MethodSetChapters       = "set_chapters"
+	MethodSetTrim           = "set_trim"
 	MethodSetItemArt        = "set_item_art"
 	MethodSetEntityArt      = "set_entity_art"
 	MethodSetArtLock        = "set_art_lock"
@@ -379,6 +380,14 @@ type SetCreditsBatchResult struct {
 	Edited            []ItemCreditsEdit             `json:"edited,omitempty"`
 	Skipped           []ItemCreditsEdit             `json:"skipped,omitempty"`
 	WriteBackFailures map[string][]WriteBackFailure `json:"writeBackFailures,omitempty"`
+}
+
+// SetTrimParams is the set_trim request payload, in milliseconds of the item's file. An end of 0
+// is the file's, and both 0 take the trim off.
+type SetTrimParams struct {
+	ItemPID string `json:"itemPid"`
+	StartMS int64  `json:"startMs"`
+	EndMS   int64  `json:"endMs"`
 }
 
 // SetLyricsParams is the set_lyrics request payload. A nil Lyrics clears the row.

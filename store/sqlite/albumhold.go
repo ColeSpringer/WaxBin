@@ -298,7 +298,8 @@ func putOnAlbumTx(ctx context.Context, tx *sql.Tx, log logger, itemID, albumID i
 	if err := affected.watchAlbum(ctx, tx, albumID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE track SET album_id = ?, album_held = 1, held_own_id = ?, held_key = '', ids_off = 0 WHERE item_id = ?", albumID, own, itemID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE track SET held_at = CASE WHEN album_held = 1 AND album_id = ?1 THEN held_at ELSE ?4 END,
+		album_id = ?1, album_held = 1, held_own_id = ?2, held_key = '', ids_off = 0 WHERE item_id = ?3`, albumID, own, itemID, nowNS()); err != nil {
 		return err
 	}
 	if prior.Int64 != albumID {

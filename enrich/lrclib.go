@@ -45,7 +45,7 @@ type lrclibResponse struct {
 // writes a marker that suppresses the track until a forced re-run, a first, duration-
 // keyed attempt that 404s is retried by name alone. The retry stays on /api/get, so it
 // still requires an exact title/artist(/album) match (the same song under a different
-// length yields the same lyrics) rather than falling back to a fuzzy search that could
+// length yields the same lyrics, their times being its own: Lyrics.ByName) rather than falling back to a fuzzy search that could
 // adopt a cover or remix.
 func (l *lrclib) Enrich(ctx context.Context, req Request) (*Candidate, error) {
 	if req.Type != TargetRecording {
@@ -67,8 +67,10 @@ func (l *lrclib) Enrich(ctx context.Context, req Request) (*Candidate, error) {
 		return q
 	}
 
+	byName := req.DurationSec <= 0
 	out, err := l.get(ctx, params(true))
-	if waxerr.Is(err, waxerr.CodeNotFound) && req.DurationSec > 0 {
+	if waxerr.Is(err, waxerr.CodeNotFound) && !byName {
+		byName = true
 		out, err = l.get(ctx, params(false)) // duration drift: retry by name alone
 	}
 	if err != nil {
@@ -80,7 +82,7 @@ func (l *lrclib) Enrich(ctx context.Context, req Request) (*Candidate, error) {
 	if out.Instrumental {
 		return nil, nil
 	}
-	ly := &model.Lyrics{Source: model.SourceEnrichment, Provider: ProviderLRCLIB}
+	ly := &model.Lyrics{Source: model.SourceEnrichment, Provider: ProviderLRCLIB, ByName: byName}
 	if synced := parseLRC(out.SyncedLyrics); len(synced) > 0 {
 		ly.Synced = synced
 	}

@@ -638,12 +638,12 @@ func seedReplacedTx(ctx context.Context, tx *sql.Tx, was *scanPrior, itemID int6
 		}
 	}
 	if lyrics {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO lyrics(item_id, source, provider, synced, unsynced, lines, updated_at)
-			SELECT ?, source, provider, synced, unsynced, lines, updated_at FROM lyrics WHERE item_id = ?`, itemID, was.itemID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO lyrics(item_id, source, provider, synced, unsynced, lines, by_name, updated_at)
+			SELECT ?, source, provider, synced, unsynced, lines, by_name, updated_at FROM lyrics WHERE item_id = ?`, itemID, was.itemID); err != nil {
 			return err
 		}
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE track SET album_id = o.album_id, album_held = 1, held_own_id = o.held_own_id, held_key = o.held_key
+	_, err := tx.ExecContext(ctx, `UPDATE track SET album_id = o.album_id, album_held = 1, held_own_id = o.held_own_id, held_key = o.held_key, held_at = o.held_at
 		FROM track o WHERE track.item_id = ? AND o.item_id = ? AND o.album_held = 1 AND o.album_id IS NOT NULL`, itemID, was.itemID)
 	return err
 }

@@ -264,7 +264,7 @@ func writeM3U8(op string, w io.Writer, pids []model.PID, byPID map[model.PID]*mo
 			res.Skipped = append(res.Skipped, pid)
 			continue
 		}
-		fmt.Fprintf(bw, "#EXTINF:%d,%s\n", it.DurationMS/1000, m3uMeta(it.Artist, it.Title))
+		fmt.Fprintf(bw, "#EXTINF:%d,%s\n", it.FileDurationMS/1000, m3uMeta(it.Artist, it.Title))
 		fmt.Fprintln(bw, it.DisplayPath)
 		res.Written++
 	}
@@ -500,7 +500,7 @@ func (e m3uEntry) pick(items []*model.ItemView, several bool) *model.ItemView {
 	if len(named) > 1 && e.seconds >= 0 {
 		var timed []*model.ItemView
 		for _, it := range named {
-			if d := it.DurationMS/1000 - int64(e.seconds); d >= -1 && d <= 1 {
+			if d := it.FileDurationMS/1000 - int64(e.seconds); d >= -1 && d <= 1 {
 				timed = append(timed, it)
 			}
 		}

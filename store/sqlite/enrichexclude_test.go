@@ -363,12 +363,13 @@ func TestCoverageLeavesOutTheTracksARuleNames(t *testing.T) {
 		ItemID:  int64(scalarQueryInt(t, db, "SELECT id FROM playable_item WHERE title = 'Song'")),
 		PID:     model.PID(scalarQueryStr(t, db, "SELECT pid FROM playable_item WHERE title = 'Song'")),
 		Matched: true, Provider: "lrclib", Lyrics: &model.Lyrics{Source: model.SourceEnrichment, Provider: "lrclib", Unsynced: "la la"},
+		DurationSec: 200,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.ApplyLyricsEnrichment(ctx, model.LyricsEnrichment{
 		ItemID: int64(scalarQueryInt(t, db, "SELECT id FROM playable_item WHERE title = 'Bonus'")),
-		PID:    model.PID(scalarQueryStr(t, db, "SELECT pid FROM playable_item WHERE title = 'Bonus'")),
+		PID:    model.PID(scalarQueryStr(t, db, "SELECT pid FROM playable_item WHERE title = 'Bonus'")), DurationSec: 200,
 	}); err != nil {
 		t.Fatal(err)
 	}

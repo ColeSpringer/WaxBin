@@ -391,6 +391,11 @@ func rekindItemForFileTx(ctx context.Context, tx *sql.Tx, fileID int64, kind mod
 		!errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
+	if from == string(model.KindTrack) {
+		if err := endTrimTx(ctx, tx, itemID); err != nil {
+			return 0, err
+		}
+	}
 	keepField := `field IN ('genre', 'year', 'art', 'acquisition') OR field LIKE 'tag.%' OR field LIKE 'art.%'`
 	keepOwed := `tag_key IN ('genre', 'year', 'art', 'acquisition') OR tag_key LIKE 'tag.%'`
 	// Leaving a book takes its chapters and assignments, entering one a track's lyrics.

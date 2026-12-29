@@ -189,18 +189,25 @@ type itemView struct {
 	// missing end runs to the end of it. Both tracks are complete descriptions rather
 	// than truncated ones.
 	//
-	// Branch on virtual, never on whether a bound is present. virtual is itself
-	// omitempty, so a whole-file item omits it along with all four bounds; that
-	// absence, not the missing offsets, is what says "no window".
+	// trimmed marks a track that plays from startMs to endMs of a file it has to itself, and
+	// fileDurationMs is then that file's length, beside the trim's in durationMs. It has no
+	// frame pair.
+	//
+	// Branch on virtual and trimmed, never on whether a bound is present. Both are
+	// themselves omitempty, so a whole-file item omits them along with all four bounds;
+	// that absence, not the missing offsets, is what says "no window".
 	Virtual     bool  `json:"virtual,omitempty"`
 	StartFrames int64 `json:"startFrames,omitempty"`
 	EndFrames   int64 `json:"endFrames,omitempty"`
 	StartMS     int64 `json:"startMs,omitempty"`
 	EndMS       int64 `json:"endMs,omitempty"`
+
+	Trimmed        bool  `json:"trimmed,omitempty"`
+	FileDurationMS int64 `json:"fileDurationMs,omitempty"`
 }
 
 func toItemView(v *model.ItemView) itemView {
-	return itemView{
+	out := itemView{
 		PID: string(v.PID), Kind: string(v.Kind), State: string(v.State), ArchiveReason: string(v.ArchiveReason),
 		Title: v.Title, Artist: v.Artist, AlbumArtist: v.AlbumArtist, Album: v.Album, Track: v.TrackNo,
 		TrackTotal: v.TrackTotal, Disc: v.DiscNo, DiscTotal: v.DiscTotal, Year: v.Year, Genre: v.Genre,
@@ -217,8 +224,12 @@ func toItemView(v *model.ItemView) itemView {
 		DurationMS: v.DurationMS, CreatedAt: v.CreatedAt, Codec: v.Codec, Container: v.Container,
 		SampleRate: v.SampleRate, Bitrate: v.Bitrate, FileSize: v.FileSize, Path: v.DisplayPath, FilePID: string(v.FilePID),
 		Virtual: v.Virtual, StartFrames: v.StartFrames, EndFrames: v.EndFrames,
-		StartMS: v.StartMS, EndMS: v.EndMS,
+		StartMS: v.StartMS, EndMS: v.EndMS, Trimmed: v.Trimmed,
 	}
+	if v.Trimmed {
+		out.FileDurationMS = v.FileDurationMS
+	}
+	return out
 }
 
 func itemViews(items []*model.ItemView) []itemView {

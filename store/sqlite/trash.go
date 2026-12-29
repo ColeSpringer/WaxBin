@@ -214,6 +214,9 @@ func (b *detachBatch) detachTx(ctx context.Context, tx *sql.Tx, fileID int64) (*
 		if err := dropPriorAssignedTx(ctx, tx, "", d.essence.String); err != nil {
 			return nil, err
 		}
+		if err := dropTrimOfTx(ctx, tx, itemIDs, d.essence.String, d.since); err != nil {
+			return nil, err
+		}
 	}
 	for _, iid := range itemIDs {
 		has, err := itemHasAnyFile(ctx, tx, iid)
@@ -316,7 +319,8 @@ func (b *detachBatch) settleTx(ctx context.Context, tx *sql.Tx) error {
 
 // forgetImportTx takes from an item what it was given since its file came in, for one its host
 // takes back as never imported: the values edited or looked up and their locks, its lyrics,
-// covers and origin, and the hold of an album somebody put it on. What it had from before that,
+// covers and origin, and the hold of an album somebody put it on (its trim goes with the audio it was
+// set on, dropTrimOfTx). What it had from before that,
 // deleted once and brought back, stays, as its plays, stars and list places do. The columns
 // follow the tags when the audio is imported again.
 func forgetImportTx(ctx context.Context, tx *sql.Tx, itemID, since int64) error {
@@ -331,7 +335,7 @@ func forgetImportTx(ctx context.Context, tx *sql.Tx, itemID, since int64) error 
 			return err
 		}
 	}
-	_, err := tx.ExecContext(ctx, "UPDATE track SET album_held = 0, held_own_id = '', held_key = '', ids_off = 0 WHERE item_id = ? AND album_held = 1", itemID)
+	_, err := tx.ExecContext(ctx, "UPDATE track SET album_held = 0, held_own_id = '', held_key = '', ids_off = 0 WHERE item_id = ? AND album_held = 1 AND held_at >= ?", itemID, since)
 	return err
 }
 

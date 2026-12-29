@@ -189,6 +189,13 @@ func (m *mutator) SetLyrics(ctx context.Context, pid model.PID, ly *model.Lyrics
 	return m.lib.SetLyrics(ctx, pid, ly, lock, force)
 }
 
+func (m *mutator) SetTrim(ctx context.Context, pid model.PID, startMS, endMS int64) error {
+	if m.px != nil {
+		return m.px.SetTrim(ctx, pid, startMS, endMS)
+	}
+	return m.lib.SetTrim(ctx, pid, startMS, endMS)
+}
+
 func (m *mutator) SetChapters(ctx context.Context, pid model.PID, chapters []model.Chapter, lock model.LockWrite, force bool) error {
 	if m.px != nil {
 		return m.px.SetChapters(ctx, pid, chapters, lock, force)

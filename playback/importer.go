@@ -22,7 +22,9 @@ import (
 // LastPlayedNS as asOf (the play lands in history in order, and the flags with it),
 // and only a record that says it was not goes through SetPlayed with PlayedChangedNS.
 // PositionMS goes through Checkpoint with LastPlayedNS, so an imported resume point
-// sits where its time puts it on the in-progress list. The engine treats a 0 stamp
+// sits where its time puts it on the in-progress list. It is a place in the whole file, which is
+// how Checkpoint reads one from before the track was trimmed (Library.SetTrim); from a later one
+// the adapter takes ItemView.StartMS off. The engine treats a 0 stamp
 // (the seam's "unknown" value) as no recorded time, stamping at server-now and
 // ordering against nothing, so an adapter can pass every record's stamp straight
 // through without special-casing the unknown ones. A per-play listening history

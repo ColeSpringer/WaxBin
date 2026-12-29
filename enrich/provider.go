@@ -285,7 +285,8 @@ type Candidate struct {
 	Publisher string
 
 	// Recording fields. Synced lines may come in any order: the catalog stores them in
-	// time order (model.NormalizeSyncedLines).
+	// time order (model.NormalizeSyncedLines). They answer for Request.DurationSec unless they
+	// say they were found by name alone (Lyrics.ByName).
 	Lyrics *model.Lyrics
 
 	// Fields carries scalar values keyed by the metadata vocabulary
