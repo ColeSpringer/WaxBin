@@ -271,20 +271,20 @@ func TestAYearGivenBackFindsADayWrittenOrShared(t *testing.T) {
 		EnrichFunc: func(context.Context, enrich.Request) (*enrich.Candidate, error) {
 			return &enrich.Candidate{Fields: map[string]string{"year": "1937-09-21"}}, nil
 		}}
-	lib, err := openSeeded(t, ctx, waxbin.Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"), WriteEnrichmentTags: true,
+	shelf, err := openSeeded(t, ctx, waxbin.Options{DBPath: filepath.Join(t.TempDir(), "catalog.db"), WriteEnrichmentTags: true,
 		Roots: []config.Root{{Path: root, Mode: model.ModeManaged, Profile: "waxbin-native"}}, EnrichmentProviders: []enrich.Provider{books}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = lib.Close() })
-	scanLib(t, ctx, lib)
-	if _, err := lib.Enrich(ctx, waxbin.EnrichOptions{}); err != nil {
+	t.Cleanup(func() { _ = shelf.Close() })
+	scanLib(t, ctx, shelf)
+	if _, err := shelf.Enrich(ctx, waxbin.EnrichOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := rawTag(t, ctx, path, "RECORDINGDATE"); !slices.Equal(got, []string{"1937-09-21"}) {
 		t.Fatalf("the pass dated the file %q; the test's premise is gone", got)
 	}
-	there(lib, itemPIDByTitle(t, ctx, lib, "The Hobbit"), "a book the pass wrote", "1937-09-21")
+	there(shelf, itemPIDByTitle(t, ctx, shelf, "The Hobbit"), "a book the pass wrote", "1937-09-21")
 
 	root = t.TempDir()
 	rip := filepath.Join(root, "Rip", "album.flac")
