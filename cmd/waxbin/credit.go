@@ -30,9 +30,11 @@ func newCreditCmd(g *globals) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "credit <pid> [--role <role> --name <name> ...]",
 		Short: "View or set an item's contributor credits",
-		Long: "Without --role, lists an item's contributors across every role. With --role, " +
+		Long: "Without --role, lists an item's contributors across every role, as its file names " +
+			"them or an edit does. With --role, " +
 			"replaces that role's contributors with the given --name values (repeatable; none " +
-			"clears the role). A credit records user provenance and, by default, locks the " +
+			"clears the role). A performer is named with what they play, as the list shows it: " +
+			"\"Ann (guitar)\". A credit records user provenance and, by default, locks the " +
 			"credit.<role> field; an artist, album_artist, composer, author or narrator credit shares " +
 			"that lock with the field it fills. A track's album goes where its album_artist credit says, " +
 			"or the first of its artist credit when it names no album artist (Various Artists for a " +
@@ -290,7 +292,7 @@ func listCredits(cmd *cobra.Command, g *globals, pid model.PID) error {
 	tw := tabwriter.NewWriter(out(cmd), 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "ROLE\tNAME\tARTIST")
 	for _, c := range credits {
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", c.Role, c.Name, c.ArtistPID)
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", c.Role, c.Credited(), c.ArtistPID)
 	}
 	return tw.Flush()
 }
@@ -326,18 +328,20 @@ func setCredits(cmd *cobra.Command, g *globals, pid model.PID, role model.Contri
 	}{pid, string(role), stored, skipped, !skipped}, text)
 }
 
-// creditView is the JSON shape for a contributor.
+// creditView is the JSON shape for a contributor. A composer the catalog has no artist of has no
+// artistPid.
 type creditView struct {
-	Role      string `json:"role"`
-	Name      string `json:"name"`
-	ArtistPID string `json:"artistPid"`
-	Position  int    `json:"position"`
+	Role        string `json:"role"`
+	Name        string `json:"name"`
+	Instruments string `json:"instruments,omitempty"`
+	ArtistPID   string `json:"artistPid,omitempty"`
+	Position    int    `json:"position"`
 }
 
 func creditViews(cs []model.Contributor) []creditView {
 	out := make([]creditView, len(cs))
 	for i, c := range cs {
-		out[i] = creditView{Role: string(c.Role), Name: c.Name, ArtistPID: string(c.ArtistPID), Position: c.Position}
+		out[i] = creditView{Role: string(c.Role), Name: c.Name, Instruments: c.Instruments, ArtistPID: string(c.ArtistPID), Position: c.Position}
 	}
 	return out
 }

@@ -61,10 +61,24 @@ const (
 // artist entity, so authors and narrators get the same dedup, sort keys, and
 // browse machinery as performers.
 type Contributor struct {
+	// ArtistPID is empty for a composer the catalog has no artist of, since a scan keeps
+	// composers as text (CreditRoles). Name is then as the file spells it.
 	ArtistPID PID
 	Name      string
 	Role      ContributorRole
 	Position  int
+	// Instruments is what a performer played or sang on the track, "guitar, lead vocals", empty
+	// where the credit does not say and for every other role.
+	Instruments string
+}
+
+// Credited is the contributor as a credit edit names one: a performer with what they play,
+// "Ann (guitar, lead vocals)".
+func (c Contributor) Credited() string {
+	if c.Instruments == "" {
+		return c.Name
+	}
+	return c.Name + " (" + c.Instruments + ")"
 }
 
 // Chapter is a navigation point within a book. It carries two coordinate systems:

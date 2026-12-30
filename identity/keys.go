@@ -240,6 +240,165 @@ func SplitCredits(s string) []string {
 	return out
 }
 
+// CrewNames is the people the values of a role's tag name, a producer's or a lyricist's: a value
+// each where the file states several, else one value taken apart. Each is named once and one that
+// names nobody (NameKey) left out.
+//
+// One value is parted at its semicolons, or where it has none at its slashes, which are how an
+// ID3v2.3 tag lists several, or at its commas where those can only be a list's (commaNames). It is
+// not at an ampersand as SplitCredits does: each name makes an artist, and "Jimmy Jam & Terry Lewis"
+// is the one MusicBrainz has. What stands in brackets is part of a name ("Ann (vocals/keys)"). A value
+// that is one of artists, whom the song is by, is that one: "AC/DC" produced themselves.
+func CrewNames(values []string, artists ...string) []string {
+	if len(values) == 1 {
+		one := values[0]
+		own := func(credited string) bool {
+			name, _ := SplitPerformer(credited)
+			key := NameKey(name)
+			return slices.ContainsFunc(artists, func(a string) bool { return NameKey(a) == key })
+		}
+		if !own(one) {
+			if values = splitOutsideBrackets(one, ";"); len(values) == 1 {
+				values = splitOutsideBrackets(one, "/")
+			}
+			if len(values) == 1 {
+				values = commaNames(one, own)
+			}
+		}
+	}
+	var out []string
+	seen := make(map[string]bool, len(values))
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if key := NameKey(v); key != "" && !seen[key] {
+			seen[key] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// commaNames parts a list of names joined with commas, as beets wrote lyricists, arrangers and
+// remixers until 2.9, and gives s back whole where it can be one name: "Lennon, John", "Tyler, The
+// Creator", "Harry Connick, Jr.", "Crosby, Stills, Nash & Young". It is a list where it names
+// somebody the song is by (own), where each part has two words or more, or where there are three
+// parts or more, one of two words and the last joined to nobody.
+func commaNames(s string, own func(string) bool) []string {
+	var parts []string
+	for _, p := range splitOutsideBrackets(s, ",") {
+		if key := NameKey(p); len(parts) > 0 && (!strings.HasPrefix(p, " ") || key == "jr" || key == "sr") {
+			parts[len(parts)-1] += "," + p
+		} else {
+			parts = append(parts, p)
+		}
+	}
+	var names []string
+	list, long := false, 0
+	for i := 0; i < len(parts); {
+		end := len(parts) // of the longest name of the song's own that starts here, commas and all
+		for end > i+1 && !own(strings.Join(parts[i:end], ",")) {
+			end--
+		}
+		name := strings.TrimSpace(strings.Join(parts[i:end], ","))
+		list = list || own(name)
+		if len(strings.Fields(name)) > 1 {
+			long++
+		}
+		names, i = append(names, name), end
+	}
+	joined := strings.Fields(strings.ToLower(names[len(names)-1]))
+	if list || long == len(names) ||
+		len(names) > 2 && long > 0 && !slices.Contains(joined, "&") && !slices.Contains(joined, "and") {
+		return names
+	}
+	return []string{s}
+}
+
+// Performers is a performer credit's names, which say what each one played, "Ann (guitar)", with
+// somebody named for several instruments named once for all of them, "Ann (guitar, lead vocals)",
+// where they were named first.
+func Performers(credited []string) []string {
+	type performer struct{ name, instruments string }
+	var out []performer
+	at := map[string]int{}
+	for _, c := range credited {
+		name, instruments := SplitPerformer(c)
+		key := NameKey(name)
+		i, named := at[key]
+		if !named {
+			i = len(out)
+			at[key], out = i, append(out, performer{name: name})
+		}
+		out[i].instruments = AddInstruments(out[i].instruments, instruments)
+	}
+	names := make([]string, len(out))
+	for i, p := range out {
+		names[i] = JoinPerformer(p.name, p.instruments)
+	}
+	return names
+}
+
+// SplitPerformer takes a performer apart into the name and what the brackets at its end say they
+// played or sang, "" for none. An instrument can have brackets of its own ("drums (drum set)").
+func SplitPerformer(s string) (name, instruments string) {
+	s = strings.TrimSpace(s)
+	for open, shut := range bracketPairs(s) {
+		if s[open] == '(' && shut == len(s)-1 {
+			name, instruments = strings.TrimSpace(s[:open]), AddInstruments("", s[open+1:shut])
+		}
+	}
+	if NameKey(name) == "" || instruments == "" {
+		return s, ""
+	}
+	return name, instruments
+}
+
+// JoinPerformer is the performer SplitPerformer takes apart.
+func JoinPerformer(name, instruments string) string {
+	if instruments == "" {
+		return name
+	}
+	return name + " (" + instruments + ")"
+}
+
+// AddInstruments is what somebody plays who is said to play held and more, each once.
+func AddInstruments(held, more string) string {
+	out := Instruments(held)
+	for _, m := range Instruments(more) {
+		if !slices.ContainsFunc(out, func(h string) bool { return strings.EqualFold(h, m) }) {
+			out = append(out, m)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// Instruments is each of the instruments a performer is said to play.
+func Instruments(text string) []string {
+	var out []string
+	for _, i := range splitOutsideBrackets(text, ",;") {
+		if i = strings.TrimSpace(i); i != "" {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// splitOutsideBrackets splits s at each of marks that stands in no closed pair of brackets.
+func splitOutsideBrackets(s, marks string) []string {
+	pairs := bracketPairs(s)
+	var out []string
+	from, shut := 0, 0
+	for i, r := range s {
+		if end, opens := pairs[i]; opens {
+			shut = max(shut, end)
+		}
+		if i >= shut && strings.ContainsRune(marks, r) {
+			out, from = append(out, s[from:i]), i+utf8.RuneLen(r)
+		}
+	}
+	return append(out, s[from:])
+}
+
 // JoinCredits is the display the catalog stores beside a split credit's contributor
 // rows: the names joined with ", ", so a column names exactly the people linked. A
 // comma is not a separator SplitCredits knows, so the display does not split back; an edit

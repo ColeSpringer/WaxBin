@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // mp3BitrateIndex is the MPEG-1 Layer III header's index of each bit rate in kb/s.
@@ -159,6 +160,32 @@ func BuildMP3FromSpec(s MP3Spec) []byte {
 		byte((size >> 7) & 0x7f), byte(size & 0x7f)}
 	out = append(out, frames...)
 	return append(out, audio...)
+}
+
+// ListFrame is one ID3v2 text frame with its values, a NUL between them: the people of a TIPL, a
+// TMCL or an ID3v2.3 IPLS by turns with what each did, or a TXXX's description and its value.
+type ListFrame struct {
+	ID     string
+	Values []string
+}
+
+// BuildMP3Lists builds an MP3 of audio with an ID3v2.3 or 2.4 tag of frames, as Picard writes one.
+func BuildMP3Lists(version byte, audio []byte, frames ...ListFrame) []byte {
+	syncsafe := func(n int) []byte {
+		return []byte{byte((n >> 21) & 0x7f), byte((n >> 14) & 0x7f), byte((n >> 7) & 0x7f), byte(n & 0x7f)}
+	}
+	encoding, size := byte(0x03), syncsafe // UTF-8
+	if version == 3 {
+		encoding, size = 0, func(n int) []byte { return binary.BigEndian.AppendUint32(nil, uint32(n)) }
+	}
+	var body []byte
+	for _, f := range frames {
+		text := append([]byte{encoding}, strings.Join(f.Values, "\x00")...)
+		body = append(append(append(body, f.ID...), size(len(text))...), 0, 0)
+		body = append(body, text...)
+	}
+	out := append([]byte{'I', 'D', '3', version, 0, 0}, syncsafe(len(body))...)
+	return append(append(out, body...), audio...)
 }
 
 // id3v23TextFrame builds a UTF-8 text frame (ID3v2.3 uses a plain big-endian

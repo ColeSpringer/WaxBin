@@ -120,23 +120,22 @@ func TestScanPrefersARepeatedArtistFrameOverSplitting(t *testing.T) {
 	}
 }
 
-// TestRescanReplacesOnlyTheArtistRoleOnATrack is the highest-value test here: it
-// catches a copy of the book path's wholesale contributor delete. A track's other
-// music credits have no scan-side input, so a rescan that cleared them would destroy
-// a curated producer list on every content change.
-func TestRescanReplacesOnlyTheArtistRoleOnATrack(t *testing.T) {
+// TestARetagOfTheArtistLeavesALockedProducer catches a copy of the book path's wholesale
+// contributor delete: a content change re-derives the artist credit, and a producer somebody
+// set and locked stays, though the file names none.
+func TestARetagOfTheArtistLeavesALockedProducer(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	ctx := context.Background()
 	spec := trackSpec{
 		path: "/lib/a/1.flac", essence: "e1", content: "c1", title: "Song",
 		artist: "Jay-Z feat. Alicia Keys", artists: []string{"Jay-Z", "Alicia Keys"},
-		albumArt: "Jay-Z", album: "Album", durationMS: 100,
+		albumArt: "Jay-Z", album: "Album", durationMS: 100, preserveLocks: true,
 	}
 	res := putTrack(t, st, lib.ID, spec)
 
 	if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleProducer,
-		[]string{"Rick Rubin"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
+		[]string{"Rick Rubin"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
 		t.Fatalf("set producer: %v", err)
 	}
 

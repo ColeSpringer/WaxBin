@@ -525,14 +525,8 @@ func TestForcedRescanClearsCatalogOnlyComposerCredit(t *testing.T) {
 	if got := trackColumn(t, st, pid, "composer"); got != "Disk Composer" {
 		t.Fatalf("track.composer = %q, want Disk Composer", got)
 	}
-	credits, err := st.ItemCredits(ctx, pid)
-	if err != nil {
-		t.Fatalf("credits: %v", err)
-	}
-	for _, c := range credits {
-		if c.Role == model.RoleComposer {
-			t.Fatalf("composer credit %q survived the re-derive: %+v", c.Name, credits)
-		}
+	if got := composerCredits(t, st, pid); len(got) != 0 {
+		t.Fatalf("composer credit %q survived the re-derive", got)
 	}
 	if n := provenanceRows(t, st, pid, "credit.composer"); n != 0 {
 		t.Fatalf("credit.composer provenance rows = %d, want 0", n)
@@ -1596,6 +1590,11 @@ func TestItemTagKeysAreTheOnesWritten(t *testing.T) {
 	for _, f := range scanFields {
 		if want, ok := meta.TagKeyForField(f); ok && itemTagKey(f, false) != want {
 			t.Errorf("a track's %s is under %s, want %s", f, itemTagKey(f, false), want)
+		}
+	}
+	for _, r := range model.CreditRoles() {
+		if want, ok := meta.RoleTagKey(r); !ok || itemTagKey(model.CreditField(r), false) != want {
+			t.Errorf("a track's %s credit is under %s, want %s", r, itemTagKey(model.CreditField(r), false), want)
 		}
 	}
 	for _, f := range append([]string{"title", "title_sort"}, bookScanFields...) {

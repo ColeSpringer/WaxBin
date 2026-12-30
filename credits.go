@@ -40,21 +40,25 @@ func (o CreditEditOptions) Attribution() model.Attribution {
 	return model.Attribution{Source: o.Source, Provider: o.Provider}
 }
 
-// Credits returns an item's contributors across every role.
+// Credits returns an item's contributors across every role, in role then credited order. A scan
+// reads each role of a track from the tag its file states it in (meta.RoleTagKey), and until
+// somebody sets the credit it has no provenance (FieldProvenance), which is the file's word. A
+// composer the catalog has no artist of has no ArtistPID, since a scan keeps composers as text.
 func (l *Library) Credits(ctx context.Context, itemPID model.PID) ([]model.Contributor, error) {
 	return l.store.ItemCredits(ctx, itemPID)
 }
 
-// SetCredits replaces the contributors of one role on an item (music roles on a
-// track, book roles on a book), recording opts.Source (empty means a user edit) and
-// opts.Lock on the credit.<role> field. With opts.WriteBack it also mirrors the credit into the
-// backing file's on-disk tag: a track's music role, or a book's author/narrator across
-// its parts. A book translator/editor credit has no round-trippable tag and is
-// refused (returned as a *WriteBackError) while the catalog edit stands. It returns the
-// number of contributor names actually stored (after trimming blanks and de-duplicating
-// by artist), so a caller does not report a wipe (an unresolvable name that cleared the
-// role) as a set. It also reports whether opts.SkipLocked skipped a locked credit instead
-// of setting it; a skipped edit stores nothing, so nothing is written back either.
+// SetCredits replaces the contributors of one role on an item (music roles on a track, book roles
+// on a book). A performer is named with what they play, "Ann (guitar)", as
+// model.Contributor.Credited gives one, and one named alone is credited with no instrument, so the
+// credits an item has can be set again as they are. It records opts.Source (empty means a user edit) and opts.Lock on the credit.<role> field. With
+// opts.WriteBack it also mirrors the credit into the backing file's on-disk tag: a track's music
+// role, or a book's author/narrator across its parts. A book translator/editor credit has no
+// round-trippable tag and is refused (returned as a *WriteBackError) while the catalog edit stands.
+// It returns the number of contributor names actually stored (after trimming blanks and
+// de-duplicating by artist), so a caller does not report a wipe (an unresolvable name that cleared
+// the role) as a set. It also reports whether opts.SkipLocked skipped a locked credit instead of
+// setting it; a skipped edit stores nothing, so nothing is written back either.
 func (l *Library) SetCredits(ctx context.Context, itemPID model.PID, role model.ContributorRole, names []string, opts CreditEditOptions) (int, bool, error) {
 	stored, skipped, err := l.store.SetItemCredits(ctx, itemPID, role, names, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
 	if err != nil {

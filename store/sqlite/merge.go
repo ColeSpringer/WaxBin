@@ -694,6 +694,9 @@ func repointArtist(ctx context.Context, tx *sql.Tx, sid, lid int64, keepName boo
 		AND name IN (SELECT name FROM artist_alias WHERE artist_id = ? AND source = '')`, sid, lid); err != nil {
 		return 0, err
 	}
+	if err := mergeInstrumentsTx(ctx, tx, sid, lid); err != nil {
+		return 0, err
+	}
 	// Dedup-sensitive re-points: OR IGNORE keeps the survivor's existing row when a
 	// (item,role,artist)/(artist,name)/(src,dst,kind) collision occurs; the loser's
 	// leftover collided rows cascade away on the loser DELETE.

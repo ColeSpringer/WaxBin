@@ -1858,6 +1858,8 @@ func TrackFromTags(tags model.Tags) model.Track {
 		AlbumArtistSort:  tags.AlbumArtistSort,
 		Composer:         tags.Composer,
 		ComposerSort:     tags.ComposerSort,
+		Credits:          tags.Credits,
+		CreditText:       tags.CreditText,
 		Comment:          tags.Comment,
 		TrackNo:          tags.TrackNo,
 		TrackTotal:       tags.TrackTotal,

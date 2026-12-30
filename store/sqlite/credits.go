@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -89,20 +90,25 @@ func (s *Store) SetItemCredits(ctx context.Context, itemPID model.PID, role mode
 // album artist, and goes where a credit of that role says at once, as it does for an edit of
 // the field. An album all of whose tracks go keeps its pid, together or one after another.
 //
+// A performer is named with what they play, "Ann (guitar)", as Contributor.Credited gives one, and
+// one named alone is credited with no instrument.
+//
 // Entries are identified by the (item, role) pair: one item may take an author entry
 // and a narrator entry in the same batch, but naming the same pair twice is CodeInvalid.
 // A role that does not apply to an item's kind is CodeInvalid; a locked credit role is
 // CodeLocked unless force is set, or is skipped and reported when skipLocked is set.
 //
-// The batch runs the entity rename pre-pass ahead of the rewrites, so an artist whose
-// every reference the batch moves is renamed in place (keeping its pid, hand curation,
-// star, and the art a hand set) instead of being left behind while a fresh row takes its
-// credits. The batch says who the items are credited to, not that the old name is another
-// name of the new one, so the artist keeps no alias of the old name and gives up an id
-// nobody set by hand. An entry naming several people renames onto the first of them and
-// forks the rest, the same rule the scalar edit path follows; when that first name's key
-// is already taken the old entity merges into the incumbent instead, the same taken-key
-// rule a rename follows everywhere, and leaves its identity behind (mergeEntityTx).
+// The batch runs the entity rename pre-pass ahead of the rewrites, so an artist whose every
+// reference the batch moves is renamed in place (keeping its pid, hand curation, star, and
+// the art a hand set) instead of being left behind while a fresh row takes its credits.
+// Being a lyricist or a producer, of those items or of others, does not keep an artist from it,
+// and such a credit the batch leaves alone goes on naming whom it did. The batch says who
+// the items are credited to, not that the old name is another name of the new one, so the
+// artist keeps no alias of the old name and gives up an id nobody set by hand. An entry
+// naming several people renames onto the first of them and forks the rest, the same rule the
+// scalar edit path follows; when that first name's key is already taken the old entity
+// merges into the incumbent instead, the same taken-key rule a rename follows everywhere
+// (renameArtistTx), and leaves its identity behind (mergeEntityTx).
 //
 // A rename on a role with no round-trippable tag (a book translator or editor) is
 // durable through the credit lock alone: no write-back can mirror it, so an unlocked
@@ -278,39 +284,22 @@ func applyItemCreditsTx(ctx context.Context, tx *sql.Tx, e creditEntry, before c
 	for _, aid := range prior {
 		affected.artists[aid] = true
 	}
-	if _, err := tx.ExecContext(ctx,
-		"DELETE FROM item_contributor WHERE item_id=? AND role=?", e.itemID, string(e.role)); err != nil {
-		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
-	}
+	// Two spellings of one artist (or an exact repeat) are one row, so the stored name list,
+	// denorm column, and provenance value do not double-count.
+	people, resolved, err := creditPeopleTx(ctx, tx, e.role, e.clean, affected)
 	var firstID int64
-	seen := make(map[int64]bool, len(e.clean))
-	resolved := make([]string, 0, len(e.clean))
-	for _, name := range e.clean {
-		aid, err := resolveArtist(ctx, tx, name, "", affected)
-		if err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	for i, p := range people {
+		affected.artists[p.artistID] = true
+		firstID = cmp.Or(firstID, p.artistID)
+		if err == nil && !isCrewRole(e.role) {
+			err = spellCrewTx(ctx, tx, p.artistID, resolved[i], affected)
 		}
-		if aid == 0 {
-			continue
-		}
-		affected.artists[aid] = true
-		// De-duplicate by resolved artist: two spellings of one artist (or an exact
-		// repeat) collapse to one item_contributor row (PK includes artist_id), so the
-		// stored name list, denorm column, and provenance value must not double-count.
-		if seen[aid] {
-			continue
-		}
-		seen[aid] = true
-		if firstID == 0 {
-			firstID = aid
-		}
-		// position is the credited order (0, 1, 2, ...) with no gaps for dropped names.
-		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO item_contributor(item_id, artist_id, role, position) VALUES (?,?,?,?)",
-			e.itemID, aid, string(e.role), len(resolved)); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-		resolved = append(resolved, name)
+	}
+	if err == nil {
+		err = writeCreditTx(ctx, tx, e.itemID, e.role, people)
+	}
+	if err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 
 	// Keep the denormalized column in step for the roles that carry one, then rebuild
@@ -387,11 +376,12 @@ func creditStatesTx(ctx context.Context, tx *sql.Tx, entries []creditEntry) ([]c
 // is filed under the credit, its album artist or the artist of a track naming none, and filed
 // is how it is filed with it.
 type creditState struct {
-	ids     []int64
-	names   []string
-	display string
-	files   bool
-	filed   filing
+	ids        []int64
+	names      []string
+	performers bool // each name says what the performer plays
+	display    string
+	files      bool
+	filed      filing
 }
 
 // moved reports whether the credit changed between two states, by its artists and display,
@@ -411,10 +401,10 @@ func (c creditState) same(names []string) bool {
 }
 
 // roleCredit reads the artists an item credits in one role, in order, as a credit state with
-// no display.
+// no display. A performer's name says what they play.
 func roleCredit(ctx context.Context, q queryer, itemID int64, role model.ContributorRole) (creditState, error) {
-	var st creditState
-	rows, err := q.QueryContext(ctx, `SELECT ic.artist_id, a.name FROM item_contributor ic
+	st := creditState{performers: role == model.RolePerformer}
+	rows, err := q.QueryContext(ctx, `SELECT ic.artist_id, a.name, ic.instruments FROM item_contributor ic
 		JOIN artist a ON a.id = ic.artist_id WHERE ic.item_id = ? AND ic.role = ? ORDER BY ic.position`,
 		itemID, string(role))
 	if err != nil {
@@ -423,11 +413,11 @@ func roleCredit(ctx context.Context, q queryer, itemID int64, role model.Contrib
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
-		var name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var name, instruments string
+		if err := rows.Scan(&id, &name, &instruments); err != nil {
 			return st, err
 		}
-		st.ids, st.names = append(st.ids, id), append(st.names, name)
+		st.ids, st.names = append(st.ids, id), append(st.names, identity.JoinPerformer(name, instruments))
 	}
 	return st, rows.Err()
 }
@@ -782,29 +772,57 @@ func contributorArtistIDsForRole(ctx context.Context, tx *sql.Tx, itemID int64, 
 	return out, rows.Err()
 }
 
+// creditsSelect reads the credits of the items whose playable_item pi meets where, its value bound
+// twice, in item, role, then credited order. A credit reads through the artist entity, so each
+// carries the artist's pid. The composers a scan read are text (track_composer): each is the artist
+// the catalog files the name under, or the name alone where it has none.
+func creditsSelect(where string) string {
+	return `SELECT pi.id AS item, pi.pid, a.pid, a.name, ic.role AS role, ic.position AS position, ic.instruments
+		FROM item_contributor ic JOIN artist a ON a.id = ic.artist_id JOIN playable_item pi ON pi.id = ic.item_id
+		WHERE ` + where + `
+		UNION ALL
+		SELECT pi.id, pi.pid, COALESCE(a.pid, ''), COALESCE(a.name, tc.name), 'composer', tc.position, ''
+		FROM track_composer tc JOIN playable_item pi ON pi.id = tc.item_id LEFT JOIN artist a ON a.id = ` + findArtist("tc.match_key") + `
+		WHERE ` + where + ` AND NOT EXISTS (SELECT 1 FROM item_contributor ic WHERE ic.item_id = tc.item_id AND ic.role = 'composer')
+		ORDER BY item, role, position`
+}
+
+// eachCredit hands each the rows of creditsSelect, an artist two names of a composer text file under
+// once.
+func eachCredit(ctx context.Context, q queryer, stmt string, args []any, each func(item model.PID, c model.Contributor) error) error {
+	var last model.PID
+	var composers []model.PID
+	return queryEach(ctx, q, stmt, args, func(scan func(...any) error) error {
+		var id int64
+		var item model.PID
+		var c model.Contributor
+		if err := scan(&id, &item, &c.ArtistPID, &c.Name, &c.Role, &c.Position, &c.Instruments); err != nil {
+			return err
+		}
+		if item != last {
+			last, composers = item, composers[:0]
+		}
+		if c.Role == model.RoleComposer && c.ArtistPID != "" {
+			if slices.Contains(composers, c.ArtistPID) {
+				return nil
+			}
+			composers = append(composers, c.ArtistPID)
+		}
+		return each(item, c)
+	})
+}
+
 // ItemCredits returns an item's contributors across every role, in role then credited
-// order. It reads through the artist entity so each credit carries the artist's pid.
+// order.
 func (s *Store) ItemCredits(ctx context.Context, itemPID model.PID) ([]model.Contributor, error) {
 	const op = "store.ItemCredits"
-	rows, err := s.rdb().QueryContext(ctx, `SELECT a.pid, a.name, ic.role, ic.position
-		FROM item_contributor ic
-		JOIN artist a ON a.id = ic.artist_id
-		JOIN playable_item pi ON pi.id = ic.item_id
-		WHERE pi.pid = ? ORDER BY ic.role, ic.position`, string(itemPID))
+	var out []model.Contributor
+	err := eachCredit(ctx, s.rdb(), creditsSelect("pi.pid = ?"), []any{string(itemPID), string(itemPID)}, func(_ model.PID, c model.Contributor) error {
+		out = append(out, c)
+		return nil
+	})
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	defer rows.Close()
-	var out []model.Contributor
-	for rows.Next() {
-		var c model.Contributor
-		var pid, role string
-		if err := rows.Scan(&pid, &c.Name, &role, &c.Position); err != nil {
-			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-		c.ArtistPID = model.PID(pid)
-		c.Role = model.ContributorRole(role)
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	return out, nil
 }

@@ -78,12 +78,12 @@ import (
 // rather than WaxBin's absolute path, and mbz_recording_id maps to recording_mbid, since
 // WaxBin's mbid carries a book's release id beside a track's recording.
 //
-// artist, albumartist, composer and genre are not rows of Navidrome's static table,
-// since it registers its role and tag names at start (AddRoles, AddTagNames). A rule on one
-// is asked of each artist, composer or genre of a song on both sides, though a substring of a
-// credit is looked for in its text here too ("feat."). A song that states no album
-// artist has one for both: Various Artists on a compilation, else its artist, the first of several
-// here and each of them in Navidrome.
+// artist, albumartist, composer, genre and the roles behind a song, conductor through djmixer, are
+// not rows of Navidrome's static table, since it registers its role and tag names at start
+// (AddRoles, AddTagNames). A rule on one is asked of each artist, composer or genre of a song on
+// both sides, though a substring of a credit is looked for in its text here too ("feat."). A song
+// that states no album artist has one for both: Various Artists on a compilation, else its artist,
+// the first of several here and each of them in Navidrome.
 //
 // year is the year the work first came out: Navidrome takes a song's year from its original date
 // where the file states one and no release date, and from its date otherwise. That is
@@ -94,18 +94,28 @@ import (
 //
 // The near-misses are refused on purpose. originalyear, originaldate, releaseyear and releasedate
 // are 0 or empty where a file states no such date, and WaxBin's original_year and original_date let
-// the item's own stand in there. hascoverart is an embedded-art flag where WaxBin's has_art
-// counts a folder cover too; datemodified moves on catalog writes where Navidrome's does
-// not; filetype and codec are a suffix against a container and two codec vocabularies;
-// missing is a file flag against WaxBin's state text; the artist and release-track mbz_* ids
-// have no bound alias (see the artist MBID note in store/sqlite/fields.go); explicitstatus is
-// a text status against WaxBin's episode-only 0/1 probe.
+// the item's own stand in there. hascoverart is an embedded-art flag where WaxBin's has_art counts
+// a folder cover too; datemodified moves on catalog writes where Navidrome's does not; filetype and
+// codec are a suffix against a container and two codec vocabularies; missing is a file flag against
+// WaxBin's state text; director is a role WaxBin has none for, and its writer has no name of its
+// own there, being among the composers; the artist and release-track mbz_* ids have no bound alias
+// (see the artist MBID note in store/sqlite/fields.go); explicitstatus is a text status against
+// WaxBin's episode-only 0/1 probe.
 var nspFieldToWB = map[string]string{
 	"title":                "title",
 	"album":                "album",
 	"artist":               "artist",
 	"albumartist":          "album_artist",
 	"composer":             "composer",
+	"conductor":            "conductor",
+	"lyricist":             "lyricist",
+	"arranger":             "arranger",
+	"producer":             "producer",
+	"engineer":             "engineer",
+	"mixer":                "mixer",
+	"remixer":              "remixer",
+	"djmixer":              "djmixer",
+	"performer":            "performer",
 	"genre":                "genre",
 	"year":                 "original_year",
 	"date":                 "original_date",
@@ -321,6 +331,8 @@ var nspNarrowFields = map[string]struct {
 // text fields COALESCE to an empty string and bpm is read raw.
 var nspPresenceFields = map[string]bool{
 	"album": true, "artist": true, "albumartist": true, "composer": true, "genre": true,
+	"conductor": true, "lyricist": true, "arranger": true, "producer": true, "engineer": true,
+	"mixer": true, "remixer": true, "djmixer": true, "performer": true,
 	"bpm": true, "catalognumber": true,
 	"mbz_recording_id": true, "mbz_album_id": true, "mbz_release_group_id": true,
 }

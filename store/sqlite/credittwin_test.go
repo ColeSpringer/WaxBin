@@ -20,19 +20,15 @@ func provenanceLocked(t *testing.T, st *Store, pid model.PID, field string) int 
 		JOIN playable_item pi ON pi.id = fp.item_id WHERE pi.pid = ? AND fp.field = ?`, string(pid), field)
 }
 
+// composerCredits is the composers a credit somebody set names, less those of a track's text.
 func composerCredits(t *testing.T, st *Store, pid model.PID) []string {
 	t.Helper()
-	credits, err := st.ItemCredits(context.Background(), pid)
+	names, err := queryColumnTx[string](context.Background(), st.rdb(), `SELECT a.name FROM item_contributor ic JOIN artist a ON a.id = ic.artist_id
+		JOIN playable_item pi ON pi.id = ic.item_id WHERE pi.pid = ? AND ic.role = 'composer' ORDER BY ic.position`, string(pid))
 	if err != nil {
 		t.Fatalf("credits: %v", err)
 	}
-	var out []string
-	for _, c := range credits {
-		if c.Role == model.RoleComposer {
-			out = append(out, c.Name)
-		}
-	}
-	return out
+	return names
 }
 
 // TestPlainComposerEditSupersedesTheCredit: a plain composer edit that moves the

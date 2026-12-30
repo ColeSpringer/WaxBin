@@ -2129,10 +2129,10 @@ func TestRenameArtistWriteBackRefusesBookTranslator(t *testing.T) {
 	}
 }
 
-// TestSetCreditsShapesSingleValuedRoles: a two-holder conductor credit lands on disk
-// as one joined value rather than two, so the write reports clean and the typed
-// projection reads both names, while a producer credit keeps one value per holder.
-func TestSetCreditsShapesSingleValuedRoles(t *testing.T) {
+// TestSetCreditsWritesAValueForEachPerson: a two-holder conductor credit lands on disk as two
+// values, as a producer's does, though the tag library calls the key single-valued. A scan reads
+// both, so the write reports clean.
+func TestSetCreditsWritesAValueForEachPerson(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	root := t.TempDir()
@@ -2161,8 +2161,8 @@ func TestSetCreditsShapesSingleValuedRoles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if got, _ := doc.Get(tag.Conductor); len(got) != 1 || got[0] != "Ana Conductor; Ben Conductor" {
-		t.Errorf("CONDUCTOR on disk = %v, want the two names joined", got)
+	if got, _ := doc.Get(tag.Conductor); !slices.Equal(got, conductors) {
+		t.Errorf("CONDUCTOR on disk = %v, want %v", got, conductors)
 	}
 	if got, _ := doc.Get(tag.Producer); len(got) != 2 || got[0] != producers[0] || got[1] != producers[1] {
 		t.Errorf("PRODUCER on disk = %v, want %v", got, producers)

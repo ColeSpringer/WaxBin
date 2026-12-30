@@ -197,10 +197,10 @@ func DerivedSortPairs(kind model.Kind) []DerivedSortPair {
 	return nil
 }
 
-// roleTagKeys maps a contributor role to its canonical WaxLabel tag key for on-disk
-// write-back. What reads it is the write of a track's credit that the item shows in no text of
-// its own (creditShown in credits.go), a producer or a lyricist, and of a composer credit set
-// anew. Every credit an item does show is written as an edit of the field that shows it
+// roleTagKeys maps a contributor role to its canonical WaxLabel tag key, which a scan reads the
+// credit of a producer or a lyricist from (readCredits) and a write-back puts it in. The write is
+// of a track's credit that the item shows in no text of its own (creditShown in credits.go), and
+// of a composer credit set anew. Every credit an item does show is written as an edit of the field that shows it
 // (creditsAsFields): a track's artist and album artist, and a book's author and narrator. A
 // book's translator and editor are refused. The entries nothing reaches stay so that every
 // role with a canonical key is listed.
@@ -229,18 +229,19 @@ func RoleTagKey(role model.ContributorRole) (string, bool) {
 	return k, ok
 }
 
-// CreditTagValues shapes a track credit's names for its on-disk key. A multivalued
-// key (ARTIST, PERFORMER, PRODUCER) takes one value per holder, which is what the key
-// means and what every reader expects. So does ALBUMARTIST, whose values WaxBin reads one
-// by one: joined, they would file the album under the whole text rather than its first
-// artist. Any other single-valued key (CONDUCTOR, REMIXER, NARRATOR) takes the names
-// joined with "; ", the separator identity.SplitCredits splits back apart: the tag
-// library stores several values on such a key faithfully, but its typed projection,
-// WaxBin's own reader included, sees only the first, so two conductors written as two
-// values read back as one. The book path joins every key and leaves the writer to keep
-// apart what a file states apart (keptApart), see the KindBook arm of writeBackItemEdits.
+// CreditTagValues shapes a track credit's names for its on-disk key. A multivalued key
+// (ARTIST, PERFORMER, PRODUCER) takes one value per holder, which is what the key means and
+// what every reader expects. So does ALBUMARTIST, whose values WaxBin reads one by one:
+// joined, they would file the album under the whole text rather than its first artist. Any
+// credit role takes a value for each person too, CONDUCTOR and REMIXER though the tag library
+// calls them single-valued: that is how Picard writes them, and a credit set back to what it
+// was leaves the file as it was. PERFORMER takes one for each instrument somebody plays.
+// NARRATOR takes the names joined with "; ", which the reader splits back apart. The book path
+// joins every key and leaves the writer to keep apart what a file states apart (keptApart), see
+// the KindBook arm of writeBackItemEdits.
 func CreditTagValues(key string, names []string) []string {
-	if k := tag.Key(key); len(names) <= 1 || k.Multivalued() || k == tag.AlbumArtist {
+	k := tag.Key(key)
+	if names = creditTagValues(k, names); len(names) <= 1 || k.Multivalued() || k == tag.AlbumArtist || creditKeys[k] {
 		return names
 	}
 	return []string{strings.Join(names, "; ")}
@@ -571,9 +572,9 @@ func writeWarnings(ws []waxlabel.Warning) []model.TagWriteWarning {
 		for _, k := range w.Keys {
 			e := mw
 			e.Key = string(k)
-			// Several album artists, labels or catalog numbers are read back, whatever other
-			// readers make of them.
-			if w.Code == waxlabel.WarnSingleValuedMulti && (k == tag.AlbumArtist || editionList(k)) {
+			// Several album artists, conductors, labels or catalog numbers are read back, whatever
+			// other readers make of them.
+			if w.Code == waxlabel.WarnSingleValuedMulti && (k == tag.AlbumArtist || editionList(k) || creditKeys[k]) {
 				e.Unrepresented = false
 			}
 			out = append(out, e)
@@ -660,7 +661,10 @@ func namedTags(edits []TagEdit) []string {
 		if e.credited != nil {
 			out = append(out, string(creditTags[e.credited.Field].each))
 		}
-		out = append(out, string(waxlabel.ResolveAlias(tag.Key(e.Key))))
+		k := waxlabel.ResolveAlias(tag.Key(e.Key))
+		if out = append(out, string(k)); secondKeys[k] != "" {
+			out = append(out, string(secondKeys[k]))
+		}
 	}
 	return out
 }
@@ -754,6 +758,14 @@ func applyEdits(edits []TagEdit, o applyOptions, credits *[]model.CreditWrite, k
 			}
 			switch {
 			case e.Fill && len(e.Values) == 0 && len(e.Drop) == 0:
+			case creditKeys[k]:
+				people := e.people
+				if len(people) == 0 {
+					people = creditNamesOf(k, e.Values, artistsIn(doc))
+				}
+				if !slices.Equal(creditNamesOf(k, creditValues(doc, k), artistsIn(doc)), people) {
+					putCredit(doc, k, e.Values, set, clear)
+				}
 			case len(e.people) > 0 && slices.Equal(creditedIn(k, held), e.people):
 			case !e.Book && editionList(k) && len(e.Values) > 0:
 				if model.JoinEditionValues(held) != model.JoinEditionValues(e.Values) {
@@ -908,8 +920,9 @@ func keepAbridged(title, held string) string {
 	return title + " " + marker
 }
 
-// creditedIn is the people a track's file credits in the values held under k, read as a scan
-// reads them: an artist or album artist by a value each, one value and every other role split.
+// creditedIn is the people a track's file credits in the values held under k, an artist credit's or
+// the composer's, read as a scan reads them: an artist or album artist by a value each, one value and
+// a composer's split. creditNamesOf reads every other role's.
 func creditedIn(k tag.Key, held []string) []string {
 	if held = trimAll(held); k != tag.Artist && k != tag.AlbumArtist {
 		return identity.SplitCredits(joinValues(held))

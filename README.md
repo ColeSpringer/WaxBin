@@ -125,9 +125,10 @@ of its own.
 - `waxbin entity <pid> ...` edits a normalized entity's curated fields: a sort-name
   override, release identifiers such as barcode and label, a release group's original
   date, and MusicBrainz IDs.
-- `waxbin credit <pid> ...` curates contributor roles such as composer and performer. A
-  credit and the field it fills (artist, album artist, composer, author, narrator) lock
-  together, and an edit through either one replaces the other.
+- `waxbin credit <pid> ...` lists whom an item's file credits, from its producer to who
+  plays what, and curates each role. A credit and the field it fills (artist, album
+  artist, composer, author, narrator) lock together, and an edit through either one
+  replaces the other.
 - `waxbin tag <pid> --key KEY --value V` sets a **custom tag**: a non-standard frame a
   file carries that WaxBin's typed model does not map, or one you add yourself (repeat
   `--key`, or add `--clear KEY`, to change several in one write).

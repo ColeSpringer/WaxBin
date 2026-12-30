@@ -1261,7 +1261,7 @@ func (l *Library) FindAlbums(ctx context.Context, refs []read.AlbumRef) ([][]mod
 // empty cursor for the first page, the returned Next for each one after. It is the
 // alphabetical index a facet cannot be, since paging a facet would re-run the whole
 // aggregation per page. See read.EntityPage for how its rollup-based counts differ from
-// a facet's bucket counts.
+// a facet's bucket counts, and for the artists it leaves out.
 func (l *Library) EntityPage(ctx context.Context, kind read.EntityKind, cursor read.Cursor, limit int) (*read.EntityPage, error) {
 	return l.store.EntityPage(ctx, kind, cursor, limit)
 }
@@ -2511,9 +2511,11 @@ func (l *Library) EditManyFields(ctx context.Context, itemPIDs []model.PID, edit
 // then mirrors each item's own map into its tags, best-effort, as EditManyFields does;
 // see there for the error contract.
 //
-// An artist the batch moves whole, every reference to it, is renamed in place and keeps its
-// pid and star, or is merged into the artist that holds the new name, which takes its star
-// while its pid goes. The edit says who the items are credited to, so the artist leaves
+// An artist the batch moves whole, every item by them, is renamed in place and keeps their
+// pid and star, or is merged into the artist that holds the new name, which takes the star
+// while the pid goes. Credits for work behind tracks do not count for either: one naming the
+// artist on an item the batch leaves alone goes on naming whom it did, and somebody who holds
+// the new name by such credits alone joins the artist. The edit says who the items are credited to, so the artist leaves
 // behind the id enrichment matched on the name the items left, with what came with it, and
 // keeps no alias of that name; an id a hand set stays on an artist renamed in place. A name
 // merged into the artist before is parted from it too, and a file read later under it is by an
@@ -5682,7 +5684,7 @@ func (l *Library) Export(ctx context.Context, w io.Writer) (*port.Manifest, erro
 	err = l.store.ExportCredits(ctx,
 		func(pid model.PID) bool { return exported[pid] },
 		func(pid model.PID, c model.Contributor) error {
-			creditsByPID[pid] = append(creditsByPID[pid], port.CreditExport{Role: string(c.Role), Name: c.Name})
+			creditsByPID[pid] = append(creditsByPID[pid], port.CreditExport{Role: string(c.Role), Name: c.Name, Instruments: c.Instruments})
 			return nil
 		})
 	if err != nil {

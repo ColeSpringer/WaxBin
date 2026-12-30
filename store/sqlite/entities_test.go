@@ -42,6 +42,7 @@ type trackSpec struct {
 	preserveLocks bool
 	album, genre  string
 	composer      string
+	credits       map[model.ContributorRole][]string // see model.Track.Credits
 	// artistSort and composerSort are the sort spellings the file states (ARTISTSORT,
 	// COMPOSERSORT), empty when it states none, and so are titleSort (TITLESORT),
 	// albumSort (ALBUMSORT) and albumArtistSort (ALBUMARTISTSORT).
@@ -106,7 +107,7 @@ func trackSpecInput(libID int64, s trackSpec) model.PutScannedTrackInput {
 		Track: model.Track{
 			Artist: s.artist, Artists: s.artists, ArtistSort: s.artistSort, Album: s.album,
 			AlbumSort: s.albumSort, AlbumArtist: s.albumArt, AlbumArtists: s.albumArtists, AlbumArtistSort: s.albumArtistSort,
-			Composer: s.composer, ComposerSort: s.composerSort,
+			Composer: s.composer, ComposerSort: s.composerSort, Credits: s.credits,
 			Genre:            s.genre,
 			Genres:           identity.SplitGenres(s.genre),
 			Year:             s.year,

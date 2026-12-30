@@ -235,6 +235,39 @@ func BenchmarkSearchAtScale(b *testing.B) {
 	}
 }
 
+// BenchmarkSearchOfCreditedTracksAtScale is BenchmarkSearchAtScale over tracks that each credit a
+// dozen people for work behind them, as Picard tags a song with the relationships of its recording.
+// A word of the titles keeps as many tracks as a search reads and names none of those people. A name
+// finds the one.
+func BenchmarkSearchOfCreditedTracksAtScale(b *testing.B) {
+	st, lib := benchStore(b)
+	for i := range benchScale {
+		in := benchTrack(lib.ID, i)
+		in.DeferRollups = true
+		in.Track.Credits = map[model.ContributorRole][]string{}
+		for n, role := range []model.ContributorRole{model.RolePerformer, model.RoleProducer, model.RoleEngineer, model.RoleMixer} {
+			for j := range 3 {
+				in.Track.Credits[role] = append(in.Track.Credits[role], fmt.Sprintf("Crew%d Person%d", (i*7+n*31+j*3)%1500, n))
+			}
+		}
+		if _, err := st.PutScannedTrack(context.Background(), in); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if _, err := st.SettleRollups(context.Background()); err != nil {
+		b.Fatal(err)
+	}
+	for _, q := range []string{"track", "crew77", "crew77 person1"} {
+		b.Run(q, func(b *testing.B) {
+			for b.Loop() {
+				if _, err := st.Search(context.Background(), q, read.SearchOptions{Limit: 20}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 // BenchmarkSearchInLibraryAtScale measures a search scoped to a library that finds a few
 // rows, which is what a host granting a reader one library runs on every keystroke. Its
 // cost must not follow the size of the library.

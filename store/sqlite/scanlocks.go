@@ -300,6 +300,9 @@ func overlayStoredTrackTx(ctx context.Context, tx *sql.Tx, log logger, fileID, b
 		return nil, err
 	}
 	prior := &scanPrior{itemID: id, rows: rows}
+	if err := keepWholeCreditsTx(ctx, tx, id, tr); err != nil {
+		return nil, err
+	}
 	locked, fills := partitionStoredRows(rows, preserveLocks)
 	if len(locked) == 0 && len(fills) == 0 {
 		return prior, nil
@@ -382,6 +385,9 @@ func fillRowsHold(fields []string, rows map[string]storedRow, reproduces func(fi
 // artist or composer display included.
 func trackFillHolds(col string, rows map[string]storedRow, curTitle itemTitle, cur model.Track) bool {
 	return fillRowsHold(lockSpellings(col), rows, func(f, value string) bool {
+		if _, ok := creditRoleOf(f); ok {
+			return true // an edit since would have written the row over, and a merge only respells the names
+		}
 		_, ok := rowReproduces(f, value, curTitle, cur)
 		return ok
 	})
@@ -500,6 +506,9 @@ func copyTrackField(tr *model.Track, cur model.Track, field string) {
 		tr.Compilation = cur.Compilation
 	case "media":
 		tr.Media = cur.Media
+	}
+	if role, ok := creditRoleOf(field); ok {
+		*tr = withTrackCredit(*tr, role, cur.Credits[role])
 	}
 }
 

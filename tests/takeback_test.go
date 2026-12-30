@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/colespringer/waxbin"
@@ -452,15 +453,20 @@ func takenBackSong(t *testing.T, before bool) {
 		if err := lib.EditField(ctx, first.ItemPID, "comment", "mine", locked); err != nil {
 			t.Fatal(err)
 		}
+		if _, _, err := lib.SetCredits(ctx, first.ItemPID, model.RoleProducer, []string{"My Producer"}, waxbin.CreditEditOptions{Lock: model.LockOn}); err != nil {
+			t.Fatal(err)
+		}
 		trashOne(t, ctx, lib, first.ItemPID, model.DeletePermanent)
-		origin, kept = "https://example.test/first", 1
+		origin, kept = "https://example.test/first", 2
 	}
 	wrong := importFrom("https://example.test/wrong")
 	if err := lib.EditFields(ctx, wrong.ItemPID, map[string]string{"title": "Wrong", "album": "Wrong Album", "track_no": "4"}, locked); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := lib.SetCredits(ctx, wrong.ItemPID, model.RoleArtist, []string{"Somebody Else"}, waxbin.CreditEditOptions{Lock: model.LockOn}); err != nil {
-		t.Fatal(err)
+	for _, role := range []model.ContributorRole{model.RoleArtist, model.RoleLyricist} {
+		if _, _, err := lib.SetCredits(ctx, wrong.ItemPID, role, []string{"Somebody Else"}, waxbin.CreditEditOptions{Lock: model.LockOn}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := lib.SetLyrics(ctx, wrong.ItemPID, &model.Lyrics{Source: model.SourceEnrichment, Provider: "lrclib", Unsynced: "another song"}, model.LockWrite{Change: model.LockOn}, false); err != nil {
 		t.Fatal(err)
@@ -478,6 +484,13 @@ func takenBackSong(t *testing.T, before bool) {
 	}
 	if ly, err := lib.Lyrics(ctx, again.ItemPID); err == nil && ly.HasContent() {
 		t.Errorf("lyrics = %+v, want those of the wrong song gone", ly)
+	}
+	credits := []string{"artist: Channel"}
+	if before {
+		credits = append(credits, "producer: My Producer")
+	}
+	if got := creditedAs(t, ctx, lib, again.ItemPID); !slices.Equal(got, credits) {
+		t.Errorf("credits = %q, want %q", got, credits)
 	}
 	prov, err := lib.Provenance(ctx, again.ItemPID)
 	if err != nil || len(prov) != kept || kept > 0 && (prov[0].Field != "comment" || !prov[0].Locked) {

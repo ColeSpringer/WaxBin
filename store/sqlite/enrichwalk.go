@@ -51,11 +51,11 @@ func notNamed(rule *query.Compiled, id string) string {
 		AND EXISTS (SELECT 1` + itemJoins + ` WHERE pi.id = xi.id AND (` + rule.Where + `)))`
 }
 
-// phaseWalk returns one phase's walk under opts, scoped to ids when they are not nil, the
-// art backfills asking about slots. Under an exclusion rule the WHERE ends with a term
-// true when a live item the rule does not name holds the entity: a track crediting the artist
-// or an item it contributes to, a track of one of the group's albums or of the album, or the
-// item itself. Last, so the rule is judged on the candidates a page reaches and nothing else.
+// phaseWalk returns one phase's walk under opts, scoped to ids when they are not nil, the art
+// backfills asking about slots. Under an exclusion rule the WHERE ends with a term true when a
+// live item the rule does not name holds the entity: one the artist is by, a track of one of
+// the group's albums or of the album, or the item itself. Last, so the rule is judged on the
+// candidates a page reaches and nothing else.
 //
 // The item walks write +pi.kind to keep the planner off the kind index: read through it,
 // every page sorted the whole kind before taking its hundred.
@@ -75,7 +75,7 @@ func phaseWalk(p model.EnrichPhase, opts model.EnrichQueueOptions, ids []int64, 
 		outside = func(c *query.Compiled) (string, []any) {
 			return `(EXISTS (SELECT 1 FROM track t ` + liveMembers + ` WHERE (t.artist_id = a.id OR t.album_artist_id = a.id)
 		AND ` + notNamed(c, "t.item_id") + `)
-	OR EXISTS (SELECT 1 FROM item_contributor ic ` + liveCredits + ` WHERE ic.artist_id = a.id
+	OR EXISTS (SELECT 1 FROM item_contributor ic ` + liveCredits + ` WHERE ic.artist_id = a.id AND ` + byRole("ic.role") + `
 		AND ` + notNamed(c, "ic.item_id") + `))`, slices.Concat(c.Args, c.Args)
 		}
 	case model.EnrichPhaseReleaseGroup, model.EnrichPhaseGroupArt:

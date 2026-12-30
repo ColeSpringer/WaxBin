@@ -666,6 +666,11 @@ func resolveContributors(ctx context.Context, tx *sql.Tx, itemID int64, b model.
 			if aid == 0 {
 				continue
 			}
+			if !slices.Contains(priorArtists, aid) {
+				if err := spellCrewTx(ctx, tx, aid, name, affected); err != nil {
+					return 0, err
+				}
+			}
 			affected.artists[aid] = true
 			if firstID == 0 {
 				firstID = aid

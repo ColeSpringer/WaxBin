@@ -28,8 +28,8 @@ func newEnrichCmd(g *globals) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "enrich",
 		Short: "Enrich catalog metadata from MusicBrainz and key-free providers",
-		Long: "Runs the resumable enrichment pass: resolves release groups and artists " +
-			"against MusicBrainz (MBID-first), populates the release-group type and, where no " +
+		Long: "Runs the resumable enrichment pass: resolves release groups and the artists " +
+			"items are by against MusicBrainz (MBID-first), populates the release-group type and, where no " +
 			"file states one, its original date, artist " +
 			"aliases/relations, genres for untagged items (merged with community genres from " +
 			"ListenBrainz), release-group cover art from the Cover Art Archive, and lyrics for " +
@@ -83,7 +83,8 @@ func newEnrichCmd(g *globals) *cobra.Command {
 			"targets: a track's artist, album artist, release group, album (its release " +
 			"match, its release's facts, fields and art) and lyrics, a book's contributors and identifiers, or " +
 			"the named artist/release_group/album (an album resolves to itself and to its " +
-			"release group). A scoped run implies --force.\n\n" +
+			"release group). An artist named so can be one only credited behind tracks, a producer " +
+			"say, whom no other pass looks up. A scoped run implies --force.\n\n" +
 			"--force-phase re-asks one phase alone, marker or none: registering a provider " +
 			"after the markers settled is what it is for, since a matched marker never " +
 			"expires and --force re-asks every phase, MusicBrainz identity included. A phase " +

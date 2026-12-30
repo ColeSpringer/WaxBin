@@ -86,6 +86,34 @@ where its writer reads what a file lists.
 it. It does not fail when WaxLabel reads them apart: `splitIDList` then has nothing to do
 and can go.
 
+**Who played what on an MP3 is not under `PERFORMER`.** Picard writes the musicians of a
+track in the ID3v2.4 list made for them, `TMCL`, an instrument and a name by turns, and
+in a FLAC, an Ogg or an APEv2 tag as `PERFORMER`, "Ann (guitar)". WaxLabel gives the
+producers and engineers of the MP3's `TIPL` under `PRODUCER` and `ENGINEER`, and the
+musicians as one run of `TMCL` values ("guitar", "Ann", "drums", "Bob"). An ID3v2.3 tag has
+one list for both, `IPLS`: its production credits are given and its musicians are dropped,
+with nothing to say that the file names any.
+
+Wanted: both lists read and written under `PERFORMER`, as the production credits of the
+same frames are, a value for each instrument.
+
+Shipped workaround: `meta` takes `TMCL` in pairs where a file holds no `PERFORMER`, and
+writes an edit of the performers back into it (`creditValues`, `putCredit`). The musicians
+of an ID3v2.3 tag stay unknown, and performers named by hand go beside them.
+
+`TestCreditsTheTagLibraryLeavesInTheirSecondTag` (`meta/rolecredits_test.go`) fails when
+WaxLabel reads either list.
+
+**An APEv2 `MixArtist` is not `REMIXER`.** That is the item Picard writes a remixer in on a
+Musepack, WavPack or Monkey's Audio file, and WaxLabel gives it as a key of its own.
+
+Wanted: read as `REMIXER`, and written where the file has it.
+
+Shipped workaround: `meta` reads `MIXARTIST` where a file holds no `REMIXER`, and an edit of
+the remixer takes it off the file.
+
+Test: that of the request above.
+
 ## WaxFlow
 
 **Of MP3s joined end to end, the ones with another channel count or sample rate

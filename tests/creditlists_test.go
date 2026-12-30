@@ -138,6 +138,9 @@ func TestARevertedCreditBringsItsListsBack(t *testing.T) {
 		{"two artists the catalog takes for one", "Alpha & Beta", [][]string{{"ARTIST", "Alpha & Beta"}, {"ARTISTS", "Alpha", "Beta"},
 			{"MUSICBRAINZ_ARTISTID", alphaMBID, betaMBID}, {"ALBUMARTIST", "Alpha & Beta"}, {"ALBUMARTISTS", "Alpha", "Beta"},
 			{"MUSICBRAINZ_ALBUMARTISTID", alphaMBID, betaMBID}}, map[string]string{}},
+		{"a singer who wrote and produced it", "Alpha", [][]string{{"ARTIST", "Alpha"}, {"ARTISTS", "Alpha"}, {"MUSICBRAINZ_ARTISTID", alphaMBID},
+			{"ALBUMARTIST", "Alpha"}, {"ALBUMARTISTS", "Alpha"}, {"MUSICBRAINZ_ALBUMARTISTID", alphaMBID}, {"LYRICIST", "Alpha"}, {"PRODUCER", "Alpha", "Beta"}},
+			map[string]string{"Alpha": alphaMBID}},
 	} {
 		for _, file := range []string{"song.mp3", "song.flac", "song.m4a"} {
 			t.Run(c.name+"/"+file, func(t *testing.T) {

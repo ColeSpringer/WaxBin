@@ -507,13 +507,19 @@ func (r *artistRename) replaced(text string) (string, bool) {
 // hold the artist. Somebody credited beside the artist who has the new name already is one
 // with it from then on, and is named once, where the first of the two stood.
 func (r *artistRename) renamedList(c creditState) ([]string, bool) {
-	names, placed := make([]string, 0, len(c.ids)), false
+	names, at, plays := make([]string, 0, len(c.ids)), -1, ""
 	for i, id := range c.ids {
-		switch {
-		case id != r.id && id != r.holder:
+		if id != r.id && id != r.holder {
 			names = append(names, c.names[i])
-		case !placed:
-			names, placed = append(names, r.name), true
+			continue
+		}
+		if at < 0 {
+			at, names = len(names), append(names, r.name)
+		}
+		if c.performers {
+			_, instruments := identity.SplitPerformer(c.names[i])
+			plays = identity.AddInstruments(plays, instruments)
+			names[at] = identity.JoinPerformer(r.name, plays)
 		}
 	}
 	return names, slices.Contains(c.ids, r.id)

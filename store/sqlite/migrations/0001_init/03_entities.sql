@@ -173,15 +173,19 @@ CREATE INDEX item_genre_genre ON item_genre(genre_id);
 
 -- Role-tagged contributor relation: a person (artist entity) credited on an
 -- item with a role, shared by music and audiobooks; position preserves credit
--- order.
+-- order. A scan writes a track's from its tags, but for its composers, which it keeps as
+-- text (track_composer), so a row in that role is one somebody set. instruments is what a
+-- performer played or sang on it ("guitar, lead vocals"), '' where the credit does not say.
 CREATE TABLE item_contributor (
   item_id   INTEGER NOT NULL REFERENCES playable_item(id) ON DELETE CASCADE,
   artist_id INTEGER NOT NULL REFERENCES artist(id) ON DELETE CASCADE,
   role      TEXT    NOT NULL,                     -- music: artist|composer|producer|...; books: author|narrator|translator|editor
   position  INTEGER NOT NULL DEFAULT 0,
+  instruments TEXT  NOT NULL DEFAULT '',
   PRIMARY KEY (item_id, role, artist_id)
 );
-CREATE INDEX item_contributor_artist ON item_contributor(artist_id);
+-- With the role, since a singer who writes and produces their own songs has several rows on each.
+CREATE INDEX item_contributor_artist ON item_contributor(artist_id, role);
 
 -- The keys merges retired, each naming the entity it folded into, so a scan of a file
 -- still carrying a merged spelling resolves to the survivor rather than minting the loser

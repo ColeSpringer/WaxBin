@@ -289,9 +289,10 @@ func TestNameRulePlans(t *testing.T) {
 	fm, _ := fieldMapFor(query.EntityItems)
 	for field, seeks := range map[string][]string{
 		"genre":        {"genre_match (facet=? AND match_key=?)", "item_genre_genre (genre_id=?)"},
-		"artist":       {"item_contributor_artist (artist_id=?)", "podcast_title_joined_key (title_joined_key=?)", "episode_podcast (podcast_id=?)"},
-		"album_artist": {"item_contributor_artist (artist_id=?)", "track_album_artist_id (album_artist_id=?)", "podcast_title_joined_key (title_joined_key=?)"},
+		"artist":       {"item_contributor_artist (artist_id=? AND role=?)", "podcast_title_joined_key (title_joined_key=?)", "episode_podcast (podcast_id=?)"},
+		"album_artist": {"item_contributor_artist (artist_id=? AND role=?)", "track_album_artist_id (album_artist_id=?)", "podcast_title_joined_key (title_joined_key=?)"},
 		"composer":     {"track_composer_key (match_key=?)"},
+		"producer":     {"item_contributor_artist (artist_id=? AND role=?)"},
 	} {
 		for _, q := range []query.Query{
 			query.New(query.EntityItems).Where(field, query.OpIs, "Queen feat. David Bowie").Build(),

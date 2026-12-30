@@ -69,7 +69,8 @@ func newEntityListCmd(g *globals) *cobra.Command {
 		Short: "List a kind's entities in collation order, one page at a time",
 		Long: "Enumerates every entity of one kind in collation order (sort key, then pid), " +
 			"a page at a time. Pass the printed next cursor back as --cursor for the following " +
-			"page. Each row is the same summary `entity info` prints for a single pid.\n\n" +
+			"page. Each row is the same summary `entity info` prints for a single pid. An artist the " +
+			"catalog has nothing by, a producer or a lyricist say, is not listed.\n\n" +
 			"Entity types: " + entityKindList() + ".\n\n" +
 			"Counts come from the maintained rollups, which are track-based for artist and " +
 			"release group, so an artist's item count can differ from the artist facet's " +

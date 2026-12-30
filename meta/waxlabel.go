@@ -417,6 +417,7 @@ func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 	if at.Bitrate > 0 {
 		t.Bitrate = at.Bitrate / 1000 // bits/sec -> kbps for display
 	}
+	readCredits(&t, doc)
 	t.Custom = customTagsFromDoc(doc)
 	return t
 }
@@ -620,21 +621,16 @@ func parseAcquiredAt(s string) int64 {
 // an identity miss, orphaning the old item's PID, play state, ratings, and
 // provenance. The invariant this preserves is that the fallback fills display and
 // entity fields only, and never changes an item's kind or identity key.
-var legacyFallbackKeys = map[tag.Key]bool{
-	tag.Title:       true,
-	tag.Artist:      true,
-	tag.Album:       true,
-	tag.AlbumArtist: true,
-	tag.Composer:    true,
-	tag.Genre:       true,
-	tag.Comment:     true,
-
-	tag.RecordingDate: true,
-	tag.TrackNumber:   true,
-	tag.TrackTotal:    true,
-	tag.DiscNumber:    true,
-	tag.DiscTotal:     true,
-}
+var legacyFallbackKeys = func() map[tag.Key]bool {
+	out := maps.Clone(creditKeys)
+	for _, k := range []tag.Key{
+		tag.Title, tag.Artist, tag.Album, tag.AlbumArtist, tag.Composer, tag.Genre, tag.Comment,
+		tag.RecordingDate, tag.TrackNumber, tag.TrackTotal, tag.DiscNumber, tag.DiscTotal,
+	} {
+		out[k] = true
+	}
+	return out
+}()
 
 // legacyFamilyRank orders legacy containers when more than one supplies the same
 // legacy-only key: APEv2 > ID3v2 > Lyrics3 > ID3v1. ID3v1 ranks last because its
@@ -764,6 +760,12 @@ func applyLegacyFallback(t *model.Tags, doc *waxlabel.Document) []tag.Key {
 	}
 	if t.Composer == "" {
 		t.Composer = joinValues(allVals(tag.Composer))
+	}
+	for _, role := range model.CreditRoles() {
+		if len(t.Credits[role]) == 0 {
+			k := tag.Key(roleTagKeys[role])
+			addCredit(t, role, allVals(k), append(slices.Clone(t.Artists), t.AlbumArtists...))
+		}
 	}
 	if t.Comment == "" {
 		t.Comment = firstVal(tag.Comment)

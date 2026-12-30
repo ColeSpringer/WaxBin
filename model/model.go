@@ -199,15 +199,21 @@ type Track struct {
 	AlbumArtistSort string
 	Composer        string
 	ComposerSort    string
-	Comment         string
-	TrackNo         int
-	TrackTotal      int
-	DiscNo          int
-	DiscTotal       int
-	Year            int
-	Date            string   // the release date Year is of (DateOf), a year, a month or a day
-	Genre           string   // joined display of Genres (the denormalized column)
-	Genres          []string // individual genres, resolved into item_genre links
+	// Credits are the names under each role no field of the track shows (CreditRoles), a
+	// performer's with what they play ("Ann (guitar)"). A role that credits nobody is left out.
+	Credits map[ContributorRole][]string
+	// CreditText is the one value a file gives a credit read as several names ("Lennon/McCartney").
+	// The item keeps it as one name where somebody credited it so.
+	CreditText map[ContributorRole]string
+	Comment    string
+	TrackNo    int
+	TrackTotal int
+	DiscNo     int
+	DiscTotal  int
+	Year       int
+	Date       string   // the release date Year is of (DateOf), a year, a month or a day
+	Genre      string   // joined display of Genres (the denormalized column)
+	Genres     []string // individual genres, resolved into item_genre links
 	// Artists is the credit list someone stated: a repeated ARTIST frame, or a curated
 	// credit. Empty means Artist is the whole credit and the store splits it. A stated
 	// list is taken verbatim; only a split one can be overruled by a tagged artist id.
@@ -272,6 +278,8 @@ type Tags struct {
 	AlbumArtist string
 	Album       string
 	Composer    string
+	Credits     map[ContributorRole][]string // see Track.Credits
+	CreditText  map[ContributorRole]string   // see Track.CreditText
 	Comment     string
 	TrackNo     int
 	TrackTotal  int

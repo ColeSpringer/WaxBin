@@ -355,7 +355,7 @@ func TestSearchTracksBringEveryCredit(t *testing.T) {
 	putTrack(t, st, lib.ID, trackSpec{path: "/lib/3.flac", essence: "e3", content: "c3",
 		title: "Guest Spot", artist: "Visiting Singer", albumArt: "Resident Band", album: "Residency"})
 	// An arranger's role sorts ahead of the artist role, and the album artist is read with
-	// the item, yet the artist credit still leads.
+	// the item, yet the artist credit still leads. Who is behind a track follows whom it is by.
 	trio := putTrack(t, st, lib.ID, trackSpec{path: "/lib/4.flac", essence: "e4", content: "c4",
 		title: "Trio", artist: "Anna Smith & Zed Smith", artists: []string{"Anna Smith", "Zed Smith"},
 		albumArt: "Smith Family", album: "Three"})
@@ -383,9 +383,9 @@ func TestSearchTracksBringEveryCredit(t *testing.T) {
 		{"yo", []string{"Yo-Yo Ma", "Studio Orchestra"}},
 		{"resident", []string{"Resident Band", "Visiting Singer"}},
 		{"guest spot", []string{"Visiting Singer"}},
-		{"smith", []string{"Anna Smith", "Zed Smith", "Bob Smith", "Smith Family"}},
+		{"smith", []string{"Anna Smith", "Zed Smith", "Smith Family", "Bob Smith"}},
 		{"south", []string{"South Quay", "Openers"}},
-		{"quay", []string{"Quay Records", "North Quay", "South Quay", "Openers"}},
+		{"quay", []string{"North Quay", "South Quay", "Quay Records", "Openers"}},
 		{"son", []string{"Phosphorescent"}},
 		{"bigs", []string{"Jason Bigson", "Phosphorescent"}},
 		{"krit", []string{"Big K.R.I.T.", "Phosphorescent"}},
@@ -573,10 +573,11 @@ func TestSearchEntityLookupPlans(t *testing.T) {
 	t.Parallel()
 	st, _ := entityFixture(t)
 	stmts := map[string]string{"by sort key": itemsBySortKeyQ("", 21)}
-	stmts["flat"], _, _ = searchStmt("harbor*", 20, 0, searchScope{})
-	stmts["capped"], _, _ = searchStmt("harbor*", 20, 50, searchScope{})
+	args := map[string][]any{"by sort key": {"harbor*"}}
+	stmts["flat"], args["flat"], _ = searchStmt("harbor*", "harbor", 20, 0, searchScope{})
+	stmts["capped"], args["capped"], _ = searchStmt("harbor*", "harbor", 20, 50, searchScope{})
 	for name, stmt := range stmts {
-		lines := explainPlanLines(t, st, stmt, "harbor*")
+		lines := explainPlanLines(t, st, stmt, args[name]...)
 		plan := strings.Join(lines, "\n")
 		ranked := slices.Index(lines, "SCAN r")
 		if ranked < 0 {

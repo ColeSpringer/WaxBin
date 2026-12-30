@@ -1346,7 +1346,7 @@ func loadTrackForEditTx(ctx context.Context, tx *sql.Tx, itemID int64) (model.Tr
 // album knows it by a release id (adoptEntityKeyMBIDs).
 func loadTrackAtTx(ctx context.Context, tx *sql.Tx, itemID int64, place trackPlace) (model.Track, error) {
 	const op = "store.EditItemFields"
-	tr, err := readTrackColumnsTx(ctx, tx, itemID)
+	tr, err := readTrackTx(ctx, tx, itemID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return tr, waxerr.New(waxerr.CodeNotFound, op, "item has no track row")
 	}
@@ -1392,6 +1392,15 @@ func writeItemTitleTx(ctx context.Context, tx *sql.Tx, itemID int64, t itemTitle
 	_, err := tx.ExecContext(ctx, "UPDATE playable_item SET title=?, title_sort=?, sort_key=?, title_key=?, updated_at=? WHERE id=?",
 		t.title, t.sort, itemSortKey(t.title, t.sort), model.SortKey(t.title), nowNS(), itemID)
 	return err
+}
+
+// readTrackTx reads a track's columns (readTrackColumnsTx) and the credits that show in none.
+func readTrackTx(ctx context.Context, q queryer, itemID int64) (model.Track, error) {
+	tr, err := readTrackColumnsTx(ctx, q, itemID)
+	if err == nil {
+		_, tr.Credits, err = trackCreditsTx(ctx, q, itemID)
+	}
+	return tr, err
 }
 
 // readTrackColumnsTx reads a track row's denormalized columns, the values upsertTrack

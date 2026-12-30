@@ -529,7 +529,7 @@ type creditRenameMember struct {
 // buildCreditRenameMember reads the artists a contributor role credits now and forms
 // the entry's rename pair under the cardinality rule above.
 func buildCreditRenameMember(ctx context.Context, tx *sql.Tx, e creditEntry, op string) (*creditRenameMember, error) {
-	m := &creditRenameMember{itemID: e.itemID, role: e.role, names: e.clean}
+	m := &creditRenameMember{itemID: e.itemID, role: e.role, names: namesOf(e.role, e.clean)}
 	// A rename states its own pair, so a role two artists share still moves. The
 	// cardinality rule below exists because a user-supplied batch names no one artist,
 	// which is not a question the rename has to leave open.
@@ -541,8 +541,8 @@ func buildCreditRenameMember(ctx context.Context, tx *sql.Tx, e creditEntry, op 
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	if len(prior) == 1 && len(e.clean) == 1 {
-		m.priorID, m.target = prior[0], e.clean[0]
+	if len(prior) == 1 && len(m.names) == 1 {
+		m.priorID, m.target = prior[0], m.names[0]
 	}
 	return m, nil
 }
@@ -809,8 +809,9 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 // anchor primary differs from the entity's spelling), from book author edits (via
 // book.author_id), and from a credit batch's contributor-role entries (via the artist
 // the role credits now), and the coverage checks below require every reference the
-// catalog holds to be part of the move. Any failure falls back to today's
-// split-and-ghost behavior for that artist.
+// catalog holds to be part of the move, but for credits for work behind tracks of an
+// artist who has items of their own. Any failure falls back to today's split-and-ghost
+// behavior for that artist.
 //
 // asked is the artist a RenameEntity names, whose name it states, and then the only one the
 // stage moves: the texts it rewrites go on spelling the artists beside it their files' way.
@@ -879,6 +880,10 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 		}
 	}
 	for _, m := range credits {
+		// Whom the items are by says who an artist is, whatever else the batch credits them with.
+		if _, moves := targets[m.priorID]; moves && isCrewRole(m.role) {
+			continue
+		}
 		addPair(m.priorID, m.target)
 	}
 	if asked != nil {
@@ -936,18 +941,28 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 			continue
 		}
 		r, err := artistOf(id)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue // merged already into one renamed to the name they had
+		}
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		ok, err := artistRenameCoveredTx(ctx, tx, id, n, r.matchKey, scope)
+		ok, behind, err := artistRenameCoveredTx(ctx, tx, id, n, r.matchKey, scope)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if !ok {
 			continue
 		}
+		parked, err := parkCreditsTx(ctx, tx, id, behind)
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 		if err := renameArtistTx(ctx, tx, id, r.name, r.matchKey, r.pid, n, basis, affected, op); err != nil {
 			return err
+		}
+		if err := unparkCreditsTx(ctx, tx, r.name, parked, affected); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
 	return nil
@@ -971,43 +986,54 @@ type artistRenameScope struct {
 
 // artistRenameCoveredTx runs the all-references-move checks for one artist rename
 // candidate. Every failure means split, never an error.
-func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey string, sc artistRenameScope) (bool, error) {
+//
+// What an artist is credited with for work behind tracks holds nobody back who has items of their
+// own, on the edited items or on others: most singers wrote or played on something, and every item
+// by them moving is what a rename is. A credit the edit leaves spelling the old name is returned,
+// for the caller to give to whoever has that name then. It does hold an artist no item is by, where
+// one such credit is as good as another.
+func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey string, sc artistRenameScope) (covered bool, behind []contributorRef, err error) {
+	moves, held := identity.NameKey(n) != curKey, false
 	// A new credit that still names this artist keeps it referenced while its
 	// curation would move to the new spelling (the "Beta feat. Alpha" case), so a
 	// genuine key move requires no member folding a name back onto it, on either the
 	// track or the book side. A same-key respelling deliberately keeps every
 	// reference.
-	if identity.NameKey(n) != curKey {
+	if moves {
 		for _, m := range sc.members {
 			for _, nm := range slices.Concat(m.creditNames, m.albumNames) {
 				if identity.NameKey(nm) == curKey {
-					return false, nil
+					return false, nil, nil
 				}
 			}
 		}
 		for _, m := range sc.books {
 			for _, nm := range m.overlaidCredits() {
 				if identity.NameKey(nm) == curKey {
-					return false, nil
+					return false, nil, nil
 				}
 			}
 		}
 		for _, m := range sc.credits {
 			for _, nm := range m.names {
-				if identity.NameKey(nm) == curKey {
-					return false, nil
+				if identity.NameKey(nm) != curKey {
+					continue
 				}
+				if !isCrewRole(m.role) {
+					return false, nil, nil
+				}
+				held = true
 			}
 		}
 	}
 	// Every performing-credit reference is a participant editing artist to n.
 	trackRefs, err := queryInt64sTx(ctx, tx, "SELECT item_id FROM track WHERE artist_id=?", id)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	for _, itemID := range trackRefs {
 		if sc.editArtistTarget[itemID] != n {
-			return false, nil
+			return false, nil, nil
 		}
 	}
 	// Every anchor reference is a participant whose overlaid anchor primary is n
@@ -1016,11 +1042,11 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 	// write there, and the artist takes it along.
 	anchorRefs, err := queryInt64sTx(ctx, tx, "SELECT t.item_id FROM track t WHERE t.album_artist_id = ? AND NOT (? AND "+filedByFlag("t")+")", id, sc.whole)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	for _, itemID := range anchorRefs {
 		if t, ok := sc.anchorTarget[itemID]; !ok || t != n {
-			return false, nil
+			return false, nil, nil
 		}
 	}
 	// Every book whose primary author is this artist is a participant editing author
@@ -1028,11 +1054,11 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 	// its series, blocks.
 	bookRefs, err := queryInt64sTx(ctx, tx, "SELECT item_id FROM book WHERE author_id=?", id)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	for _, itemID := range bookRefs {
 		if sc.bookAuthorTarget[itemID] != n && sc.creditTarget[itemRoleKey{itemID, string(model.RoleAuthor)}] != n {
-			return false, nil
+			return false, nil, nil
 		}
 	}
 	// Contributor rows: a credit covers only when the batch rewrites that exact slot to
@@ -1043,15 +1069,18 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 	// compare is against the pair's single target: membership alone would let a credit row
 	// belonging to an item renaming elsewhere pass, and the file behind it still spells the
 	// old name, so the next content-changing rescan would fork it straight back while the
-	// renamed entity kept curation describing nobody. A credit on an item outside the batch
-	// always blocks.
+	// renamed entity kept curation describing nobody. One not covered so blocks, on an item
+	// outside the batch too, unless it is for work behind a track (see above).
 	credits, err := contributorRefsTx(ctx, tx, id)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
+	by := len(trackRefs)+len(anchorRefs)+len(bookRefs) > 0
 	for _, c := range credits {
 		var covered bool
-		switch model.ContributorRole(c.role) {
+		role := model.ContributorRole(c.role)
+		by = by || !isCrewRole(role)
+		switch role {
 		case model.RoleArtist:
 			covered = slices.Contains(sc.editArtistNames[c.itemID], n)
 		case model.RoleAlbumArtist:
@@ -1061,9 +1090,24 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 		default:
 			covered = sc.creditTarget[itemRoleKey(c)] == n
 		}
-		if !covered {
-			return false, nil
+		switch {
+		case covered:
+		case !isCrewRole(role):
+			return false, nil, nil
+		default:
+			held = true
+			// A respelling leaves the credit where it is, and one the batch gives to others goes with it.
+			goes := func(m *creditRenameMember) bool {
+				return m.itemID == c.itemID && m.role == role &&
+					!slices.ContainsFunc(m.names, func(nm string) bool { return identity.NameKey(nm) == curKey })
+			}
+			if moves && !slices.ContainsFunc(sc.credits, goes) {
+				behind = append(behind, c)
+			}
 		}
+	}
+	if held && !by {
+		return false, nil, nil
 	}
 	// A release group's artist is the one most of its tracks are filed under
 	// (settleGroupArtistsTx), so one pointing at this artist goes with those tracks, each
@@ -1075,7 +1119,7 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 		AND EXISTS (SELECT 1 FROM album al JOIN track t ON t.album_id = al.id WHERE al.release_group_id = rg.id)
 		AND NOT EXISTS (SELECT 1 FROM album al JOIN track t ON t.album_id = al.id
 			WHERE al.release_group_id = rg.id AND t.album_artist_id = ?1))`, id).Scan(&stray)
-	return !stray, err
+	return !stray, behind, err
 }
 
 // contributorRef is one credit row naming an artist: the item it sits on and the role
@@ -1109,19 +1153,21 @@ func contributorRefsTx(ctx context.Context, tx *sql.Tx, artistID int64) ([]contr
 	return out, rows.Err()
 }
 
-// renameArtistTx rewrites one covered artist onto its target name: a same-key
-// respelling refreshes the display, a free key renames in place, and a taken key
-// auto-merges into the incumbent, which keeps its own spelling (consistent with
-// resolveArtist's on-hit behavior). A respelling keeps everything. A rename of the entity
-// itself keeps its id and the old spelling as an alias on either branch, preserving
-// identity being the point. An item or credit edit (mergeByItems) said who those items are
-// credited to instead, so the artist keeps no alias of the name they left and is parted from
-// who it was under it, until they are credited back (leaveIdentityTx); the pid, stars and
-// hand curation stay. One of the artist's own names, by a merge or a rename that locked,
-// credits nobody else, so an edit to it is the artist's own rename.
-// Only the key-move branch deletes the artist's unmatched enrichment marker, the same rule
-// as the RG step: artist resolution text-searches by name, and NameKey folds exactly what
-// that search is insensitive to, so a same-key respelling is by construction not new
+// renameArtistTx rewrites one covered artist onto its target name: a same-key respelling
+// refreshes the display, a free key renames in place, and a taken key auto-merges into the
+// incumbent, which keeps its own spelling (consistent with resolveArtist's on-hit behavior)
+// unless a tag for work behind a track is all it has it from (spellCrewTx). An incumbent who
+// is only that, while the artist renamed has items of their own, is merged into the artist
+// instead: a song's lyricist is no reason for its singer to lose their pid. A respelling
+// keeps everything. A rename of the entity itself keeps its id and the old spelling as an
+// alias on either branch, preserving identity being the point. An item or credit edit
+// (mergeByItems) said who those items are credited to instead, so the artist keeps no alias
+// of the name they left and is parted from who it was under it, until they are credited back
+// (leaveIdentityTx); the pid, stars and hand curation stay. One of the artist's own names, by
+// a merge or a rename that locked, credits nobody else, so an edit to it is the artist's own
+// rename. Only the key-move branch deletes the artist's unmatched enrichment marker, the same
+// rule as the RG step: artist resolution text-searches by name, and NameKey folds exactly
+// what that search is insensitive to, so a same-key respelling is by construction not new
 // evidence and must not re-queue a rate-limited lookup.
 func renameArtistTx(ctx context.Context, tx *sql.Tx, id int64, curName, curKey, pid, n string, basis mergeBasis, affected *affectedRollups, op string) error {
 	newKey := identity.NameKey(n)
@@ -1129,17 +1175,31 @@ func renameArtistTx(ctx context.Context, tx *sql.Tx, id int64, curName, curKey, 
 		if n == curName {
 			return nil
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE artist SET name=?, name_key=? WHERE id=?", n, model.SortKey(n), id); err != nil {
-			return waxerr.Wrap(waxerr.CodeIO, op, err)
-		}
-		return finishArtistRenameTx(ctx, tx, id, pid, false, affected, op)
+		return respellArtistTx(ctx, tx, id, pid, n, affected, op)
 	}
 	incPID, err := keyHolderTx(ctx, tx, model.MergeArtist, newKey, id)
 	if err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
+	var behind model.PID // who holds the name by credits for work behind tracks alone
+	var spelled string
 	if incPID != "" {
-		_, err := mergeEntityTx(ctx, tx, model.MergeArtist, "artist", incPID, model.PID(pid), basis)
+		err := tx.QueryRowContext(ctx, "SELECT h.pid, h.name FROM artist h WHERE h.pid = ?1 AND h.match_key = ?2 AND "+onlyCrew("h.id")+" AND "+itemsBy("?3"),
+			string(incPID), newKey, id).Scan(&behind, &spelled)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+	}
+	if incPID != "" && behind == "" {
+		var holder int64
+		err := tx.QueryRowContext(ctx, "SELECT id FROM artist WHERE pid = ?", string(incPID)).Scan(&holder)
+		if err == nil {
+			err = spellCrewTx(ctx, tx, holder, n, affected)
+		}
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		_, err = mergeEntityTx(ctx, tx, model.MergeArtist, "artist", incPID, model.PID(pid), basis)
 		return err
 	}
 	if basis == mergeByItems {
@@ -1160,9 +1220,25 @@ func renameArtistTx(ctx context.Context, tx *sql.Tx, id int64, curName, curKey, 
 	if err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
+	if behind != "" {
+		if _, err := mergeEntityTx(ctx, tx, model.MergeArtist, "artist", model.PID(pid), behind, mergeByEntity); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx,
 		"UPDATE artist SET name=?, name_key=?, match_key=? WHERE id=?", n, model.SortKey(n), newKey, id); err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	if behind != "" {
+		// The merge kept the name as another of the artist's, and it is their own now. What it indexed
+		// has the name they left.
+		_, err := tx.ExecContext(ctx, "DELETE FROM artist_alias WHERE artist_id = ? AND name IN (?, ?) AND source = ''", id, n, spelled)
+		if err == nil {
+			err = reindexCreditedTx(ctx, tx, id)
+		}
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 	}
 	if err := renameFoldsTx(ctx, tx, model.MergeArtist, curKey, newKey, model.PID(pid), basis == mergeAsAlias, foldSpelling{name: curName}); err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -1286,6 +1362,35 @@ func finishArtistRenameTx(ctx context.Context, tx *sql.Tx, id int64, pid string,
 		}
 	}
 	affected.artists[id] = true
+	return nil
+}
+
+// respellArtistTx gives an artist another spelling of the name they have.
+func respellArtistTx(ctx context.Context, tx *sql.Tx, id int64, pid, name string, affected *affectedRollups, op string) error {
+	_, err := tx.ExecContext(ctx, "UPDATE artist SET name=?, name_key=? WHERE id=?", name, model.SortKey(name), id)
+	if err == nil {
+		err = reindexCreditedTx(ctx, tx, id)
+	}
+	if err != nil {
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	return finishArtistRenameTx(ctx, tx, id, pid, false, affected, op)
+}
+
+// reindexCreditedTx brings the search rows of the items crediting an artist, which name everybody
+// each one credits, in step with the name they have now. Nothing else writes the items an edit or
+// a scan of another one respells them on.
+func reindexCreditedTx(ctx context.Context, tx *sql.Tx, artistID int64) error {
+	items, err := searchItemsTx(ctx, tx, `SELECT DISTINCT ic.item_id, pi.kind FROM item_contributor ic
+		JOIN playable_item pi ON pi.id = ic.item_id WHERE ic.artist_id = ?`, artistID)
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		if _, err := refreshSearchRowTx(ctx, tx, it.id, it.kind); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

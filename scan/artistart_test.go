@@ -45,12 +45,13 @@ type artistTree struct {
 	calls *artistCalls
 	root  string
 	seed  byte
+	refs  map[string]model.EntityRef // the artists found so far, whom the listing drops with their last song
 }
 
 func newArtistTree(t *testing.T) *artistTree {
 	t.Helper()
 	st, lib, sc, _, root := fastPathFixture(t)
-	a := &artistTree{st: st, lib: lib, calls: &artistCalls{Catalog: st}, root: root}
+	a := &artistTree{st: st, lib: lib, calls: &artistCalls{Catalog: st}, root: root, refs: map[string]model.EntityRef{}}
 	a.sc = New(a.calls, sc.reader, sc.log)
 	return a
 }
@@ -63,7 +64,7 @@ func (a *artistTree) beside(t *testing.T) *artistTree {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &artistTree{st: a.st, lib: lib, sc: a.sc, calls: a.calls, root: root, seed: 100}
+	return &artistTree{st: a.st, lib: lib, sc: a.sc, calls: a.calls, root: root, seed: 100, refs: a.refs}
 }
 
 func (a *artistTree) path(rel string) string { return filepath.Join(a.root, filepath.FromSlash(rel)) }
@@ -126,9 +127,10 @@ func (a *artistTree) artist(t *testing.T, name string) model.EntityRef {
 		t.Fatal(err)
 	}
 	for _, e := range page.Entities {
-		if e.Name == name {
-			return model.EntityRef{Type: model.ArtArtist, PID: e.PID}
-		}
+		a.refs[e.Name] = model.EntityRef{Type: model.ArtArtist, PID: e.PID}
+	}
+	if ref, ok := a.refs[name]; ok {
+		return ref
 	}
 	t.Fatalf("no artist %q", name)
 	return model.EntityRef{}

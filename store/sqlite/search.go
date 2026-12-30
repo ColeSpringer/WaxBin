@@ -35,19 +35,18 @@ func searchFetchCap(limit int) int {
 	return min(max(limit*searchFetchPerLimit, searchFetchMin), searchFetchMax)
 }
 
-// searchRowsQ renders the items a ranked statement keeps. ranked selects them as (rid,
-// pid, kind, title, score) rows already cut to its limit, and order restates its order
-// over those columns, so that SQLite reads the rows in the order they come and sorts only
-// an item's own credits. A row holds the item's own fields and the entities it brings to
-// the groups, by their own names: the album, series or show it sits in with a show's author
-// (its byline), its first artist or author, a
-// track's first album artist where that is someone else, and one other artist it credits.
-// So an item repeats once for each credit, a track's artist credit before its other
-// credits, its further album artists after them and each role in credited order, and comes
-// once when it has none. The joins sit outside the ranking so that a match the limit drops
-// pays for none of them, and every item statement is built here so the row shapes can never
-// drift.
-func searchRowsQ(ranked, order string) string {
+// searchRowsQ renders the items a ranked statement keeps. ranked selects them as (rid, pid,
+// kind, title, score) rows already cut to its limit, and order restates its order over those
+// columns, so that SQLite reads the rows in the order they come and sorts only an item's own
+// credits. A row holds the item's own fields and the entities it brings to the groups, by their
+// own names: the album, series or show it sits in with a show's author (its byline), its first
+// artist or author, a track's first album artist where that is someone else, and one other
+// artist it credits. So an item repeats once for each credit, a track's artist credit before
+// its other credits, its further album artists after them and each role in credited order, and
+// comes once when it has none. crew is true of the credits ic behind a track to read
+// (crewNamed). The joins sit outside the ranking so that a match the limit drops pays for none
+// of them, and every item statement is built here so the row shapes can never drift.
+func searchRowsQ(ranked, order, crew string) string {
 	return `SELECT r.pid, r.kind, r.title,
 		COALESCE(NULLIF(t.artist,''), bk.author, pod.title, ''), COALESCE(pod.author, ''),
 		COALESCE(al.pid, ser.pid, pod.pid, ''), COALESCE(al.title, ser.name, pod.title, ''),
@@ -63,9 +62,23 @@ func searchRowsQ(ranked, order string) string {
 		LEFT JOIN artist art ON art.id = ` + itemArtistIDExpr + `
 		LEFT JOIN artist aart ON aart.id = NULLIF(t.album_artist_id, t.artist_id)
 		LEFT JOIN item_contributor ic ON ic.item_id = r.rid AND NOT (ic.role = 'album_artist' AND ic.position = 0)
+			AND (` + byRole("ic.role") + ` OR ` + crew + `)
 		LEFT JOIN artist ca ON ca.id = ic.artist_id
 		ORDER BY ` + order + `, CASE ic.role WHEN 'artist' THEN 0 WHEN 'album_artist' THEN 2 ELSE 1 END, ic.role, ic.position`
 }
+
+// crewNamed is true of the credits of people behind a track whom the query can name (addNamed), since
+// one song can credit a dozen and a search reads hundreds: a name holding a word of the query, bound
+// as its longest. A name with letters the tiers read another way than the key it is filed under
+// (newNameKeys) is read whatever it holds. crewFound asks first whether the match, bound for the two
+// columns that hold an item's credited names (creditText), finds the item at all, which spares a
+// match on titles the look at every name. That reads each match of the catalog as the ranking does,
+// so a search with a candidate cap goes without.
+const (
+	crewNamed = `EXISTS (SELECT 1 FROM artist cn
+			WHERE cn.id = ic.artist_id AND (instr(replace(cn.match_key, ' ', ''), ?) > 0 OR cn.match_key GLOB '*[^ -~]*'))`
+	crewFound = `r.rid IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)`
+)
 
 // rankedCols is what a ranked statement selects beside its score, from its pi.
 const rankedCols = `pi.id AS rid, pi.pid AS pid, pi.kind AS kind, pi.title AS title`
@@ -230,9 +243,13 @@ func checkItemStates(states []model.ItemState, op string) error {
 // row exactly would cost a second pass over the pool for a one-row nicety. The
 // narrowing sits inside the wrap, so a match the caller excluded by library or by
 // state never consumes the pool.
-func searchStmt(match string, limit, maxCandidates int, sc searchScope) (string, []any, int) {
+//
+// word is the longest word of the query's key, which a name of the people behind a track has to hold
+// to be read (crewNamed).
+func searchStmt(match, word string, limit, maxCandidates int, sc searchScope) (string, []any, int) {
 	scanCap := searchScanCap(limit, maxCandidates)
 	narrow, narrowArgs := searchNarrow(sc)
+	args := append(narrowArgs, match)
 	const order = "r.score, r.pid"
 
 	if maxCandidates <= 0 {
@@ -242,7 +259,7 @@ func searchStmt(match string, limit, maxCandidates int, sc searchScope) (string,
 			WHERE search_fts MATCH ?
 			ORDER BY score, pid
 			LIMIT ` + strconv.Itoa(scanCap+1)
-		return searchRowsQ(ranked, order), append(narrowArgs, match), scanCap
+		return searchRowsQ(ranked, order, crewFound+" AND "+crewNamed), append(args, "{artist credits} : ("+match+")", word), scanCap
 	}
 
 	// Guarded rather than joined unconditionally: with nothing to narrow, the inner
@@ -264,7 +281,7 @@ func searchStmt(match string, limit, maxCandidates int, sc searchScope) (string,
 			JOIN playable_item pi ON pi.id = c.rid
 			ORDER BY score, pid
 			LIMIT ` + strconv.Itoa(scanCap+1)
-	return searchRowsQ(ranked, order), append(narrowArgs, match), scanCap
+	return searchRowsQ(ranked, order, crewNamed), append(args, word), scanCap
 }
 
 // searchScanCap is how many ranked rows a search reads before it reports truncation: the
@@ -390,7 +407,13 @@ func (s *Store) fillSearchArt(ctx context.Context, res *read.SearchResult, op st
 // spent ranked-row scan alike) rather than silently dropping matches. score is
 // tie-broken by pid so equal-score rows come back in a stable, deterministic order.
 func (s *Store) searchMatches(ctx context.Context, match string, limit, maxCandidates int, sc searchScope, g *searchGroups) error {
-	stmt, args, scanCap := searchStmt(match, limit, maxCandidates, sc)
+	word := ""
+	for w := range strings.FieldsSeq(g.q.key) {
+		if len(w) > len(word) {
+			word = w
+		}
+	}
+	stmt, args, scanCap := searchStmt(match, word, limit, maxCandidates, sc)
 	rows, err := s.rstmts.queryContext(ctx, s.rdb(), stmt, args...)
 	if err != nil {
 		return err
@@ -409,6 +432,7 @@ type searchGroups struct {
 	q                  nameKeys
 	best               float64
 	artists, albums    entityHits
+	crew               entityHits // people behind the matched tracks, for Artists after its own
 	authors, narrators entityHits
 	series, podcasts   entityHits
 	episodeSeen        map[model.PID]bool
@@ -418,7 +442,7 @@ type searchGroups struct {
 func newSearchGroups(res *read.SearchResult, limit int, query string) *searchGroups {
 	return &searchGroups{res: res, limit: limit, q: newNameKeys(query, true),
 		episodeSeen: map[model.PID]bool{}, named: map[model.PID]bool{},
-		artists: entityHits{kind: "artist"}, albums: entityHits{kind: "album"},
+		artists: entityHits{kind: "artist"}, albums: entityHits{kind: "album"}, crew: entityHits{kind: "artist"},
 		authors: entityHits{kind: "author"}, narrators: entityHits{kind: "narrator"},
 		series: entityHits{kind: "series"}, podcasts: entityHits{kind: "podcast"}}
 }
@@ -470,7 +494,7 @@ func (g *searchGroups) readItems(rows *sql.Rows, scanCap int) error {
 			return err
 		}
 		if r.pid != last || model.ContributorRole(r.role) == model.RoleAlbumArtist {
-			g.addNamed(albumArtist)
+			g.addNamed(&g.artists, albumArtist)
 			albumArtist = read.SearchHit{}
 		}
 		if r.pid != last {
@@ -484,7 +508,7 @@ func (g *searchGroups) readItems(rows *sql.Rows, scanCap int) error {
 		}
 		g.addCredit(&r)
 	}
-	g.addNamed(albumArtist)
+	g.addNamed(&g.artists, albumArtist)
 	return rows.Err()
 }
 
@@ -523,11 +547,12 @@ func (g *searchGroups) addItem(r *itemRow) {
 	}
 }
 
-// addCredit files the artist a row credits its item with. The artists of a track's artist
-// credit join Artists whatever their names. Those it credits in any other role, its album
-// artists and a performer included, join only when the query names them, so a title match
-// does not list its producers. A book's authors and narrators fill their groups, from the
-// rows the author and narrator facets read, and its other credits have no group.
+// addCredit files the artist a row credits its item with. The artists of a track's artist credit
+// join Artists whatever their names. Those it credits in any other role, its album artists and a
+// performer included, join only when the query names them, so a title match does not list its
+// producers, and those behind the track come after the artists that tracks are by. A book's
+// authors and narrators fill their groups, from the rows the author and narrator facets read,
+// and its other credits have no group.
 func (g *searchGroups) addCredit(r *itemRow) {
 	credit, role := r.entity(r.creditPID, r.creditName), model.ContributorRole(r.role)
 	switch book := r.kind == string(model.KindBook); {
@@ -538,16 +563,18 @@ func (g *searchGroups) addCredit(r *itemRow) {
 	case book:
 	case role == model.RoleArtist:
 		g.artists.add(credit)
+	case isCrewRole(role):
+		g.addNamed(&g.crew, credit)
 	default:
-		g.addNamed(credit)
+		g.addNamed(&g.artists, credit)
 	}
 }
 
-// addNamed files an artist in Artists when the query names it: the name is the query, or
+// addNamed files an artist in e when the query names it: the name is the query, or
 // each word of the query begins a word of the name, which is how the match itself reads
 // a word. A name that merely holds the query's letters is not named, or typing "son"
 // would list every Jason a matched track credits.
-func (g *searchGroups) addNamed(h read.SearchHit) {
+func (g *searchGroups) addNamed(e *entityHits, h read.SearchHit) {
 	if h.PID == "" {
 		return
 	}
@@ -557,7 +584,7 @@ func (g *searchGroups) addNamed(h read.SearchHit) {
 		g.named[h.PID] = named
 	}
 	if named {
-		g.artists.add(h)
+		e.add(h)
 	}
 }
 
@@ -591,6 +618,9 @@ func wordsBegin(queryKey, name string) bool {
 // one, marks the exact ones, and cuts the group to the limit.
 func (g *searchGroups) rankEntities() {
 	r := g.res
+	for _, h := range g.crew.hits {
+		g.artists.add(h)
+	}
 	for _, e := range []struct {
 		into *[]read.SearchHit
 		from entityHits
@@ -691,7 +721,7 @@ func itemsBySortKeyQ(narrow string, fetch int) string {
 				UNION SELECT item_id FROM track WHERE instr(artist, ?1) > 0
 					AND instr(', ' || artist || ', ', ', ' || ?1 || ', ') > 0) m
 			CROSS JOIN playable_item pi ON pi.id = m.id`+narrow+`
-			ORDER BY rid DESC LIMIT `+strconv.Itoa(fetch), "r.rid DESC")
+			ORDER BY rid DESC LIMIT `+strconv.Itoa(fetch), "r.rid DESC", "0")
 }
 
 // searchEntitiesByName adds the entities whose own name is the query to the gathered

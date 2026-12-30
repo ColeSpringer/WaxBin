@@ -45,6 +45,9 @@ var reservedTagKeys = map[string]bool{
 	// Contributor roles (owned by the credit surface / item_contributor).
 	"LYRICIST": true, "CONDUCTOR": true, "PERFORMER": true, "REMIXER": true, "PRODUCER": true,
 	"ENGINEER": true, "MIXER": true, "ARRANGER": true, "WRITER": true, "DJMIXER": true,
+	// The names a performer's and a remixer's credit has in one format, the ID3v2.4 list of
+	// musicians and the APEv2 item Picard writes.
+	"TMCL": true, "MIXARTIST": true,
 	// Audiobook fields and lyrics.
 	"NARRATOR": true, "GROUPING": true, "DESCRIPTION": true, "LONGDESCRIPTION": true,
 	"MEDIATYPE": true, "LYRICS": true,
@@ -62,11 +65,12 @@ var reservedTagKeys = map[string]bool{
 	// one of those four. Reserving them retires those rows on each item's next scan and
 	// stops an edit under the spelling, which the alias would now write onto the
 	// canonical frame while the catalog kept believing it stored a custom tag. Most
-	// fold onto projected track fields and re-surface there. Three do not: their
+	// fold onto projected track fields and re-surface there, REMIXED_BY onto the
+	// remixer's credit. Two do not: their
 	// canonical keys are reserved for owners that give a plain track no surface
-	// (CONTENT_GROUP onto book-owned GROUPING, REMIXED_BY onto credit-owned REMIXER,
-	// ENCODED_BY onto deliberately dropped ENCODEDBY), so on a plain track those
-	// spellings stop surfacing anywhere, the same cost COMPOSERSORT documents above.
+	// (CONTENT_GROUP onto book-owned GROUPING, ENCODED_BY onto deliberately dropped
+	// ENCODEDBY), so on a plain track those spellings stop surfacing anywhere, the same
+	// cost COMPOSERSORT documents above.
 	// Spellings the library aliases for edits but does not fold on every read path
 	// (YEAR, ALBUM_ARTIST, UNSYNCEDLYRICS and kin) stay deliberately unreserved:
 	// reserving one would drop its value entirely on the formats that read it

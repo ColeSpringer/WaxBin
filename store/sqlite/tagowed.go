@@ -744,7 +744,13 @@ func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s
 			}
 		default:
 			col := trackColumnOf(f)
-			if !slices.Contains(scanFields, col) || scanFieldValue(col, s.fileTitle, s.fileTrack) != scanFieldValue(col, s.title, s.track) {
+			says := slices.Contains(scanFields, col) && scanFieldValue(col, s.fileTitle, s.fileTrack) == scanFieldValue(col, s.title, s.track)
+			if role, ok := creditRoleOf(col); ok && !says {
+				if says, err = statesCreditTx(ctx, tx, role, s.track.Credits[role], s.fileTrack); err != nil {
+					return err
+				}
+			}
+			if !says {
 				continue
 			}
 			held, err := lockedFallback(col)
@@ -814,6 +820,9 @@ var (
 func itemTagKey(field string, book bool) string {
 	if key, custom := model.CutTagPrefix(field); custom {
 		return key
+	}
+	if role, ok := creditRoleOf(field); ok {
+		return strings.ToUpper(string(role))
 	}
 	keys := trackTagKeys
 	if book {

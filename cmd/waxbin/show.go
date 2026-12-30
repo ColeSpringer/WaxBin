@@ -86,7 +86,7 @@ func newShowCmd(g *globals) *cobra.Command {
 			fmt.Fprintf(w, "file pid:     %s\n", v.FilePID)
 			fmt.Fprintf(w, "path:         %s\n", v.DisplayPath)
 			for _, c := range credits {
-				fmt.Fprintf(w, "credit:       %s = %s\n", c.Role, c.Name)
+				fmt.Fprintf(w, "credit:       %s = %s\n", c.Role, c.Credited())
 			}
 			return nil
 		},

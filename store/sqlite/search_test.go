@@ -391,17 +391,18 @@ func TestSearchStmtZeroPathGolden(t *testing.T) {
 		LEFT JOIN artist art ON art.id = COALESCE(t.artist_id, bk.author_id)
 		LEFT JOIN artist aart ON aart.id = NULLIF(t.album_artist_id, t.artist_id)
 		LEFT JOIN item_contributor ic ON ic.item_id = r.rid AND NOT (ic.role = 'album_artist' AND ic.position = 0)
+			AND (` + byRole("ic.role") + ` OR ` + crewFound + ` AND ` + crewNamed + `)
 		LEFT JOIN artist ca ON ca.id = ic.artist_id
 		ORDER BY r.score, r.pid, CASE ic.role WHEN 'artist' THEN 0 WHEN 'album_artist' THEN 2 ELSE 1 END, ic.role, ic.position`
-	stmt, args, cap := searchStmt("beatles*", 20, 0, searchScope{})
+	stmt, args, cap := searchStmt("beatles*", "beatles", 20, 0, searchScope{})
 	if stmt != want {
 		t.Errorf("zero-option statement drifted:\ngot:\n%s\nwant:\n%s", stmt, want)
 	}
 	if cap != searchFetchCap(20) {
 		t.Errorf("scan cap = %d, want %d", cap, searchFetchCap(20))
 	}
-	if len(args) != 1 || args[0] != "beatles*" {
-		t.Errorf("args = %v, want [beatles*]", args)
+	if !slices.Equal(args, []any{"beatles*", "{artist credits} : (beatles*)", "beatles"}) {
+		t.Errorf("args = %v, want the match, the match among the credits and its word", args)
 	}
 }
 
@@ -1035,12 +1036,16 @@ func TestSearchStmtNarrowArgOrder(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			stmt, args, _ := searchStmt("x*", limit, tc.maxC, tc.scope)
+			stmt, args, _ := searchStmt("x*", "x", limit, tc.maxC, tc.scope)
 			if n := strings.Count(stmt, "?"); n != len(args) {
 				t.Errorf("%d placeholders but %d args:\n%s", n, len(args), stmt)
 			}
-			if !reflect.DeepEqual(args, tc.want) {
-				t.Errorf("args = %#v, want %#v", args, tc.want)
+			want := slices.Clone(tc.want)
+			if tc.maxC == 0 { // a capped search looks for no match outside its pool
+				want = append(want, "{artist credits} : (x*)")
+			}
+			if want = append(want, "x"); !reflect.DeepEqual(args, want) {
+				t.Errorf("args = %#v, want %#v", args, want)
 			}
 			for _, l := range tc.limits {
 				if !strings.Contains(stmt, l) {
@@ -1067,7 +1072,7 @@ func TestSearchNarrowPlan(t *testing.T) {
 	putTrack(t, st, lib.ID, trackSpec{path: "/lib/a.flac", essence: "e1", content: "c1",
 		title: "Harbor Lights", artist: "A", album: "Alp"})
 
-	flat, flatArgs, _ := searchStmt("harbor*", 20, 0, searchScope{states: []model.ItemState{model.StatePresent}})
+	flat, flatArgs, _ := searchStmt("harbor*", "harbor", 20, 0, searchScope{states: []model.ItemState{model.StatePresent}})
 	plan := explainPlan(t, st, flat, flatArgs...)
 	t.Logf("flat narrowed plan:\n%s", plan)
 	if !strings.Contains(plan, "SEARCH pi USING INTEGER PRIMARY KEY") {
@@ -1076,7 +1081,7 @@ func TestSearchNarrowPlan(t *testing.T) {
 
 	// Both library narrowings and the show list ask each item in turn, by a seek of its
 	// file edges or its episode row, and build no list of the scope's members first.
-	scoped, scopedArgs, _ := searchStmt("harbor*", 20, 0,
+	scoped, scopedArgs, _ := searchStmt("harbor*", "harbor", 20, 0,
 		searchScope{libIDs: []int64{lib.ID}, primaryLibIDs: []int64{lib.ID}, shows: []int64{1}})
 	splan := explainPlan(t, st, scoped, scopedArgs...)
 	t.Logf("scoped plan:\n%s", splan)
@@ -1090,7 +1095,7 @@ func TestSearchNarrowPlan(t *testing.T) {
 		}
 	}
 
-	capped, cappedArgs, _ := searchStmt("harbor*", 20, 50, searchScope{states: []model.ItemState{model.StatePresent},
+	capped, cappedArgs, _ := searchStmt("harbor*", "harbor", 20, 50, searchScope{states: []model.ItemState{model.StatePresent},
 		shows: []int64{1}})
 	lines := explainPlanLines(t, st, capped, cappedArgs...)
 	cplan := strings.Join(lines, "\n")

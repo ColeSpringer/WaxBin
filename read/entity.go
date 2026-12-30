@@ -158,7 +158,9 @@ type CreditedArtist struct {
 // EntityPage is one keyset-paginated window of entity summaries in collation order
 // (the generated sort_key, then pid as a tiebreak), the entity-side twin of
 // read.Page. It enumerates the entities that exist rather than the entities matching
-// a query: a filtered, counted answer is what Facet gives.
+// a query: a filtered, counted answer is what Facet gives. An artist the catalog has
+// nothing by is left out: one credited only for work behind tracks, a producer or a
+// lyricist, or one whose items have all gone to others.
 //
 // It is the primitive behind an alphabetical index over a large dimension. A facet
 // cannot be that: paging one would re-run the whole GROUP BY per page, where this

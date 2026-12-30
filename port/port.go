@@ -48,7 +48,9 @@ const ExportFormat = "waxbin-export"
 // Version 12 adds a track's medium, its release group's original date and its trim, additive
 // again.
 // Version 13 adds the date a year is of, additive again.
-const ExportVersion = 13
+// Version 14 adds what a credited performer plays, and a track's composers among its credits,
+// additive again.
+const ExportVersion = 14
 
 // Manifest is the versioned header of a logical export.
 type Manifest struct {
@@ -147,8 +149,8 @@ type ItemExport struct {
 
 	// Artist is the combined display string.
 	//
-	// Credits are the item's role-tagged contributors (a track's artists and album
-	// artists, a book's narrators), in role then position order. They carry what
+	// Credits are the item's role-tagged contributors (a track's artists, album
+	// artists and producers, a book's narrators), in role then position order. They carry what
 	// Artist's combined display cannot bring back: a curated credit joins with a comma,
 	// which the splitter never splits on, so a consumer re-deriving credits from Artist
 	// would collapse it to one name. Omitted when the item has none.
@@ -159,6 +161,8 @@ type ItemExport struct {
 type CreditExport struct {
 	Role string `json:"role"`
 	Name string `json:"name"`
+	// Instruments is what a performer plays (model.Contributor.Instruments).
+	Instruments string `json:"instruments,omitempty"`
 }
 
 // PlayStateExport is one user's critical state for one item. The changed-at

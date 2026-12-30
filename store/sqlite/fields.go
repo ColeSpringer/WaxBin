@@ -105,13 +105,14 @@ const (
 // excludes books/episodes via entityPredicate, so for it these still resolve to the
 // track columns.
 //
-// artist, album_artist, genre and composer show several names as one text where an item has several.
-// A condition on a name is asked of each (nameColumn), under the key the catalog files it by, so
-// `genre is Rock` finds "Rock; Dub" and not "Punk Rock", and `artist is Queen` finds "Queen feat.
-// David Bowie". A value naming several asks for all of them, or for the text as it stands, and one
-// naming nothing, an empty one or a filler, for the text alone. contains, startsWith and endsWith
-// look within one genre or composer at a time; of a credit they read the text beside the names,
-// which holds more than those ("feat."). Sorting, presence and the ordered operators read the text.
+// artist, album_artist, genre, composer and each role behind a track (lyricist, producer and the
+// rest of model.CreditRoles) show several names as one text where an item has several. A condition
+// on a name is asked of each (nameColumn), under the key the catalog files it by, so `genre is
+// Rock` finds "Rock; Dub" and not "Punk Rock", and `artist is Queen` finds "Queen feat. David
+// Bowie". A value naming several asks for all of them, or for the text as it stands, and one naming
+// nothing, an empty one or a filler, for the text alone. contains, startsWith and endsWith look
+// within one genre or composer at a time; of a credit they read the text beside the names, which
+// holds more than those ("feat."). Sorting, presence and the ordered operators read the text.
 //
 // The user-state fields (starred, rating, play_count, and the rest) read the ps
 // alias and carry NeedsUser. When a query references one, the compiler sets
@@ -468,6 +469,9 @@ var relPathExpr = func() string {
 // Kind; model.QueryFieldAliases is the one declaration, and TestNoUndeclaredFieldAliases
 // refuses a new shared-Expr pair that skips it.
 func init() {
+	for _, role := range model.CreditRoles() {
+		itemFields[string(role)] = crewColumn(role)
+	}
 	for alias, canon := range model.QueryFieldAliases() {
 		col, ok := itemFields[canon]
 		if !ok {

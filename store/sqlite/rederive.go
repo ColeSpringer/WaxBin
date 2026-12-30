@@ -19,14 +19,15 @@ import (
 // has to follow the column: the entity links, the search row, the item delta, and the
 // provenance row, which would otherwise describe a value the item no longer holds.
 
-// scanFields are the item columns a track scan put writes. artist_sort, album_artist_sort
-// and the values a track keeps for its album (label through original_date) have no edit
-// surface of their own, but a put that changes only one still changes the item.
-var scanFields = []string{
+// scanFields are the item columns a track scan put writes, and the credits it writes that show in
+// none (creditFields). artist_sort, album_artist_sort and the values a track keeps for its album
+// (label through original_date) have no edit surface of their own, but a put that changes only
+// one still changes the item.
+var scanFields = append([]string{
 	"title", "title_sort", "artist", "artist_sort", "album", "album_sort", "album_artist", "album_artist_sort",
 	"composer", "composer_sort", "comment", "genre", "year", "date", "track_no", "track_total", "disc_no", "disc_total",
 	"bpm", "isrc", "mbid", "compilation", "media", "label", "barcode", "catalog_number", "country", "original_date",
-}
+}, creditFields...)
 
 // scanFieldValue reads one scanFields column off the values a put writes, as the string
 // the comparison uses.
@@ -89,6 +90,9 @@ func scanFieldValue(field string, it itemTitle, tr model.Track) string {
 	case "original_date":
 		return tr.OriginalDate
 	}
+	if role, ok := creditRoleOf(field); ok {
+		return strings.Join(tr.Credits[role], "; ")
+	}
 	return ""
 }
 
@@ -132,14 +136,14 @@ func rederivedTrackTx(ctx context.Context, tx *sql.Tx, itemID int64, priorTitle,
 	if known != nil && known.track != nil {
 		prior = *known.track
 	} else {
-		cols, err := readTrackColumnsTx(ctx, tx, itemID)
+		stored, err := readTrackTx(ctx, tx, itemID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, nil
 		}
 		if err != nil {
 			return nil, nil, err
 		}
-		prior = cols
+		prior = stored
 	}
 	var rows map[string]rederivable
 	if known != nil {
@@ -150,7 +154,8 @@ func rederivedTrackTx(ctx context.Context, tx *sql.Tx, itemID int64, priorTitle,
 			return nil, nil, err
 		}
 	}
-	return rederivedFields(priorTitle, prior, rows, title, tr), rows, nil
+	differ, err := readAsHeldTx(ctx, tx, &prior, tr, rows)
+	return rederivedFields(priorTitle, prior, differ, title, tr), rows, err
 }
 
 // rederivedFields lists the columns a put re-derives: each one whose stored value the put
@@ -193,6 +198,9 @@ func rowReproduces(field, value string, title itemTitle, tr model.Track) (col st
 		return col, foldedNamesEqual(strings.Split(value, "; "), names)
 	case model.CreditField(model.RoleComposer):
 		return "composer", foldedNamesEqual(strings.Split(value, "; "), identity.SplitCredits(tr.Composer))
+	}
+	if role, ok := creditRoleOf(field); ok {
+		return field, foldedNamesEqual(creditList(value), tr.Credits[role])
 	}
 	if !trackEditFields[field] {
 		return "", false

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/colespringer/waxbin/identity"
@@ -359,6 +360,12 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in reso
 
 	if err := syncItemGenres(ctx, tx, itemID, tr.Genres, tr.Genre); err != nil {
 		return lockHeld, err
+	}
+	// The credits no field shows are a file's to say. Nothing else comes here with new ones.
+	if fileID != 0 {
+		if err := resolveTrackCreditsTx(ctx, tx, itemID, tr.Credits, affected); err != nil {
+			return lockHeld, err
+		}
 	}
 	return lockHeld, syncSearchFTS(ctx, tx, itemID, tr)
 }
@@ -744,9 +751,8 @@ func resolveTrackArtists(ctx context.Context, tx *sql.Tx, itemID int64, tr model
 // contributor rows in role with them, returning the first artist's id.
 //
 // It replaces ONLY that role, never the whole contributor set, diverging from
-// resolveContributors on the book path: a track's other music credits have no
-// denormalized column and no scan-side input, so a wholesale delete would destroy a
-// curated producer list on the next content change. Within the role it rewrites
+// resolveContributors on the book path: an edit files a track again by its two artist
+// credits alone, and the others are resolveTrackCreditsTx's. Within the role it rewrites
 // unconditionally rather than diffing, matching syncItemGenres, since a compare would
 // have to run against resolved ids and so would do the resolve anyway.
 func resolveCredit(ctx context.Context, tx *sql.Tx, itemID int64, role model.ContributorRole, names, ids []string, affected *affectedRollups) (int64, error) {
@@ -774,6 +780,11 @@ func resolveCredit(ctx context.Context, tx *sql.Tx, itemID int64, role model.Con
 		}
 		if aid == 0 || seen[aid] {
 			continue
+		}
+		if !slices.Contains(prior, aid) {
+			if err := spellCrewTx(ctx, tx, aid, name, affected); err != nil {
+				return 0, err
+			}
 		}
 		seen[aid] = true
 		affected.artists[aid] = true

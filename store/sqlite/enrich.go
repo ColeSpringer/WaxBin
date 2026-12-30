@@ -142,11 +142,12 @@ func albumMatchEvidencePredicate(alias string) string {
 
 // The backs-items predicates restrict an unscoped walk to the entities a live item holds
 // (liveMembers), so one a retag left with nothing is not looked up, and one that trashed
-// items alone hold waits for one of them to come back: an artist some track names as its
-// artist or album artist or some item credits, a release group or an album with a track, and
-// a book itself.
-const enrichArtistBacksItems = `(EXISTS (SELECT 1 FROM track t ` + liveMembers + ` WHERE t.artist_id = a.id OR t.album_artist_id = a.id)
-	OR EXISTS (SELECT 1 FROM item_contributor ic ` + liveCredits + ` WHERE ic.artist_id = a.id))`
+// items alone hold waits for one of them to come back: an artist some item is by, a release
+// group or an album with a track, and a book itself. Somebody credited for work behind tracks
+// alone is looked up when a caller asks for them. The files of a well tagged library name
+// thousands, by a name and no id, and a search by name takes one for a namesake.
+var enrichArtistBacksItems = `(EXISTS (SELECT 1 FROM track t ` + liveMembers + ` WHERE t.artist_id = a.id OR t.album_artist_id = a.id)
+	OR EXISTS (SELECT 1 FROM item_contributor ic ` + liveCredits + ` WHERE ic.artist_id = a.id AND ` + byRole("ic.role") + `))`
 
 const enrichRGBacksItems = `EXISTS (SELECT 1 FROM album al JOIN track t ON t.album_id = al.id ` + liveMembers + ` WHERE al.release_group_id = rg.id)`
 

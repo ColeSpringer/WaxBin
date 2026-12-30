@@ -1,17 +1,17 @@
 package model
 
+import "slices"
+
 // Music contributor roles. These credit the people behind a track beyond its
 // performing artist: the composer, the producer, and so on. They share the
 // role-tagged item_contributor relation with the audiobook roles (author/narrator/
 // translator/editor, defined alongside Book), so a credited person is an artist
 // entity with the same dedup and browse machinery. Each maps to a canonical tag key
-// for on-disk write-back (see meta.RoleTagKey).
+// (meta.RoleTagKey), which a scan reads the credit from and a write-back puts it in.
 const (
 	// RoleArtist is the track's performing credit, one row per artist the credit
-	// names, written by the scanner. It is distinct from RolePerformer: that role
-	// maps to the PERFORMER tag, means the instrument-qualified relation, and is
-	// user-set, so a scan writing into it would clobber a curated list on every
-	// content change.
+	// names. It is distinct from RolePerformer, which says who played what on the
+	// track (Contributor.Instruments) and comes from the PERFORMER tag.
 	RoleArtist ContributorRole = "artist"
 	// RoleAlbumArtist is the credit of the album a track is on, one row per artist its
 	// album artist names, written by the scanner. A track naming no album artist has none.
@@ -30,12 +30,31 @@ const (
 	RoleDJMixer   ContributorRole = "djmixer"
 )
 
-// musicRoles is the set of contributor roles that apply to a music track.
-var musicRoles = map[ContributorRole]bool{
-	RoleArtist: true, RoleAlbumArtist: true, RoleComposer: true, RoleLyricist: true, RoleConductor: true,
-	RolePerformer: true, RoleRemixer: true, RoleProducer: true, RoleEngineer: true,
-	RoleMixer: true, RoleArranger: true, RoleWriter: true, RoleDJMixer: true,
+// creditRoles are the roles of a track that no field of its own shows, in the order a file's
+// tags are read.
+var creditRoles = []ContributorRole{
+	RoleLyricist, RoleWriter, RoleArranger, RoleConductor, RolePerformer, RoleProducer, RoleEngineer,
+	RoleMixer, RoleDJMixer, RoleRemixer,
 }
+
+// CreditRoles returns the roles of a track that no field of its own shows, whose credit is all
+// there is of them (Track.Credits). The composer is not one, since a scan keeps a track's composers
+// as text: one tag often holds several no reading takes apart ("Taylor Swift, Max Martin &
+// Shellback"), and an artist made of each would be nobody's.
+func CreditRoles() []ContributorRole { return slices.Clone(creditRoles) }
+
+// CrewRoles returns the roles of the people behind a track, who wrote, played and made it, beside
+// the artists it is by: CreditRoles and the composer.
+func CrewRoles() []ContributorRole { return append(CreditRoles(), RoleComposer) }
+
+// musicRoles is the set of contributor roles that apply to a music track.
+var musicRoles = func() map[ContributorRole]bool {
+	out := map[ContributorRole]bool{RoleArtist: true, RoleAlbumArtist: true}
+	for _, r := range CrewRoles() {
+		out[r] = true
+	}
+	return out
+}()
 
 // bookRoles is the set of contributor roles that apply to an audiobook.
 var bookRoles = map[ContributorRole]bool{
@@ -44,6 +63,9 @@ var bookRoles = map[ContributorRole]bool{
 
 // IsMusicRole reports whether r is a music-track contributor role.
 func IsMusicRole(r ContributorRole) bool { return musicRoles[r] }
+
+// IsCreditRole reports whether r is one of CreditRoles.
+func IsCreditRole(r ContributorRole) bool { return slices.Contains(creditRoles, r) }
 
 // IsBookRole reports whether r is an audiobook contributor role.
 func IsBookRole(r ContributorRole) bool { return bookRoles[r] }

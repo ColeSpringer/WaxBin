@@ -200,7 +200,8 @@ const (
 // in: the renamed entity when Outcome is merged, and every artist, release group or album
 // whose key the members' new values moved onto a key another entity held. An artist
 // renamed onto another takes along its release group of a title the other has, and its
-// album too where both editions sit in one folder.
+// album too where both editions sit in one folder. Somebody who had an artist's new name
+// only by credits for work behind tracks is merged into the artist, who stays.
 type EntityRenameReport struct {
 	EntityPID   PID
 	Outcome     EntityRenameOutcome

@@ -595,10 +595,10 @@ func AlbumFillFields() map[string]bool {
 //
 // Artists, ReleaseGroups and Books are how many of their totals a lookup settled or left owed
 // its rider, and Matched how many of the three found a match. The totals are what a pass
-// under the exclusion rule walks: the artists and release groups a live item holds, and the
-// live books that carry a MusicBrainz release id, the only ones a pass can look up. So an
-// entity left with nothing, held by trashed or excluded items alone, or a book whose id was
-// cleared counts in neither, whatever an earlier pass recorded of it.
+// under the exclusion rule walks: the artists a live item is by, the release groups one
+// holds, and the live books that carry a MusicBrainz release id, the only ones a pass can
+// look up. So an entity left with nothing, held by trashed or excluded items alone, or a book
+// whose id was cleared counts in neither, whatever an earlier pass recorded of it.
 //
 // The lyrics counts are held-lyrics coverage over every present track, whatever
 // supplied the lyrics (a tag, a sidecar, an edit, a provider), not marker coverage.

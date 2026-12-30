@@ -621,8 +621,8 @@ func seedReplacedTx(ctx context.Context, tx *sql.Tx, was *scanPrior, itemID int6
 	}{
 		{fields, `INSERT INTO field_provenance(item_id, field, source, provider, locked, value, updated_at, lock_source, lock_provider)
 			SELECT ?, field, source, provider, locked, value, updated_at, lock_source, lock_provider FROM field_provenance WHERE item_id = ? AND field IN `},
-		{roles, `INSERT INTO item_contributor(item_id, artist_id, role, position)
-			SELECT ?, artist_id, role, position FROM item_contributor WHERE item_id = ? AND role IN `},
+		{roles, `INSERT INTO item_contributor(item_id, artist_id, role, position, instruments)
+			SELECT ?, artist_id, role, position, instruments FROM item_contributor WHERE item_id = ? AND role IN `},
 		{pictures, `INSERT INTO art_map(entity_type, entity_id, source_hash, role, source, provider, source_url, updated_at)
 			SELECT entity_type, ?, source_hash, role, source, provider, source_url, updated_at FROM art_map WHERE entity_type = 'track' AND entity_id = ? AND role IN `},
 	} {

@@ -1693,13 +1693,17 @@ func TestWriteWarningsClassifyRewriteLosses(t *testing.T) {
 		{Code: waxlabel.WarnDuplicateTagBlockDropped, Message: "a second LIST/INFO chunk was dropped"},
 		{Code: waxlabel.WarnNumericGenre, Message: "GENRE reads back as a name", Keys: []tag.Key{tag.Genre}},
 		{Code: waxlabel.WarnPictureSelectorMiss, Message: "no front picture to remove"},
+		{Code: waxlabel.WarnSingleValuedMulti, Message: "ALBUM holds 2 values", Keys: []tag.Key{tag.Album}},
 		{Code: waxlabel.WarnSingleValuedMulti, Message: "CONDUCTOR holds 2 values", Keys: []tag.Key{tag.Conductor}},
 	})
-	if len(got) != 4 {
-		t.Fatalf("warnings = %+v, want 4", got)
+	if len(got) != 5 {
+		t.Fatalf("warnings = %+v, want 5", got)
 	}
-	if !got[3].Unrepresented || got[3].Key != "CONDUCTOR" {
-		t.Errorf("single-valued-multi = %+v, want unrepresented under CONDUCTOR", got[3])
+	if !got[3].Unrepresented || got[3].Key != "ALBUM" {
+		t.Errorf("single-valued-multi = %+v, want unrepresented under ALBUM", got[3])
+	}
+	if got[4].Unrepresented || got[4].Key != "CONDUCTOR" {
+		t.Errorf("single-valued-multi = %+v, want it advisory: a scan reads each conductor", got[4])
 	}
 	if !got[0].Unrepresented || got[0].Key != "" {
 		t.Errorf("duplicate-tag-block-dropped = %+v, want unrepresented and keyless", got[0])
@@ -1762,19 +1766,20 @@ func TestMergeKeylessDiagnostics(t *testing.T) {
 	}
 }
 
-// TestCreditTagValues pins the write shape of a track credit to its key's cardinality:
-// a multivalued key keeps one value per holder, a single-valued key gets the names
-// joined with the separator identity.SplitCredits reads back, and a single name is
-// left alone either way.
+// TestCreditTagValues pins the write shape of a track credit: a value for each person, for a
+// conductor too, whom the tag library's typed reading has one of, and a narrator's names joined
+// with the separator identity.SplitCredits reads back. A single name is left alone either way.
 func TestCreditTagValues(t *testing.T) {
 	t.Parallel()
 	two := []string{"Ana Conductor", "Ben Conductor"}
-	if got := CreditTagValues(string(tag.Performer), two); len(got) != 2 {
-		t.Errorf("PERFORMER values = %v, want one per holder", got)
+	for _, k := range []tag.Key{tag.Performer, tag.Conductor, tag.Remixer} {
+		if got := CreditTagValues(string(k), two); !slices.Equal(got, two) {
+			t.Errorf("%s values = %v, want one per holder", k, got)
+		}
 	}
-	got := CreditTagValues(string(tag.Conductor), two)
+	got := CreditTagValues(string(tag.Narrator), two)
 	if len(got) != 1 || got[0] != "Ana Conductor; Ben Conductor" {
-		t.Errorf("CONDUCTOR values = %v, want the names joined", got)
+		t.Errorf("NARRATOR values = %v, want the names joined", got)
 	}
 	if back := identity.SplitCredits(got[0]); len(back) != 2 || back[0] != two[0] || back[1] != two[1] {
 		t.Errorf("joined value splits back to %v, want %v", back, two)
@@ -1784,10 +1789,9 @@ func TestCreditTagValues(t *testing.T) {
 	}
 }
 
-// TestCreditWriteShapesFollowKeyCardinality writes a two-holder credit through the
-// writer on the two shapes: PERFORMER lands as two values and CONDUCTOR as one joined
-// value, on FLAC and MP3 alike, with no lossy-write warning on either.
-func TestCreditWriteShapesFollowKeyCardinality(t *testing.T) {
+// TestACreditOfTwoIsTwoValues writes a two-holder credit through the writer, a conductor's as a
+// performer's, on FLAC and MP3 alike, with no lossy-write warning on either.
+func TestACreditOfTwoIsTwoValues(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const rate = 8000
@@ -1814,8 +1818,8 @@ func TestCreditWriteShapesFollowKeyCardinality(t *testing.T) {
 		if got, _ := doc.Get(tag.Performer); len(got) != 2 || got[0] != "Ana" || got[1] != "Ben" {
 			t.Errorf("%s: PERFORMER on disk = %v, want [Ana Ben]", c.name, got)
 		}
-		if got, _ := doc.Get(tag.Conductor); len(got) != 1 || got[0] != "Ana; Ben" {
-			t.Errorf("%s: CONDUCTOR on disk = %v, want [Ana; Ben]", c.name, got)
+		if got, _ := doc.Get(tag.Conductor); !slices.Equal(got, names) {
+			t.Errorf("%s: CONDUCTOR on disk = %v, want [Ana Ben]", c.name, got)
 		}
 	}
 }

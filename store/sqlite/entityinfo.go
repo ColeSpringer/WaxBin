@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/read"
@@ -216,6 +217,9 @@ func entityTable(kind read.EntityKind) string {
 // full aggregation per page. A non-empty but malformed cursor is rejected rather
 // than silently restarting, and limit <= 0 takes the default page size.
 //
+// An artist is listed while some item is by them (itemsBy). A track's credits and a search lead
+// to somebody credited only for work behind tracks, a producer or a lyricist.
+//
 // It runs in two steps: walk the table's sort_key index for this page's pids, then
 // hand them to EntityByPIDs and restore the keyset order. Hydrating through the
 // existing batch read is deliberate. It means a page row is identical to a looked-up
@@ -238,11 +242,9 @@ func (s *Store) EntityPage(ctx context.Context, kind read.EntityKind, cursor rea
 	if limit <= 0 {
 		limit = defaultPageSize
 	}
-	// A validated whitelist value, never user text. The empty check is the loud
-	// failure for a kind added to EntityKind.Valid but not to entityTable, which would
-	// otherwise interpolate nothing and surface as a SQL syntax error.
-	table := entityTable(kind)
-	if table == "" {
+	// The empty check is the loud failure for a kind added to EntityKind.Valid but not to
+	// entityTable, which would otherwise interpolate nothing and surface as a SQL syntax error.
+	if entityTable(kind) == "" {
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "no table for entity kind: "+string(kind))
 	}
 
@@ -254,7 +256,7 @@ func (s *Store) EntityPage(ctx context.Context, kind read.EntityKind, cursor rea
 		}
 		args = append(args, sk, string(pid))
 	}
-	rows, err := s.rstmts.queryContext(ctx, s.rdb(), entityPageStmt(table, cursor != "", limit), args...)
+	rows, err := s.rstmts.queryContext(ctx, s.rdb(), entityPageStmt(kind, cursor != "", limit), args...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
@@ -297,17 +299,24 @@ func (s *Store) EntityPage(ctx context.Context, kind read.EntityKind, cursor rea
 	return page, nil
 }
 
-// entityPageStmt walks table's sort_key index for one page of limit entities and one more,
+// entityPageStmt walks a kind's sort_key index for one page of limit entities and one more,
 // which only signals a further page, after a cursor's (sort_key, pid) when afterCursor is
 // set. The row-value comparison is the shape QueryPage uses: the planner drives it off the
 // sort_key index directly and it needs only two binds. The limit is written into the text
 // for the statement cache (searchStmt says why).
-func entityPageStmt(table string, afterCursor bool, limit int) string {
-	stmt := "SELECT pid, sort_key FROM " + table
+func entityPageStmt(kind read.EntityKind, afterCursor bool, limit int) string {
+	var where []string
 	if afterCursor {
-		stmt += " WHERE (sort_key, pid) > (?, ?)"
+		where = append(where, "(e.sort_key, e.pid) > (?, ?)")
 	}
-	return stmt + " ORDER BY sort_key, pid LIMIT " + strconv.Itoa(limit+1)
+	if kind == read.EntityArtist {
+		where = append(where, itemsBy("e.id"))
+	}
+	stmt := "SELECT e.pid, e.sort_key FROM " + entityTable(kind) + " e"
+	if len(where) > 0 {
+		stmt += " WHERE " + strings.Join(where, " AND ")
+	}
+	return stmt + " ORDER BY e.sort_key, e.pid LIMIT " + strconv.Itoa(limit+1)
 }
 
 // artistMembersSub pairs every item with each artist it files under on any artist

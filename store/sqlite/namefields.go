@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/colespringer/waxbin/identity"
+	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/query"
 )
 
@@ -20,6 +21,8 @@ import (
 //     album artist goes by the one its album is filed under, as album_artist_pid and the
 //     albumArtist facet have it, though the text is empty.
 //   - composer: track_composer.
+//   - each role behind a track, lyricist or producer (model.CreditRoles): its credit, in
+//     item_contributor. Such a field has no text of its own, and reads as its names joined.
 //
 // An episode has its show's title for an artist and album artist, found by the title's key. A name
 // merged into another finds that one's items, through its fold.
@@ -55,6 +58,16 @@ func creditRows(role string) nameRows {
 	return nameRows{from: "item_contributor m", ref: "artist_id", only: "m.role IN ('" + role + "','author')",
 		shown: "COALESCE((SELECT " + role + " FROM track WHERE item_id = m.item_id), (SELECT author FROM book WHERE item_id = m.item_id))",
 		other: "item_contributor o WHERE o.item_id = m.item_id AND o.role = m.role", find: findArtist, names: artistNames}
+}
+
+// crewColumn is the field of a role behind a track that no column shows.
+func crewColumn(role model.ContributorRole) query.Column {
+	is := " = '" + string(role) + "'"
+	return nameColumn(`COALESCE((SELECT GROUP_CONCAT(ca.name, '; ' ORDER BY cc.position) FROM item_contributor cc
+			JOIN artist ca ON ca.id = cc.artist_id WHERE cc.item_id = pi.id AND cc.role`+is+`), '')`,
+		crewWays, false,
+		nameRows{from: "item_contributor m", ref: "artist_id", only: "m.role" + is,
+			other: "item_contributor o WHERE o.item_id = m.item_id AND o.role = m.role", find: findArtist, names: artistNames})
 }
 
 var (
@@ -243,6 +256,18 @@ func creditWays(v string) [][]string {
 		}
 	}
 	return out
+}
+
+// crewWays reads a value as somebody behind a track and as a file's tag is read, which parts "AC/DC".
+func crewWays(v string) [][]string {
+	var ways [][]string
+	for _, names := range [][]string{{v}, identity.CrewNames([]string{v})} {
+		keys := nameKeysOf(names, identity.NameKey)
+		if keys != nil && !slices.ContainsFunc(ways, func(w []string) bool { return slices.Equal(w, keys) }) {
+			ways = append(ways, keys)
+		}
+	}
+	return ways
 }
 
 // composerNames is the people a composer text names, with the key of each, one that folds to

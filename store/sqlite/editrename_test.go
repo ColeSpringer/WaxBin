@@ -803,9 +803,9 @@ func TestEditArtistRetainedAsFeatureSplits(t *testing.T) {
 	assertVerifyClean(t, st)
 }
 
-// TestEditArtistOutsideReferenceBlocks: a credit on an item outside the batch (here a
-// curated producer credit) keeps the artist referenced, so the rename falls back to
-// split and the old artist survives.
+// TestEditArtistOutsideReferenceBlocks: an item outside the batch that is by the artist too, here
+// as a guest, keeps the artist referenced, so the rename falls back to split and the old artist
+// survives. One they only produced does not (TestAnArtistKeepsWhoTheyAreThroughARename).
 func TestEditArtistOutsideReferenceBlocks(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
@@ -816,15 +816,11 @@ func TestEditArtistOutsideReferenceBlocks(t *testing.T) {
 	})
 	putTrack(t, st, lib.ID, trackSpec{
 		path: "/lib/b/01.flac", essence: "e2", content: "c2",
-		title: "S2", artist: "Other", albumArt: "Other", album: "Two", year: 2002,
+		title: "S2", artist: "Other; Alpha", albumArt: "Other", album: "Two", year: 2002,
 	})
 	pid1 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='S1'"))
 	pid2 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='S2'"))
 	alphaPID := entityPID(t, st, "artist", "Alpha")
-	if _, _, err := st.SetItemCredits(ctx, pid2, model.RoleProducer, []string{"Alpha"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
-		t.Fatalf("seed producer credit: %v", err)
-	}
 
 	if err := st.EditItemFields(ctx, pid1, map[string]string{"artist": "Beta", "album_artist": "Beta"},
 		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
@@ -841,8 +837,8 @@ func TestEditArtistOutsideReferenceBlocks(t *testing.T) {
 	if n := scalarInt(t, st, `SELECT COUNT(*) FROM item_contributor ic
 		JOIN artist a ON a.id=ic.artist_id
 		JOIN playable_item pi ON pi.id=ic.item_id
-		WHERE a.name='Alpha' AND ic.role='producer' AND pi.pid=?`, string(pid2)); n != 1 {
-		t.Errorf("producer credit rows = %d, want the credit still on Alpha", n)
+		WHERE a.name='Alpha' AND ic.role='artist' AND pi.pid=?`, string(pid2)); n != 1 {
+		t.Errorf("guest credit rows = %d, want the credit still on Alpha", n)
 	}
 	assertVerifyClean(t, st)
 }
