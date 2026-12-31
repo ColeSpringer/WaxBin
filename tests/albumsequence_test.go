@@ -302,6 +302,7 @@ func (r *seqRun) step(st seqStep, reread bool) string {
 	r.t.Helper()
 	was := seqState(r.t, r.db)
 	songs := readSongs(r.t, r.db)
+	ids := r.albumIDs()
 	apart := "" // a copy of the catalog from before another program tagged files
 	if reread && (st.Kind == "tag" || st.Kind == "retag") {
 		apart = r.copyCatalog()
@@ -328,6 +329,12 @@ func (r *seqRun) step(st seqStep, reread bool) string {
 	}
 	if shared || r.sharedFolder() {
 		return ""
+	}
+	switch st.Kind {
+	case "edit", "credit", "detach", "take off", "resend":
+		if d := r.guestsMoved(songs, ids, st.Songs); d != "" {
+			return "a song put on an album, which the step does not name," + d
+		}
 	}
 	trashed := r.trashed()
 	switch {
@@ -464,6 +471,31 @@ func albumsLeft(was, now []seqSong, titles []string) string {
 	for i, s := range was {
 		if slices.Contains(titles, s.title) && now[i].albumPID != s.albumPID {
 			fmt.Fprintf(&b, "\n  %s from %s %s to %s %s", s.title, s.albumTitle, s.albumPID, now[i].albumTitle, now[i].albumPID)
+		}
+	}
+	return b.String()
+}
+
+// albumIDs is the release id each album holds, by its pid.
+func (r *seqRun) albumIDs() map[string]string {
+	r.t.Helper()
+	ids := map[string]string{}
+	catalogRows(r.t, r.db, "SELECT pid, COALESCE(mbid, '') FROM album", func(v []string) { ids[v[0]] = v[1] })
+	return ids
+}
+
+// guestsMoved lists the songs put on an album, less those named, that are on another than they were, or
+// whose album has another id, by those it was read with, or another title.
+func (r *seqRun) guestsMoved(was []seqSong, ids map[string]string, named []string) string {
+	r.t.Helper()
+	now, is := readSongs(r.t, r.db), r.albumIDs()
+	var b strings.Builder
+	for i, s := range was {
+		if !s.held || s.path == "" || slices.Contains(named, s.title) {
+			continue
+		}
+		if n := now[i]; n.albumPID != s.albumPID || n.albumTitle != s.albumTitle || is[n.albumPID] != ids[s.albumPID] {
+			fmt.Fprintf(&b, "\n  %s was on %s %s of id %q and is on %s %s of id %q", s.title, s.albumTitle, s.albumPID, ids[s.albumPID], n.albumTitle, n.albumPID, is[n.albumPID])
 		}
 	}
 	return b.String()

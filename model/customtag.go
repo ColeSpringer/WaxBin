@@ -87,6 +87,8 @@ var reservedTagKeys = map[string]bool{
 	// tag.BPM starts erroring instead of quietly matching nothing. The value itself
 	// re-enters through the column on that same scan.
 	"BPM": true, "TBPM": true,
+	// What the file says of its words, now the track.advisory column, at the same cost.
+	"ITUNESADVISORY": true,
 	// Internal rebuild hint.
 	TagWaxbinItemPID: true,
 }

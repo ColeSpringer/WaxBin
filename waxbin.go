@@ -2356,7 +2356,8 @@ type EditOptions struct {
 	// Album is the album a track goes on, or that it goes off, in the same transaction as the
 	// fields. An edit that says so needs no fields. In a per-item batch it is for the entries that
 	// name none of their own (model.ItemFieldEdit.Album). Off without WriteBack leaves a file that
-	// names the release to take the track back at a later scan (ReleaseStripsOwed).
+	// names the release to take the track back at a later scan (ReleaseStripsOwed). Songs put on an
+	// album are among those an edit has to name to rename it in place (model.AlbumTarget).
 	Album model.AlbumTarget
 }
 
@@ -2421,6 +2422,10 @@ func (l *Library) EditField(ctx context.Context, itemPID model.PID, field, value
 // sending back what ItemView.Date held before an edit undoes the edit. Undone by either, it gives
 // each file the date that file had, and a book given the date it has leaves its other parts theirs:
 // chapters can come out on days of their own. A date cleared first is set on every part.
+//
+// explicit is what a track says of its words (model.ItemView.Advisory): a yes, "clean" for the clean
+// version of a song, or an empty value for neither. A no takes a yes off and leaves a clean track as it
+// is, so a form that knows yes and no alone can be saved whole. An episode's is yes or no.
 //
 // With opts.WriteBack set, the values are also written into the backing files' on-disk
 // tags. A tag a scan reads as the value sent is left as it stands, since it can say more than
@@ -3046,7 +3051,7 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 		lists := map[string][]string{}
 		if len(edits) > 0 {
 			written := withNumberTotals(edits, item)
-			tagEdits, err = tagEditsForFields(written, item.Date)
+			tagEdits, err = tagEditsForFields(written, item)
 			if err != nil {
 				return err
 			}
@@ -3236,7 +3241,8 @@ func (l *Library) writeBackItemEdits(ctx context.Context, op string, itemPID mod
 		cut, rest = l.stripOwed(ctx, op, group, strips, written, credited, refusals, settles, wbErr), after
 	}
 	if album.Off && cut == nil {
-		// The last of an album's own songs to be taken off its release took those put on it along.
+		// An album that its group's id alone tied went along with the last of its own songs, and so did
+		// those put on it, whose files give up what it lent them (store.GuestFiles).
 		guests, err := l.store.GuestFiles(ctx, itemPID)
 		if err != nil {
 			return writeBackSetupFailure(itemPID, all, err)
@@ -3522,9 +3528,10 @@ func (l *Library) recordWriteBackDrift(ctx context.Context, origin model.Diagnos
 // trimmed and identifier-normalized the same way the store persisted them, so neither
 // whitespace nor an identifier's separators can put the tag out of step with the
 // column. An empty value clears the tag, and any other key the reader folds into the
-// field (meta.TrackFieldClearKeys). date is the one the edit left the track with
-// (yearTagEdit). An unmapped field is a programming error and returns CodeInternal.
-func tagEditsForFields(edits map[string]string, date string) ([]meta.TagEdit, error) {
+// field (meta.TrackFieldClearKeys). item is the track as the edit left it, whose date goes with
+// a year (yearTagEdit) and whose advisory says what a yes or a no came to. An unmapped field is a
+// programming error and returns CodeInternal.
+func tagEditsForFields(edits map[string]string, item *model.ItemView) ([]meta.TagEdit, error) {
 	out := make([]meta.TagEdit, 0, len(edits))
 	for field, value := range edits {
 		key, ok := meta.TagKeyForField(field)
@@ -3537,12 +3544,16 @@ func tagEditsForFields(edits map[string]string, date string) ([]meta.TagEdit, er
 		// validated it is a boolean), and always write it rather than clearing.
 		if field == "compilation" {
 			e.Values = []string{compilationTagValue(value)}
+		} else if field == "explicit" {
+			if v := item.Advisory.TagValue(); v != "" {
+				e.Values = []string{v}
+			}
 		} else if v, _ := model.NormalizeIdentifierField(field, strings.TrimSpace(value)); v != "" {
 			// The store already rejected a malformed identifier before commit, so the
 			// normalization here cannot fail; it just reproduces the stored form.
 			e.Values = []string{v}
 			if field == "year" {
-				if e, ok = yearTagEdit(edits, date); !ok {
+				if e, ok = yearTagEdit(edits, item.Date); !ok {
 					continue
 				}
 			}

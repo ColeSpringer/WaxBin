@@ -94,6 +94,7 @@ var fieldTagKeys = map[string]string{
 	"isrc":          "ISRC",
 	"mbid":          "MUSICBRAINZ_TRACKID", // recording MBID (track write-back only)
 	"compilation":   "COMPILATION",
+	"explicit":      string(tag.ITunesAdvisory),
 }
 
 // DateTagKey is the tag a file states its release's date in, DATE in a Vorbis comment.
@@ -841,12 +842,14 @@ func without(k tag.Key, e TagEdit, held []string) (kept []string, dropped bool) 
 }
 
 // saysZero reports whether held is a number of 0 under k, which a scan reads as none: a hidden track's,
-// say, which a clear leaves as it is.
+// say, or the advisory iTunes gives a song that has none. A clear leaves it as it is.
 func saysZero(k tag.Key, held []string) bool {
 	switch k {
 	case tag.TrackNumber, tag.TrackTotal, tag.DiscNumber, tag.DiscTotal, tag.BPM:
 		n, err := strconv.Atoi(strings.TrimSpace(first(held)))
 		return err == nil && n == 0
+	case tag.ITunesAdvisory:
+		return model.AdvisoryOfTag(first(held)) == ""
 	}
 	return false
 }
@@ -875,6 +878,8 @@ func readsAs(k tag.Key, held []string, e TagEdit) bool {
 		read = strconv.Itoa(n)
 	case k == tag.BPM:
 		read = strconv.Itoa(bpmFromTag(read))
+	case k == tag.ITunesAdvisory:
+		return model.AdvisoryOfTag(read) == model.AdvisoryOfTag(e.Values[0])
 	case k == tag.Grouping:
 		read = PackSeriesGrouping(parseSeries(read))
 	case k == tag.AlbumArtist && len(held) > 1, k != tag.Comment && (!k.Known() || k.Multivalued()):

@@ -455,6 +455,30 @@ type AlbumFacts struct {
 	Barcode, Country, Media string
 }
 
+// ReleaseFacts is what the release MBID names says of its edition, from a host that has it in hand
+// (Library.ApplyAlbumFacts). Labels and CatalogNumbers are every one it lists, and Media the format
+// all of its discs have, "" where they differ. Whole says these are all the release has to say, so
+// enrichment need not ask for it again.
+type ReleaseFacts struct {
+	MBID                    string
+	Labels, CatalogNumbers  []string
+	Barcode, Country, Media string
+	Whole                   bool
+}
+
+// ReleaseGroupFacts is what the release group MBID names says of itself: the day, month or year
+// it first came out (Library.ApplyReleaseGroupFacts).
+type ReleaseGroupFacts struct {
+	MBID         string
+	OriginalDate string
+}
+
+// FactsReport names the fields that took a value of the facts given, and those whose value is
+// malformed and was left out. A field in neither had nothing to take or a value of its own.
+type FactsReport struct {
+	Filled, Malformed []string
+}
+
 // AlbumArtBackfill is the art one album-art backfill pass gathered, the album twin of
 // ArtistArtBackfill. It is keyed on the album's printed identifiers rather than on a
 // name, because the releases of one group share a title and the wrong edition's picture
@@ -562,7 +586,7 @@ type AlbumFieldsEnrichment struct {
 // no business deciding: the identity keys (a per-member write forks the entity off its
 // album or its author), the title, genre (CapGenres owns that), the recording MBID
 // (identity), the positions and flags a file's own tags settle (track_no, disc_no,
-// compilation), the medium, which is the album's release's to say, the derived sort fields (an edit of the display field regenerates them,
+// compilation, explicit), the medium, which is the album's release's to say, the derived sort fields (an edit of the display field regenerates them,
 // so filling one would be undone and could restore a locked value), and comment, which
 // is the listener's own note rather than a fact about the recording. A track's year is
 // out too: it is its release's, which the album rung fills (AlbumFillFields), where a

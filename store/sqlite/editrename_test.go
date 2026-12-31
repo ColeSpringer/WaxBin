@@ -1715,3 +1715,86 @@ func TestADeletedTrackHoldsNoAlbumBack(t *testing.T) {
 		})
 	}
 }
+
+// TestAnArtistRenamedAndUndoneIsTheSameArtist: a review gives a song that states no album artist
+// another artist and that name as its album artist, and undoing it clears the album artist again.
+// The artist goes back to the old name in place wherever they perform the song.
+func TestAnArtistRenamedAndUndoneIsTheSameArtist(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	song := trackSpec{path: "/lib/a/01.flac", essence: "e1", content: "c1", title: "S1", artist: "Old", album: "Upload"}
+	flagged := song
+	flagged.compilation = true
+	other := trackSpec{path: "/lib/b/01.flac", essence: "e2", content: "c2", title: "S2", artist: "Old", album: "Else"}
+	for _, c := range []struct {
+		name                string
+		songs               []trackSpec
+		artist, albumArtist string
+		undone              map[string]string
+		undoneSongs         int
+		want                string // whose name the first row has once it is undone, and the artists somebody is credited by
+	}{
+		{"plain", []trackSpec{song}, "New", "New", map[string]string{"artist": "Old", "album_artist": ""}, 1, "Old: Old"},
+		{"a guest beside them", []trackSpec{song}, "New feat. Guest", "New", map[string]string{"artist": "Old", "album_artist": ""}, 1, "Old: Old"},
+		{"a flagged compilation", []trackSpec{flagged}, "New", "New", map[string]string{"artist": "Old", "album_artist": ""}, 1, "Old: Old Various Artists"},
+		{"two songs", []trackSpec{song, other}, "New", "New", map[string]string{"artist": "Old", "album_artist": ""}, 2, "Old: Old"},
+		{"one song of two", []trackSpec{song, other}, "New", "New", map[string]string{"artist": "Old", "album_artist": ""}, 1, "New: New Old"},
+		{"the album artist alone", []trackSpec{song}, "New", "New", map[string]string{"album_artist": ""}, 1, "New: New"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			var pids []model.PID
+			for _, s := range c.songs {
+				pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+			}
+			id := entityIDByCol(t, st, "artist", "name", "Old")
+			edit := func(pids []model.PID, fields map[string]string) {
+				t.Helper()
+				var entries []model.ItemFieldEdit
+				for _, pid := range pids {
+					entries = append(entries, model.ItemFieldEdit{ItemPID: pid, Fields: fields})
+				}
+				if _, err := st.EditItemsFields(ctx, entries, model.Attribution{Source: model.SourceUser}, model.LockWrite{}, false, false); err != nil {
+					t.Fatalf("edit: %v", err)
+				}
+			}
+			edit(pids, map[string]string{"artist": c.artist, "album_artist": c.albumArtist})
+			if got := scalarStr(t, st, "SELECT name FROM artist WHERE id = ?", id); got != "New" {
+				t.Fatalf("the artist is called %q once approved, want New", got)
+			}
+			edit(pids[:c.undoneSongs], c.undone)
+			got := scalarStr(t, st, `SELECT (SELECT name FROM artist WHERE id = ?) || ': ' || (SELECT group_concat(name, ' ' ORDER BY name) FROM artist a
+				WHERE EXISTS (SELECT 1 FROM track t WHERE a.id IN (t.artist_id, t.album_artist_id)) OR EXISTS (SELECT 1 FROM item_contributor ic WHERE ic.artist_id = a.id))`, id)
+			if got != c.want {
+				t.Errorf("the first artist, and those credited = %q, want %q", got, c.want)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestAnAlbumArtistClearedIsNobodyElse: an album artist a review gave a song by another artist is
+// not that artist once it is cleared, and keeps their own row.
+func TestAnAlbumArtistClearedIsNobodyElse(t *testing.T) {
+	t.Parallel()
+	st, lib := entityFixture(t)
+	ctx := context.Background()
+	pid := putTrack(t, st, lib.ID, trackSpec{path: "/lib/a/01.flac", essence: "e1", content: "c1", title: "S1", artist: "Old", album: "Upload"}).ItemPID
+	edit := func(fields map[string]string) {
+		t.Helper()
+		if err := st.EditItemFields(ctx, pid, fields, model.Attribution{Source: model.SourceUser}, model.LockWrite{}, false); err != nil {
+			t.Fatalf("edit: %v", err)
+		}
+	}
+	edit(map[string]string{"artist": "New", "album_artist": "DJ X"})
+	dj := entityIDByCol(t, st, "artist", "name", "DJ X")
+	edit(map[string]string{"artist": "Old", "album_artist": ""})
+	if got := scalarStr(t, st, "SELECT name FROM artist WHERE id = ?", dj); got != "DJ X" {
+		t.Errorf("DJ X's row is called %q once cleared", got)
+	}
+	if got := scalarStr(t, st, "SELECT a.name FROM track t JOIN artist a ON a.id = t.artist_id"); got != "Old" {
+		t.Errorf("the song is by %q once undone, want Old", got)
+	}
+	assertVerifyClean(t, st)
+}

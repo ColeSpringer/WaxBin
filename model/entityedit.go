@@ -231,8 +231,8 @@ type EntityRenameReport struct {
 
 // DetachReport records a per-member detach: the track pulled off an album that a MusicBrainz
 // id tied it to, the album it left, and the album and release group it landed
-// on. Both are the same album where the track was its only one and took it along, or where its own
-// names have a track that was put there on it still. The two new pids are empty when the member's
+// on. Both are the same album where the track was its only one and took it along (Library.Detach), or
+// where its own names have a track that was put there on it still. The two new pids are empty when the member's
 // own tags carry no grouping evidence beyond the release id, which leaves it ungrouped exactly as a
 // scan of those tags would. OldAlbumPID is empty when the member sat off any id already and the call only
 // stripped what its files still owed; the new pids then name where it sits.

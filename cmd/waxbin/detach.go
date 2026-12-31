@@ -20,7 +20,8 @@ func newDetachCmd(g *globals) *cobra.Command {
 			"leaving that album and its other members alone. Use it when one file was tagged with " +
 			"the wrong release and its album title is right; giving it another title " +
 			"(`waxbin edit PID --set album=...`) takes it off by itself. An album's only track takes the album " +
-			"along: that gives up its id, and keeps its star and a cover somebody chose. A track that " +
+			"along: that gives up its id, and keeps its star and a cover somebody chose. Where other tracks were put " +
+			"on it with `waxbin edit --on-album`, the last of its own leaves the album and its release to them. A track that " +
 			"`waxbin edit --on-album` put on the album comes off it too. To disown the whole thing instead, clear that id with " +
 			"`waxbin entity edit album <pid> --set mbid=` or the release_group equivalent.\n\n" +
 			"A member's linkage comes from the tags on its file, so a catalog-only detach lasts " +

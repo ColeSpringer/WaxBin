@@ -154,11 +154,14 @@ type itemView struct {
 	// or a day), each absent when nothing says.
 	Media        string `json:"media,omitempty"`
 	OriginalDate string `json:"originalDate,omitempty"`
+	// Advisory is what the track or the episode says of itself, "explicit" or "clean", absent
+	// where it says neither, and explicit is true for the first.
+	Advisory string `json:"advisory,omitempty"`
+	Explicit bool   `json:"explicit,omitempty"`
 	// Episode fields, present for episode items only. pubDateNs is nanoseconds, the
-	// unit every timestamp in this JSON contract uses. explicit is the episode's own
-	// advisory flag and podcastExplicit its show's; the two are independent, so a
+	// unit every timestamp in this JSON contract uses. podcastExplicit is
+	// the show's advisory flag, which the episode's own explicit is independent of, so a
 	// restricted consumer checks both.
-	Explicit        bool  `json:"explicit,omitempty"`
 	PodcastExplicit bool  `json:"podcastExplicit,omitempty"`
 	Season          int   `json:"season,omitempty"`
 	PubDateNS       int64 `json:"pubDateNs,omitempty"`
@@ -221,7 +224,7 @@ func toItemView(v *model.ItemView) itemView {
 		ArtistMBID:       v.ArtistMBID, AlbumArtistMBID: v.AlbumArtistMBID,
 		TitleSort: v.TitleSort, ArtistSort: v.ArtistSort, AlbumSort: v.AlbumSort, AlbumArtistSort: v.AlbumArtistSort,
 		Composer: v.Composer, ComposerSort: v.ComposerSort, BPM: v.BPM, Media: v.Media, OriginalDate: v.OriginalDate,
-		Explicit: v.Explicit, PodcastExplicit: v.PodcastExplicit,
+		Advisory: string(v.Advisory), Explicit: v.Explicit, PodcastExplicit: v.PodcastExplicit,
 		Season: v.Season, PubDateNS: v.PubDateNS, PubDatePrecision: string(v.PubDatePrecision), Source: string(v.Source),
 		DurationMS: v.DurationMS, CreatedAt: v.CreatedAt, Codec: v.Codec, Container: v.Container,
 		SampleRate: v.SampleRate, Bitrate: v.Bitrate, FileSize: v.FileSize, Path: v.DisplayPath, FilePID: string(v.FilePID),

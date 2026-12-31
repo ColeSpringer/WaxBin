@@ -187,7 +187,7 @@ const itemViewCols = `pi.pid, pi.kind, pi.state, pi.title,
 	COALESCE(rg.mbid,''),
 	COALESCE((SELECT vapm.mbid FROM artist vapm WHERE vapm.id = ` + itemArtistIDExpr + `),''),
 	COALESCE((SELECT vaapm.mbid FROM artist vaapm WHERE vaapm.id = ` + itemAlbumArtistIDExpr + `),''),
-	t.bpm, bk.track_total, f.size, f.bitrate, pi.created_at, pi.title_sort, COALESCE(t.album_sort,''),
+	t.bpm, COALESCE(t.advisory,''), bk.track_total, f.size, f.bitrate, pi.created_at, pi.title_sort, COALESCE(t.album_sort,''),
 	COALESCE(t.album_artist_sort,''), COALESCE(t.media,''), COALESCE(rg.original_date,''), ` + itemDateExpr + `, ` + archiveReasonExpr + `,
 	CASE WHEN ` + trimApplies + ` THEN t.trim_start_ms END, t.trim_end_ms, f.duration_ms`
 
@@ -246,7 +246,7 @@ func itemViewDests(v *model.ItemView, n *itemViewNulls) []any {
 		&n.artistPID, &n.albumArtistPID, &n.albumPID, &n.releaseGroupPID, &n.podcastPID,
 		&n.seriesPID, &n.libraryPID,
 		&v.MBID, &v.ISRC, &v.AlbumMBID, &v.ReleaseGroupMBID, &v.ArtistMBID, &v.AlbumArtistMBID,
-		&n.bpm, &n.partTotal, &n.fileSize, &n.bitrate, &v.CreatedAt, &v.TitleSort, &v.AlbumSort,
+		&n.bpm, &v.Advisory, &n.partTotal, &n.fileSize, &n.bitrate, &v.CreatedAt, &v.TitleSort, &v.AlbumSort,
 		&v.AlbumArtistSort, &v.Media, &v.OriginalDate, &v.Date, &v.ArchiveReason,
 		&n.trimStart, &n.trimEnd, &n.fileDur,
 	}
@@ -263,7 +263,10 @@ func (n *itemViewNulls) apply(v *model.ItemView) {
 	v.Compilation = n.compilation.Int64 != 0
 	v.Season = int(n.season.Int64)
 	v.PubDateNS = n.pubDate.Int64
-	v.Explicit = n.explicit.Int64 != 0
+	if n.explicit.Int64 != 0 {
+		v.Advisory = model.AdvisoryExplicit
+	}
+	v.Explicit = v.Advisory == model.AdvisoryExplicit
 	v.PodcastExplicit = n.podcastExplicit.Int64 != 0
 	v.DurationMS = n.dur.Int64
 	v.FilePID = model.PID(n.fpid.String)
@@ -791,8 +794,8 @@ func upsertTrack(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track) 
 	_, err := tx.ExecContext(ctx, `INSERT INTO track
 		(item_id, artist, artist_sort, artist_sort_key, album, album_sort, album_artist, album_artist_sort,
 		 composer, composer_sort, composer_sort_key, comment, track_no, track_total, disc_no, disc_total,
-		 date, bpm, genre, compilation, isrc, mbid, media, label, barcode, catalog_number, country, original_date)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 date, bpm, genre, compilation, advisory, isrc, mbid, media, label, barcode, catalog_number, country, original_date)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(item_id) DO UPDATE SET
 			artist=excluded.artist, artist_sort=excluded.artist_sort,
 			artist_sort_key=excluded.artist_sort_key, album=excluded.album, album_sort=excluded.album_sort,
@@ -801,13 +804,13 @@ func upsertTrack(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track) 
 			composer_sort=excluded.composer_sort, composer_sort_key=excluded.composer_sort_key,
 			comment=excluded.comment, track_no=excluded.track_no, track_total=excluded.track_total,
 			disc_no=excluded.disc_no, disc_total=excluded.disc_total, date=excluded.date, bpm=excluded.bpm,
-			genre=excluded.genre, compilation=excluded.compilation, isrc=excluded.isrc, mbid=excluded.mbid,
+			genre=excluded.genre, compilation=excluded.compilation, advisory=excluded.advisory, isrc=excluded.isrc, mbid=excluded.mbid,
 			media=excluded.media, label=excluded.label, barcode=excluded.barcode,
 			catalog_number=excluded.catalog_number, country=excluded.country, original_date=excluded.original_date`,
 		itemID, tr.Artist, tr.ArtistSort, artistSortKey(tr), tr.Album, tr.AlbumSort, tr.AlbumArtist,
 		tr.AlbumArtistSort, tr.Composer, tr.ComposerSort, composerSortKey(tr), tr.Comment,
 		nullInt(tr.TrackNo), nullInt(tr.TrackTotal), nullInt(tr.DiscNo), nullInt(tr.DiscTotal),
-		model.DateOf(tr.Date, tr.Year), nullInt(tr.BPM), tr.Genre, boolInt(tr.Compilation), tr.ISRC, nullStr(tr.MBID),
+		model.DateOf(tr.Date, tr.Year), nullInt(tr.BPM), tr.Genre, boolInt(tr.Compilation), string(tr.Advisory), tr.ISRC, nullStr(tr.MBID),
 		tr.Media, tr.Label, tr.Barcode, tr.CatalogNumber, tr.Country, tr.OriginalDate)
 	if err != nil {
 		return err

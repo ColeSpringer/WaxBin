@@ -3,11 +3,13 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/waxerr"
 )
 
 // This file holds what an album or a book takes from the release its MusicBrainz id names: an
@@ -51,27 +53,127 @@ const ofMusicBrainz = `ec.found = 1 AND ec.locked = 0 AND ec.provider IN ('` + e
 func (s *Store) ApplyAlbumFacts(ctx context.Context, in model.AlbumFacts) error {
 	const op = "store.ApplyAlbumFacts"
 	return s.writeAliveTx(ctx, op, "album", in.AlbumID, func(tx *sql.Tx) error {
-		var asked, guessed bool
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(al.mbid, '') = ?2 COLLATE NOCASE, `+idGuessed("al.id")+` FROM album al WHERE al.id = ?1`,
-			in.AlbumID, in.MBID).Scan(&asked, &guessed); err != nil || !asked {
+		held, err := idHeldTx(ctx, tx, model.MergeAlbum, in.AlbumID)
+		if err != nil || held != normMBID(in.MBID) {
 			return err
 		}
-		provider := enrichProviderMusicBrainz
-		if guessed {
-			provider = model.EnrichProviderMBEdition
-		}
-		if in.Matched {
-			if err := s.fillAlbumFactsTx(ctx, tx, in, provider); err != nil {
-				return err
-			}
-		}
-		return s.markEnrichedTx(ctx, tx, enrichEntityAlbumFacts, in.AlbumID, provider, in.Matched, in.MBID)
+		_, err = s.applyAlbumFactsTx(ctx, tx, in, true)
+		return err
 	})
 }
 
-func (s *Store) fillAlbumFactsTx(ctx context.Context, tx *sql.Tx, in model.AlbumFacts, provider string) error {
+// GiveAlbumFacts is ApplyAlbumFacts for a host that has the release in hand. An album that holds
+// another id, or none, refuses it, and the lookup is recorded only for the whole release.
+func (s *Store) GiveAlbumFacts(ctx context.Context, pid model.PID, facts model.ReleaseFacts) (model.FactsReport, error) {
+	const op = "store.GiveAlbumFacts"
+	var rep model.FactsReport
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		id, err := namedByFactsTx(ctx, tx, model.MergeAlbum, pid, facts.MBID, op)
+		if err != nil {
+			return err
+		}
+		rep, err = s.applyAlbumFactsTx(ctx, tx, model.AlbumFacts{AlbumID: id, PID: pid, MBID: facts.MBID, Matched: true,
+			Labels: facts.Labels, CatalogNumbers: facts.CatalogNumbers, Barcode: facts.Barcode, Country: facts.Country, Media: facts.Media}, facts.Whole)
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return model.FactsReport{}, err // what the transaction took back is not reported
+	}
+	return rep, nil
+}
+
+// GiveReleaseGroupFacts gives a release group the original date of the one its id names, by the rules
+// of a date the pass finds (findOriginalDateTx). The group's lookup stays to be made, since it brings
+// more than the date.
+func (s *Store) GiveReleaseGroupFacts(ctx context.Context, pid model.PID, facts model.ReleaseGroupFacts) (model.FactsReport, error) {
+	const op = "store.GiveReleaseGroupFacts"
+	var rep model.FactsReport
+	date, ok := model.NormalizeIdentifierField(originalDateField, strings.TrimSpace(facts.OriginalDate))
+	if !ok {
+		return rep, waxerr.New(waxerr.CodeInvalid, op, fmt.Sprintf("invalid original date %q", facts.OriginalDate))
+	}
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		id, err := namedByFactsTx(ctx, tx, model.MergeReleaseGroup, pid, facts.MBID, op)
+		if err != nil {
+			return err
+		}
+		took, err := findOriginalDateTx(ctx, tx, id, date)
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if took {
+			rep.Filled = []string{originalDateField}
+		}
+		return nil
+	})
+	if err != nil {
+		return model.FactsReport{}, err // what the transaction took back is not reported
+	}
+	return rep, nil
+}
+
+// namedByFactsTx resolves the album or release group facts are given to, which has to hold the id
+// they are of.
+func namedByFactsTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, pid model.PID, mbid, op string) (int64, error) {
+	if mbid = normMBID(mbid); !model.IsMBID(mbid) {
+		return 0, waxerr.New(waxerr.CodeInvalid, op, fmt.Sprintf("%q is not a MusicBrainz id", mbid))
+	}
+	id, err := entityIDByPID(ctx, tx, string(et), pid, op)
+	if err != nil {
+		return 0, err
+	}
+	held, err := idHeldTx(ctx, tx, et, id)
+	if err != nil {
+		return 0, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	if held != mbid {
+		has := "no MusicBrainz id"
+		if held != "" {
+			has = "the MusicBrainz id " + held
+		}
+		return 0, waxerr.New(waxerr.CodeConflict, op, fmt.Sprintf("%s %s holds %s, and the facts are of %s",
+			strings.ReplaceAll(string(et), "_", " "), pid, has, mbid)).WithReason(model.ReasonFactsOtherID)
+	}
+	return id, nil
+}
+
+// idHeldTx is the MusicBrainz id an album or a release group holds, "" for none.
+func idHeldTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64) (string, error) {
+	var held string
+	err := tx.QueryRowContext(ctx, "SELECT COALESCE(mbid, '') FROM "+string(et)+" WHERE id = ?", id).Scan(&held)
+	return normMBID(held), err
+}
+
+// applyAlbumFactsTx is the write of both, once the album is known to hold in.MBID. looked records
+// the release as looked up.
+func (s *Store) applyAlbumFactsTx(ctx context.Context, tx *sql.Tx, in model.AlbumFacts, looked bool) (model.FactsReport, error) {
+	var rep model.FactsReport
+	var guessed bool
+	if err := tx.QueryRowContext(ctx, "SELECT "+idGuessed("?1"), in.AlbumID).Scan(&guessed); err != nil {
+		return rep, err
+	}
+	provider := enrichProviderMusicBrainz
+	if guessed {
+		provider = model.EnrichProviderMBEdition
+	}
+	if in.Matched {
+		var err error
+		if rep, err = s.fillAlbumFactsTx(ctx, tx, in, provider); err != nil {
+			return rep, err
+		}
+	}
+	if !looked {
+		return rep, nil
+	}
+	return rep, s.markEnrichedTx(ctx, tx, enrichEntityAlbumFacts, in.AlbumID, provider, in.Matched, in.MBID)
+}
+
+func (s *Store) fillAlbumFactsTx(ctx context.Context, tx *sql.Tx, in model.AlbumFacts, provider string) (rep model.FactsReport, err error) {
 	says := map[string]string{
-		"label": model.JoinEditionValues(in.Labels), "catalog_number": model.JoinEditionValues(in.CatalogNumbers),
+		"label": model.JoinEditionValues(model.ReleaseLabels(in.Labels)), "catalog_number": model.JoinEditionValues(model.ReleaseNumbers(in.CatalogNumbers)),
 		"barcode": in.Barcode, "country": in.Country, "media": in.Media,
 	}
 	by, at := model.Attribution{Source: model.SourceEnrichment, Provider: provider}, nowNS()
@@ -83,23 +185,25 @@ func (s *Store) fillAlbumFactsTx(ctx context.Context, tx *sql.Tx, in model.Album
 		norm, ok := model.NormalizeIdentifierField(field, value)
 		if !ok {
 			s.log.Warn("enrichment: skipping a malformed value of a release", "field", field, "value", value, "album", in.PID)
+			rep.Malformed = append(rep.Malformed, field)
 			continue
 		}
 		var free bool
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(`+field+`, '') = '' AND NOT EXISTS (SELECT 1 FROM entity_curation ec
 				WHERE ec.entity_type = 'album' AND ec.entity_id = album.id AND ec.field = ?2 AND ec.locked = 1)
 			FROM album WHERE id = ?1`, in.AlbumID, field).Scan(&free); err != nil {
-			return err
+			return rep, err
 		}
 		if !free {
 			continue
 		}
 		if err := upsertEntityCurationTx(ctx, tx, "album", in.AlbumID, field, by, norm, model.LockUnchanged.By(nil), at, true); err != nil {
-			return err
+			return rep, err
 		}
+		rep.Filled = append(rep.Filled, field)
 	}
-	_, err := settleAlbumsTx(ctx, tx, []int64{in.AlbumID})
-	return err
+	_, err = settleAlbumsTx(ctx, tx, []int64{in.AlbumID})
+	return rep, err
 }
 
 // idGuessed is true where the edition tier's guess is what gave the album id its release id.

@@ -375,6 +375,7 @@ func tagsFromDoc(doc *waxlabel.Document, fields tag.Tags) model.Tags {
 		Compilation:     fields.Compilation,
 		ISRC:            strings.TrimSpace(fields.ISRC),
 		BPM:             bpmFromTag(firstNonEmpty(fields.BPM, firstTag(doc, tbpmKey))),
+		Advisory:        model.AdvisoryOfTag(fields.ITunesAdvisory),
 		Barcode:         strings.TrimSpace(fields.Barcode),
 		Label:           editionTag(doc, tag.Label),
 		CatalogNumber:   editionTag(doc, tag.CatalogNumber),

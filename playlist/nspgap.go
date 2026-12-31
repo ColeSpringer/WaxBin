@@ -51,6 +51,9 @@ const (
 	// Op, Value.
 	NSPReasonValueNotNumeric NSPReason = "value_not_numeric"
 	NSPReasonValueNotBoolean NSPReason = "value_not_boolean"
+	// NSPReasonValueNotAdvisory is a value other than Navidrome's "e", "c" and "" for
+	// explicitstatus, or than an advisory of a rule.
+	NSPReasonValueNotAdvisory NSPReason = "value_not_advisory"
 	// Shape.
 	NSPReasonUnsupportedKey  NSPReason = "unsupported_key" // Key, a top-level key with no WaxBin form
 	NSPReasonGroupEmptied    NSPReason = "group_emptied"   // a group whose every rule was dropped
@@ -96,7 +99,7 @@ func NSPReasons() []NSPReason {
 		NSPReasonMultipleRoots, NSPReasonMissingRoot, NSPReasonGroupNotArray, NSPReasonRuleShape,
 		NSPReasonOperatorShape, NSPReasonDaysNotNumber, NSPReasonRangeShape, NSPReasonBadValue,
 		NSPReasonBadLimit, NSPReasonBadOffset, NSPReasonBadSort, NSPReasonBadOrder,
-		NSPReasonValueNotNumeric, NSPReasonValueNotBoolean,
+		NSPReasonValueNotNumeric, NSPReasonValueNotBoolean, NSPReasonValueNotAdvisory,
 		NSPReasonUnsupportedKey, NSPReasonGroupEmptied, NSPReasonUnsupportedNode, NSPReasonNegation,
 		NSPReasonUnsupportedField, NSPReasonEditionYear,
 		NSPReasonDateOperator, NSPReasonScaledTextOperator, NSPReasonUnsupportedOperator, NSPReasonBooleanOperator,
@@ -235,6 +238,12 @@ func (g NSPGap) sentence(dir NSPDirection) string {
 		return "nsp: bad order"
 	case NSPReasonValueNotNumeric:
 		return "nsp: " + g.Field + " value must be numeric"
+	case NSPReasonValueNotAdvisory:
+		words := "explicit, clean and empty"
+		if imp {
+			words = "e, c and empty"
+		}
+		return fmt.Sprintf("nsp: %s value %v is none of %s", g.Field, g.Value, words)
 	case NSPReasonValueNotBoolean:
 		if imp {
 			return fmt.Sprintf("nsp: %s value %v is not a boolean", g.Field, g.Value)

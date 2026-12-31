@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -1444,6 +1446,15 @@ func TestNSPGapPathEscapesDocumentKeys(t *testing.T) {
 // each direction, so a caller can switch on the code where it used to parse the
 // sentence, and two codes can never read as the same sentence.
 func TestNSPReasonsRenderDistinctSentences(t *testing.T) {
+	src, err := os.ReadFile("nspgap.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`(?m)^\tNSPReason\w+\s+NSPReason = "(\w+)"`).FindAllSubmatch(src, -1) {
+		if !slices.Contains(NSPReasons(), NSPReason(m[1])) {
+			t.Errorf("NSPReasons leaves out %s", m[1])
+		}
+	}
 	for _, dir := range []NSPDirection{NSPDirExport, NSPDirImport} {
 		seen := map[string]NSPReason{}
 		for _, code := range NSPReasons() {
@@ -2086,5 +2097,49 @@ func TestNSPEditionYearIsAGapOfItsOwn(t *testing.T) {
 	}
 	if !slices.Contains(NSPExportableFields(), "original_year") || !slices.Contains(NSPImportableFields(), "year") {
 		t.Error("original_year is not listed as exportable, or Navidrome's year as importable")
+	}
+}
+
+// TestNSPExplicitStatus: Navidrome's e, c and nothing are the advisory's explicit, clean and nothing,
+// by is and isNot alone. A value it never holds is broken in a document and a gap in a rule.
+func TestNSPExplicitStatus(t *testing.T) {
+	for _, tc := range []struct {
+		doc   string
+		op    query.Op
+		value string
+	}{
+		{`{"all":[{"is":{"explicitstatus":"e"}}]}`, query.OpIs, "explicit"},
+		{`{"all":[{"is":{"explicitstatus":"c"}}]}`, query.OpIs, "clean"},
+		{`{"all":[{"isNot":{"explicitstatus":"e"}}]}`, query.OpIsNot, "explicit"},
+		{`{"all":[{"is":{"explicitstatus":""}}]}`, query.OpIs, ""},
+	} {
+		q, err := importRule([]byte(tc.doc))
+		if err != nil {
+			t.Fatalf("import %s: %v", tc.doc, err)
+		}
+		want := query.Cond{Field: "advisory", Op: tc.op, Value: tc.value}
+		if root, ok := q.Where.(query.And); !ok || len(root.Nodes) != 1 || !reflect.DeepEqual(root.Nodes[0], query.Node(want)) {
+			t.Errorf("import of %s = %+v, want %+v", tc.doc, q.Where, want)
+		}
+		if out, err := ExportNSP(q); err != nil || compact(out) != tc.doc {
+			t.Errorf("export of %s = %s, %v", tc.doc, out, err)
+		}
+	}
+	for doc, want := range map[string]NSPGap{
+		`{"all":[{"is":{"explicitstatus":"explicit"}}]}`: {Kind: NSPGapMalformed, Code: NSPReasonValueNotAdvisory, Reason: "nsp: explicitstatus value explicit is none of e, c and empty"},
+		`{"all":[{"contains":{"explicitstatus":"e"}}]}`:  {Kind: NSPGapOperator, Code: NSPReasonUnsupportedOperator, Reason: "nsp: unsupported operator: contains"},
+	} {
+		rep, err := CheckNSPImport([]byte(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Gaps) == 0 || rep.Gaps[0].Kind != want.Kind || rep.Gaps[0].Code != want.Code || rep.Gaps[0].Reason != want.Reason {
+			t.Errorf("import %s: gaps = %+v, want %+v", doc, rep.Gaps, want)
+		}
+	}
+	rep := CheckNSPExport(query.New(query.EntityItems).Where("advisory", query.OpIs, "rude").Build())
+	if len(rep.Gaps) == 0 || rep.Gaps[0].Kind != NSPGapValue || rep.Gaps[0].Code != NSPReasonValueNotAdvisory ||
+		rep.Gaps[0].Reason != "nsp: advisory value rude is none of explicit, clean and empty" {
+		t.Errorf("export of a value that is none: gaps = %+v", rep.Gaps)
 	}
 }

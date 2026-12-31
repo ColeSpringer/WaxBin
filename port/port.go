@@ -50,7 +50,8 @@ const ExportFormat = "waxbin-export"
 // Version 13 adds the date a year is of, additive again.
 // Version 14 adds what a credited performer plays, and a track's composers among its credits,
 // additive again.
-const ExportVersion = 14
+// Version 15 adds whether a track or an episode is explicit or the clean version, additive again.
+const ExportVersion = 15
 
 // Manifest is the versioned header of a logical export.
 type Manifest struct {
@@ -115,7 +116,9 @@ type ItemExport struct {
 	Date  string `json:"date,omitempty"`
 	Genre string `json:"genre,omitempty"`
 	BPM   int    `json:"bpm,omitempty"`
-	Media string `json:"media,omitempty"`
+	// Advisory is "explicit" or "clean" (model.Advisory), absent where the item says neither.
+	Advisory string `json:"advisory,omitempty"`
+	Media    string `json:"media,omitempty"`
 	// OriginalDate is when the item's release group first came out, a year, a month or a day.
 	OriginalDate string `json:"originalDate,omitempty"`
 	RelPath      string `json:"relPath,omitempty"`
@@ -219,7 +222,7 @@ func BuildSnapshot(schemaVersion int, createdAt int64, libs []*model.Library, it
 			PID: string(it.PID), Kind: string(it.Kind), State: string(it.State), Title: it.Title,
 			ArchiveReason: string(it.ArchiveReason), Artist: it.Artist, AlbumArtist: it.AlbumArtist, Album: it.Album,
 			TrackNo: it.TrackNo, TrackTotal: it.TrackTotal, DiscNo: it.DiscNo, DiscTotal: it.DiscTotal,
-			PartTotal: it.PartTotal, Year: it.Year, Date: it.Date, Genre: it.Genre, BPM: it.BPM, Media: it.Media, OriginalDate: it.OriginalDate,
+			PartTotal: it.PartTotal, Year: it.Year, Date: it.Date, Genre: it.Genre, BPM: it.BPM, Advisory: string(it.Advisory), Media: it.Media, OriginalDate: it.OriginalDate,
 			MBID: it.MBID, ISRC: it.ISRC,
 			TitleSort: it.TitleSort, ArtistSort: it.ArtistSort, AlbumSort: it.AlbumSort, AlbumArtistSort: it.AlbumArtistSort,
 			ComposerSort: it.ComposerSort, AuthorSort: it.AuthorSort,

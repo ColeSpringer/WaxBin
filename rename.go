@@ -60,6 +60,10 @@ func (o RenameOptions) Attribution() model.Attribution {
 // rung takes one field because the item-level field it writes differs per reference kind,
 // which it works out itself.
 //
+// A song put on the album under a title of its own (model.AlbumTarget) keeps that title and its album
+// artist, in the catalog and its file. Where every song there has one, the title is the album's alone,
+// and a new album artist, which none of them would carry, is refused.
+//
 // Renaming a name to nothing is refused, as is a member with a locked keying field
 // (without opts.Force), members that would land on different keys (their files sit in
 // different folders, which the heuristic album key carries, and neither a merge nor an

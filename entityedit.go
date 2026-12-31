@@ -173,6 +173,28 @@ func (l *Library) EditEntity(ctx context.Context, entityType model.MergeEntity, 
 	return rep, wbErr
 }
 
+// ApplyAlbumFacts gives an album what the release it holds the id of says of its edition, as an
+// enrichment pass that looked it up would: a label, a catalog number, a barcode, a country or a medium
+// fills only where the album has none and no lock holds it. Each is credited to MusicBrainz, or
+// while the id is the release matcher's guess, to that. It is no edit: no file owes it, the next pass
+// that writes tags writes it, and it goes when the album comes to hold another id or none. facts.Whole
+// keeps later passes from asking for the release.
+//
+// An album that holds another id than facts.MBID, or none, refuses them (model.ReasonFactsOtherID).
+// The report says what landed, and what was left out for being malformed.
+func (l *Library) ApplyAlbumFacts(ctx context.Context, albumPID model.PID, facts model.ReleaseFacts) (model.FactsReport, error) {
+	return l.store.GiveAlbumFacts(ctx, albumPID, facts)
+}
+
+// ApplyReleaseGroupFacts gives a release group the original date of the one it holds the id of, as an
+// enrichment pass would: it takes the place of a date found before, and an edit's, a locked one and
+// one the files state stand. It stays in the catalog, and goes with the id. A malformed date is
+// refused, and so are the facts of another group than it holds the id of (model.ReasonFactsOtherID).
+// Passes go on asking for the group, which has a type, genres and a cover to give besides.
+func (l *Library) ApplyReleaseGroupFacts(ctx context.Context, groupPID model.PID, facts model.ReleaseGroupFacts) (model.FactsReport, error) {
+	return l.store.GiveReleaseGroupFacts(ctx, groupPID, facts)
+}
+
 // stripsOwed counts the files whose owed row for one of keys still carries a strip. A read
 // that fails, the one of files included (err), is logged and counts none, since the edit
 // it reports on has committed.

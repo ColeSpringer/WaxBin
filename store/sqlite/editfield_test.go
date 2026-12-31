@@ -784,7 +784,7 @@ func TestEnrichFillFieldsFollowTheEditVocabulary(t *testing.T) {
 	t.Parallel()
 	excluded := map[string]bool{
 		"title": true, "genre": true, "mbid": true,
-		"track_no": true, "disc_no": true, "track_total": true, "disc_total": true, "compilation": true, "media": true,
+		"track_no": true, "disc_no": true, "track_total": true, "disc_total": true, "compilation": true, "explicit": true, "media": true,
 		"composer_sort": true, "author_sort": true, "title_sort": true, "album_sort": true, "comment": true, "date": true,
 	}
 	cases := []struct {

@@ -37,7 +37,9 @@ import (
 //
 // An album's only track takes the album along (takeAlongTx): the row gives up its id and goes where
 // the track's names put it, or into a twin there, so the report can name one album as both the one
-// left and the one landed on.
+// left and the one landed on. Where songs were put on an album that holds a release id, the last of its
+// own leaves the album to them, keyed on that id from then on. One that only its group's id ties has
+// none to be known by without that track, and goes along with them.
 //
 // The linkage is derived rather than curated, so nothing here records a lock: the file's
 // tags still name the release, and the durable fix is to strip them, which the facade's
@@ -212,7 +214,21 @@ func detachTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, strip b
 	if err := affected.collect(ctx, tx, itemID); err != nil {
 		return err
 	}
-	if keys.album != "" && (others == 0 || live == 0 && (led.own || led.fold != foldNone)) {
+	last := keys.album != "" && (others == 0 || live == 0 && (led.own || led.fold != foldNone))
+	left := false // to the songs put on it, by the release id it holds
+	if last && albumMBID.String != "" {
+		if left, err = holdsSongsTx(ctx, tx, albumID.Int64); err != nil {
+			return err
+		}
+	}
+	if left && led.own {
+		// The names that lead back to it are the song's, and it is known by the id from here on.
+		if _, err := rewriteOrMergeEntityKeyTx(ctx, tx, model.MergeAlbum, albumID.Int64, refusal.AlbumPID, mbidKeyPrefix+normMBID(albumMBID.String)); err != nil {
+			return err
+		}
+		led.own = false
+	}
+	if last && !left {
 		if err := takeAlongTx(ctx, tx, log, itemID, albumID.Int64, tr, place, files, affected); err != nil {
 			return err
 		}

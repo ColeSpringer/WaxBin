@@ -54,9 +54,15 @@ func newEditCmd(g *globals) *cobra.Command {
 			"its own songs give it. With --write-back their files take the MusicBrainz ids that the album's own files name. " +
 			"--off-album takes them off again, or off the release a MusicBrainz id ties them to, and files them by their names and " +
 			"folder; with --write-back the album's ids come off their files, which without it put them back at a later scan. An album title that is neither the track's nor the " +
-			"album's takes a track off too. The album has to be in the track's library.\n\n" +
+			"album's takes a track off too, unless the edit gives it to every track the album has left and one of them went by the album's. The album has to be in the track's library.\n\n" +
+			"An edit of the album title renames the album in place, with its star, cover and MusicBrainz id, " +
+			"when it names every track on it, those put there with --on-album too. Otherwise the tracks it names leave the album " +
+			"to the rest. So it is with an album artist, an artist where no album artist is stated, and compilation, unless a " +
+			"MusicBrainz id in their files ties the tracks to the album. --album selects by each track's own album title, so `--album One --set album=Uno` misses a track put " +
+			"on One that kept another title: name the pids, or rename the album itself with `waxbin entity rename album`.\n\n" +
 			"Track fields: title, title_sort, artist, album_artist, album, album_sort, composer, composer_sort, " +
-			"comment, genre, year, date, track_no, track_total, disc_no, disc_total, bpm, isrc, mbid, compilation, media. " +
+			"comment, genre, year, date, track_no, track_total, disc_no, disc_total, bpm, isrc, mbid, compilation, explicit, media. " +
+			"explicit takes yes, clean for the clean version of a song, or nothing to take either off; no takes off yes and leaves clean alone. " +
 			"date is the release date, a year, a month or a day (2019, 2019-03 or 2019-03-08), and year its year: " +
 			"setting the year that a date is in already leaves its day alone. " +
 			"A track_no or disc_no edited past a total it does not name clears that total, unless the total is locked. " +

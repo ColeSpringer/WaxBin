@@ -26,7 +26,7 @@ import (
 var scanFields = append([]string{
 	"title", "title_sort", "artist", "artist_sort", "album", "album_sort", "album_artist", "album_artist_sort",
 	"composer", "composer_sort", "comment", "genre", "year", "date", "track_no", "track_total", "disc_no", "disc_total",
-	"bpm", "isrc", "mbid", "compilation", "media", "label", "barcode", "catalog_number", "country", "original_date",
+	"bpm", "isrc", "mbid", "compilation", "explicit", "media", "label", "barcode", "catalog_number", "country", "original_date",
 }, creditFields...)
 
 // scanFieldValue reads one scanFields column off the values a put writes, as the string
@@ -77,6 +77,8 @@ func scanFieldValue(field string, it itemTitle, tr model.Track) string {
 		return tr.MBID
 	case "compilation":
 		return strconv.FormatBool(tr.Compilation)
+	case "explicit":
+		return string(tr.Advisory)
 	case "media":
 		return tr.Media
 	case "label":

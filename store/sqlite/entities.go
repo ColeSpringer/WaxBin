@@ -820,6 +820,7 @@ func (k chainKeys) same(o chainKeys) bool {
 // on a release id. elsewhere says the fold is the album's own key in another folder, as an
 // organize leaves the songs it moved ahead of the rest. held says somebody put the track on the
 // album (track.album_held), by which it is found and no fold, and put that the edit under way does.
+// named says that one held there goes by the album's names, those of its release group.
 //
 // An edit reads it before it changes anything: a rename moves the album ahead of its songs, and
 // a song read in between sits on an album of other names than its own.
@@ -830,7 +831,7 @@ type filing struct {
 	elsewhere          bool
 	foldKey, title     string
 	stated             model.ReleaseIDs
-	held, put          bool
+	held, put, named   bool
 }
 
 // filingTx reads how a track at place, with the values of tr, is filed on its album.
@@ -855,7 +856,14 @@ func filingTx(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track, pla
 	f.identified = strings.HasPrefix(key, mbidKeyPrefix)
 	if f.held {
 		f.folded = true
-		return f, nil
+		var group string
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE((SELECT rg.match_key FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.id = ?), '')", album).Scan(&group); err != nil {
+			return f, err
+		}
+		if f.group != "" && group != "" {
+			_, f.named, err = oneKeyTx(ctx, tx, []string{f.group, group})
+		}
+		return f, err
 	}
 	named, joined, err := joinedByNamesTx(ctx, tx, album, key, tr, place)
 	if err != nil {
@@ -1289,7 +1297,8 @@ func setGroupArtistTx(ctx context.Context, tx *sql.Tx, id, artistID int64, affec
 }
 
 // settleGroupArtistsTx gives each of the release groups the artist most of its tracks name, and
-// recounts the artists it changes. The tracks of a group keyed on a MusicBrainz id can disagree,
+// recounts the artists it changes. One that has none takes it too: a rename makes a group before its
+// artist is known, and a song held on the album fills none in (resolveAndLinkEntities). The tracks of a group keyed on a MusicBrainz id can disagree,
 // and its artist is not that of the last one edited or read. One that as many name as any other
 // stays, and so does the artist of a group that a merge brought others' tracks into, or of one
 // keyed by its names, which say whose it is, for as long as a track names it. A merge is known
@@ -1305,14 +1314,14 @@ func settleGroupArtistsTx(ctx context.Context, tx *sql.Tx, groups []int64, now i
 	const votes = `(SELECT t.album_artist_id AS artist, COUNT(*) AS n, MIN(t.item_id) AS first FROM album al JOIN track t ON t.album_id = al.id ` + votingMembers + `
 		WHERE al.release_group_id = rg.id AND t.album_artist_id IS NOT NULL GROUP BY t.album_artist_id ORDER BY n DESC, first LIMIT 1)`
 	err := chunkSlice(groups, idBatchSize, func(chunk []int64) error {
-		rows, err := tx.QueryContext(ctx, `SELECT rg.id, rg.pid, rg.primary_artist_id,
+		rows, err := tx.QueryContext(ctx, `SELECT rg.id, rg.pid, COALESCE(rg.primary_artist_id, 0),
 				(SELECT COUNT(*) FROM album al JOIN track t ON t.album_id = al.id `+votingMembers+`
 					WHERE al.release_group_id = rg.id AND t.album_artist_id = rg.primary_artist_id),
 				COALESCE((SELECT artist FROM `+votes+`), 0), COALESCE((SELECT n FROM `+votes+`), 0),
 				rg.match_key NOT LIKE 'mbid:%' OR EXISTS(SELECT 1 FROM entity_fold f WHERE f.entity_type = 'release_group' AND f.entity_pid = rg.pid)
 					OR EXISTS(SELECT 1 FROM album al JOIN entity_fold f ON f.entity_type = 'album' AND f.entity_pid = al.pid
 						JOIN track t ON t.album_id = al.id `+votingMembers+` WHERE al.release_group_id = rg.id AND t.album = f.name COLLATE NOCASE)
-			FROM release_group rg WHERE rg.id IN `+inArray+` AND rg.primary_artist_id IS NOT NULL`, idArray(chunk))
+			FROM release_group rg WHERE rg.id IN `+inArray, idArray(chunk))
 		if err != nil {
 			return err
 		}
@@ -1336,7 +1345,10 @@ func settleGroupArtistsTx(ctx context.Context, tx *sql.Tx, groups []int64, now i
 		if _, err := tx.ExecContext(ctx, "UPDATE release_group SET primary_artist_id = ? WHERE id = ?", c.top, c.id); err != nil {
 			return err
 		}
-		artists[c.artist], artists[c.top] = true, true
+		artists[c.top] = true
+		if c.artist != 0 {
+			artists[c.artist] = true
+		}
 		if err := appendChange(ctx, tx, "release_group", c.pid, model.OpUpdate); err != nil {
 			return err
 		}

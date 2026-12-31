@@ -18,10 +18,10 @@ import (
 	"github.com/colespringer/waxbin/query"
 )
 
-// TestTheLastSongOffItsReleaseTakesTheGuestsAlong: both songs of a rip are taken off its release, by
-// one call each or together. The song somebody put on the album goes along with the last, and its file
-// loses the ids it was lent, so that it stays off the release once it is let go.
-func TestTheLastSongOffItsReleaseTakesTheGuestsAlong(t *testing.T) {
+// TestTheLastSongOffItsReleaseLeavesTheGuests: both songs of a rip are taken off its release, by one
+// call each or together. The song somebody put on the album stays there, on the release, with the ids
+// its file was lent, until it is let go too.
+func TestTheLastSongOffItsReleaseLeavesTheGuests(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, how := range []string{"detached", "taken off", "taken off together", "detached and written later"} {
@@ -32,23 +32,21 @@ func TestTheLastSongOffItsReleaseTakesTheGuestsAlong(t *testing.T) {
 			off := waxbin.EditOptions{WriteBack: true, Lock: model.LockUnchanged, Album: model.AlbumTarget{Off: true}}
 			detach := func(writeBack bool, want int) {
 				t.Helper()
-				owed := 0
-				for _, pid := range m.pids[:2] {
+				for i, pid := range m.pids[:2] {
 					rep, err := m.lib.Detach(ctx, pid, waxbin.DetachOptions{WriteBack: writeBack})
 					if err != nil {
 						t.Fatal(err)
 					}
-					owed = rep.StripsOwed
-				}
-				if owed != want {
-					t.Errorf("the last detach, written %v, says %d files owe a strip, want %d", writeBack, owed, want)
+					if rep.StripsOwed != want {
+						t.Errorf("the detach of song %d, written %v, says %d files owe a strip, want %d", i+1, writeBack, rep.StripsOwed, want)
+					}
 				}
 			}
 			switch how {
 			case "detached":
 				detach(true, 0)
 			case "detached and written later":
-				detach(false, 2)
+				detach(false, 1)
 				detach(true, 0)
 			case "taken off":
 				for _, pid := range m.pids[:2] {
@@ -62,19 +60,26 @@ func TestTheLastSongOffItsReleaseTakesTheGuestsAlong(t *testing.T) {
 				}
 			}
 			for i, p := range m.paths {
-				if r, g := fileIDs(t, p); r != "" || g != "" {
-					t.Errorf("song %d's file names %q in %q, want neither", i+1, r, g)
+				release, group := releaseX, releaseGroupX
+				if i < 2 {
+					release, group = "", ""
+				}
+				if r, g := fileIDs(t, p); r != release || g != group {
+					t.Errorf("song %d's file names %q in %q, want %q in %q", i+1, r, g, release, group)
 				}
 				if owed := owesAny(t, ctx, m.lib, m.pids[i], model.OwedAlbumMBID, model.OwedReleaseGroupMBID); len(owed) > 0 {
 					t.Errorf("song %d's file is owed %q, want nothing of the ids", i+1, owed)
 				}
 			}
-			if got := m.albums(t); got != "111" {
-				t.Errorf("the songs are on albums %s, want one", got)
+			if got := m.albums(t); got != "112" || m.on(t, 2) != m.album || m.titleOf(t, ctx, 2) != "One "+releaseX {
+				t.Errorf("the songs are on albums %s, the last on %q, want it alone on the release", got, m.titleOf(t, ctx, 2))
 			}
-			m.putOn(t, ctx, "", false, nil)
+			m.putOn(t, ctx, "", true, nil)
+			if r, g := fileIDs(t, m.paths[2]); r != "" || g != "" {
+				t.Errorf("let go, the last song's file names %q in %q, want neither", r, g)
+			}
 			m.reread(t)
-			if got := m.albums(t); got != "112" {
+			if got := m.albums(t); got != "112" || m.on(t, 2) == m.album {
 				t.Errorf("let go and read again, the songs are on albums %s, want the last on its own", got)
 			}
 		})
@@ -82,8 +87,8 @@ func TestTheLastSongOffItsReleaseTakesTheGuestsAlong(t *testing.T) {
 }
 
 // TestAGuestGivesUpAnIDWrittenOverItsOwn: a download of another release was put on the album, whose
-// only song is then taken off its release. Where the album's id was written over the download's own it
-// comes off again. A file that names its own still keeps it.
+// only song is then taken off its release, and is let go itself. Where the album's id was written over
+// the download's own it comes off with the hold, and not before. A file that names its own still keeps it.
 func TestAGuestGivesUpAnIDWrittenOverItsOwn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -94,13 +99,21 @@ func TestAGuestGivesUpAnIDWrittenOverItsOwn(t *testing.T) {
 			tagFile(t, ctx, m.paths[2], [][]string{{"MUSICBRAINZ_ALBUMID", releaseY}})
 			scanLib(t, ctx, m.lib)
 			m.putOn(t, ctx, m.album, lent, nil)
-			rep, err := m.lib.Detach(ctx, m.pids[0], waxbin.DetachOptions{WriteBack: true})
-			if err != nil || rep.StripsOwed != 0 {
-				t.Fatalf("detach = %+v (err %v), want nothing owed", rep, err)
+			held, own := releaseX, ""
+			if !lent {
+				held, own = releaseY, releaseY
 			}
-			want := map[bool]string{true: "", false: releaseY}[lent]
-			if r, _ := fileIDs(t, m.paths[2]); r != want {
-				t.Errorf("the download's file names %q, want %q", r, want)
+			for _, c := range []struct {
+				song int
+				want string
+			}{{0, held}, {2, own}} {
+				rep, err := m.lib.Detach(ctx, m.pids[c.song], waxbin.DetachOptions{WriteBack: true})
+				if err != nil || rep.StripsOwed != 0 {
+					t.Fatalf("detach of song %d = %+v (err %v), want nothing owed", c.song+1, rep, err)
+				}
+				if r, _ := fileIDs(t, m.paths[2]); r != c.want {
+					t.Errorf("song %d detached, the download's file names %q, want %q", c.song+1, r, c.want)
+				}
 			}
 		})
 	}

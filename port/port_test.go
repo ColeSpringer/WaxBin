@@ -57,8 +57,8 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if got.Items[0].Year != 2011 || got.Items[0].Date != "2011-09-26" {
 		t.Errorf("year and date round-trip = %d and %q, want 2011 and 2011-09-26", got.Items[0].Year, got.Items[0].Date)
 	}
-	if port.ExportVersion != 14 {
-		t.Errorf("ExportVersion = %d, want 14 now that instruments are carried", port.ExportVersion)
+	if port.ExportVersion != 15 {
+		t.Errorf("ExportVersion = %d, want 15 now that advisories are carried", port.ExportVersion)
 	}
 	if got.PlayState[0].Rating == nil || *got.PlayState[0].Rating != 80 {
 		t.Fatalf("rating round-trip wrong: %+v", got.PlayState[0])

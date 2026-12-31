@@ -227,7 +227,8 @@ type Track struct {
 	ISRC        string
 	// BPM is the stated tempo, a whole number (see Tags.BPM). 0 means the file did
 	// not state one.
-	BPM int
+	BPM      int
+	Advisory Advisory
 
 	// AlbumArtists is the album credit's list, as Artists is the performing credit's. The
 	// first of them anchors the album, so a file stating one more files with the rest.
@@ -295,7 +296,8 @@ type Tags struct {
 	// wrote, fractions included, so the reader rounds to nearest on the way in and the
 	// catalog holds one number per track whatever the file's format. 0 means the file
 	// stated nothing usable.
-	BPM int
+	BPM      int
+	Advisory Advisory // of ITUNESADVISORY, an MP4's rtng atom (AdvisoryOfTag)
 
 	// AlbumArtists are the album artists of a file stating several, AlbumArtist the first.
 	AlbumArtists []string
@@ -575,16 +577,20 @@ type ItemView struct {
 	// carry the podcast title through the shared view; these fields hold the
 	// episode-specific values used by layouts and detail views.
 	//
-	// Explicit is the episode's own advisory flag and PodcastExplicit its show's,
-	// both false for a track or a book (WaxBin stores no music advisory flag). The
+	// PodcastExplicit is the show's advisory flag, beside the episode's own (Explicit). The
 	// two are independent: a feed may mark itself explicit at the channel level and
 	// leave every episode unmarked. Use AdvisoryFlagged rather than either alone.
 	Season    int
 	PubDateNS int64 // publication time, unix nanoseconds (0 when undated)
 	// PubDatePrecision is how closely that time is known (FormatPubDate shows it).
 	PubDatePrecision DatePrecision
-	Explicit         bool
 	PodcastExplicit  bool
+
+	// Advisory is what the item itself says of its words, a track or an episode, "" for a book
+	// and for one that says nothing, and Explicit is true where that is AdvisoryExplicit. An
+	// episode is explicit or says nothing.
+	Advisory Advisory
+	Explicit bool
 
 	// Source is the item's acquisition origin (local/rss/youtube/manual). A locally
 	// scanned item has no acquisition row and reads back as "local"; an acquired item
@@ -656,8 +662,8 @@ func (f ItemFilter) Admit(items []*ItemView) []*ItemView {
 // AdvisoryFlagged reports whether the item carries an explicit advisory flag from
 // either source: its own, or its show's. The two are independent, since a feed may
 // mark itself explicit at the channel level and leave every episode unmarked, so a
-// restricted caller must consult both. Always false for a track or a book, which
-// carry no advisory flag. The receiver is a pointer to match the read path, which
+// restricted caller must consult both. A track answers by its own (Advisory), and a book,
+// which has none, is always false. The receiver is a pointer to match the read path, which
 // carries *ItemView; a value receiver would copy the whole view to read two bools.
 func (v *ItemView) AdvisoryFlagged() bool { return v.Explicit || v.PodcastExplicit }
 

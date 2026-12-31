@@ -20,7 +20,7 @@ var trackEditFields = map[string]bool{
 	"title": true, "title_sort": true, "artist": true, "album_artist": true, "album": true, "album_sort": true,
 	"composer": true, "composer_sort": true, "comment": true, "genre": true, "year": true, "date": true,
 	"track_no": true, "track_total": true, "disc_no": true, "disc_total": true, "bpm": true,
-	"isrc": true, "mbid": true, "compilation": true, "media": true,
+	"isrc": true, "mbid": true, "compilation": true, "media": true, "explicit": true,
 }
 
 // bookEditFields are the fields editable on a book item.
@@ -210,6 +210,9 @@ func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []e
 		if err := dropUnchangedFactsTx(ctx, tx, &entries[i], lock); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
+		if err := settleAdvisoryTx(ctx, tx, &entries[i], op); err != nil {
+			return nil, err
+		}
 	}
 	var before []map[string]string
 	if owe {
@@ -231,8 +234,17 @@ func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []e
 	if err := renameEntitiesForEditsTx(ctx, tx, log, entries, nil, nil, mergeByItems, affected, op); err != nil {
 		return nil, err
 	}
-	edited := make([]model.PID, 0, len(entries))
-	for i, e := range entries {
+	named, off := itemsOf(entries), itemsOf(takenOff(entries))
+	order, err := heldFirstTx(ctx, tx, named)
+	if err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	for _, i := range order {
+		e := entries[i]
+		e.named = named
+		if e.album.Off {
+			e.named = off
+		}
 		cleared, err := applyItemEditTx(ctx, tx, log, e, attr, lock, op, affected)
 		if err != nil {
 			return nil, err
@@ -249,14 +261,72 @@ func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []e
 		if err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		edited = append(edited, e.pid)
 	}
 	if !affected.empty() {
 		if err := maintainRollupsTx(ctx, tx, affected, nowNS()); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
+	edited := make([]model.PID, len(entries))
+	for i, e := range entries {
+		edited[i] = e.pid
+	}
 	return edited, nil
+}
+
+// settleAdvisoryTx puts the advisory that an edit of a track's explicit field comes to in place of the
+// value given, which for a no depends on the one the track has.
+func settleAdvisoryTx(ctx context.Context, tx *sql.Tx, e *editEntry, op string) error {
+	value, ok := e.norm["explicit"]
+	if !ok || e.kind != string(model.KindTrack) {
+		return nil
+	}
+	tr, err := readTrackColumnsTx(ctx, tx, e.itemID)
+	if err != nil {
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	if err := applyTrackEdit(&tr, "explicit", value, op); err != nil {
+		return err
+	}
+	e.norm["explicit"] = string(tr.Advisory)
+	return nil
+}
+
+// itemsOf lists the items of a batch.
+func itemsOf(entries []editEntry) []int64 {
+	items := make([]int64, len(entries))
+	for i, e := range entries {
+		items[i] = e.itemID
+	}
+	return items
+}
+
+// takenOff is the entries of a batch that take their track off its album.
+func takenOff(entries []editEntry) []editEntry {
+	return slices.DeleteFunc(slices.Clone(entries), func(e editEntry) bool { return !e.album.Off })
+}
+
+// heldFirstTx is the order a batch is applied in, as indexes of items: the songs held on an album ahead
+// of the rest. An album whose songs all get other titles then has one of its own left to go along with,
+// and not only guests that leave it later.
+func heldFirstTx(ctx context.Context, tx *sql.Tx, items []int64) ([]int, error) {
+	held, err := queryInt64sTx(ctx, tx, "SELECT item_id FROM track WHERE album_held = 1 AND item_id IN "+inArray, idArray(items))
+	if err != nil {
+		return nil, err
+	}
+	is := make(map[int64]bool, len(held))
+	for _, id := range held {
+		is[id] = true
+	}
+	order := make([]int, 0, len(items))
+	for _, first := range []bool{true, false} {
+		for i, id := range items {
+			if is[id] == first {
+				order = append(order, i)
+			}
+		}
+	}
+	return order, nil
 }
 
 // editEntry is one resolved and validated batch-edit target: the item, the sorted
@@ -277,6 +347,9 @@ type editEntry struct {
 	// They count for the pre-pass and the report, and are neither applied nor refused over a
 	// lock.
 	settled []string
+	// spared are the fields of an album rename's entry that say what the album is called and not the song,
+	// which was put there under a title of its own. They count for the pre-pass alone.
+	spared []string
 	// album is the album the edit puts the track on, or takes it off, and owns the one it is put on
 	// where it was a song of that already (placeTx).
 	album model.AlbumTarget
@@ -285,11 +358,14 @@ type editEntry struct {
 	// the artists its stored credits name and moved its album (buildRenameMember). It is nil
 	// for an entry that edits no key.
 	was *filing
+	// named are the items the album may go along with where the track leaves it: the whole batch, or for
+	// one taken off its album those taken off too.
+	named []int64
 }
 
-// writes lists the entry's fields less the settled ones, those an edit writes to the item.
+// writes lists the entry's fields less the settled and the spared ones, those an edit writes to the item.
 func (e editEntry) writes() []string {
-	return slices.DeleteFunc(slices.Clone(e.fields), func(f string) bool { return slices.Contains(e.settled, f) })
+	return slices.DeleteFunc(slices.Clone(e.fields), func(f string) bool { return slices.Contains(e.settled, f) || slices.Contains(e.spared, f) })
 }
 
 // overlayTrack applies the entry's value for field f to tr, and reports whether the value
@@ -772,7 +848,7 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 			from = &f
 		}
 		from.put = e.album.On != ""
-		if err := refileTrackTx(ctx, tx, log, itemID, *from, tr, place, affected); err != nil {
+		if err := refileTrackTx(ctx, tx, log, itemID, *from, tr, place, e.named, affected); err != nil {
 			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	case touchTitle || editedComposer || resent:
@@ -792,7 +868,10 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 // renamed. Release ids of its files that lead to another album than the edit's are owed a
 // strip. The caller finalizes the rollups, so a batch unions every item's touched entities and
 // recomputes once.
-func refileTrackTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, from filing, now model.Track, place trackPlace, affected *affectedRollups) error {
+//
+// named are the items the edit names. An own song that leaves an album with a song put there that is
+// none of them leaves it as it is, though it is the last of its own.
+func refileTrackTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, from filing, now model.Track, place trackPlace, named []int64, affected *affectedRollups) error {
 	if err := affected.collect(ctx, tx, itemID); err != nil {
 		return err
 	}
@@ -806,9 +885,19 @@ func refileTrackTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, fr
 	} else if keepAlbum, err = editKeepsAlbumTx(ctx, tx, itemID, from, &now, place); err != nil {
 		return err
 	}
+	leaves := from.held && !stays
+	if !from.held && !keepAlbum {
+		var on sql.NullInt64
+		if err := tx.QueryRowContext(ctx, "SELECT album_id FROM track WHERE item_id = ?", itemID).Scan(&on); err != nil {
+			return err
+		}
+		if leaves, err = holdsOthersTx(ctx, tx, on.Int64, named); err != nil {
+			return err
+		}
+	}
 	// No prior path and no file id: an edit moves no file, so the folder the album
 	// key names is the one the item still sits in.
-	if _, err := resolveAndLinkEntities(ctx, tx, log, resolveIn{itemID: itemID, tr: now, place: place, held: from, keepAlbum: keepAlbum, leaves: from.held && !stays}, affected); err != nil {
+	if _, err := resolveAndLinkEntities(ctx, tx, log, resolveIn{itemID: itemID, tr: now, place: place, held: from, keepAlbum: keepAlbum, leaves: leaves}, affected); err != nil {
 		return err
 	}
 	if err := dropMootIDsOwedTx(ctx, tx, itemID); err != nil {
@@ -1118,6 +1207,12 @@ func applyTrackEdit(tr *model.Track, field, value, op string) error {
 			return err
 		}
 		tr.Compilation = b
+	case "explicit":
+		a, ok := model.ParseAdvisory(value, tr.Advisory)
+		if !ok {
+			return waxerr.New(waxerr.CodeInvalid, op, "field explicit must be a boolean or clean: "+value)
+		}
+		tr.Advisory = a
 	case "year":
 		n, err := parseYearField(value, op)
 		if err != nil {
@@ -1411,12 +1506,12 @@ func readTrackColumnsTx(ctx context.Context, q queryer, itemID int64) (model.Tra
 	var compilation int
 	var mbid sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT artist, artist_sort, album, album_sort, album_artist, album_artist_sort,
-		composer, composer_sort, comment, track_no, track_total, disc_no, disc_total, year, date, bpm, genre, compilation,
+		composer, composer_sort, comment, track_no, track_total, disc_no, disc_total, year, date, bpm, genre, compilation, advisory,
 		isrc, mbid, media, label, barcode, catalog_number, country, original_date
 		FROM track WHERE item_id = ?`, itemID).Scan(
 		&tr.Artist, &tr.ArtistSort, &tr.Album, &tr.AlbumSort, &tr.AlbumArtist, &tr.AlbumArtistSort,
 		&tr.Composer, &tr.ComposerSort, &tr.Comment, &trackNo, &trackTotal, &discNo, &discTotal, &year, &tr.Date, &bpm,
-		&tr.Genre, &compilation, &tr.ISRC, &mbid, &tr.Media, &tr.Label, &tr.Barcode, &tr.CatalogNumber,
+		&tr.Genre, &compilation, &tr.Advisory, &tr.ISRC, &mbid, &tr.Media, &tr.Label, &tr.Barcode, &tr.CatalogNumber,
 		&tr.Country, &tr.OriginalDate)
 	if err != nil {
 		return tr, err

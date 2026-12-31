@@ -13,6 +13,7 @@ import (
 
 	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/internal/netsafe"
+	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/waxerr"
 )
 
@@ -310,18 +311,12 @@ func (m *musicBrainz) lookupRelease(ctx context.Context, force bool, mbid string
 	return &r, nil
 }
 
-// labels lists a release's labels and its catalog numbers. MusicBrainz says a release came out on
-// no label, or without a number, by one named so, which is none.
+// labels lists a release's labels and its catalog numbers.
 func (r *mbRelease) labels() (names, numbers []string) {
 	for _, li := range r.LabelInfo {
-		if n := strings.TrimSpace(li.Label.Name); n != "" && !strings.EqualFold(n, "[no label]") {
-			names = append(names, n)
-		}
-		if n := strings.TrimSpace(li.CatalogNumber); n != "" && !strings.EqualFold(n, "[none]") {
-			numbers = append(numbers, n)
-		}
+		names, numbers = append(names, li.Label.Name), append(numbers, li.CatalogNumber)
 	}
-	return names, numbers
+	return model.ReleaseLabels(names), model.ReleaseNumbers(numbers)
 }
 
 // medium is the format every disc of a release has, "" where they differ or one has none.

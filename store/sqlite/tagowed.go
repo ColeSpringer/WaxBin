@@ -810,7 +810,7 @@ func oweLockedEditsTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, boo
 // trackTagKeys and bookTagKeys are the tags a write-back puts an item's fields in where that is not
 // the field's own name. A test holds them to meta's.
 var (
-	trackTagKeys = map[string]string{"year": "RECORDINGDATE", "date": "RECORDINGDATE", "track_no": "TRACKNUMBER", "disc_no": "DISCNUMBER", "mbid": "MUSICBRAINZ_TRACKID"}
+	trackTagKeys = map[string]string{"year": "RECORDINGDATE", "date": "RECORDINGDATE", "track_no": "TRACKNUMBER", "disc_no": "DISCNUMBER", "mbid": "MUSICBRAINZ_TRACKID", "explicit": "ITUNESADVISORY"}
 	bookTagKeys  = map[string]string{"title": "ALBUM", "title_sort": "ALBUMSORT", "author": "ALBUMARTIST", "author_sort": "ALBUMARTISTSORT",
 		"series": "GROUPING", "year": "RECORDINGDATE", "date": "RECORDINGDATE", "publisher": "LABEL", "mbid": "MUSICBRAINZ_ALBUMID"}
 )

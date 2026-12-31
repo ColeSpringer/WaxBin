@@ -177,8 +177,8 @@ func TestItemViewReleaseGroupPID(t *testing.T) {
 
 // TestItemViewExplicit pins the projected advisory flags against the fields that
 // filter on them: a row's Explicit and an `explicit is 1` match must agree for every
-// kind, which is the contract the field map carries. A track and a book read false on
-// both because WaxBin stores no music advisory flag. An episode of a channel-marked
+// kind, which is the contract the field map carries. A track that says nothing and a book read
+// false on both. An episode of a channel-marked
 // show reads Explicit false and PodcastExplicit true, which is the inheritance
 // question AdvisoryFlagged answers in one read.
 func TestItemViewExplicit(t *testing.T) {
@@ -187,6 +187,8 @@ func TestItemViewExplicit(t *testing.T) {
 	ctx := context.Background()
 	tr := putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1",
 		title: "Track", artist: "X", album: "Al"})
+	rude := putTrack(t, st, lib.ID, trackSpec{path: "/lib/2.flac", essence: "e2", content: "c2",
+		title: "Rude", artist: "X", album: "Al", advisory: model.AdvisoryExplicit})
 	bk := putBook(t, st, lib.ID, bookSpec{path: "/lib/b.m4b", essence: "be1", content: "bc1",
 		title: "Book", author: "A. Author"})
 	// A channel-explicit show with one item-marked episode and one unmarked.
@@ -203,7 +205,7 @@ func TestItemViewExplicit(t *testing.T) {
 		byField[v.PID] = true
 	}
 
-	pids := []model.PID{tr.ItemPID, bk.ItemPID}
+	pids := []model.PID{tr.ItemPID, rude.ItemPID, bk.ItemPID}
 	rows, err := st.rdb().QueryContext(ctx, "SELECT pid FROM playable_item WHERE kind='episode'")
 	if err != nil {
 		t.Fatalf("episode pids: %v", err)
@@ -240,8 +242,9 @@ func TestItemViewExplicit(t *testing.T) {
 			flaggedTitles = append(flaggedTitles, v.Title)
 		}
 	}
-	if !equalStrings(explicitTitles, []string{"Marked"}) {
-		t.Errorf("projected Explicit = %v, want just [Marked]", explicitTitles)
+	sort.Strings(explicitTitles)
+	if !equalStrings(explicitTitles, []string{"Marked", "Rude"}) {
+		t.Errorf("projected Explicit = %v, want the episode marked and the track", explicitTitles)
 	}
 	// The show flag rides on both of its episodes, including the one carrying no item
 	// flag of its own, which is exactly what an Explicit-only check would miss. The
@@ -251,8 +254,8 @@ func TestItemViewExplicit(t *testing.T) {
 	if !equalStrings(showExplicitTitles, []string{"Marked", "Unmarked"}) {
 		t.Errorf("projected PodcastExplicit = %v, want both episodes", showExplicitTitles)
 	}
-	if !equalStrings(flaggedTitles, []string{"Marked", "Unmarked"}) {
-		t.Errorf("AdvisoryFlagged = %v, want both episodes", flaggedTitles)
+	if !equalStrings(flaggedTitles, []string{"Marked", "Rude", "Unmarked"}) {
+		t.Errorf("AdvisoryFlagged = %v, want both episodes and the track", flaggedTitles)
 	}
 }
 

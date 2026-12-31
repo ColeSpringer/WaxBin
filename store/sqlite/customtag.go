@@ -60,6 +60,9 @@ func (s *Store) SetItemTags(ctx context.Context, itemPID model.PID, edits []mode
 			if canon == "MUSICBRAINZ_ARTISTID" || canon == "MUSICBRAINZ_ALBUMARTISTID" {
 				instead = "it lists the people the file credits: set the artist's MusicBrainz id, which a write-back puts in its place there"
 			}
+			if canon == "ITUNESADVISORY" {
+				instead = "set the explicit field instead"
+			}
 			return nil, waxerr.New(waxerr.CodeInvalid, op, "tag key "+canon+" is reserved; "+instead)
 		}
 		if seen[canon] {

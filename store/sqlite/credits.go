@@ -340,6 +340,10 @@ func applyItemCreditsTx(ctx context.Context, tx *sql.Tx, e creditEntry, before c
 // it runs once every entry is in.
 func fileCreditedTracksTx(ctx context.Context, tx *sql.Tx, log logger, entries []creditEntry, before []creditState, affected *affectedRollups) error {
 	filed := map[int64]bool{}
+	named := make([]int64, len(entries))
+	for i, e := range entries {
+		named[i] = e.itemID
+	}
 	for i, e := range entries {
 		if !before[i].files || filed[e.itemID] {
 			continue
@@ -349,7 +353,7 @@ func fileCreditedTracksTx(ctx context.Context, tx *sql.Tx, log logger, entries [
 		if err != nil {
 			return err
 		}
-		if err := refileTrackTx(ctx, tx, log, e.itemID, before[i].filed, now, place, affected); err != nil {
+		if err := refileTrackTx(ctx, tx, log, e.itemID, before[i].filed, now, place, named, affected); err != nil {
 			return err
 		}
 	}

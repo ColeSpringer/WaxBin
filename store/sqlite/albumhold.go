@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/colespringer/waxbin/identity"
@@ -25,6 +26,14 @@ import (
 // lends its file the ids that its own files name, which come off with the hold, and gives one that goes
 // by another title nothing else (ownTitled).
 //
+// It counts as a song of the album when an edit takes the album's own songs away. The album is renamed in
+// place by an edit that names every song on it, the guests too, and by one of the guests alone where it
+// has no others (leftToTx). By any other the songs edited leave,
+// and with the last of its own gone the album is left to its guests as it is, with its star, its cover
+// and its ids: they say its year and other values from then on, and one of their files lends the next
+// song put there its release (leftReleaseIDs). Another program that writes other names or another release
+// into its own files takes the album along, guests and all.
+//
 // It is let go by an edit that says so (takeOffAlbumTx) or gives it an album title of its own, and
 // by a read that finds its file to name another release than it did.
 
@@ -41,10 +50,10 @@ const (
 	// heldGuest is guestTrack of a track ht.
 	heldGuest = `(ht.album_held = 1 AND ` + ownSiblingOn + `ht.album_id))`
 
-	// ownTitled is true of a guest t whose album title is neither the album's nor that of a song of
-	// its own. It goes by that title again once it is off, so what an edit or a lookup says of the
-	// album is not written in its file.
-	ownTitled = `(` + guestTrack + ` AND NOT EXISTS (SELECT 1 FROM album ta WHERE ta.id = t.album_id AND wb_title_key(ta.title) = wb_title_key(t.album))
+	// ownTitled is true of a track t held on an album whose title is neither that one's nor one of a song of
+	// the album's own. It goes by that title again once it is off, so what an edit or a lookup says of the
+	// album is not written in its file, also where it is the only song left there.
+	ownTitled = `(t.album_held = 1 AND NOT EXISTS (SELECT 1 FROM album ta WHERE ta.id = t.album_id AND wb_title_key(ta.title) = wb_title_key(t.album))
 		AND NOT EXISTS (SELECT 1 FROM track tt WHERE tt.album_id = t.album_id AND tt.album_held = 0 AND wb_title_key(tt.album) = wb_title_key(t.album)))`
 )
 
@@ -59,8 +68,13 @@ func heldTrackTx(ctx context.Context, tx *sql.Tx, itemID int64) (held, guest boo
 
 // holdsSongsTx reports whether somebody put a live song on an album.
 func holdsSongsTx(ctx context.Context, tx *sql.Tx, albumID int64) (holds bool, err error) {
-	err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM track t "+liveMembers+" WHERE t.album_id = ? AND t.album_held = 1)", albumID).Scan(&holds)
-	return holds, err
+	return holdsOthersTx(ctx, tx, albumID, nil)
+}
+
+// holdsOthersTx is holdsSongsTx for a song that is none of named, the items an edit names.
+func holdsOthersTx(ctx context.Context, tx *sql.Tx, albumID int64, named []int64) (holds bool, err error) {
+	songs, err := queryInt64sTx(ctx, tx, "SELECT t.item_id FROM track t "+liveMembers+" WHERE t.album_id = ? AND t.album_held = 1", albumID)
+	return slices.ContainsFunc(songs, func(id int64) bool { return !slices.Contains(named, id) }), err
 }
 
 // checkAlbumTarget refuses a target that says two things.
@@ -202,8 +216,8 @@ func (s *Store) GuestFiles(ctx context.Context, itemPID model.PID) ([]model.Item
 	return out, waxerr.Wrap(waxerr.CodeIO, op, rows.Err())
 }
 
-// GuestsAmong returns the files of those of items that are guests on their album, each with whether its
-// song goes by an album title of its own (ownTitled). A file that a song of the album's own plays too
+// GuestsAmong returns the files of those of items that are guests on their album, or held there under an
+// album title of their own (ownTitled), each with whether its song goes by such a title. A file that a song of the album's own plays too
 // is that one's.
 func (s *Store) GuestsAmong(ctx context.Context, items []model.PID) (map[model.PID]bool, error) {
 	const op = "store.GuestsAmong"
@@ -211,7 +225,7 @@ func (s *Store) GuestsAmong(ctx context.Context, items []model.PID) (map[model.P
 	err := chunkSlice(uniquePIDs(items), idBatchSize, func(chunk []model.PID) error {
 		rows, err := s.rdb().QueryContext(ctx, `SELECT f.pid, `+ownTitled+` FROM playable_item pi JOIN track t ON t.item_id = pi.id
 			JOIN item_file jf ON jf.item_id = pi.id JOIN file f ON f.id = jf.file_id
-			WHERE pi.pid IN `+inArray+` AND `+guestTrack+` AND NOT EXISTS (SELECT 1 FROM item_file oj JOIN track ot ON ot.item_id = oj.item_id
+			WHERE pi.pid IN `+inArray+` AND (`+guestTrack+` OR `+ownTitled+`) AND NOT EXISTS (SELECT 1 FROM item_file oj JOIN track ot ON ot.item_id = oj.item_id
 				WHERE oj.file_id = f.id AND ot.album_id = t.album_id AND ot.album_held = 0)`, pidArray(chunk))
 		if err != nil {
 			return err
@@ -528,8 +542,11 @@ func staysHeldTx(ctx context.Context, tx *sql.Tx, itemID int64, from filing, tit
 // that somebody has locked the album or the group against.
 func ownReleaseIDs(ctx context.Context, tx *sql.Tx, album model.PID) (model.ReleaseIDs, error) {
 	songs, err := namingSongsTx(ctx, tx, album)
-	if err != nil || len(songs) == 0 {
+	if err != nil {
 		return model.ReleaseIDs{}, err
+	}
+	if len(songs) == 0 {
+		return leftReleaseIDs(ctx, tx, album)
 	}
 	var key string
 	var group int64
@@ -566,6 +583,22 @@ func ownReleaseIDs(ctx context.Context, tx *sql.Tx, album model.PID) (model.Rele
 	}
 	if holds.locked && ids.Release != normMBID(holds.id) {
 		ids.Release = ""
+	}
+	return ids, err
+}
+
+// leftReleaseIDs is ownReleaseIDs for an album left to the songs put on it: the release it holds and its
+// group's id, where one of their files names them or was lent them and is yet to be written.
+func leftReleaseIDs(ctx context.Context, tx *sql.Tx, album model.PID) (ids model.ReleaseIDs, err error) {
+	const owes = ` OR EXISTS (SELECT 1 FROM file_diagnostic d WHERE d.file_id = f.id AND d.origin = 'edit' AND d.code = 'tag_write_owed' AND d.strip = '' AND d.tag_key = `
+	err = tx.QueryRowContext(ctx, `SELECT lower(al.mbid), CASE WHEN f.release_group_mbid = rg.mbid COLLATE NOCASE`+owes+`?1) THEN lower(COALESCE(rg.mbid, '')) ELSE '' END AS in_group
+		FROM album al LEFT JOIN release_group rg ON rg.id = al.release_group_id
+		JOIN track t ON t.album_id = al.id AND t.album_held = 1 `+liveMembers+`
+		JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id
+		WHERE al.pid = ?3 AND al.mbid <> '' AND (f.release_mbid = al.mbid COLLATE NOCASE`+owes+`?2)) AND NOT `+ownSiblingOn+`al.id)
+		ORDER BY in_group = '', t.item_id LIMIT 1`, model.OwedReleaseGroupMBID, model.OwedAlbumMBID, string(album)).Scan(&ids.Release, &ids.Group)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
 	}
 	return ids, err
 }

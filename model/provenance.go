@@ -227,6 +227,7 @@ var MetadataFields = map[string]bool{
 	"mbid":          true,
 	"compilation":   true,
 	"media":         true,
+	"explicit":      true, // a track's advisory (ParseAdvisory), and an episode's yes or no
 	// Audiobook fields.
 	"author":      true,
 	"author_sort": true,
@@ -238,12 +239,11 @@ var MetadataFields = map[string]bool{
 	"publisher":   true,
 	"edition":     true,
 	"description": true,
-	// Podcast-episode fields (title and description are shared above).
+	// Podcast-episode fields (title, description and explicit are shared above).
 	"pinned":       true,
 	"season":       true,
 	"episode_no":   true,
 	"episode_type": true,
-	"explicit":     true,
 	"link":         true,
 }
 
@@ -379,8 +379,9 @@ type ItemFieldEdit struct {
 // read again, moved, organized, or trashed and restored, whatever its names say, and goes along
 // when the album is merged. It is a guest there: while the album has a song of its own, the album
 // takes no title, year or other value from it, and its cover stands in only until one is found for
-// the album. An album title that is neither the track's nor the album's takes it off again, and so
-// does another program that writes another release into its file. A track that its own names or ids
+// the album. An album title that is neither the track's nor the album's takes it off again, unless the
+// edit gives it to every song of an album that has none of its own and one of them went by the
+// album's title, which renames the album, and so does another program that writes another release into its file. A track that its own names or ids
 // have on that album already goes on being one of its own songs.
 //
 // A write-back or an enrichment pass puts the album's MusicBrainz ids in the track's file, and they
@@ -389,10 +390,18 @@ type ItemFieldEdit struct {
 // cover. Organize files the track in a folder of its own artist's, named by the album's title and year,
 // so that the pictures in the two folders stay apart.
 //
+// The track counts as one of the album's when an edit takes others away. An edit that gives the album's
+// own songs another title, or another album artist where no MusicBrainz id ties them to it, renames
+// the album in place if it names every song on it, those put there too. One that leaves a song put
+// there out takes the songs it names off the album, and so does one that says Off of them alone. The
+// album stays as it is with the rest, though none of them is its own: its year, label and other values
+// are then what their files state, or else what was found. An album left with no song at all keeps its
+// star, its cover and its ids until a vacuum sweeps it, and has them again once a song is put on it.
+//
 // Off takes the track off the album it is held on, or that a MusicBrainz id ties it to, and files
 // it by its names and folder, which may be on the same album where they are that album's own, or a
-// merge made them so. The album keeps its ids and its other songs, unless the track is the only one
-// of its own: then it gives its ids up and goes along, as with Library.Detach.
+// merge made them so. The album keeps its ids and its other songs, those put on it among them. One
+// with no other gives its ids up and goes along with the track, as with Library.Detach.
 //
 // A file that names the album's release names it still, unless the edit writes to it, and the track is
 // back there once a scan resolves it again, after a retag, a move or by force

@@ -26,10 +26,10 @@ func soloAndUpload(t *testing.T, ctx context.Context, matched bool) *identified 
 	return m
 }
 
-// TestADetachedOnlySongTakesItsGuestsAlong: an album's only song of its own is taken off its release
-// while another song has been put on the album. The album goes along with its star and the song put
-// there, whose file loses the id it was lent.
-func TestADetachedOnlySongTakesItsGuestsAlong(t *testing.T) {
+// TestADetachedOnlySongLeavesItsGuests: an album's only song of its own is taken off its release while
+// another song has been put on the album. It goes to an album of its names, and the one put there
+// keeps the release, with its star.
+func TestADetachedOnlySongLeavesItsGuests(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, matched := range []bool{false, true} {
@@ -40,35 +40,38 @@ func TestADetachedOnlySongTakesItsGuestsAlong(t *testing.T) {
 					m := soloAndUpload(t, ctx, matched)
 					m.star(t, ctx, m.album)
 					m.putOn(t, ctx, m.album, lent, nil)
+					owedBefore := owedFields(t, ctx, m.db, m.pids[2])
 					if how == "detached" {
 						rep, err := m.lib.Detach(ctx, m.pids[0], waxbin.DetachOptions{WriteBack: true})
 						if err != nil {
 							t.Fatal(err)
 						}
-						if rep.StripsOwed != 0 {
-							t.Errorf("%d strips owed, want none", rep.StripsOwed)
+						if rep.StripsOwed != 0 || rep.OldAlbumPID != m.album || rep.NewAlbumPID == m.album {
+							t.Errorf("report = %+v, want the album left and no strip owed", rep)
 						}
 					} else if err := m.lib.EditFields(ctx, m.pids[0], nil, waxbin.EditOptions{WriteBack: true, Lock: model.LockUnchanged, Album: model.AlbumTarget{Off: true}}); err != nil {
 						t.Fatal(err)
 					}
-					for _, when := range []string{how, "read again"} {
-						if m.on(t, 0) != m.album || m.on(t, 2) != m.album {
-							t.Errorf("%s: the songs are on albums %s, want the first and the one put with it on theirs", when, m.albums(t))
+					m.twice(t, func(when string) {
+						if m.on(t, 0) == m.album || m.on(t, 2) != m.album {
+							t.Errorf("%s: the songs are on albums %s, want the one put there alone on the release", when, m.albums(t))
 						}
-						if got := catalogScalar[string](t, ctx, m.db, "SELECT title || ' ' || COALESCE(mbid, '-') FROM album WHERE pid = ?", string(m.album)); got != "One -" {
-							t.Errorf("%s: the album is %q, want One with no id", when, got)
+						if left, own := m.titleOf(t, ctx, 2), m.titleOf(t, ctx, 0); left != "One "+releaseX || own != "One -" {
+							t.Errorf("%s: the album is %q and the first song's own %q, want One on its release and One with no id", when, left, own)
 						}
 						m.wantStarred(t, ctx, m.album)
-						for i, p := range m.paths {
-							if r, _ := fileIDs(t, p); r != "" {
-								t.Errorf("%s: song %d's file names %s still", when, i+1, r)
-							}
-							if owed := owedFields(t, ctx, m.db, m.pids[i]); owed != "" {
-								t.Errorf("%s: song %d's file is owed %q, want nothing", when, i+1, owed)
+						for i, want := range map[int]string{0: "", 2: map[bool]string{true: releaseX, false: ""}[lent]} {
+							if r, _ := fileIDs(t, m.paths[i]); r != want {
+								t.Errorf("%s: song %d's file names %q, want %q", when, i+1, r, want)
 							}
 						}
-						m.reread(t)
-					}
+						if owed := owedFields(t, ctx, m.db, m.pids[0]); owed != "" {
+							t.Errorf("%s: the first song's file is owed %q, want nothing", when, owed)
+						}
+						if owed := owedFields(t, ctx, m.db, m.pids[2]); owed != owedBefore {
+							t.Errorf("%s: the file of the song put there is owed %q, want %q as before", when, owed, owedBefore)
+						}
+					})
 				})
 			}
 		}

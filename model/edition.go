@@ -27,6 +27,21 @@ func JoinEditionValues(values []string) string {
 	return strings.Join(EditionValues(strings.Join(values, ";")), "; ")
 }
 
+// ReleaseLabels and ReleaseNumbers are the labels and the catalog numbers MusicBrainz lists for a
+// release, less the "[no label]" and the "[none]" by which it says that there is none.
+func ReleaseLabels(names []string) []string    { return less(names, "[no label]") }
+func ReleaseNumbers(numbers []string) []string { return less(numbers, "[none]") }
+
+func less(values []string, none string) []string {
+	var out []string
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" && !strings.EqualFold(v, none) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // partialDateLayouts are the precisions a release date is known to, the finest first.
 var partialDateLayouts = []string{time.DateOnly, "2006-01", "2006"}
 

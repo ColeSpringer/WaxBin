@@ -32,6 +32,10 @@ const (
 // library than its own (AlbumTarget, CodeInvalid).
 const ReasonAlbumOtherLibrary waxerr.Reason = "album_other_library"
 
+// ReasonFactsOtherID is facts given of another release or release group than the one the album or the
+// group holds the id of, or to one that holds none (Library.ApplyAlbumFacts, CodeConflict).
+const ReasonFactsOtherID waxerr.Reason = "facts_other_id"
+
 // The reasons a trim is refused (Library.SetTrim), each CodeInvalid.
 const (
 	ReasonTrimBook     waxerr.Reason = "trim_book"

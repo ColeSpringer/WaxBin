@@ -69,9 +69,10 @@ import (
 // sides hold the same value in the same vocabulary; any other field is refused. The
 // date fields live in nspDateFieldToWB with their own operator restriction.
 //
-// Three pairs convert their value on the way across (see nspValueConvs): loved is a
+// Four pairs convert their value on the way across (see nspValueConvs): loved is a
 // boolean in .nsp and WaxBin's starred is 0/1, rating is 0 to 5 stars against 0 to 100,
-// and duration is seconds against milliseconds. The per-user fields evaluate against
+// duration is seconds against milliseconds, and explicitstatus is "e" or "c" against the
+// advisory's explicit or clean. The per-user fields evaluate against
 // the reading user, bound at read time and never persisted.
 //
 // filepath is the path under a library's root in Navidrome, so it maps to rel_path
@@ -99,8 +100,7 @@ import (
 // codec are a suffix against a container and two codec vocabularies; missing is a file flag against
 // WaxBin's state text; director is a role WaxBin has none for, and its writer has no name of its
 // own there, being among the composers; the artist and release-track mbz_* ids have no bound alias
-// (see the artist MBID note in store/sqlite/fields.go); explicitstatus is a text status against
-// WaxBin's episode-only 0/1 probe.
+// (see the artist MBID note in store/sqlite/fields.go).
 var nspFieldToWB = map[string]string{
 	"title":                "title",
 	"album":                "album",
@@ -125,6 +125,7 @@ var nspFieldToWB = map[string]string{
 	"duration":             "duration_ms",
 	"filepath":             "rel_path",
 	"catalognumber":        "album_catalog_number",
+	"explicitstatus":       "advisory",
 	"mbz_recording_id":     "recording_mbid",
 	"mbz_album_id":         "album_mbid",
 	"mbz_release_group_id": "release_group_mbid",
@@ -293,6 +294,29 @@ func durationOut(v any) (any, NSPReason) {
 	return f / 1000, ""
 }
 
+// nspAdvisories are the values of Navidrome's explicitstatus, by the advisory each is.
+var nspAdvisories = map[model.Advisory]string{"": "", model.AdvisoryExplicit: "e", model.AdvisoryClean: "c"}
+
+// advisoryIn converts Navidrome's explicitstatus to the advisory it is.
+func advisoryIn(v any) (any, NSPReason) {
+	for a, status := range nspAdvisories {
+		if v == status {
+			return string(a), ""
+		}
+	}
+	return nil, NSPReasonValueNotAdvisory
+}
+
+// advisoryOut converts an advisory back to Navidrome's explicitstatus.
+func advisoryOut(v any) (any, NSPReason) {
+	if s, ok := v.(string); ok {
+		if status, ok := nspAdvisories[model.Advisory(s)]; ok {
+			return status, ""
+		}
+	}
+	return nil, NSPReasonValueNotAdvisory
+}
+
 // nspValueConvs holds the per-field value conversions, keyed by canonical WaxBin field.
 // A field absent from it crosses verbatim. Both directions report a failure as a code
 // rather than an error, since the walks record it in a report and only the strict
@@ -301,6 +325,7 @@ var nspValueConvs = map[string]struct{ in, out func(any) (any, NSPReason) }{
 	"rating":      {scaleRatingIn, scaleRatingOut},
 	"starred":     {boolIn, boolOut},
 	"duration_ms": {durationIn, durationOut},
+	"advisory":    {advisoryIn, advisoryOut},
 }
 
 // nspValueGapCodes are the import conversion failures filed as value gaps, which a
@@ -314,14 +339,15 @@ var nspValueGapCodes = map[NSPReason]bool{
 
 // nspNarrowFields are the fields that carry fewer operators than the shared table, by
 // canonical WaxBin name: the operators each takes, as .nsp spells them, and the code
-// for any other. .nsp defines loved as a boolean, so ordering it, ranging it, or
-// matching a substring of it means nothing on either side; without the gate a converted
-// value would render {"gt":{"loved":true}}.
+// for any other. .nsp defines loved as a boolean and explicitstatus as one of three words, so
+// ordering one, ranging it, or matching a substring of it means nothing on either side; without
+// the gate a converted value would render {"gt":{"loved":true}}.
 var nspNarrowFields = map[string]struct {
 	ops  map[string]bool
 	code NSPReason
 }{
-	"starred": {map[string]bool{"is": true, "isNot": true}, NSPReasonBooleanOperator},
+	"starred":  {map[string]bool{"is": true, "isNot": true}, NSPReasonBooleanOperator},
+	"advisory": {map[string]bool{"is": true, "isNot": true}, NSPReasonUnsupportedOperator},
 }
 
 // nspPresenceFields are the fields isMissing and isPresent cross on, by Navidrome name.
@@ -333,7 +359,7 @@ var nspPresenceFields = map[string]bool{
 	"album": true, "artist": true, "albumartist": true, "composer": true, "genre": true,
 	"conductor": true, "lyricist": true, "arranger": true, "producer": true, "engineer": true,
 	"mixer": true, "remixer": true, "djmixer": true, "performer": true,
-	"bpm": true, "catalognumber": true,
+	"bpm": true, "catalognumber": true, "explicitstatus": true,
 	"mbz_recording_id": true, "mbz_album_id": true, "mbz_release_group_id": true,
 }
 

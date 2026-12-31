@@ -167,8 +167,8 @@ func TestAGuestMovesNoKey(t *testing.T) {
 }
 
 // TestAnEditOfAGuestLeavesItsAlbumAlone: a song held on an album is given other names. An album of
-// which it is the only one left is not renamed after it, one whose own songs are all renamed does
-// not wait for it, and a renamed album keeps it.
+// which it is the only one left is not renamed after it, one whose own songs are all given another
+// title by an edit is left to it, and a renamed album keeps it.
 func TestAnEditOfAGuestLeavesItsAlbumAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -181,14 +181,19 @@ func TestAnEditOfAGuestLeavesItsAlbumAlone(t *testing.T) {
 	if _, err := st.EditManyFields(ctx, []model.PID{heldPID(t, st, "T1"), heldPID(t, st, "T2")}, map[string]string{"album": "Uno"}, model.Attribution{}, model.LockUnchanged.By(nil), true, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := albumLine(t, st, album); got != "Uno|1975|al:rg:alpha/uno///lib one|-|Uno|Alpha" || memberAlbumID(t, st, heldPID(t, st, "T3")) != album {
-		t.Errorf("its own songs retitled: the album is %q, want Uno with the guest still on it", got)
+	// With no song of its own left it has the year and the artist the guest states.
+	if got := albumLine(t, st, album); got != "One|2011|al:rg:alpha/one///lib one|-|One|Gamma" || memberAlbumID(t, st, heldPID(t, st, "T3")) != album {
+		t.Errorf("its own songs retitled: the album is %q, want One with the guest still on it", got)
+	}
+	uno := memberAlbumID(t, st, heldPID(t, st, "T1"))
+	if got := albumLine(t, st, uno); got != "Uno|1975|al:rg:alpha/uno///lib one|-|Uno|Alpha" || memberAlbumID(t, st, heldPID(t, st, "T2")) != uno {
+		t.Errorf("its own songs retitled: they are on %q, want both on Uno", got)
 	}
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE id = ?", album))
 	if _, err := st.RenameEntity(ctx, model.MergeAlbum, pid, map[string]string{"album": "Eins"}, model.Attribution{}, model.LockUnchanged.By(nil), true); err != nil {
 		t.Fatal(err)
 	}
-	if got := albumLine(t, st, album); got != "Eins|1975|al:rg:alpha/eins///lib one|-|Eins|Alpha" || memberAlbumID(t, st, heldPID(t, st, "T3")) != album {
+	if got := albumLine(t, st, album); got != "Eins|2011|al:rg:gamma/eins///lib two|-|Eins|Gamma" || memberAlbumID(t, st, heldPID(t, st, "T3")) != album {
 		t.Errorf("renamed: the album is %q, want Eins with the guest still on it", got)
 	}
 	assertVerifyClean(t, st)

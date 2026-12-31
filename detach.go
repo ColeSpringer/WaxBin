@@ -36,8 +36,14 @@ type DetachOptions struct {
 // it, keeps its pid, its star and a cover somebody chose, and goes where the track's names put it,
 // which can be the release group it was in or an album those names had already. OldAlbumPID and
 // NewAlbumPID are one pid then, but for that last case. A release group that had no other album goes
-// along the same way. So do the songs put on the album (AlbumTarget), whose files owe the strip
-// of the ids it lent them, and lose them with opts.WriteBack.
+// along the same way.
+//
+// With songs put on the album (AlbumTarget) a track is not its only one. The last of its own leaves the
+// album to them, with its release id, star, cover and what was found by the id, and goes to
+// another of its own names. An album with no release id, which its release group's alone ties the
+// track to, is the exception: it has nothing else to be known by, so it goes along with the track, and
+// the songs put on it with it. Their files then owe the strip of the ids it lent them, and lose them
+// with opts.WriteBack.
 //
 // A track detached, or taken off by an edit, while its file is in the trash stays off once that is
 // restored, and the file owes the strip then.

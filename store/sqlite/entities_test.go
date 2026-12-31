@@ -55,6 +55,7 @@ type trackSpec struct {
 	trackNo, discNo                       int
 	durationMS                            int64
 	compilation                           bool
+	advisory                              model.Advisory
 	mbRecording                           string
 	mbReleaseGroup                        string
 	mbRelease                             string
@@ -108,15 +109,15 @@ func trackSpecInput(libID int64, s trackSpec) model.PutScannedTrackInput {
 			Artist: s.artist, Artists: s.artists, ArtistSort: s.artistSort, Album: s.album,
 			AlbumSort: s.albumSort, AlbumArtist: s.albumArt, AlbumArtists: s.albumArtists, AlbumArtistSort: s.albumArtistSort,
 			Composer: s.composer, ComposerSort: s.composerSort, Credits: s.credits,
-			Genre:            s.genre,
-			Genres:           identity.SplitGenres(s.genre),
-			Year:             s.year,
-			Date:             s.date,
-			BPM:              s.bpm,
-			DiscTotal:        s.discTotal,
-			TrackNo:          s.trackNo,
-			DiscNo:           s.discNo,
-			Compilation:      s.compilation,
+			Genre:       s.genre,
+			Genres:      identity.SplitGenres(s.genre),
+			Year:        s.year,
+			Date:        s.date,
+			BPM:         s.bpm,
+			DiscTotal:   s.discTotal,
+			TrackNo:     s.trackNo,
+			DiscNo:      s.discNo,
+			Compilation: s.compilation, Advisory: s.advisory,
 			MBID:             s.mbRecording,
 			MBReleaseGroupID: s.mbReleaseGroup,
 			MBReleaseID:      s.mbRelease,

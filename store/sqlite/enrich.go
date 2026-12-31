@@ -702,7 +702,7 @@ func (s *Store) ApplyReleaseGroupEnrichment(ctx context.Context, in model.Releas
 				}
 			}
 		}
-		if err := findOriginalDateTx(ctx, tx, in.ReleaseGroupID, in.OriginalDate); err != nil {
+		if _, err := findOriginalDateTx(ctx, tx, in.ReleaseGroupID, in.OriginalDate); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		aff := newAffectedRollups()
@@ -735,24 +735,25 @@ func (s *Store) ApplyReleaseGroupEnrichment(ctx context.Context, in model.Releas
 }
 
 // findOriginalDateTx records the original date a pass found for a release group, where neither an
-// edit nor its files give one, in place of one an earlier pass found. It stays in the catalog:
-// written into a file with no other date it would become that file's year.
-func findOriginalDateTx(ctx context.Context, tx *sql.Tx, groupID int64, date string) error {
+// edit nor its files give one, in place of one an earlier pass found, and reports whether that moved
+// the group's. It stays in the catalog: written into a file with no other date it would become that
+// file's year.
+func findOriginalDateTx(ctx context.Context, tx *sql.Tx, groupID int64, date string) (moved bool, err error) {
 	if date == "" {
-		return nil
+		return false, nil
 	}
 	var free bool
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(rg.original_date, '') = '' AND COALESCE(ec.locked, 0) = 0
 			OR COALESCE(ec.found = 1 AND ec.locked = 0, 0)
 		FROM release_group rg LEFT JOIN entity_curation ec ON ec.entity_type = 'release_group' AND ec.entity_id = rg.id AND ec.field = ?
 		WHERE rg.id = ?`, originalDateField, groupID).Scan(&free); err != nil || !free {
-		return err
+		return false, err
 	}
 	if err := foundTx(ctx, tx, model.MergeReleaseGroup, groupID, originalDateField, date, enrichProviderMusicBrainz); err != nil {
-		return err
+		return false, err
 	}
-	_, err := settleGroupsTx(ctx, tx, []int64{groupID})
-	return err
+	n, err := settleGroupsTx(ctx, tx, []int64{groupID})
+	return n > 0, err
 }
 
 // setReleaseGroupMBIDTx sets a release group's MBID only when it has none and the

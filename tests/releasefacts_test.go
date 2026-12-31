@@ -991,3 +991,290 @@ func TestAValueFoundAgainIsWrittenAgain(t *testing.T) {
 	enrichAll(t, ctx, lib)
 	wantTags(t, ctx, "after a pass", "Harvest|SHVL 804||GB|", paths...)
 }
+
+// identifiedDarkSide is an album of three songs that hold the first release's id by an edit, tagged
+// with tags besides.
+func identifiedDarkSide(t *testing.T, ctx context.Context, tags [][]string) (lib *waxbin.Library, db string, album model.PID, paths []string) {
+	t.Helper()
+	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+	paths = editionSongs(t, ctx, root, tags)
+	lib = openWithReleases(t, ctx, db, root, twoReleases)
+	album = onlyAlbum(t, ctx, db)
+	setAlbumID(t, ctx, lib, album, firstRelease, true)
+	return lib, db, album, paths
+}
+
+// The first of twoReleases, as a host has it in hand.
+var firstFacts = model.ReleaseFacts{MBID: firstRelease, Labels: []string{"Harvest", "Capitol"}, CatalogNumbers: []string{"SHVL 804", "SMAS-11163"},
+	Barcode: "0 77774 60012 5", Country: "gb", Media: "CD", Whole: true}
+
+const firstHas = "Harvest; Capitol|SHVL 804; SMAS-11163|077774600125|GB|CD"
+
+// TestAHostGivesAnAlbumItsReleasesFacts: they land as the pass's own would. No file owes one, the
+// next pass writes them, and they go with the id.
+func TestAHostGivesAnAlbumItsReleasesFacts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib, db, album, paths := identifiedDarkSide(t, ctx, nil)
+	rep, err := lib.ApplyAlbumFacts(ctx, album, firstFacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"label", "catalog_number", "barcode", "country", "media"}; !slices.Equal(slices.Sorted(slices.Values(rep.Filled)), slices.Sorted(slices.Values(want))) || rep.Malformed != nil {
+		t.Errorf("report = %+v, want %q filled", rep, want)
+	}
+	if got := albumEdition(t, ctx, lib, album); got != firstHas {
+		t.Errorf("the album has %q, want %q", got, firstHas)
+	}
+	if n := catalogScalar[int](t, ctx, db, "SELECT COUNT(*) FROM file_diagnostic WHERE code = 'tag_write_owed'"); n != 0 {
+		t.Errorf("%d values are owed to files, want none", n)
+	}
+	rows, err := lib.EntityCuration(ctx, model.MergeAlbum, album)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Field != "mbid" && (r.Source != model.SourceEnrichment || r.Provider != "musicbrainz" || r.Locked) {
+			t.Errorf("%s is credited to %s %s, locked %v, want MusicBrainz and no lock", r.Field, r.Source, r.Provider, r.Locked)
+		}
+	}
+	if rep, err := lib.ApplyAlbumFacts(ctx, album, firstFacts); err != nil || rep.Filled != nil {
+		t.Errorf("given again: %+v (err %v), want nothing filled", rep, err)
+	}
+	enrichAll(t, ctx, lib)
+	wantTags(t, ctx, "after a pass", "Harvest+Capitol|SHVL 804+SMAS-11163|077774600125|GB|", paths...)
+	verifyClean(t, ctx, lib)
+
+	setAlbumID(t, ctx, lib, album, "", true)
+	if got := albumEdition(t, ctx, lib, album); got != "||||" {
+		t.Errorf("the album has %q once the id is cleared, want nothing", got)
+	}
+	wantTags(t, ctx, "once cleared", "||||", paths...)
+	verifyClean(t, ctx, lib)
+}
+
+// TestFactsLeaveWhatAnAlbumHas: a value a person locked and one the files state stand, and so does
+// one locked empty. A malformed one is told of and the rest land.
+func TestFactsLeaveWhatAnAlbumHas(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib, _, album, _ := identifiedDarkSide(t, ctx, [][]string{{"RELEASECOUNTRY", "US"}})
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"label": "Parlophone", "media": ""}, waxbin.EntityEditOptions{Lock: model.LockOn}); err != nil {
+		t.Fatal(err)
+	}
+	facts := firstFacts
+	facts.Barcode = "12345"
+	rep, err := lib.ApplyAlbumFacts(ctx, album, facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rep.Filled, []string{"catalog_number"}) || !slices.Equal(rep.Malformed, []string{"barcode"}) {
+		t.Errorf("report = %+v, want the catalog number filled and the barcode malformed", rep)
+	}
+	if got := albumEdition(t, ctx, lib, album); got != "Parlophone|SHVL 804; SMAS-11163||US|" {
+		t.Errorf("the album has %q", got)
+	}
+	verifyClean(t, ctx, lib)
+}
+
+// TestFactsOfAnotherReleaseAreRefused: whatever id the album holds, or none.
+func TestFactsOfAnotherReleaseAreRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib, db, album, _ := identifiedDarkSide(t, ctx, nil)
+	group := model.PID(catalogScalar[string](t, ctx, db, "SELECT pid FROM release_group"))
+	facts := firstFacts
+	facts.MBID = secondRelease
+	refused := func(what string, code waxerr.Code, reason waxerr.Reason, err error) {
+		t.Helper()
+		if !waxerr.Is(err, code) || waxerr.ReasonOf(err) != reason {
+			t.Errorf("%s: %v (reason %q), want %s for %q", what, err, waxerr.ReasonOf(err), code, reason)
+		}
+	}
+	_, err := lib.ApplyAlbumFacts(ctx, album, facts)
+	refused("another release", waxerr.CodeConflict, model.ReasonFactsOtherID, err)
+	_, err = lib.ApplyReleaseGroupFacts(ctx, group, model.ReleaseGroupFacts{MBID: secondRelease, OriginalDate: "1973"})
+	refused("a group with no id", waxerr.CodeConflict, model.ReasonFactsOtherID, err)
+	setAlbumID(t, ctx, lib, album, "", true)
+	_, err = lib.ApplyAlbumFacts(ctx, album, firstFacts)
+	refused("an album with no id", waxerr.CodeConflict, model.ReasonFactsOtherID, err)
+	facts.MBID = ""
+	_, err = lib.ApplyAlbumFacts(ctx, album, facts)
+	refused("no id given", waxerr.CodeInvalid, "", err)
+	_, err = lib.ApplyAlbumFacts(ctx, "01MB6SPHR6X2MCYF979GPZBXFK", firstFacts)
+	refused("no such album", waxerr.CodeNotFound, "", err)
+	if got := albumEdition(t, ctx, lib, album); got != "||||" {
+		t.Errorf("the album has %q, want nothing of what was refused", got)
+	}
+}
+
+// TestALabelAloneLeavesTheReleaseToBeAskedFor: what a host has not got the pass still looks up,
+// unless the host says that is all there is.
+func TestALabelAloneLeavesTheReleaseToBeAskedFor(t *testing.T) {
+	t.Parallel()
+	for name, whole := range map[string]bool{"a part": false, "the whole release": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			lib, _, album, _ := identifiedDarkSide(t, ctx, nil)
+			if _, err := lib.ApplyAlbumFacts(ctx, album, model.ReleaseFacts{MBID: firstRelease, Labels: []string{"Harvest"}, Whole: whole}); err != nil {
+				t.Fatal(err)
+			}
+			res := enrichWriting(t, ctx, lib, false)
+			looked, want := 1, "Harvest|SHVL 804; SMAS-11163|077774600125|GB|CD"
+			if whole {
+				looked, want = 0, "Harvest||||"
+			}
+			if got := albumEdition(t, ctx, lib, album); got != want || res.Result.AlbumFactsMatched != looked {
+				t.Errorf("the album has %q after a pass that found %d releases, want %q and %d", got, res.Result.AlbumFactsMatched, want, looked)
+			}
+		})
+	}
+}
+
+// TestFactsOfAGuessedReleaseStayAGuess: they are credited to whoever gave the album the id, so no
+// file takes them before somebody confirms it.
+func TestFactsOfAGuessedReleaseStayAGuess(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib, album, paths := guessedAlbum(t, ctx)
+	// The label the pass found is given up, so that the host's lands.
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"label": ""}, waxbin.EntityEditOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := lib.ApplyAlbumFacts(ctx, album, model.ReleaseFacts{MBID: firstRelease, Labels: []string{"EMI"}}); err != nil || !slices.Equal(rep.Filled, []string{"label"}) {
+		t.Fatalf("report = %+v (err %v), want the label filled", rep, err)
+	}
+	if res := enrichAll(t, ctx, lib); res.Result.TagsWritten != 0 {
+		t.Errorf("a pass wrote %d files", res.Result.TagsWritten)
+	}
+	wantTags(t, ctx, "while guessed", "|||GB|CD", paths...)
+}
+
+// TestAHostGivesAReleaseGroupItsDate: it takes the place of one found before and of none that a
+// person or a file gave, and goes with the id.
+func TestAHostGivesAReleaseGroupItsDate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const groupID = "b0000000-0000-4000-8000-000000000002"
+	open := func(t *testing.T, tags [][]string) (*waxbin.Library, model.PID, func(date string) (model.FactsReport, error), func() string) {
+		lib, db, _, _ := identifiedDarkSide(t, ctx, append(tags, []string{"MUSICBRAINZ_RELEASEGROUPID", groupID}))
+		group := model.PID(catalogScalar[string](t, ctx, db, "SELECT pid FROM release_group"))
+		give := func(date string) (model.FactsReport, error) {
+			return lib.ApplyReleaseGroupFacts(ctx, group, model.ReleaseGroupFacts{MBID: groupID, OriginalDate: date})
+		}
+		return lib, group, give, func() string {
+			return catalogScalar[string](t, ctx, db, "SELECT COALESCE(original_date, '') FROM release_group")
+		}
+	}
+	t.Run("in the catalog", func(t *testing.T) {
+		t.Parallel()
+		lib, group, give, date := open(t, nil)
+		seq, err := lib.LatestChangeSeq(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range []string{"1973", "1973-03-01"} {
+			if rep, err := give(d); err != nil || !slices.Equal(rep.Filled, []string{"original_date"}) || date() != d {
+				t.Errorf("given %s: %+v (err %v), the group has %q", d, rep, err, date())
+			}
+		}
+		if rep, err := give("1973-03-01"); err != nil || rep.Filled != nil {
+			t.Errorf("given again: %+v (err %v), want nothing filled", rep, err)
+		}
+		changes, err := lib.Changes(ctx, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(changes, func(c model.Change) bool { return c.EntityPID == group }) {
+			t.Error("the group's date was not announced")
+		}
+		if _, err := give("March 1973"); !waxerr.Is(err, waxerr.CodeInvalid) || date() != "1973-03-01" {
+			t.Errorf("a malformed date: %v, and the group has %q", err, date())
+		}
+		if _, err := lib.EditEntity(ctx, model.MergeReleaseGroup, group, map[string]string{"original_date": "1972"}, waxbin.EntityEditOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if rep, err := give("1973-03-01"); err != nil || rep.Filled != nil || date() != "1972" {
+			t.Errorf("over an edit: %+v (err %v), the group has %q", rep, err, date())
+		}
+		verifyClean(t, ctx, lib)
+	})
+	t.Run("over a file's", func(t *testing.T) {
+		t.Parallel()
+		_, _, give, date := open(t, [][]string{{"ORIGINALDATE", "1974"}})
+		if rep, err := give("1973-03-01"); err != nil || rep.Filled != nil || date() != "1974" {
+			t.Errorf("report = %+v (err %v), the group has %q", rep, err, date())
+		}
+	})
+	t.Run("until the id is cleared", func(t *testing.T) {
+		t.Parallel()
+		lib, group, give, date := open(t, nil)
+		if _, err := give("1973-03-01"); err != nil || date() != "1973-03-01" {
+			t.Fatalf("the group has %q (err %v)", date(), err)
+		}
+		if _, err := lib.EditEntity(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": ""}, waxbin.EntityEditOptions{WriteBack: true}); err != nil {
+			t.Fatal(err)
+		}
+		if date() != "" {
+			t.Errorf("the group has %q once its id is cleared", date())
+		}
+	})
+}
+
+// TestNoLabelIsNone: MusicBrainz lists a self-released album under "[no label]" with the number
+// "[none]", which a host gives as it has it. Neither is a value, as when a pass looks it up.
+func TestNoLabelIsNone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib, _, album, paths := identifiedDarkSide(t, ctx, nil)
+	rep, err := lib.ApplyAlbumFacts(ctx, album, model.ReleaseFacts{MBID: firstRelease, Labels: []string{"[no label]", "Own Goal"}, CatalogNumbers: []string{"[none]"},
+		Country: "XW", Media: "Digital Media", Whole: true})
+	if err != nil || slices.Contains(rep.Filled, "catalog_number") || rep.Malformed != nil {
+		t.Errorf("report = %+v (err %v), want no catalog number and nothing malformed", rep, err)
+	}
+	if got := albumEdition(t, ctx, lib, album); got != "Own Goal|||XW|Digital Media" {
+		t.Errorf("the album has %q", got)
+	}
+	enrichAll(t, ctx, lib)
+	wantTags(t, ctx, "after a pass", "Own Goal|||XW|", paths...)
+}
+
+// TestASongLeftUnderItsOwnTitleTakesNoValues: a song put on an album under a title of its own takes the
+// release's ids in its file and nothing else, also once it is the only song left there.
+func TestASongLeftUnderItsOwnTitleTakesNoValues(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+	paths := []string{filepath.Join(root, "d1", "1.mp3"), filepath.Join(root, "d2", "2.mp3")}
+	for i, s := range []testaudio.MP3Spec{{Artist: "Alfa", AlbumArtist: "Alfa", Album: "One"}, {Artist: "Channel", Album: "Upload B"}} {
+		s.Title, s.Track, s.Audio = "Song "+strconv.Itoa(i+1), 1, testaudio.AudioWithSeed(byte(i+1))
+		writeFile(t, paths[i], testaudio.BuildMP3FromSpec(s))
+	}
+	tagFile(t, ctx, paths[0], [][]string{{"MUSICBRAINZ_ALBUMID", firstRelease}})
+	lib := openWithReleases(t, ctx, db, root, twoReleases)
+	first, second := itemPIDByTitle(t, ctx, lib, "Song 1"), itemPIDByTitle(t, ctx, lib, "Song 2")
+	album := model.PID(catalogScalar[string](t, ctx, db, "SELECT pid FROM album WHERE title = 'One'"))
+	if err := lib.EditFields(ctx, second, nil, waxbin.EditOptions{WriteBack: true, Album: model.AlbumTarget{On: album}}); err != nil {
+		t.Fatal(err)
+	}
+	enrichAll(t, ctx, lib)
+	if _, err := lib.Detach(ctx, first, waxbin.DetachOptions{WriteBack: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, when := range []string{"left alone", "after a pass"} {
+		wantTags(t, ctx, when, "||||", paths[1])
+		if r, _ := fileIDs(t, paths[1]); r != firstRelease {
+			t.Errorf("%s: its file names %q, want the release", when, r)
+		}
+		enrichAll(t, ctx, lib)
+	}
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"label": "Harvest UK"}, waxbin.EntityEditOptions{WriteBack: true}); err != nil {
+		t.Fatal(err)
+	}
+	wantTags(t, ctx, "after an edit of the album's label", "||||", paths[1])
+	if owed := owedFields(t, ctx, db, second); owed != "" {
+		t.Errorf("its file is owed %q, want nothing of a label it does not take", owed)
+	}
+	verifyClean(t, ctx, lib)
+}

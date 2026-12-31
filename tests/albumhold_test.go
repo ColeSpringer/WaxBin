@@ -487,25 +487,34 @@ func TestAnAlbumLeavesNoSongPutOnItBehind(t *testing.T) {
 	}
 }
 
-// TestARetitledReleaseWaitsForNoGuest: every own song of an album known by its release is given
-// another title. The album is called that then, on its release still, though the song somebody put on
-// it is not among them.
-func TestARetitledReleaseWaitsForNoGuest(t *testing.T) {
+// TestARetitledReleaseGoesByEverySong: every own song of an album known by its release is given another
+// title. Where the edit names the song somebody put on it as well, the album is called that then, on its
+// release still. Where it does not, they leave the album to that song.
+func TestARetitledReleaseGoesByEverySong(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	m := ripAndUpload(t, ctx, releaseX, releaseGroupX)
-	m.putOn(t, ctx, m.album, true, nil)
-	if _, err := m.lib.EditManyFields(ctx, m.pids[:2], map[string]string{"album": "Uno"}, waxbin.EditOptions{WriteBack: true, Lock: model.LockUnchanged}); err != nil {
-		t.Fatal(err)
-	}
-	for _, when := range []string{"retitled", "read again"} {
-		if got := m.albums(t); got != "111" || m.on(t, 0) != m.album {
-			t.Errorf("%s: the songs are on albums %s, want all on the one they were", when, got)
-		}
-		if got := catalogScalar[string](t, ctx, m.db, "SELECT title || ' ' || COALESCE(mbid, '-') FROM album WHERE pid = ?", string(m.album)); got != "Uno "+releaseX {
-			t.Errorf("%s: the album is %q, want Uno on its release", when, got)
-		}
-		m.reread(t)
+	for _, whole := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the song put there named %v", whole), func(t *testing.T) {
+			t.Parallel()
+			m := ripAndUpload(t, ctx, releaseX, releaseGroupX)
+			m.putOn(t, ctx, m.album, true, nil)
+			named, on, first, last := m.pids, "111", "Uno "+releaseX, "Uno "+releaseX
+			if !whole {
+				named, on, first, last = m.pids[:2], "112", "Uno -", "One "+releaseX
+			}
+			res, err := m.lib.EditManyFields(ctx, named, map[string]string{"album": "Uno"}, waxbin.EditOptions{WriteBack: true, Lock: model.LockUnchanged})
+			if err != nil || len(res.WriteBackErrors) > 0 {
+				t.Fatalf("batch = %+v (err %v)", res, err)
+			}
+			m.twice(t, func(when string) {
+				if got := m.albums(t); got != on || m.on(t, 2) != m.album {
+					t.Errorf("%s: the songs are on albums %s, want %s with the last on the one it was put on", when, got, on)
+				}
+				if a, b := m.titleOf(t, ctx, 0), m.titleOf(t, ctx, 2); a != first || b != last {
+					t.Errorf("%s: the first song is on %q and the last on %q, want %q and %q", when, a, b, first, last)
+				}
+			})
+		})
 	}
 }
 

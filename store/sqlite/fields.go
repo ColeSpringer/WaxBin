@@ -264,8 +264,9 @@ const (
 // slot (itemArtSlotExpr). Chain-inherited album/artist art reads 0 on purpose,
 // since the field exists to find items missing their own cover.
 //
-// explicit and podcast_explicit are advisory-flag probes, episode-sourced and
-// show-sourced. Both COALESCE to 0, so a track or book reads 0; use `is 0` / `is 1`.
+// explicit and podcast_explicit are advisory-flag probes, the item's own (a track's or an
+// episode's) and its show's. Both COALESCE to 0, so a book reads 0; use `is 0` / `is 1`.
+// advisory is the item's own as text, 'explicit', 'clean' or empty, and agrees with explicit.
 // They stay separate because the feed parser reads the channel and item
 // <itunes:explicit> independently with no inheritance, and a show routinely marks
 // itself once and leaves every episode unmarked. A restricted browse is therefore
@@ -421,9 +422,10 @@ var itemFields = query.FieldMap{
 	"art_placeholder": {Expr: "CASE WHEN EXISTS(SELECT 1 FROM art_map apq WHERE apq.entity_type = 'track'" +
 		" AND apq.entity_id = pi.id AND apq.role = 'front' AND " + placeholderOf + "apq.source_hash)) THEN 1 ELSE 0 END", Kind: query.KindInt},
 
-	// Advisory flags (see the header). The COALESCE covers the LEFT JOIN's NULL for a
-	// non-episode; without it `explicit is 0` would skip every track and book.
-	"explicit":         {Expr: "COALESCE(ep.explicit, 0)", Kind: query.KindInt},
+	// Advisory flags (see the header). The COALESCE covers the LEFT JOINs' NULLs; without
+	// it `explicit is 0` would skip every book.
+	"explicit":         {Expr: "COALESCE(ep.explicit, t.advisory = 'explicit', 0)", Kind: query.KindInt},
+	"advisory":         {Expr: "CASE WHEN ep.explicit = 1 THEN 'explicit' ELSE COALESCE(t.advisory, '') END", Kind: query.KindText},
 	"podcast_explicit": {Expr: "COALESCE(pod.explicit, 0)", Kind: query.KindInt},
 
 	// Per-user playback state (bound via userStateJoin when referenced).

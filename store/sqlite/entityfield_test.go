@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -992,56 +993,71 @@ func TestHasArtAcrossKinds(t *testing.T) {
 	}
 }
 
-// TestAdvisoryFields pins why the advisory ask needs two fields rather than one.
+// TestAdvisoryFields pins why the advisory ask needs two fields for a podcast rather than one.
 // A feed may mark <itunes:explicit> once at the channel level and leave every
 // episode unmarked, and WaxBin's parser reads the two flags independently with no
 // inheritance, so the channel-marked-only show is the case a single-field design
 // gets wrong: `explicit is 0` still returns every one of its episodes. The
-// restricted browse is the conjunction of both fields.
+// restricted browse is the conjunction of both fields. A track answers the first by what it
+// says itself, and advisory tells the clean version from one that says nothing.
 func TestAdvisoryFields(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	ctx := context.Background()
-	putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1",
-		title: "Clean Track", artist: "X", album: "Al"})
+	for i, a := range []model.Advisory{"", model.AdvisoryExplicit, model.AdvisoryClean} {
+		n := strconv.Itoa(i + 1)
+		putTrack(t, st, lib.ID, trackSpec{path: "/lib/" + n + ".flac", essence: "e" + n, content: "c" + n, title: "T" + n, artist: "X", album: "Al", advisory: a})
+	}
+	putBook(t, st, lib.ID, bookSpec{path: "/lib/b.m4b", essence: "be1", content: "bc1", title: "Book", author: "A. Author"})
 	// A wholly-explicit show: the flag sits on the channel and on no episode.
 	putFeedAdvisory(t, st, "http://cast.example/adult", true, nil, "A1", "A2")
 	// A clean show with one explicit episode: the flag sits on the item only.
 	putFeedAdvisory(t, st, "http://cast.example/mixed", false, map[string]bool{"B1": true}, "B1", "B2")
 
-	explicitItems, err := st.QueryItems(ctx, query.New(query.EntityItems).
-		Where("explicit", query.OpIs, 1).Build(), "")
-	if err != nil {
-		t.Fatalf("explicit query: %v", err)
+	for _, c := range []struct {
+		what  string
+		where func(b *query.Builder) *query.Builder
+		want  []string
+	}{
+		{"explicit is 1", func(b *query.Builder) *query.Builder { return b.Where("explicit", query.OpIs, 1) }, []string{"B1", "T2"}},
+		// The channel-marked episodes carry no item flag of their own, which is exactly
+		// what an explicit-only filter would miss.
+		{"explicit is 0", func(b *query.Builder) *query.Builder { return b.Where("explicit", query.OpIs, 0) }, []string{"A1", "A2", "B2", "Book", "T1", "T3"}},
+		{"podcast_explicit is 1", func(b *query.Builder) *query.Builder { return b.Where("podcast_explicit", query.OpIs, 1) }, []string{"A1", "A2"}},
+		{"neither", func(b *query.Builder) *query.Builder {
+			return b.Where("explicit", query.OpIs, 0).Where("podcast_explicit", query.OpIs, 0)
+		}, []string{"B2", "Book", "T1", "T3"}},
+		{"advisory is explicit", func(b *query.Builder) *query.Builder { return b.Where("advisory", query.OpIs, "explicit") }, []string{"B1", "T2"}},
+		{"advisory is clean", func(b *query.Builder) *query.Builder { return b.Where("advisory", query.OpIs, "clean") }, []string{"T3"}},
+		{"advisory is missing", func(b *query.Builder) *query.Builder { return b.WherePresence("advisory", query.OpIsMissing) }, []string{"A1", "A2", "B2", "Book", "T1"}},
+	} {
+		items, err := st.QueryItems(ctx, c.where(query.New(query.EntityItems)).OrderBy("title", false).Build(), "")
+		if err != nil {
+			t.Fatalf("%s: %v", c.what, err)
+		}
+		if got := titlesOf(items); !equalStrings(got, c.want) {
+			t.Errorf("%s = %v, want %v", c.what, got, c.want)
+		}
 	}
-	if got := titlesOf(explicitItems); !equalStrings(got, []string{"B1"}) {
-		t.Errorf("explicit is 1 = %v, want just the item-marked episode [B1]", got)
-	}
-	showExplicit, err := st.QueryItems(ctx, query.New(query.EntityItems).
-		Where("podcast_explicit", query.OpIs, 1).OrderBy("title", false).Build(), "")
-	if err != nil {
-		t.Fatalf("podcast_explicit query: %v", err)
-	}
-	if got := titlesOf(showExplicit); !equalStrings(got, []string{"A1", "A2"}) {
-		t.Errorf("podcast_explicit is 1 = %v, want the channel-marked show's episodes [A1 A2]", got)
-	}
-	// The channel-marked episodes carry no item flag of their own, which is exactly
-	// what an explicit-only filter would miss.
-	if n := countWhere(t, st, "explicit", query.OpIs, 0); n != 4 {
-		t.Errorf("explicit is 0 = %d, want 4 (the track, A1, A2, and B2)", n)
-	}
+}
 
-	// The restricted browse: neither the episode nor its show is marked. It keeps the
-	// track (a track reads 0 on both, since WaxBin stores no music advisory flag).
-	clean, err := st.QueryItems(ctx, query.New(query.EntityItems).
-		Where("explicit", query.OpIs, 0).
-		Where("podcast_explicit", query.OpIs, 0).
-		OrderBy("title", false).Build(), "")
-	if err != nil {
-		t.Fatalf("restricted query: %v", err)
+// TestAnEpisodeIsExplicitOrNot: its flag is the feed's yes or no, which has no clean.
+func TestAnEpisodeIsExplicitOrNot(t *testing.T) {
+	t.Parallel()
+	st, _ := entityFixture(t)
+	ctx := context.Background()
+	putFeedAdvisory(t, st, "http://cast.example/f", false, nil, "Ep")
+	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'Ep'"))
+	for value, want := range map[string]model.Advisory{"yes": model.AdvisoryExplicit, "no": ""} {
+		if err := st.EditItemField(ctx, pid, "explicit", value, model.Attribution{}, model.LockWrite{}, false); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := st.ItemByPID(ctx, pid); err != nil || v.Advisory != want || v.Explicit != (want != "") {
+			t.Errorf("set to %s, the episode says %q, explicit %v (err %v)", value, v.Advisory, v.Explicit, err)
+		}
 	}
-	if got := titlesOf(clean); !equalStrings(got, []string{"B2", "Clean Track"}) {
-		t.Errorf("restricted browse = %v, want [B2 Clean Track]", got)
+	if err := st.EditItemField(ctx, pid, "explicit", "clean", model.Attribution{}, model.LockWrite{}, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+		t.Errorf("clean on an episode: %v, want it refused", err)
 	}
 }
 

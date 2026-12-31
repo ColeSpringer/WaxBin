@@ -1750,7 +1750,7 @@ func fillRipTrack(vt *model.VirtualTrack, tags model.Tags) {
 	// BPM is left out on purpose. A cue sheet states no tempo, and the file's own value
 	// describes the whole rip rather than the track being carved, so copying it down
 	// would stamp one number onto every track. A per-track bpm is an edit away for
-	// anyone who wants one.
+	// anyone who wants one. So is a track's advisory, which one explicit song gives the file.
 	vt.Track.Barcode, vt.Track.Label, vt.Track.CatalogNumber = tags.Barcode, tags.Label, tags.CatalogNumber
 	vt.Track.Media, vt.Track.Country, vt.Track.OriginalDate = tags.Media, tags.Country, tags.OriginalDate
 	// One rip is one disc, so every track it carves sits on the file's disc.
@@ -1872,6 +1872,7 @@ func TrackFromTags(tags model.Tags) model.Track {
 		Compilation:      tags.Compilation,
 		ISRC:             tags.ISRC,
 		BPM:              tags.BPM,
+		Advisory:         tags.Advisory,
 		MBID:             tags.MBID,
 		MBReleaseID:      tags.MBReleaseID,
 		MBReleaseGroupID: tags.MBReleaseGroupID,

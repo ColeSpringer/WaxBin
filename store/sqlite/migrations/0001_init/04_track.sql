@@ -10,7 +10,8 @@
 -- spelling folded through model.SortKey or, with none, the name it sorts in place of
 -- (the artist, else the album artist; the composer). date is the release date the file or an
 -- edit gives, as finely as it does ("2019", "2019-03", "2019-03-08"), '' for none, and year is
--- read off it. media through original_date are
+-- read off it. advisory is what the file says of its words (ITUNESADVISORY, an MP4's rtng), '' for
+-- nothing. media through original_date are
 -- what the track's own file states of its edition: its album takes the first five from
 -- what its tracks state and its release group the last, a year, a month or a day. label
 -- and catalog_number hold every value the file states, joined with "; ". album_held marks
@@ -50,6 +51,7 @@ CREATE TABLE track (
   bpm          INTEGER,
   genre        TEXT    NOT NULL DEFAULT '',
   compilation  INTEGER NOT NULL DEFAULT 0,
+  advisory     TEXT    NOT NULL DEFAULT '' CHECK (advisory IN ('', 'explicit', 'clean')),
   isrc         TEXT    NOT NULL DEFAULT '',
   mbid         TEXT,
   media          TEXT  NOT NULL DEFAULT '',

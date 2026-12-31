@@ -98,34 +98,44 @@ func TestAnAlbumKeepsItsOwnSongsCover(t *testing.T) {
 	}
 }
 
-// TestALastOwnSongLeavesTheAlbumToItsGuests: the only song of its own an album has is given the title
-// of another album in the library. It goes there alone. The songs somebody put on the first stay.
+// TestALastOwnSongLeavesTheAlbumToItsGuests: the only song of its own an album has is given another
+// title. That of another album in the library it goes to alone, and the songs somebody put on the first
+// stay. So it does to one no album has yet by an edit, which named that song alone. Where another
+// program wrote it, the album is called that and they go along.
 func TestALastOwnSongLeavesTheAlbumToItsGuests(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, by := range []string{"an edit", "another program"} {
-		t.Run(by, func(t *testing.T) {
-			t.Parallel()
-			m := newSongs(t, ctx, taggedSong{folder: "one", artist: "Alfa", albumArtist: "Alfa", album: "One"}, taggedSong{folder: "one", artist: "Alfa", albumArtist: "Alfa", album: "Bee"},
-				taggedSong{folder: "one", artist: "Alfa", albumArtist: "Alfa", album: "Bee"}, taggedSong{folder: "yt", artist: "Beta", album: "Bonus"})
-			if err := m.lib.EditFields(ctx, m.pids[3], nil, waxbin.EditOptions{Lock: model.LockUnchanged, Album: model.AlbumTarget{On: m.album}}); err != nil {
-				t.Fatal(err)
-			}
-			if by == "an edit" {
-				if err := m.lib.EditField(ctx, m.pids[0], "album", "Bee", waxbin.EditOptions{WriteBack: true, Lock: model.LockUnchanged}); err != nil {
+		for _, title := range []string{"Bee", "Cee"} {
+			t.Run(by+", "+title, func(t *testing.T) {
+				t.Parallel()
+				m := newSongs(t, ctx, taggedSong{folder: "one", artist: "Alfa", albumArtist: "Alfa", album: "One"}, taggedSong{folder: "one", artist: "Alfa", albumArtist: "Alfa", album: "Bee"},
+					taggedSong{folder: "one", artist: "Alfa", albumArtist: "Alfa", album: "Bee"}, taggedSong{folder: "yt", artist: "Beta", album: "Bonus"})
+				if err := m.lib.EditFields(ctx, m.pids[3], nil, waxbin.EditOptions{Lock: model.LockUnchanged, Album: model.AlbumTarget{On: m.album}}); err != nil {
 					t.Fatal(err)
 				}
-			} else {
-				tagFile(t, ctx, m.paths[0], [][]string{{"ALBUM", "Bee"}})
-				scanLib(t, ctx, m.lib)
-			}
-			for _, when := range []string{"retitled", "read again"} {
-				if got := m.albums(t); got != "1112" || m.on(t, 3) != m.album {
-					t.Errorf("%s: the songs are on albums %s, want the first three on Bee and the last on the one it was put on", when, got)
+				if by == "an edit" {
+					if err := m.lib.EditField(ctx, m.pids[0], "album", title, waxbin.EditOptions{WriteBack: true, Lock: model.LockUnchanged}); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					tagFile(t, ctx, m.paths[0], [][]string{{"ALBUM", title}})
+					scanLib(t, ctx, m.lib)
 				}
-				m.reread(t)
-			}
-		})
+				want, left := "1112", "One -"
+				switch {
+				case title == "Cee" && by == "an edit":
+					want = "1223"
+				case title == "Cee":
+					want, left = "1221", "Cee -"
+				}
+				m.twice(t, func(when string) {
+					if got := m.albums(t); got != want || m.on(t, 3) != m.album || m.titleOf(t, ctx, 3) != left {
+						t.Errorf("%s: the songs are on albums %s, the last on %q, want %s and %q on the one it was put on", when, got, m.titleOf(t, ctx, 3), want, left)
+					}
+				})
+			})
+		}
 	}
 }
 

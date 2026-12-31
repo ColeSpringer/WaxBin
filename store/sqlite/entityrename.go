@@ -145,7 +145,7 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 				targets, err = renameTargetsFor(members, fields, op)
 			}
 			if err == nil {
-				targets, err = guestsKeepNamesTx(ctx, tx, targets)
+				targets, err = guestsKeepNamesTx(ctx, tx, targets, op)
 			}
 		}
 		if err != nil {
@@ -214,7 +214,13 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 		}
 		rep.MemberEdits = make([]model.ItemFieldEdit, 0, len(entries))
 		for i, e := range entries {
-			rep.MemberEdits = append(rep.MemberEdits, model.ItemFieldEdit{ItemPID: e.pid, Fields: e.norm})
+			carries := maps.Clone(e.norm)
+			for _, f := range e.spared {
+				delete(carries, f)
+			}
+			if len(carries) > 0 {
+				rep.MemberEdits = append(rep.MemberEdits, model.ItemFieldEdit{ItemPID: e.pid, Fields: carries})
+			}
 			if e.fields = e.writes(); len(e.fields) == 0 {
 				if err := renamed.reindexTx(ctx, tx, e.itemID, e.kind); err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -831,32 +837,51 @@ func renameTargetsFor(members []model.PID, fields map[string]string, op string) 
 	return out, nil
 }
 
-// guestsKeepNamesTx takes out of the rename of an album what a song put on it goes by of its own: a
+// guestsKeepNamesTx takes out of the rename of an album what a song put on it goes by of its own. A
 // guest (guestTrack) is given the new title, or album artist, where it has the one that the album or
-// a song of its own has.
-func guestsKeepNamesTx(ctx context.Context, tx *sql.Tx, targets []editEntry) ([]editEntry, error) {
+// a song of its own has. On an album with no live song of its own, a song under a title of its own
+// (ownTitled) is given neither. The title is the album's alone then where no other live song there goes
+// by it (editEntry.spared), and an album artist nobody is left to carry is refused, but for the one it has.
+func guestsKeepNamesTx(ctx context.Context, tx *sql.Tx, targets []editEntry, op string) ([]editEntry, error) {
 	out := targets[:0]
 	for _, e := range targets {
 		var album int64
-		var apart bool
+		var guest, apart, carried bool
 		var artist string
-		err := tx.QueryRowContext(ctx, `SELECT t.album_id, `+ownTitled+`, t.album_artist FROM playable_item pi JOIN track t ON t.item_id = pi.id
-			WHERE pi.pid = ? AND `+guestTrack, string(e.pid)).Scan(&album, &apart, &artist)
-		if errors.Is(err, sql.ErrNoRows) {
+		err := tx.QueryRowContext(ctx, `SELECT t.album_id, `+guestTrack+`, `+ownTitled+`, t.album_artist, EXISTS (SELECT 1 FROM track o JOIN playable_item oi ON oi.id = o.item_id AND oi.state <> 'archived'
+				JOIN album oa ON oa.id = o.album_id WHERE o.album_id = t.album_id AND (o.album_held = 0 OR wb_title_key(o.album) = wb_title_key(oa.title)))
+			FROM playable_item pi JOIN track t ON t.item_id = pi.id WHERE pi.pid = ? AND t.album_held = 1`, string(e.pid)).Scan(&album, &guest, &apart, &artist, &carried)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !guest && !apart {
 			out = append(out, e)
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		artists, err := queryColumnTx[string](ctx, tx, "SELECT DISTINCT album_artist FROM track WHERE album_id = ? AND album_held = 0", album)
-		if err != nil {
-			return nil, err
+		credited := false
+		if guest {
+			artists, err := queryColumnTx[string](ctx, tx, "SELECT DISTINCT album_artist FROM track WHERE album_id = ? AND album_held = 0", album)
+			if err != nil {
+				return nil, err
+			}
+			credited = slices.ContainsFunc(artists, func(a string) bool { return identity.NameKey(a) == identity.NameKey(artist) })
+		} else if to, asked := e.norm["album_artist"]; asked && !carried {
+			var has string
+			if err := tx.QueryRowContext(ctx, "SELECT album_artist FROM album WHERE id = ?", album).Scan(&has); err != nil {
+				return nil, err
+			}
+			if identity.NameKey(to) != identity.NameKey(has) {
+				return nil, waxerr.New(waxerr.CodeInvalid, op,
+					"no song on the album goes by its title, so none can carry an album artist for it: edit the songs' own")
+			}
 		}
-		credited := slices.ContainsFunc(artists, func(a string) bool { return identity.NameKey(a) == identity.NameKey(artist) })
-		e.fields = slices.DeleteFunc(slices.Clone(e.fields), func(f string) bool { return f == "album" && apart || f == "album_artist" && !credited })
+		spares := !guest && !carried
+		e.fields = slices.DeleteFunc(slices.Clone(e.fields), func(f string) bool { return f == "album" && apart && !spares || f == "album_artist" && !credited })
 		e.norm = maps.Clone(e.norm)
 		maps.DeleteFunc(e.norm, func(f, _ string) bool { return !slices.Contains(e.fields, f) })
+		if spares && slices.Contains(e.fields, "album") {
+			e.spared = []string{"album"}
+		}
 		if len(e.fields) > 0 {
 			out = append(out, e)
 		}
