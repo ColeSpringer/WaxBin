@@ -243,7 +243,11 @@ func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []mode
 		}
 		for _, e := range entries {
 			if filingRole(e.role) || e.role == model.RoleAuthor {
-				if err := settleArtistIDsOwedTx(ctx, tx, e.itemID); err != nil {
+				err := settleArtistIDsOwedTx(ctx, tx, e.itemID)
+				if err == nil {
+					err = settleArtistSortOwedTx(ctx, tx, e.itemID)
+				}
+				if err != nil {
 					return waxerr.Wrap(waxerr.CodeIO, op, err)
 				}
 			}
@@ -494,7 +498,7 @@ func creditRenameField(role model.ContributorRole) (string, bool) {
 // syncCreditDenormTx updates the denormalized column a role feeds. The roles with a sort
 // spelling beside their column (both artists and the composer of a track, author on a
 // book) drop it when the display changes, since it spelled the name the edit replaced, and
-// the key follows the new display; a locked composer_sort or author_sort is curated state the
+// the key follows the new display; a locked spelling is curated state the
 // credit edit did not name, so it survives, exactly as it does on the scalar edit path
 // (the editTrackFieldsTx and editBookFieldsTx probes). With same (creditState.same) the
 // display already names these people, so it and its spelling stand and only the entity
@@ -512,12 +516,14 @@ func syncCreditDenormTx(ctx context.Context, tx *sql.Tx, itemID int64, kind stri
 	}
 	switch {
 	case kind == string(model.KindTrack) && filingRole(role):
-		// Neither sort spelling has an edit surface of its own, so unlike composer_sort
-		// there is no lock to probe.
 		col := string(role)
+		sortLocked, lerr := fieldLockedTx(ctx, tx, itemID, col+"_sort")
+		if lerr != nil {
+			return lerr
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE track SET `+col+` = ?1,
-			`+col+`_sort = CASE WHEN `+col+` = ?1 THEN `+col+`_sort ELSE '' END, `+col+`_id = ?2 WHERE item_id = ?3`,
-			display, nullInt64(firstArtistID), itemID)
+			`+col+`_sort = CASE WHEN ?4 OR `+col+` = ?1 THEN `+col+`_sort ELSE '' END, `+col+`_id = ?2 WHERE item_id = ?3`,
+			display, nullInt64(firstArtistID), itemID, sortLocked)
 	case kind == string(model.KindTrack) && role == model.RoleComposer:
 		sortLocked, lerr := fieldLockedTx(ctx, tx, itemID, "composer_sort")
 		if lerr != nil {

@@ -27,8 +27,9 @@ func CreditIDsKey(field string) string { return string(creditTags[field].ids) }
 // Credited is whom an edit has a file credit. Its Edit goes beside the edit of the credit's own
 // tag and brings the lists along with it.
 //
-// A credit still naming the people it did keeps its ids. Where it names others, each takes the
-// id a person gave the artist, else the one the file has beside that name in either credit, else
+// A credit still naming the people it did keeps its ids, and takes the ones given them where the file
+// has none. Where it names others, each takes the
+// id given the artist, else the one the file has beside that name in either credit, else
 // the one an earlier write took off the file, and the ids go in for everybody or not at all. The list of
 // names comes to give the ones the credit does, and is not made where the file has none. A name
 // of the credit that the file tells apart ("Alpha & Beta" beside two ids, or two names in
@@ -44,9 +45,12 @@ type Credited struct {
 	GaveUp []string
 	// KeepEach leaves the list of names as it is.
 	KeepEach bool
-	// Relist leaves the credit, and makes its ids again where they lack one a person gave an
-	// artist it names or hold one of GaveUp. Artists is then the one artist whose id changed.
+	// Relist makes the ids of a credit the write leaves as it is again, where they lack one
+	// that counts of an artist it names or hold one of GaveUp. Artists need not be all of the credit
+	// then, but those whose id changed.
 	Relist bool
+	// FoundIDs has an id nobody confirmed count as a given one does.
+	FoundIDs bool
 	// Lookup finds the artist the catalog files a name under, for a name that Artists leaves
 	// out and the file tells apart. Nil finds nobody.
 	Lookup func(name string) (model.CreditArtist, error)
@@ -200,7 +204,7 @@ func (r *creditReader) beside(s *source, a model.CreditArtist) string {
 	return ""
 }
 
-// id is the one a person gave the artist, or the first a source has beside them.
+// id is the one given the artist, or the first a source has beside them.
 func (r *creditReader) id(a model.CreditArtist) string {
 	if a.Given {
 		return a.MBID
@@ -210,7 +214,27 @@ func (r *creditReader) id(a model.CreditArtist) string {
 			return id
 		}
 	}
+	if r.FoundIDs {
+		return a.MBID
+	}
 	return ""
+}
+
+// listed is the people of a credit whose ids are being put together, and who has one.
+type listed struct {
+	ids, known, without, found []string
+}
+
+func (l *listed) add(name, id string, a model.CreditArtist) {
+	l.ids = append(l.ids, id)
+	switch {
+	case id != "":
+		l.known = append(l.known, name)
+		return
+	case a.Found:
+		l.found = append(l.found, name)
+	}
+	l.without = append(l.without, name)
 }
 
 // apart is the people the file tells name to be, or told, nil where it is one.
@@ -230,6 +254,9 @@ func (r *creditReader) apart(name string) []string {
 // now, whom its ids still pair with, and names them one by one, as many as there are ids.
 func (r *creditReader) stands(s statedCredit, text string) (each []string, ok bool) {
 	if !s.isOf(r.Artists, text) || slices.ContainsFunc(s.IDs, func(id string) bool { return r.gone[strings.ToLower(id)] }) {
+		return nil, false
+	}
+	if len(s.IDs) == 0 && slices.ContainsFunc(r.Artists, func(a model.CreditArtist) bool { return a.Given && a.MBID != "" }) {
 		return nil, false
 	}
 	names := make([]string, len(r.Artists))
@@ -252,11 +279,14 @@ func (r *creditReader) stands(s statedCredit, text string) (each []string, ok bo
 // rewrite makes the lists for the credit once it reads values.
 func (r *creditReader) rewrite(w *model.CreditWrite, values []string) error {
 	w.Is.Names = creditNames(r.Field, values, r.Book)
-	ids, each, err := r.lists(oneText(values))
+	l, each, err := r.lists(oneText(values))
 	if err != nil {
 		return err
 	}
-	w.Is.IDs = ids
+	w.Is.IDs = l.ids
+	if len(l.known) > 0 && len(l.without) > 0 {
+		w.Lacks, w.Without, w.Found = l.known, l.without, l.found
+	}
 	listed := len(r.was.Each) > 0 || slices.ContainsFunc(r.Taken, func(t model.CreditLists) bool { return len(t.Each) > 0 })
 	if listed && !r.KeepEach {
 		w.Is.Each = each
@@ -265,9 +295,9 @@ func (r *creditReader) rewrite(w *model.CreditWrite, values []string) error {
 }
 
 // lists are the ids and the names one by one to go beside the credit, whose text is text.
-func (r *creditReader) lists(text string) (ids, each []string, err error) {
+func (r *creditReader) lists(text string) (l listed, each []string, err error) {
 	if each, ok := r.stands(r.was, text); ok {
-		return r.was.IDs, each, nil
+		return listed{ids: r.was.IDs}, each, nil
 	}
 	given := false
 	for _, a := range r.Artists {
@@ -278,19 +308,21 @@ func (r *creditReader) lists(text string) (ids, each []string, err error) {
 			people = r.apart(a.Name)
 		}
 		if people == nil {
-			ids, each = append(ids, id), append(each, a.Name)
+			l.add(a.Name, id, a)
+			each = append(each, a.Name)
 			continue
 		}
 		for _, name := range people {
 			one, err := r.artist(name)
 			if err != nil {
-				return nil, nil, err
+				return listed{}, nil, err
 			}
-			ids, each = append(ids, r.id(one)), append(each, name)
+			l.add(name, r.id(one), one)
+			each = append(each, name)
 		}
 	}
-	if !slices.Contains(ids, "") {
-		return ids, each, nil
+	if len(l.without) == 0 {
+		return l, each, nil
 	}
 	if !given {
 		for _, t := range r.Taken {
@@ -298,28 +330,31 @@ func (r *creditReader) lists(text string) (ids, each []string, err error) {
 				continue
 			}
 			if each, ok := r.stands(statedCredit{CreditLists: t, values: t.Names}, text); ok {
-				return t.IDs, each, nil
+				return listed{ids: t.IDs}, each, nil
 			}
 		}
 	}
-	return nil, each, nil
+	l.ids = nil
+	return l, each, nil
 }
 
-// relist makes a credit's ids again for the people the file has it name, where they lack one a
-// person gave or hold one the catalog gave up.
+// relist makes a credit's ids again for the people the file has it name, where they lack one given
+// or hold one the catalog gave up.
 func (r *creditReader) relist(w *model.CreditWrite) error {
 	w.Relisted = true
 	names, text := r.was.people(), oneText(r.was.values)
-	// The whole text can be the artist, whoever else the file takes it for.
-	edited := r.Artists[0]
-	whole := text != "" && (identity.NameKey(text) == identity.NameKey(edited.Name) || slices.Contains(edited.Keys, identity.NameKey(text)))
+	// The whole text can be one artist, whoever else the file takes it for.
+	whole := text != "" && slices.ContainsFunc(r.Artists, func(a model.CreditArtist) bool {
+		return identity.NameKey(text) == identity.NameKey(a.Name) || slices.Contains(a.Keys, identity.NameKey(text))
+	})
 	switch {
 	case whole:
 		names = []string{text}
 	case names == nil:
 		names = r.was.Names
 	}
-	var ids, lacks, unknown []string
+	var l listed
+	var lacks []string
 	for _, name := range names {
 		a, err := r.artist(name)
 		if err != nil {
@@ -328,17 +363,13 @@ func (r *creditReader) relist(w *model.CreditWrite) error {
 		if a.Given && a.MBID != "" && !strings.EqualFold(r.beside(r.from[0], a), a.MBID) {
 			lacks = append(lacks, name)
 		}
-		id := r.id(a)
-		if id == "" {
-			unknown = append(unknown, name)
-		}
-		ids = append(ids, id)
+		l.add(name, r.id(a), a)
 	}
 	stale := slices.ContainsFunc(r.was.IDs, func(id string) bool { return r.gone[strings.ToLower(id)] })
 	switch {
 	case len(lacks) == 0 && !stale:
-	case len(unknown) == 0:
-		w.Is.IDs = ids
+	case len(l.without) == 0:
+		w.Is.IDs = l.ids
 		if whole && len(r.was.Each) > 1 && !r.KeepEach {
 			w.Is.Each = names
 		}
@@ -347,7 +378,7 @@ func (r *creditReader) relist(w *model.CreditWrite) error {
 			w.Is.IDs = nil
 		}
 		if len(lacks) > 0 {
-			w.Lacks, w.Without = lacks, unknown
+			w.Lacks, w.Without, w.Found = lacks, l.without, l.found
 		}
 	}
 	return nil
@@ -360,10 +391,10 @@ func (c Credited) apply(ed *waxlabel.Editor, was, beside statedCredit, values []
 	w := model.CreditWrite{Field: c.Field, Was: was.CreditLists, Is: was.CreditLists}
 	var err error
 	switch {
-	case c.Relist:
-		err = c.read(was, beside).relist(&w)
 	case !slices.Equal(values, was.values):
 		err = c.read(was, beside).rewrite(&w, values)
+	case c.Relist:
+		err = c.read(was, beside).relist(&w)
 	}
 	if err != nil {
 		return w, err

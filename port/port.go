@@ -51,7 +51,8 @@ const ExportFormat = "waxbin-export"
 // Version 14 adds what a credited performer plays, and a track's composers among its credits,
 // additive again.
 // Version 15 adds whether a track or an episode is explicit or the clean version, additive again.
-const ExportVersion = 15
+// Version 16 adds a track's own label, catalog number, barcode and country, additive again.
+const ExportVersion = 16
 
 // Manifest is the versioned header of a logical export.
 type Manifest struct {
@@ -119,6 +120,11 @@ type ItemExport struct {
 	// Advisory is "explicit" or "clean" (model.Advisory), absent where the item says neither.
 	Advisory string `json:"advisory,omitempty"`
 	Media    string `json:"media,omitempty"`
+	// What the track says of its edition, which can differ from its album's.
+	Label         string `json:"label,omitempty"`
+	CatalogNumber string `json:"catalogNumber,omitempty"`
+	Barcode       string `json:"barcode,omitempty"`
+	Country       string `json:"country,omitempty"`
 	// OriginalDate is when the item's release group first came out, a year, a month or a day.
 	OriginalDate string `json:"originalDate,omitempty"`
 	RelPath      string `json:"relPath,omitempty"`
@@ -223,6 +229,7 @@ func BuildSnapshot(schemaVersion int, createdAt int64, libs []*model.Library, it
 			ArchiveReason: string(it.ArchiveReason), Artist: it.Artist, AlbumArtist: it.AlbumArtist, Album: it.Album,
 			TrackNo: it.TrackNo, TrackTotal: it.TrackTotal, DiscNo: it.DiscNo, DiscTotal: it.DiscTotal,
 			PartTotal: it.PartTotal, Year: it.Year, Date: it.Date, Genre: it.Genre, BPM: it.BPM, Advisory: string(it.Advisory), Media: it.Media, OriginalDate: it.OriginalDate,
+			Label: it.Label, CatalogNumber: it.CatalogNumber, Barcode: it.Barcode, Country: it.Country,
 			MBID: it.MBID, ISRC: it.ISRC,
 			TitleSort: it.TitleSort, ArtistSort: it.ArtistSort, AlbumSort: it.AlbumSort, AlbumArtistSort: it.AlbumArtistSort,
 			ComposerSort: it.ComposerSort, AuthorSort: it.AuthorSort,

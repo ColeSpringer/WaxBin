@@ -139,7 +139,7 @@ type creditRoleEdit struct {
 // tag, so that role is refused and stays DB-only while the roles beside it still write.
 // The catalog edit stands regardless.
 func (l *Library) writeBackCredit(ctx context.Context, itemPID model.PID, roles []creditRoleEdit) error {
-	return l.writeBackItemEdits(ctx, "waxbin.SetCredits", itemPID, nil, roles, nil, true, model.AlbumTarget{})
+	return l.writeBackItem(ctx, "waxbin.SetCredits", itemPID, itemWrite{roles: roles, itemEdit: true})
 }
 
 // creditsAsFields moves each credit an item shows over to the field edits, under the field

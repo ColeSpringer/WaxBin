@@ -547,7 +547,7 @@ func releaseStripsFollowTx(ctx context.Context, tx *sql.Tx, itemID int64, attr m
 			default:
 				// A row that lists the id is a clear's, which gave it up by name.
 				var owed model.OwedStrip
-				if owed, err = owedStripTx(ctx, tx, file, id.key); err == nil && !slices.Contains(owed.IDs, id.named) {
+				if owed, err = owedStripTx(ctx, tx, file, id.key); err == nil && !slices.Contains(owed.Values, id.named) {
 					err = noteOwedStripTx(ctx, tx, []int64{file}, id.key, model.OwedStrip{All: true}, attr)
 				}
 			}

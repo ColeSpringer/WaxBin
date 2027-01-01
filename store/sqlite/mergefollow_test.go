@@ -245,7 +245,7 @@ func TestAFoundIDSomebodyLockedReachesTheFilesItReplaces(t *testing.T) {
 		t.Errorf("the id is %s, want the locked one", got)
 	}
 	if got := scalarStr(t, st, "SELECT d.detail FROM file_diagnostic d JOIN file f ON f.id = d.file_id WHERE d.tag_key = ? AND f.pid = ?",
-		model.OwedArtistMBID, string(file)); got != owedDetail(model.OwedArtistMBID) {
+		model.OwedArtistMBID, string(file)); got != owedDetail(model.OwedArtistMBID, true) {
 		t.Errorf("the tagged file owes %q, want the id set", got)
 	}
 }

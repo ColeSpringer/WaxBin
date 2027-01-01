@@ -162,6 +162,7 @@ func detachTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, strip b
 	// do: with strip, the report names where the member sits and the facade's
 	// write-back pays the strips, those of a release's values too; without, the refusal
 	// says to strip an id.
+	stillHolds := "" // what a refusal says of a file that owes only such a value
 	stays := func(why string) (bool, error) {
 		var owes, owesValue bool
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(d.tag_key IN (?, ?)), 0), COALESCE(MAX(d.tag_key IN (`+quotedList(albumValueKeys)+`)), 0) FROM item_file itf
@@ -176,7 +177,9 @@ func detachTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, strip b
 			return true, nil
 		case owes:
 			return true, refuse(model.ReasonDetachStripOwed,
-				why+", but its file still names an id the catalog gave up: detach it again with write-back to strip it")
+				why+", but its file still names an id the catalog gave up: detach it again with write-back to strip it, or pay what it owes")
+		case owesValue:
+			stillHolds = "; its file still holds a value of a release the catalog gave up: pay what it owes to take that off"
 		}
 		return false, nil
 	}
@@ -185,7 +188,7 @@ func detachTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, strip b
 		if done, err := stays(why); done {
 			return err
 		}
-		return refuse(model.ReasonDetachNoID, why+", so it already resolves from its own tags")
+		return refuse(model.ReasonDetachNoID, why+", so it already resolves from its own tags"+stillHolds)
 	}
 
 	// loadTrackForEditTx filled these from the keys of the rows the member sits on.
@@ -598,7 +601,7 @@ func namingGroupTx(ctx context.Context, tx *sql.Tx, rgID int64, files []int64) (
 		}
 		if owed, err := owedStripTx(ctx, tx, f, model.OwedReleaseGroupMBID); err != nil {
 			return nil, err
-		} else if !owed.All && !slices.Contains(owed.IDs, ids.Group) {
+		} else if !owed.All && !slices.Contains(owed.Values, ids.Group) {
 			out[f] = []string{ids.Group}
 		}
 	}
@@ -661,7 +664,7 @@ func setAsideIDsTx(ctx context.Context, tx *sql.Tx, itemID, albumID int64, place
 		key, id = model.OwedReleaseGroupMBID, named.Group
 	}
 	for _, f := range files {
-		if owed, err := owedStripTx(ctx, tx, f, key); err != nil || slices.Contains(owed.IDs, id) {
+		if owed, err := owedStripTx(ctx, tx, f, key); err != nil || slices.Contains(owed.Values, id) {
 			return model.ReleaseIDs{}, err
 		}
 	}

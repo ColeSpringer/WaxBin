@@ -772,7 +772,7 @@ func (s *Store) attachCopyTx(ctx context.Context, tx *sql.Tx, in model.PutScanne
 	}
 	artists, artistIDs := creditNames(fileTrack.Artist, fileTrack.Artists, fileTrack.MBArtistIDs)
 	albumArtists, albumArtistIDs := creditNames(fileTrack.AlbumArtist, fileTrack.AlbumArtists, fileTrack.MBAlbumArtistIDs)
-	names, err := readCopyTagsTx(ctx, tx, slices.Concat(artists, albumArtists), slices.Concat(artistIDs, albumArtistIDs))
+	names, err := readCopyTagsTx(ctx, tx, statedNames{artists, artistIDs}, statedNames{albumArtists, albumArtistIDs})
 	if err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}

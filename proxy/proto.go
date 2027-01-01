@@ -53,8 +53,11 @@ import (
 // edit_many_fields and the entries of edit_batch carry album, which an older server would drop and
 // then file the track by its names; set_trim is an added method. On 30 the force of every edit that a
 // lock can refuse, and of run_set_kind, is a model.Force, a string, where it was true or false,
-// and run_set_kind carries lockBy, which an older server would drop and lock the kind as a person's.
-const ProtocolVersion = 30
+// and run_set_kind carries lockBy, which an older server would drop and lock the kind as a person's. On 31
+// edit_fields, edit_many_fields and the entries of edit_batch carry artistIds, and edit_entity foundIds,
+// which an older server would drop and then write names without their ids, or refuse the list; pay_owed is
+// an added method, and a write-back failure's code and the three edits' keptIds are added fields.
+const ProtocolVersion = 31
 
 // ReasonUnknownMethod is a server's refusal of a method it does not have, which is how a
 // client meets a server built before the method was added.
@@ -84,6 +87,7 @@ const (
 	MethodSetArtPlaceholder = "set_art_placeholder"
 	MethodEditEntity        = "edit_entity"
 	MethodDetach            = "detach"
+	MethodPayOwed           = "pay_owed"
 	MethodRenameEntity      = "rename_entity"
 	MethodSetAcquisition    = "set_acquisition"
 	MethodClearAcquisition  = "clear_acquisition"
@@ -222,7 +226,8 @@ func fromWireError(we *wireError) error {
 // the values came from, so a client that fetched them is not stored as having typed
 // them; an empty Source means a user edit. Lock is a model.LockChange, whose empty value
 // leaves the stored lock alone, and LockBy names whose lock it sets. Album is the album the
-// item goes on or off, nil for an edit that says nothing of it.
+// item goes on or off, nil for an edit that says nothing of it, and ArtistIDs the ids the edit gives
+// artists by name (model.ItemFieldEdit.ArtistIDs).
 type EditFieldsParams struct {
 	ItemPID   string            `json:"itemPid"`
 	Edits     map[string]string `json:"edits"`
@@ -233,6 +238,7 @@ type EditFieldsParams struct {
 	LockBy    *LockHolder       `json:"lockBy,omitempty"`
 	Force     model.Force       `json:"force"`
 	Album     *AlbumTarget      `json:"album,omitempty"`
+	ArtistIDs map[string]string `json:"artistIds,omitempty"`
 }
 
 // AlbumTarget is a model.AlbumTarget on the wire: the pid of the album to put a track on, or off
@@ -260,7 +266,8 @@ func NewAlbumTarget(t model.AlbumTarget) *AlbumTarget {
 
 // WriteBackFailure names one backing file whose on-disk tag write-back did not fully
 // apply during a proxied edit: Lost when it was written but did not keep a value as given,
-// Key naming the tag when the failure is about one. It mirrors the facade's write-back
+// Key naming the tag when the failure is about one, and Code which refusal it is where a client may act
+// on it. It mirrors the facade's write-back
 // failure so the CLI can rebuild the typed error the local path produces.
 type WriteBackFailure struct {
 	FilePID string `json:"filePid,omitempty"`
@@ -268,6 +275,7 @@ type WriteBackFailure struct {
 	Key     string `json:"key,omitempty"`
 	Lost    bool   `json:"lost,omitempty"`
 	Reason  string `json:"reason"`
+	Code    string `json:"code,omitempty"`
 }
 
 // EditFieldsResult is the edit_fields response payload. A committed catalog edit
@@ -275,10 +283,38 @@ type WriteBackFailure struct {
 // transport error, matching the local semantics where the edit still stands.
 type EditFieldsResult struct {
 	WriteBackFailures []WriteBackFailure `json:"writeBackFailures,omitempty"`
+	KeptIDs           []KeptArtistID     `json:"keptIds,omitempty"`
 }
 
-// EditManyFieldsParams is the edit_many_fields request payload. Source, Provider, Lock and
-// Album carry the same meaning as on EditFieldsParams.
+// KeptArtistID is a model.KeptArtistID on the wire: an artist who kept what they had over the id an edit
+// gave them.
+type KeptArtistID struct {
+	Name      string `json:"name"`
+	ArtistPID string `json:"artistPid"`
+	Given     string `json:"given"`
+	MBID      string `json:"mbid,omitempty"`
+	Kept      string `json:"kept"`
+}
+
+// NewKeptArtistIDs is kept for the wire, and KeptArtistIDs what came over it.
+func NewKeptArtistIDs(kept []model.KeptArtistID) []KeptArtistID {
+	var out []KeptArtistID
+	for _, k := range kept {
+		out = append(out, KeptArtistID{Name: k.Name, ArtistPID: string(k.ArtistPID), Given: k.Given, MBID: k.MBID, Kept: string(k.Kept)})
+	}
+	return out
+}
+
+func KeptArtistIDs(kept []KeptArtistID) []model.KeptArtistID {
+	var out []model.KeptArtistID
+	for _, k := range kept {
+		out = append(out, model.KeptArtistID{Name: k.Name, ArtistPID: model.PID(k.ArtistPID), Given: k.Given, MBID: k.MBID, Kept: model.ArtistIDKept(k.Kept)})
+	}
+	return out
+}
+
+// EditManyFieldsParams is the edit_many_fields request payload. Source, Provider, Lock, Album and
+// ArtistIDs carry the same meaning as on EditFieldsParams.
 type EditManyFieldsParams struct {
 	ItemPIDs   []string          `json:"itemPids"`
 	Edits      map[string]string `json:"edits"`
@@ -290,6 +326,7 @@ type EditManyFieldsParams struct {
 	Force      model.Force       `json:"force"`
 	SkipLocked bool              `json:"skipLocked"`
 	Album      *AlbumTarget      `json:"album,omitempty"`
+	ArtistIDs  map[string]string `json:"artistIds,omitempty"`
 }
 
 // EditManyFieldsResult is the edit_many_fields response payload. The catalog batch
@@ -299,14 +336,16 @@ type EditManyFieldsResult struct {
 	Edited            []string                      `json:"edited,omitempty"`
 	Skipped           []string                      `json:"skipped,omitempty"`
 	WriteBackFailures map[string][]WriteBackFailure `json:"writeBackFailures,omitempty"`
+	KeptIDs           []KeptArtistID                `json:"keptIds,omitempty"`
 }
 
-// ItemFieldsEdit is one entry of an edit_batch request: an item, its own field map, and the
-// album it goes on or off.
+// ItemFieldsEdit is one entry of an edit_batch request: an item, its own field map, the
+// album it goes on or off, and the ids it gives artists by name.
 type ItemFieldsEdit struct {
-	ItemPID string            `json:"itemPid"`
-	Fields  map[string]string `json:"fields"`
-	Album   *AlbumTarget      `json:"album,omitempty"`
+	ItemPID   string            `json:"itemPid"`
+	Fields    map[string]string `json:"fields"`
+	Album     *AlbumTarget      `json:"album,omitempty"`
+	ArtistIDs map[string]string `json:"artistIds,omitempty"`
 }
 
 // EditBatchParams is the edit_batch request payload: a per-item-map batch edit,
@@ -555,7 +594,8 @@ type StoredTag struct {
 
 // EditEntityParams is the edit_entity request payload: curation edits to one shared
 // entity (artist/release_group/album). With WriteBack the fanned identifiers/sort are
-// also mirrored across the entity's member files. Source, Provider and Lock carry the
+// also mirrored across the entity's member files, and FoundIDs has unconfirmed ids count there
+// (EntityEditOptions.FoundIDs). Source, Provider and Lock carry the
 // same meaning as on EditFieldsParams.
 type EditEntityParams struct {
 	EntityType string            `json:"entityType"`
@@ -567,6 +607,7 @@ type EditEntityParams struct {
 	LockBy     *LockHolder       `json:"lockBy,omitempty"`
 	Force      model.Force       `json:"force"`
 	WriteBack  bool              `json:"writeBack"`
+	FoundIDs   bool              `json:"foundIds,omitempty"`
 }
 
 // EntityMerge is one entity a write merged into another, model.EntityMerge on the wire.
@@ -646,6 +687,34 @@ type RenameEntityResult struct {
 type DetachParams struct {
 	ItemPID   string `json:"itemPid"`
 	WriteBack bool   `json:"writeBack"`
+}
+
+// PayOwedParams is the pay_owed request payload: the items whose files are to be written what they
+// owe.
+type PayOwedParams struct {
+	ItemPIDs []string `json:"itemPids"`
+}
+
+// PayOwedResult is the pay_owed response payload, a file each for those that owed something: the
+// keys it owes no more, and those it owes still with why.
+type PayOwedResult struct {
+	Files []PaidFile `json:"files"`
+}
+
+// PaidFile is one file of a PayOwedResult.
+type PaidFile struct {
+	FilePID string      `json:"filePid"`
+	Path    string      `json:"path"`
+	Paid    []string    `json:"paid,omitempty"`
+	Unpaid  []UnpaidKey `json:"unpaid,omitempty"`
+}
+
+// UnpaidKey is an owed key a payment left, or one that was written and the file could not hold (Lost).
+type UnpaidKey struct {
+	Key    string `json:"key"`
+	Lost   bool   `json:"lost,omitempty"`
+	Reason string `json:"reason"`
+	Code   string `json:"code,omitempty"`
 }
 
 // DetachResult is the detach response payload: the album the member left, the album and

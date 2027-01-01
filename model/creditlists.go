@@ -6,10 +6,11 @@ type CreditArtist struct {
 	// Keys are the match keys of the names the artist goes by, its own and those a merge or a
 	// rename left with it, none for a name no artist has.
 	Keys []string
-	// MBID is the artist's MusicBrainz id, and Given says a person chose it: set it, locked it,
-	// or holds the artist without one.
-	MBID  string
-	Given bool
+	// MBID is the artist's MusicBrainz id. Given says it counts for a file: an edit gave it, or
+	// somebody locked the field, on no id too. Found says nobody has confirmed the one there is,
+	// which a lookup or a file brought.
+	MBID         string
+	Given, Found bool
 }
 
 // CreditLists is what a file says of the people in its artist or album artist credit, in the
@@ -49,10 +50,10 @@ type CreditWrite struct {
 	// Relisted says the credit stayed and its ids were made again for an artist's own, which the
 	// file is no authority on.
 	Relisted bool
-	// Lacks are the people of the credit whose id a person gave and the list does not have, and
-	// Without the ones no id is known for, which kept theirs out: a file lists one for everybody
-	// it credits or none.
-	Lacks, Without []string
+	// Lacks are the people of the credit whose known id the list does not have, and Without the
+	// ones who kept it out for having none that counts: a file lists one for everybody it credits
+	// or none. Found are those of Without the catalog has an unconfirmed id of (CreditArtist.Found).
+	Lacks, Without, Found []string
 }
 
 // FileCredits is what the catalog remembers of the lists beside a file's credits that the file

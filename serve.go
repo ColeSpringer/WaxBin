@@ -250,13 +250,13 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			if lockErr != nil {
 				return nil, lockErr
 			}
-			editErr := l.EditFields(ctx, model.PID(p.ItemPID), p.Edits,
+			kept, editErr := l.editFields(ctx, model.PID(p.ItemPID), p.Edits,
 				EditOptions{
 					WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force,
-					Source: model.ProvenanceSource(p.Source), Provider: p.Provider, Album: p.Album.Target(),
+					Source: model.ProvenanceSource(p.Source), Provider: p.Provider, Album: p.Album.Target(), ArtistIDs: p.ArtistIDs,
 				})
 			return writeBackResponse(editErr, func(f []proxy.WriteBackFailure) proxy.EditFieldsResult {
-				return proxy.EditFieldsResult{WriteBackFailures: f}
+				return proxy.EditFieldsResult{WriteBackFailures: f, KeptIDs: proxy.NewKeptArtistIDs(kept)}
 			})
 		},
 		proxy.MethodEditManyFields: func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -275,7 +275,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			res, err := l.EditManyFields(ctx, pids, p.Edits,
 				EditOptions{
 					WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force, SkipLocked: p.SkipLocked,
-					Source: model.ProvenanceSource(p.Source), Provider: p.Provider, Album: p.Album.Target(),
+					Source: model.ProvenanceSource(p.Source), Provider: p.Provider, Album: p.Album.Target(), ArtistIDs: p.ArtistIDs,
 				})
 			if err != nil {
 				return nil, err
@@ -289,7 +289,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			}
 			edits := make([]model.ItemFieldEdit, len(p.Items))
 			for i, it := range p.Items {
-				edits[i] = model.ItemFieldEdit{ItemPID: model.PID(it.ItemPID), Fields: it.Fields, Album: it.Album.Target()}
+				edits[i] = model.ItemFieldEdit{ItemPID: model.PID(it.ItemPID), Fields: it.Fields, Album: it.Album.Target(), ArtistIDs: it.ArtistIDs}
 			}
 			lock, lockErr := wireLock("serve.edit_batch", p.Lock)
 			if lockErr != nil {
@@ -468,7 +468,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			rep, editErr := l.EditEntity(ctx, model.MergeEntity(p.EntityType), model.PID(p.EntityPID), p.Edits,
 				EntityEditOptions{
 					WriteBack: p.WriteBack, Lock: lock, LockBy: p.LockBy.Attribution(), Force: p.Force,
-					Source: model.ProvenanceSource(p.Source), Provider: p.Provider,
+					Source: model.ProvenanceSource(p.Source), Provider: p.Provider, FoundIDs: p.FoundIDs,
 				})
 			out := proxy.EditEntityResult{}
 			if rep != nil {
@@ -516,6 +516,28 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			return writeBackResponse(detachErr, func(f []proxy.WriteBackFailure) proxy.DetachResult {
 				return detachResult(rep, f)
 			})
+		},
+		proxy.MethodPayOwed: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			p, err := decodeParams[proxy.PayOwedParams](raw)
+			if err != nil {
+				return nil, err
+			}
+			pids := make([]model.PID, len(p.ItemPIDs))
+			for i, s := range p.ItemPIDs {
+				pids[i] = model.PID(s)
+			}
+			rep, err := l.PayOwed(ctx, pids)
+			if err != nil {
+				return nil, err
+			}
+			out := proxy.PayOwedResult{Files: make([]proxy.PaidFile, len(rep.Files))}
+			for i, f := range rep.Files {
+				out.Files[i] = proxy.PaidFile{FilePID: string(f.FilePID), Path: f.Path, Paid: f.Paid}
+				for _, u := range f.Unpaid {
+					out.Files[i].Unpaid = append(out.Files[i].Unpaid, proxy.UnpaidKey{Key: u.Key, Lost: u.Lost, Reason: u.Reason, Code: string(u.Code)})
+				}
+			}
+			return out, nil
 		},
 		proxy.MethodSetAcquisition: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			p, err := decodeParams[proxy.SetAcquisitionParams](raw)
@@ -1097,7 +1119,7 @@ func decodeParams[T any](raw json.RawMessage) (T, error) {
 func toProxyFailures(failures []WriteBackFailure) []proxy.WriteBackFailure {
 	out := make([]proxy.WriteBackFailure, len(failures))
 	for i, f := range failures {
-		out[i] = proxy.WriteBackFailure{FilePID: string(f.FilePID), Path: f.Path, Key: f.Key, Lost: f.Lost, Reason: f.Reason}
+		out[i] = proxy.WriteBackFailure{FilePID: string(f.FilePID), Path: f.Path, Key: f.Key, Lost: f.Lost, Reason: f.Reason, Code: string(f.Code)}
 	}
 	return out
 }
@@ -1118,7 +1140,7 @@ func detachResult(rep *model.DetachReport, failures []proxy.WriteBackFailure) pr
 // toProxyBatchResult converts a facade batch-edit result into its wire form,
 // shared by the edit_many_fields and edit_batch handlers.
 func toProxyBatchResult(res *BatchEditResult) proxy.EditManyFieldsResult {
-	out := proxy.EditManyFieldsResult{Edited: pidStrings(res.Edited), Skipped: pidStrings(res.Skipped)}
+	out := proxy.EditManyFieldsResult{Edited: pidStrings(res.Edited), Skipped: pidStrings(res.Skipped), KeptIDs: proxy.NewKeptArtistIDs(res.KeptIDs)}
 	if len(res.WriteBackErrors) > 0 {
 		out.WriteBackFailures = make(map[string][]proxy.WriteBackFailure, len(res.WriteBackErrors))
 		for pid, wbe := range res.WriteBackErrors {

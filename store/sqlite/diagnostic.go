@@ -61,13 +61,13 @@ func upsertFileDiagnosticTx(ctx context.Context, tx *sql.Tx, fileID int64, origi
 		seen = now
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO file_diagnostic
-		(file_id, origin, code, severity, tag_key, detail, seen_at, essence, source, provider)
-		VALUES (?,?,?,?,?,?,?,?,?,?)
+		(file_id, origin, code, severity, tag_key, detail, seen_at, essence, source, provider, writes)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(file_id, origin, code, tag_key) DO UPDATE SET
 			severity=excluded.severity, detail=excluded.detail, seen_at=excluded.seen_at,
-			essence=excluded.essence, source=excluded.source, provider=excluded.provider`,
+			essence=excluded.essence, source=excluded.source, provider=excluded.provider, writes=excluded.writes`,
 		fileID, string(origin), string(d.Code), string(sev), d.TagKey, model.CapDetail(d.Detail), seen, nullStr(essence),
-		string(d.Source), d.Provider)
+		string(d.Source), d.Provider, d.Writes)
 	return err
 }
 
@@ -97,13 +97,15 @@ func (s *Store) PutFileDiagnostics(ctx context.Context, filePID model.PID, origi
 
 // PutWriteDiagnostics is PutFileDiagnostics for a landed write of some of a file's tags, named as
 // its warnings name them. What an earlier write lost of any other tag is lost still, so those rows
-// stay.
+// stay, and so does a refusal of artist ids, which goes once the file has them or could take them
+// (settleArtistIDOwedTx).
 func (s *Store) PutWriteDiagnostics(ctx context.Context, filePID model.PID, origin model.DiagnosticOrigin, named []string, ds []model.FileDiagnostic) error {
 	return s.putDiagnostics(ctx, "store.PutWriteDiagnostics", filePID, origin, ds,
 		func(ctx context.Context, tx *sql.Tx, fileID int64, origin model.DiagnosticOrigin, ds []model.FileDiagnostic) error {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code <> ?
-				AND (code <> ? OR tag_key = '' OR tag_key IN (SELECT value FROM json_each(?)))`,
-				fileID, string(origin), string(model.DiagTagWriteOwed), string(model.DiagTagWriteLost), jsonOf(named)); err != nil {
+				AND (code <> ? OR tag_key = '' OR tag_key IN (SELECT value FROM json_each(?)))
+				AND (code <> ? OR tag_key NOT IN (`+quotedList(artistIDTags)+`))`,
+				fileID, string(origin), string(model.DiagTagWriteOwed), string(model.DiagTagWriteLost), jsonOf(named), string(model.DiagTagWriteUnsynced)); err != nil {
 				return err
 			}
 			return addDiagnosticsTx(ctx, tx, fileID, origin, "", ds)
@@ -253,7 +255,7 @@ func (s *Store) FileDiagnostics(ctx context.Context, filter model.DiagnosticFilt
 		item = "NULL"
 	}
 	stmt := `SELECT f.pid, f.display_path, d.origin, d.code,
-		d.severity, d.tag_key, d.detail, d.seen_at, d.source, d.provider, ` + item + `
+		d.severity, d.tag_key, d.detail, d.seen_at, d.source, d.provider, d.strip, d.writes, ` + item + `
 		FROM file_diagnostic d JOIN file f ON f.id = d.file_id` + where + `
 		ORDER BY f.display_path, d.origin, d.code, d.tag_key`
 	switch {
@@ -276,14 +278,14 @@ func (s *Store) FileDiagnostics(ctx context.Context, filter model.DiagnosticFilt
 	var out []model.FileDiagnostic
 	for rows.Next() {
 		var d model.FileDiagnostic
-		var origin, code, sev, source string
+		var origin, code, sev, source, strip string
 		var item sql.NullString
 		if err := rows.Scan(&d.FilePID, &d.DisplayPath, &origin, &code, &sev, &d.TagKey, &d.Detail, &d.SeenAt,
-			&source, &d.Provider, &item); err != nil {
+			&source, &d.Provider, &strip, &d.Writes, &item); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		d.Origin, d.Code, d.Severity = model.DiagnosticOrigin(origin), model.DiagnosticCode(code), model.AuditSeverity(sev)
-		d.Source, d.ItemPID = model.ProvenanceSource(source), model.PID(item.String)
+		d.Source, d.ItemPID, d.Strip = model.ProvenanceSource(source), model.PID(item.String), parseOwedStrip(strip)
 		out = append(out, d)
 	}
 	if err := rows.Err(); err != nil {

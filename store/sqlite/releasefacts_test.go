@@ -236,7 +236,7 @@ func TestAFileKeepsAValueOfItsOwn(t *testing.T) {
 		t.Errorf("the album has %q, want what the first file says of its own", got)
 	}
 	strips, err := st.OwedStrips(ctx, model.AlbumValueOwed("label"), []model.PID{one.FilePID, two.FilePID})
-	if err != nil || len(strips) != 2 || !slices.Equal(strips[two.FilePID].IDs, []string{"Harvest", "EMI"}) {
+	if err != nil || len(strips) != 2 || !slices.Equal(strips[two.FilePID].Values, []string{"Harvest", "EMI"}) {
 		t.Errorf("the labels owed are %v (err %v)", strips, err)
 	}
 	// One file is corrected in another program, and the other by the release it is of now, which

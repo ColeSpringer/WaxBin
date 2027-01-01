@@ -88,7 +88,7 @@ func TestRoundTripAndResultPayload(t *testing.T) {
 	ctx := context.Background()
 
 	editAttr := model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}
-	res, err := c.EditFields(ctx, "item1", map[string]string{"artist": "New"}, true, editAttr, model.LockOn.By(nil), model.ForceNone, model.AlbumTarget{})
+	res, err := c.EditFields(ctx, "item1", map[string]string{"artist": "New"}, true, editAttr, model.LockOn.By(nil), model.ForceNone, model.AlbumTarget{}, nil)
 	if err != nil {
 		t.Fatalf("edit: %v", err)
 	}
@@ -306,7 +306,7 @@ func TestEditEntityRoundTrip(t *testing.T) {
 	c := dial(t, startServer(t, handlers, nil))
 
 	res, err := c.EditEntity(context.Background(), model.MergeAlbum, "al-1",
-		map[string]string{"mbid": ""}, false, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone)
+		map[string]string{"mbid": ""}, false, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone, false)
 	if err != nil {
 		t.Fatalf("edit entity: %v", err)
 	}

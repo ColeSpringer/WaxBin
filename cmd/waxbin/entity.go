@@ -119,6 +119,7 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 		keepLock  bool
 		force     model.Force
 		writeBack bool
+		foundIDs  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "edit <type> <pid> --set field=value [--set field=value ...]",
@@ -127,7 +128,7 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 			"fans the values that round-trip through a scan across the entity's member files' " +
 			"on-disk tags: an album's MUSICBRAINZ_ALBUMID, BARCODE, LABEL, CATALOGNUMBER, " +
 			"RELEASECOUNTRY, and ALBUMSORT, a release group's MUSICBRAINZ_RELEASEGROUPID and " +
-			"ORIGINALDATE, and an artist's ARTISTSORT and id. An album's or a release group's id goes on every member " +
+			"ORIGINALDATE, and an artist's id and sort, as ARTISTSORT and ALBUMARTISTSORT where the credit names nobody else. An album's or a release group's id goes on every member " +
 			"file or none: when one of them is " +
 			"in a read-only library, off disk, or shared, it is held from all of them and stays " +
 			"owed, and the same edit with --write-back writes it once they can take it, with " +
@@ -137,7 +138,9 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 			"album's media stay catalog-only: a track's own medium is `edit --set media=...`.\n\n" +
 			"An album's barcode, label, catalog_number, media and country and a release group's " +
 			"original_date are what most of its files say until one is set here. One cleared with " +
-			"--no-lock goes back to what the files say, and with --write-back is taken out of them.\n\n" +
+			"--no-lock goes back to what the files say, and with --write-back is taken out of them. A track " +
+			"that `edit` gave another label, catalog_number, barcode or country than the album's keeps it, and " +
+			"so does its file; one that said what the album did goes along with it.\n\n" +
 			"Changing or clearing an album's mbid takes along what enrichment found by the one it had: " +
 			"its cover, label, barcode, catalog number, country and medium, unless locked. With " +
 			"--write-back what `enrich --write-tags` put of those in the files comes off them too, and " +
@@ -146,9 +149,10 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 			"artist, a guest included, in MUSICBRAINZ_ARTISTID or MUSICBRAINZ_ALBUMARTISTID. A " +
 			"file lists an id there for everybody it credits or for nobody, so one that also " +
 			"credits somebody whose id is not known is left as it is and named, and takes both " +
-			"once that artist's id is set. A clear takes the id off the files that list it, and " +
+			"once that artist's id is set. One that was only found, by a lookup or in another file, counts " +
+			"once `entity lock` or an edit confirms it, or for one edit with --found-ids. A clear takes the id off the files that list it, and " +
 			"with it the ids of the others such a file credits, which go back once the artist has " +
-			"one again. A file that comes to credit the artist later without the id owes it, and " +
+			"one again. A file that comes to credit the artist later without the id, and could list it, owes it, and " +
 			"the same edit with --write-back writes it.\n\n" +
 			"Moving an artist's or a release group's mbid, a clear or a correction, takes back " +
 			"what enrichment matched on the old id (an artist's alternate names, relations and " +
@@ -178,6 +182,7 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 			"--write-back, which changes nothing in the catalog and strips what the files owe; " +
 			"if it holds one, because the clear merged it into a twin with an id or an id was " +
 			"set since, set that id again with --write-back, which replaces the tag whole. " +
+			"`waxbin diagnostics pay <item>...` does either for the tracks it names. " +
 			"`waxbin detach <item> --write-back` pays one member's file once neither its album " +
 			"nor its release group holds an id, as for an album a release-group clear moved.",
 		Args: cobra.ExactArgs(2),
@@ -197,7 +202,7 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 			}
 			defer m.Close()
 			rep, err := m.EditEntity(ctx(cmd), et, pid, edits, waxbin.EntityEditOptions{
-				WriteBack: writeBack, Lock: lockChange(noLock, keepLock), Force: force,
+				WriteBack: writeBack, Lock: lockChange(noLock, keepLock), Force: force, FoundIDs: foundIDs,
 			})
 			// Classified before surfacing, which reports the failures and returns nil.
 			warning := cmp.Or(entityClearDurabilityWarning(et, edits, writeBack, rep), entityValuesWarning(et, edits, rep))
@@ -246,6 +251,7 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")
 	forceVar(cmd, &force, "override a locked entity field")
 	f.BoolVar(&writeBack, "write-back", false, "also fan the values across the entity's member files' on-disk tags")
+	f.BoolVar(&foundIDs, "found-ids", false, "with --write-back of an artist's mbid, let ids found for the others a file credits go in unconfirmed")
 	return cmd
 }
 
@@ -566,13 +572,16 @@ func entityValuesWarning(et model.MergeEntity, edits map[string]string, rep *mod
 	if rep == nil || rep.ValuesOwed == 0 {
 		return ""
 	}
-	hint := "Repeat this edit with --write-back to take them off, adding --force while the field is locked."
+	hint := "Repeat this edit with --write-back to take them off, adding --force while the field is locked." + payHint
 	if strings.TrimSpace(edits["mbid"]) == "" {
 		hint = entityStripHint(et, rep)
 	}
 	return fmt.Sprintf("warning: %d member file(s) still hold what enrichment wrote in them of the release the album had. "+
 		"The catalog passes it over. ", rep.ValuesOwed) + hint
 }
+
+// payHint points at the command that pays a track's files by themselves, whatever they owe.
+const payHint = " `waxbin diagnostics pay <item>...` does as much for the tracks it names."
 
 // entityStripHint says how to strip the member files once they can be written: the clear
 // repeated on the entity it named, or paid through the one it merged into, and for an
@@ -597,6 +606,7 @@ func entityStripHint(et model.MergeEntity, rep *model.EntityEditReport) string {
 		fmt.Fprintf(&b, " "+moved+"; to strip %s members' files, %s, or strip one member's file with "+
 			"`waxbin detach <item> --write-back`.", strings.Join(pidStrings(rep.MovedAlbums), ", "), whose, pay(target))
 	}
+	b.WriteString(payHint)
 	return b.String()
 }
 

@@ -462,3 +462,57 @@ func TestCreditListsStayLinear(t *testing.T) {
 		t.Errorf("200 artists took %.0f allocations and 1,600 took %.0f, want about eight times as many", small, large)
 	}
 }
+
+// TestAWriteNamesWhoKeepsTheIDsOut: a credit changed so that somebody in it has an id and somebody has
+// none takes no list, and the result says who and whether an id was found for them that nobody confirmed.
+// A respelled artist with no id in the file takes the one a person gave. An edit that carries ids makes the
+// list of an unchanged credit too.
+func TestAWriteNamesWhoKeepsTheIDsOut(t *testing.T) {
+	t.Parallel()
+	given := func(name, id string) model.CreditArtist { return model.CreditArtist{Name: name, MBID: id, Given: true} }
+	found := func(name, id string) model.CreditArtist { return model.CreditArtist{Name: name, MBID: id, Found: true} }
+	for _, c := range []struct {
+		name                      string
+		names, ids                []string
+		to                        []string
+		artists                   []model.CreditArtist
+		relist, foundIDs          bool
+		want                      []string
+		lacks, without, foundOnes []string
+	}{
+		{"a respelled artist given an id", []string{"Beyonce"}, nil, []string{"Beyoncé"}, []model.CreditArtist{given("Beyoncé", gammaID)}, false, false,
+			[]string{gammaID}, nil, nil, nil},
+		{"a respelled artist with one found", []string{"Beyonce"}, nil, []string{"Beyoncé"}, []model.CreditArtist{found("Beyoncé", gammaID)}, false, false, nil, nil, nil, nil},
+		{"a guest with none beside an id in the file", []string{"Alpha"}, []string{alphaID}, []string{"Alpha feat. Delta"}, known("Alpha", "Delta"), false, false,
+			nil, []string{"Alpha"}, []string{"Delta"}, nil},
+		{"a guest with one found", []string{"Alpha"}, []string{alphaID}, []string{"Alpha feat. Delta"}, []model.CreditArtist{{Name: "Alpha"}, found("Delta", deltaID)}, false, false,
+			nil, []string{"Alpha"}, []string{"Delta"}, []string{"Delta"}},
+		{"a guest with one found, which counts", []string{"Alpha"}, []string{alphaID}, []string{"Alpha feat. Delta"}, []model.CreditArtist{{Name: "Alpha"}, found("Delta", deltaID)}, false, true,
+			[]string{alphaID, deltaID}, nil, nil, nil},
+		{"other people altogether", []string{"Alpha"}, []string{alphaID}, []string{"Gamma"}, known("Gamma"), false, false, nil, nil, nil, nil},
+		{"a changed credit that carries ids", []string{"Alpha"}, nil, []string{"Gamma feat. Delta"}, []model.CreditArtist{given("Gamma", gammaID), given("Delta", deltaID)}, true, false,
+			[]string{gammaID, deltaID}, nil, nil, nil},
+		{"an unchanged credit that carries ids", []string{"Gamma feat. Delta"}, nil, []string{"Gamma feat. Delta"}, []model.CreditArtist{given("Gamma", gammaID), given("Delta", deltaID)}, true, false,
+			[]string{gammaID, deltaID}, nil, nil, nil},
+		{"one id of the two", []string{"Gamma feat. Delta"}, nil, []string{"Gamma feat. Delta"}, []model.CreditArtist{given("Gamma", gammaID), found("Delta", deltaID)}, true, false,
+			nil, []string{"Gamma"}, []string{"Delta"}, []string{"Delta"}},
+		{"the whole text one artist, not the first credited", []string{"Alpha & Beta"}, []string{alphaID, betaID}, []string{"Alpha & Beta"},
+			[]model.CreditArtist{given("Gamma", gammaID), given("Alpha & Beta", deltaID)}, true, false, []string{deltaID}, nil, nil, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			path := creditedFile(t, "artist", c.names, c.ids, nil)
+			res, err := NewWriter().Apply(context.Background(), path, []TagEdit{{Key: "ARTIST", Values: c.to},
+				Credited{Field: "artist", Artists: c.artists, Relist: c.relist, FoundIDs: c.foundIDs}.Edit()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := heldTag(t, path, creditTags["artist"].ids); !slices.Equal(got, c.want) {
+				t.Errorf("ids = %q, want %q", got, c.want)
+			}
+			if w := res.Credits[0]; !slices.Equal(w.Lacks, c.lacks) || !slices.Equal(w.Without, c.without) || !slices.Equal(w.Found, c.foundOnes) {
+				t.Errorf("lacks %q without %q, found %q; want %q, %q and %q", w.Lacks, w.Without, w.Found, c.lacks, c.without, c.foundOnes)
+			}
+		})
+	}
+}

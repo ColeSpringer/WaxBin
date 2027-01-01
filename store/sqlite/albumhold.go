@@ -360,7 +360,7 @@ func putOnAlbumTx(ctx context.Context, tx *sql.Tx, log logger, itemID, albumID i
 			return err
 		}
 		if prior.Valid {
-			if err := dropLeftEntityOwedTx(ctx, tx, itemID, "album", prior, albumID); err != nil {
+			if err := dropLeftAlbumOwedTx(ctx, tx, itemID, prior, albumID); err != nil {
 				return err
 			}
 		}

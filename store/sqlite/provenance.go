@@ -65,7 +65,7 @@ func (s *Store) LockFields(ctx context.Context, itemPID model.PID, by model.Attr
 	if err != nil {
 		return err
 	}
-	return s.changeFieldLocks(ctx, itemPID, fields, true, op, func(tx *sql.Tx, itemID int64, _, field string, now int64) (bool, error) {
+	return s.changeFieldLocks(ctx, itemPID, fields, true, op, func(tx *sql.Tx, itemID int64, kind, field string, now int64) (bool, error) {
 		spellings := lockSpellings(field)
 		on, err := queryColumnTx[string](ctx, tx, "SELECT field FROM field_provenance WHERE item_id = ? AND locked = 1 AND field IN "+
 			placeholders(len(spellings)), append([]any{itemID}, anySlice(spellings)...)...)
@@ -82,6 +82,9 @@ func (s *Store) LockFields(ctx context.Context, itemPID model.PID, by model.Attr
 				return false, err
 			}
 			changed = changed || c
+		}
+		if changed && kind == string(model.KindTrack) {
+			return true, lockSpokeTx(ctx, tx, itemID, field, true)
 		}
 		return changed, nil
 	})
@@ -107,6 +110,11 @@ func (s *Store) UnlockFields(ctx context.Context, itemPID model.PID, fields ...s
 		}
 		if !changed {
 			return false, nil
+		}
+		if kind == string(model.KindTrack) {
+			if err := lockSpokeTx(ctx, tx, itemID, field, false); err != nil {
+				return false, err
+			}
 		}
 		return true, emptyUnlockedItemTx(ctx, tx, itemID, kind, field)
 	})

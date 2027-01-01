@@ -93,14 +93,14 @@ func TestACanceledArtistIDReportsWhatItWrote(t *testing.T) {
 	if !waxerr.Is(err, waxerr.CodeCanceled) {
 		t.Errorf("err = %v, want the cancel", err)
 	}
-	if rep == nil || rep.Written != 1 {
-		t.Errorf("report = %+v, want the one file written before the cancel counted", rep)
+	if rep == nil || rep.Written != 2 {
+		t.Errorf("report = %+v, want the two files written before the cancel counted", rep)
 	}
 	if got := rawTag(t, ctx, l.path("alone"), meta.ArtistIDTagKey); !slices.Equal(got, []string{gammaMBID}) {
 		t.Errorf("the written file lists %q, want the id", got)
 	}
-	if got := l.owing(t, ctx); !slices.Equal(got, []string{"album", "known guest", "unknown guest"}) {
-		t.Errorf("owing = %q, want the others", got)
+	if got := l.owing(t, ctx); !slices.Equal(got, []string{"known guest"}) {
+		t.Errorf("owing = %q, want the other that could take it", got)
 	}
 	if got := catalogScalar[string](t, ctx, l.db, "SELECT group_concat(artist_sort) FROM track WHERE artist_sort <> ''"); got != "Alpha, The" {
 		t.Errorf("tracks spelling their artist by the sort = %q, want the one written", got)

@@ -534,7 +534,7 @@ func (f *mergeFollowers) oweValuesTx(ctx context.Context, tx *sql.Tx, et model.M
 		case v.found && !v.locked:
 		case fromFiles(et, v.field):
 			// The settle has the primaries owe it that say another.
-			err = noteOwedTx(ctx, tx, copies, []string{string(et) + "." + v.field}, v.attr)
+			err = noteOwedCopiesTx(ctx, tx, et, copies, v.field, v.attr)
 		default:
 			err = noteOwedTx(ctx, tx, files, []string{string(et) + "." + v.field}, v.attr)
 		}

@@ -131,7 +131,7 @@ func TestAnArtistsWriteBackGoesOnPastASongOfNoMore(t *testing.T) {
 		t.Fatalf("report = %+v (err %v), want three songs credited", rep, err)
 	}
 	rep.CreditedPIDs[1] = model.NewPID()
-	if err := lib.writeBackArtist(ctx, band, edits, rep); err != nil || rep.Written != 2 {
+	if err := lib.writeBackArtist(ctx, band, edits, rep, false); err != nil || rep.Written != 2 {
 		t.Errorf("files written = %d (err %v), want the other two and nothing amiss", rep.Written, err)
 	}
 	if _, err := lib.EditEntity(ctx, model.MergeArtist, model.NewPID(), edits, EntityEditOptions{WriteBack: true}); !waxerr.Is(err, waxerr.CodeNotFound) {

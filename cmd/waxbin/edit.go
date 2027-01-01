@@ -31,6 +31,7 @@ func newEditCmd(g *globals) *cobra.Command {
 		skipLocked bool
 		onAlbum    string
 		offAlbum   bool
+		artistIDs  []string
 	)
 	cmd := &cobra.Command{
 		Use:   "edit [<pid> ...] --set field=value [--set field=value ...]",
@@ -48,7 +49,7 @@ func newEditCmd(g *globals) *cobra.Command {
 			"\"fields\": {...}} entries (\"-\" reads stdin), each item getting its own values, all " +
 			"applied in one atomic catalog transaction. It excludes pids, --set, and the selection " +
 			"flags, and honors the same preview gate. An entry can carry \"album\": {\"on\": \"<album pid>\"} or " +
-			"{\"off\": true}, with its fields or in their place.\n\n" +
+			"{\"off\": true}, and \"artistIds\": {\"<name>\": \"<mbid>\"}, with its fields or in their place.\n\n" +
 			"--on-album puts tracks on the album with that pid, whatever folder they lie in, with the fields set or alone. " +
 			"They stay there when their files are read again, moved or organized, while the album keeps the title, year and artist " +
 			"its own songs give it. With --write-back their files take the MusicBrainz ids that the album's own files name. " +
@@ -62,17 +63,22 @@ func newEditCmd(g *globals) *cobra.Command {
 			"MusicBrainz id in their files ties the tracks to the album. --album selects by each track's own album title, so `--album One --set album=Uno` misses a track put " +
 			"on One that kept another title: name the pids, or rename the album itself with `waxbin entity rename album`.\n\n" +
 			"Track fields: title, title_sort, artist, album_artist, album, album_sort, composer, composer_sort, " +
-			"comment, genre, year, date, track_no, track_total, disc_no, disc_total, bpm, isrc, mbid, compilation, explicit, media. " +
+			"comment, genre, year, date, track_no, track_total, disc_no, disc_total, bpm, isrc, mbid, compilation, explicit, media, " +
+			"label, catalog_number, barcode, country, artist_sort, album_artist_sort. " +
+			"label, catalog_number, barcode and country are the track's own word on its edition: while they differ from the " +
+			"album's, an edit of the album leaves them and the track's file alone. An album has what most of its tracks say, so give " +
+			"it one with `waxbin entity edit album`. A label or a catalog_number can hold several, with \";\" between them. " +
 			"explicit takes yes, clean for the clean version of a song, or nothing to take either off; no takes off yes and leaves clean alone. " +
 			"date is the release date, a year, a month or a day (2019, 2019-03 or 2019-03-08), and year its year: " +
 			"setting the year that a date is in already leaves its day alone. " +
 			"A track_no or disc_no edited past a total it does not name clears that total, unless the total is locked. " +
-			"A title, album or composer edit drops the sort spelling beside it unless that spelling is locked or edited with it, " +
-			"and an artist or album_artist edit drops that name's spelling, which has no field of its own to lock. " +
+			"A title, artist, album_artist, album or composer edit drops the sort spelling beside it unless that spelling is locked or edited with it. " +
 			"A track goes to the album an album edit names, off a MusicBrainz release its file is tagged with too. " +
 			"With --write-back, that also clears the release's ids from the file. The MusicBrainz ids a file lists beside " +
 			"its artist or album artist go with the people credited: what an edit to others takes off comes back once the " +
-			"same people are credited again.\n" +
+			"same people are credited again. --artist-id gives an artist the tracks credit once the edit is made their id, with the " +
+			"fields or alone. The artist takes it where they have none or only one that was found, which is said otherwise, and with --write-back the tracks' " +
+			"files list it, beside everybody else credited or not at all: no other file is written or owes it.\n" +
 			"Book fields: title, title_sort, author, author_sort, narrator, series, subtitle, genre, year, date, " +
 			"asin, isbn, publisher, edition, description, mbid. A title or author edit drops title_sort or author_sort " +
 			"the same way.",
@@ -83,21 +89,24 @@ func newEditCmd(g *globals) *cobra.Command {
 				WriteBack: writeBack, Lock: lockChange(noLock, keepLock), Force: force, SkipLocked: skipLocked,
 				Album: model.AlbumTarget{On: model.PID(onAlbum), Off: offAlbum},
 			}
+			var err error
+			if opts.ArtistIDs, err = parseArtistIDs(artistIDs); err != nil {
+				return err
+			}
 
 			if cmd.Flags().Changed("on-album") && strings.TrimSpace(onAlbum) == "" {
 				return waxerr.New(waxerr.CodeInvalid, "edit", "--on-album names no album; --off-album takes a track off the one it is on")
 			}
 
 			if batchPath != "" {
-				if len(args) > 0 || len(sets) > 0 || hasSelection || opts.Album.Named() {
-					return waxerr.New(waxerr.CodeInvalid, "edit", "--batch is exclusive with pids, --set, --on-album, --off-album, and the selection flags")
+				if len(args) > 0 || len(sets) > 0 || hasSelection || opts.Album.Named() || len(opts.ArtistIDs) > 0 {
+					return waxerr.New(waxerr.CodeInvalid, "edit", "--batch is exclusive with pids, --set, --on-album, --off-album, --artist-id, and the selection flags")
 				}
 				return runMapBatchEdit(cmd, g, batchPath, opts, dryRun, assumeYes)
 			}
 
 			var edits map[string]string
-			if len(sets) > 0 || !opts.Album.Named() {
-				var err error
+			if len(sets) > 0 || !opts.Album.Named() && len(opts.ArtistIDs) == 0 {
 				if edits, err = parseSetFlags(sets); err != nil {
 					return err
 				}
@@ -146,6 +155,7 @@ func newEditCmd(g *globals) *cobra.Command {
 	f.StringVar(&onAlbum, "on-album", "", "put the tracks on the album with this pid and hold them there")
 	f.BoolVar(&offAlbum, "off-album", false, "take the tracks off the album they were put on, or an id ties them to")
 	cmd.MarkFlagsMutuallyExclusive("on-album", "off-album")
+	f.StringArrayVar(&artistIDs, "artist-id", nil, "NAME=MBID, a MusicBrainz id for an artist the edited tracks credit (repeatable)")
 	// Selection flags (mirror the query command).
 	f.StringVar(&qf.title, "title", "", "select items whose title matches (substring)")
 	f.StringVar(&qf.artist, "artist", "", "select items whose artist matches (substring)")
@@ -163,6 +173,26 @@ func newEditCmd(g *globals) *cobra.Command {
 	return cmd
 }
 
+// parseArtistIDs reads the --artist-id flags. An id holds no "=", so a name may.
+func parseArtistIDs(flags []string) (map[string]string, error) {
+	if len(flags) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(flags))
+	for _, f := range flags {
+		i := strings.LastIndex(f, "=")
+		if i < 1 || !model.IsMBID(strings.TrimSpace(f[i+1:])) {
+			return nil, waxerr.New(waxerr.CodeInvalid, "edit", fmt.Sprintf("--artist-id %q is not NAME=MBID", f))
+		}
+		name := strings.TrimSpace(f[:i])
+		if _, dup := out[name]; dup {
+			return nil, waxerr.New(waxerr.CodeInvalid, "edit", fmt.Sprintf("--artist-id names %q twice", name))
+		}
+		out[name] = strings.TrimSpace(f[i+1:])
+	}
+	return out, nil
+}
+
 // runSingleEdit applies a one-item edit and reports its provenance, matching the
 // original single-pid behavior.
 func runSingleEdit(cmd *cobra.Command, g *globals, pid model.PID, edits map[string]string, opts waxbin.EditOptions) error {
@@ -173,7 +203,7 @@ func runSingleEdit(cmd *cobra.Command, g *globals, pid model.PID, edits map[stri
 	defer m.Close()
 
 	if !opts.Album.Named() {
-		if err := surfaceWriteBack(cmd, m.EditFields(ctx(cmd), pid, edits, opts)); err != nil {
+		if err := applyOneEdit(cmd, m, pid, edits, opts); err != nil {
 			return err
 		}
 		return reportProvenance(cmd, g, m, pid)
@@ -183,10 +213,42 @@ func runSingleEdit(cmd *cobra.Command, g *globals, pid model.PID, edits map[stri
 	if err != nil {
 		return err
 	}
-	if err := surfaceWriteBack(cmd, m.EditFields(ctx(cmd), pid, edits, opts)); err != nil {
+	if err := applyOneEdit(cmd, m, pid, edits, opts); err != nil {
 		return err
 	}
 	return reportPlacedEdit(cmd, g, m, was[pid], opts)
+}
+
+// applyOneEdit edits one item and warns about what did not follow. One that gives artists ids goes as a batch
+// of one, whose result says who did not take theirs.
+func applyOneEdit(cmd *cobra.Command, m *mutator, pid model.PID, edits map[string]string, opts waxbin.EditOptions) error {
+	if len(opts.ArtistIDs) == 0 {
+		return surfaceWriteBack(cmd, m.EditFields(ctx(cmd), pid, edits, opts))
+	}
+	opts.SkipLocked = false // which is for a batch
+	res, err := m.EditManyFields(ctx(cmd), []model.PID{pid}, edits, opts)
+	if res != nil {
+		warnKeptIDs(cmd, res.KeptIDs)
+		if wb := res.WriteBackErrors[pid]; wb != nil && err == nil {
+			err = wb
+		}
+	}
+	return surfaceWriteBack(cmd, err)
+}
+
+// warnKeptIDs says which artists did not take the id an edit gave them, and why.
+func warnKeptIDs(cmd *cobra.Command, kept []model.KeptArtistID) {
+	for _, k := range kept {
+		has := "has the id " + k.MBID
+		if k.MBID == "" {
+			has = "has no id"
+		}
+		why := map[model.ArtistIDKept]string{
+			model.ArtistIDLocked: "the field is locked", model.ArtistIDEdited: "an edit gave it", model.ArtistIDInFiles: "their files state it",
+			model.ArtistIDGiven: "this edit gave it first",
+		}[k.Kept]
+		fmt.Fprintf(errOut(cmd), "warning: %s (%s) %s in the catalog and did not take %s: %s\n", k.Name, k.ArtistPID, has, k.Given, why)
+	}
 }
 
 // reportPlacedEdit says what an edit that has been applied did to the album of the item before. Where
@@ -338,8 +400,8 @@ func runBatchEdit(cmd *cobra.Command, g *globals, targets []model.PID, edits map
 	return err
 }
 
-// loadBatchEdits reads a per-item edit map: a JSON array of {"itemPid", "fields", "album"}
-// entries, from a file or stdin ("-"). An entry names fields, an album or both. The shape
+// loadBatchEdits reads a per-item edit map: a JSON array of {"itemPid", "fields", "album", "artistIds"}
+// entries, from a file or stdin ("-"). An entry names fields, an album, ids or several. The shape
 // matches the proxy's edit_batch wire entries, so one document drives the CLI and an
 // embedder's client alike.
 // Beyond the document shape, the loader also rejects a repeated itemPid, since
@@ -374,14 +436,14 @@ func loadBatchEdits(cmd *cobra.Command, path string) ([]model.ItemFieldEdit, err
 		if e.Album != nil && !e.Album.Target().Named() {
 			return nil, waxerr.New(waxerr.CodeInvalid, "edit --batch", fmt.Sprintf("batch entry %d (%s) has an album that says neither on nor off", i, e.ItemPID))
 		}
-		if len(e.Fields) == 0 && e.Album == nil {
+		if len(e.Fields) == 0 && e.Album == nil && len(e.ArtistIDs) == 0 {
 			return nil, waxerr.New(waxerr.CodeInvalid, "edit --batch", fmt.Sprintf("batch entry %d (%s) has no fields", i, e.ItemPID))
 		}
 		if first, dup := seen[e.ItemPID]; dup {
 			return nil, waxerr.New(waxerr.CodeInvalid, "edit --batch", fmt.Sprintf("batch entries %d and %d both name item %s; give each item one map", first, i, e.ItemPID))
 		}
 		seen[e.ItemPID] = i
-		out[i] = model.ItemFieldEdit{ItemPID: model.PID(e.ItemPID), Fields: e.Fields, Album: e.Album.Target()}
+		out[i] = model.ItemFieldEdit{ItemPID: model.PID(e.ItemPID), Fields: e.Fields, Album: e.Album.Target(), ArtistIDs: e.ArtistIDs}
 	}
 	return out, nil
 }
@@ -402,7 +464,7 @@ func runMapBatchEdit(cmd *cobra.Command, g *globals, batchPath string, opts waxb
 			}
 			entries := make([]proxy.ItemFieldsEdit, len(edits))
 			for i, e := range edits {
-				entries[i] = proxy.ItemFieldsEdit{ItemPID: string(e.ItemPID), Fields: e.Fields, Album: proxy.NewAlbumTarget(e.Album)}
+				entries[i] = proxy.ItemFieldsEdit{ItemPID: string(e.ItemPID), Fields: e.Fields, Album: proxy.NewAlbumTarget(e.Album), ArtistIDs: e.ArtistIDs}
 			}
 			return printJSON(cmd, struct {
 				Entries []proxy.ItemFieldsEdit `json:"entries"`
@@ -418,6 +480,9 @@ func runMapBatchEdit(cmd *cobra.Command, g *globals, batchPath string, opts waxb
 			var does []string
 			if len(e.Fields) > 0 {
 				does = append(does, fmt.Sprintf("%d field(s)", len(e.Fields)))
+			}
+			if len(e.ArtistIDs) > 0 {
+				does = append(does, fmt.Sprintf("%d artist id(s)", len(e.ArtistIDs)))
 			}
 			if e.Album.On != "" {
 				does = append(does, "onto album "+string(e.Album.On))
@@ -478,6 +543,7 @@ func printBatchEditResult(cmd *cobra.Command, g *globals, res *waxbin.BatchEditR
 			fmt.Fprintf(errOut(cmd), "warning: on-disk tag write-back skipped for %s (%s): %s\n", pid, f.Path, f.Reason)
 		}
 	}
+	warnKeptIDs(cmd, res.KeptIDs)
 	var put, off []model.PID
 	for _, pid := range res.Edited {
 		if t, ok := placed[pid]; ok {
@@ -511,9 +577,10 @@ func printBatchEditResult(cmd *cobra.Command, g *globals, res *waxbin.BatchEditR
 		Edited  []model.PID             `json:"edited"`
 		Skipped []model.PID             `json:"skipped"`
 		Albums  map[model.PID]model.PID `json:"albums,omitempty"`
+		KeptIDs []proxy.KeptArtistID    `json:"keptIds,omitempty"`
 		Applied bool                    `json:"applied"`
 		Error   string                  `json:"error,omitempty"`
-	}{append([]model.PID{}, res.Edited...), append([]model.PID{}, res.Skipped...), albums, true, errText(failure)})
+	}{append([]model.PID{}, res.Edited...), append([]model.PID{}, res.Skipped...), albums, proxy.NewKeptArtistIDs(res.KeptIDs), true, errText(failure)})
 }
 
 // parseSetFlags parses repeated field=value flags into an edit map. It needs at least

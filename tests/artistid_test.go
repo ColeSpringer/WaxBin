@@ -6,6 +6,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/colespringer/waxbin/meta"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/query"
+	"github.com/colespringer/waxbin/waxerr"
 )
 
 // artistIDLibrary is a library whose songs credit Alpha alone, beside a guest whose id the file
@@ -127,8 +129,8 @@ func TestAnArtistsIDReachesTheirFiles(t *testing.T) {
 	if len(failed) != 1 || !strings.Contains(failed["unknown guest"], "Delta") {
 		t.Errorf("not written: %q, want the song with Delta, naming them", failed)
 	}
-	if got := l.owing(t, ctx); !slices.Equal(got, []string{"unknown guest"}) {
-		t.Errorf("owing = %q, want the song with Delta", got)
+	if got := l.owing(t, ctx); len(got) != 0 {
+		t.Errorf("owing = %q, want nothing of the song with Delta, which could not take it", got)
 	}
 	// Set by a service, unlocked, the id reaches the files all the same.
 	const zeta = "e5e5e5e5-e5e5-e5e5-e5e5-e5e5e5e5e5e5"
@@ -142,7 +144,6 @@ func TestAnArtistsIDReachesTheirFiles(t *testing.T) {
 	if rep, failed := l.set(t, ctx, l.alpha, gammaMBID); rep.Written != 0 || len(failed) != 1 {
 		t.Errorf("set again: %d files written and %q failed, want none and the one", rep.Written, failed)
 	}
-	const deltaMBID = "d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4"
 	if rep, failed := l.set(t, ctx, artistPIDByName(t, ctx, l.db, "Delta"), deltaMBID); rep.Written != 1 || len(failed) != 0 {
 		t.Errorf("the guest's: %d files written and %q failed, want the one written", rep.Written, failed)
 	}
@@ -209,8 +210,8 @@ func TestAWrongArtistIDComesOffForGood(t *testing.T) {
 	}
 }
 
-// TestAnArtistsIDAndSortWriteEachFileOnce: ARTISTSORT is the main artist's tag, so a sort goes
-// to fewer files than an id does. Edited together, each file takes what is its own.
+// TestAnArtistsIDAndSortWriteEachFileOnce: a sort goes beside a credit of the artist alone, so to
+// fewer files than an id does. Edited together, each file takes what is its own.
 func TestAnArtistsIDAndSortWriteEachFileOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -219,12 +220,12 @@ func TestAnArtistsIDAndSortWriteEachFileOnce(t *testing.T) {
 	if wb, ok := errors.AsType[*waxbin.WriteBackError](err); !ok || len(wb.Failures) != 1 {
 		t.Fatalf("err = %v, want the one song that credits Delta reported", err)
 	}
-	if rep.Written != 4 {
-		t.Errorf("files written = %d, want 4", rep.Written)
+	if rep.Written != 3 {
+		t.Errorf("files written = %d, want 3", rep.Written)
 	}
-	for name, want := range map[string]string{"alone": "Alpha, The", "known guest": "Alpha, The", "unknown guest": "Alpha, The", "album": "", "other": ""} {
-		if got := fileTags(t, ctx, l.path(name)).ArtistSort; got != want {
-			t.Errorf("%s: ARTISTSORT = %q, want %q", name, got, want)
+	for name, want := range map[string]string{"alone": "Alpha, The|Alpha, The", "known guest": "|", "unknown guest": "|", "album": "|Alpha, The", "other": "|"} {
+		if tags := fileTags(t, ctx, l.path(name)); tags.ArtistSort+"|"+tags.AlbumArtistSort != want {
+			t.Errorf("%s: ARTISTSORT and ALBUMARTISTSORT = %q and %q, want %q", name, tags.ArtistSort, tags.AlbumArtistSort, want)
 		}
 	}
 	l.want(t, ctx, "both", map[string][]string{"alone": {gammaMBID}, "known guest": {gammaMBID, betaMBID}, "album": {betaMBID}, "other": {betaMBID}},
@@ -615,7 +616,7 @@ func TestAnIDForAJointArtist(t *testing.T) {
 
 // TestAnotherArtistsMissingIDIsNotReported: Beta has an id by hand that a file could not take for
 // want of its guest's. An edit of the album artist's id writes that one and says nothing of
-// Beta's, which is owed as before.
+// Beta's, which the file cannot take still and does not owe.
 func TestAnotherArtistsMissingIDIsNotReported(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -626,8 +627,8 @@ func TestAnotherArtistsMissingIDIsNotReported(t *testing.T) {
 	scanLib(t, ctx, l.lib)
 	l.setHere(t, ctx, "Beta", betaMBID)
 	rep, failed := l.set(t, ctx, artistPIDByName(t, ctx, l.db, "Alpha"), alphaMBID)
-	if rep.Written != 1 || len(failed) != 0 || !slices.Equal(l.owing(t, ctx), []string{"song"}) {
-		t.Errorf("%d files written, failures %q, owing %q; want the song written, no failure, and Beta's id owed", rep.Written, failed, l.owing(t, ctx))
+	if rep.Written != 1 || len(failed) != 0 || len(l.owing(t, ctx)) != 0 {
+		t.Errorf("%d files written, failures %q, owing %q; want the song written and nothing else", rep.Written, failed, l.owing(t, ctx))
 	}
 }
 
@@ -805,7 +806,7 @@ func TestAWrongCreditsIDLeavesWithIt(t *testing.T) {
 // TestAFileThatComesToNameAnArtistOwesTheirID: an id a person set is owed by every file naming
 // the artist without it, one that comes to name them later included: a new album's, another copy
 // of a song they have, a song an edit credits to them. The same edit made again with write-back
-// finds each, and one with a guest nobody knows an id of goes on owing it. An id the files
+// finds each, and one with a guest nobody knows an id of owes it once the guest has one. An id the files
 // brought themselves is owed by none.
 func TestAFileThatComesToNameAnArtistOwesTheirID(t *testing.T) {
 	t.Parallel()
@@ -818,10 +819,10 @@ func TestAFileThatComesToNameAnArtistOwesTheirID(t *testing.T) {
 			t.Errorf("%s: owing = %q, want %q", step, got, want)
 		}
 	}
-	owing("set", "unknown guest")
+	owing("set")
 	credit := func(song, artist string, writeBack bool) {
 		t.Helper()
-		if err := l.lib.EditFields(ctx, itemPIDByTitle(t, ctx, l.lib, song), map[string]string{"artist": artist}, waxbin.EditOptions{Lock: model.LockOff, WriteBack: writeBack}); err != nil {
+		if err := l.lib.EditFields(ctx, itemPIDByTitle(t, ctx, l.lib, song), map[string]string{"artist": artist}, waxbin.EditOptions{Lock: model.LockOff, WriteBack: writeBack}); err != nil && !idsKeptOut(err) {
 			t.Fatal(err)
 		}
 	}
@@ -830,21 +831,23 @@ func TestAFileThatComesToNameAnArtistOwesTheirID(t *testing.T) {
 	writeCreditedSong(t, ctx, l.path("new"), "new", "new", 9, []string{"Alpha"}, nil)
 	writeCreditedSong(t, ctx, l.path("beta's new"), "beta's new", "beta's new", 10, []string{"Beta"}, nil)
 	scanLib(t, ctx, l.lib)
-	owing("scanned", "copy", "new", "unknown guest")
+	owing("scanned", "copy", "new")
 
 	credit("other", "Alpha feat. Delta", true)
-	owing("credited beside a guest", "copy", "new", "other", "unknown guest")
+	owing("credited beside a guest", "copy", "new")
 	credit("beta's new", "Alpha", false)
-	owing("credited in the catalog", "beta's new", "copy", "new", "other", "unknown guest")
+	owing("credited in the catalog", "beta's new", "copy", "new")
 	credit("beta's new", "Beta", false)
-	owing("credited back", "copy", "new", "other", "unknown guest")
+	owing("credited back", "copy", "new")
 
 	rep, failed := l.set(t, ctx, l.alpha, gammaMBID)
 	if rep.Written != 2 || len(failed) != 2 || failed["other"] == "" || failed["unknown guest"] == "" {
 		t.Errorf("set again: %d files written and %q failed, want the copy and the new song written", rep.Written, failed)
 	}
-	owing("set again", "other", "unknown guest")
-	if rep, failed := l.set(t, ctx, artistPIDByName(t, ctx, l.db, "Delta"), "d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4"); rep.Written != 2 || len(failed) != 0 {
+	owing("set again")
+	l.setHere(t, ctx, "Delta", deltaMBID)
+	owing("the guest's in the catalog", "other", "unknown guest")
+	if rep, failed := l.set(t, ctx, artistPIDByName(t, ctx, l.db, "Delta"), deltaMBID); rep.Written != 2 || len(failed) != 0 {
 		t.Errorf("the guest's: %d files written and %q failed, want both", rep.Written, failed)
 	}
 	owing("the guest's too")
@@ -960,7 +963,7 @@ func TestAClearedAuthorsIDIsCountedOnEveryPart(t *testing.T) {
 // TestACopyOwesAnIDByItsOwnTags: a second copy of a song has tags of its own. An artist's id goes
 // into one naming the artist in either credit, and is no concern of one that names nobody or
 // somebody else once a scan or a write has read it. One naming a guest no id is known of cannot
-// take it, and says so.
+// take it, and says so until it could.
 func TestACopyOwesAnIDByItsOwnTags(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -995,7 +998,7 @@ func TestACopyOwesAnIDByItsOwnTags(t *testing.T) {
 		want := []string{"names a guest too", "names another", "names nobody", "names them as the artist alone", "song"}
 		if !scannedFirst {
 			addCopies()
-			want = []string{"names a guest too", "names them as the artist alone", "song"}
+			want = []string{"names them as the artist alone", "song"}
 		}
 		if got := l.owing(t, ctx); !slices.Equal(got, want) {
 			t.Errorf("scanned first %v: owing = %q, want %q", scannedFirst, got, want)
@@ -1012,22 +1015,26 @@ func TestACopyOwesAnIDByItsOwnTags(t *testing.T) {
 				t.Errorf("scanned first %v: the copy that %s lists %q, want %q", scannedFirst, c.name, got, c.ids)
 			}
 		}
-		if got := l.owing(t, ctx); !slices.Equal(got, []string{"names a guest too"}) {
-			t.Errorf("scanned first %v: owing = %q, want the one with a guest", scannedFirst, got)
+		refused := func(step string) {
+			t.Helper()
+			ds, err := l.lib.FileDiagnostics(ctx, model.DiagnosticFilter{Code: model.DiagTagWriteUnsynced})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := l.owing(t, ctx); len(got) != 0 || len(ds) != 1 || filepath.Dir(ds[0].DisplayPath) != filepath.Dir(l.path("names a guest too")) {
+				t.Errorf("scanned first %v, %s: owing = %q and refused %+v, want the one with a guest refused and nothing owed", scannedFirst, step, got, ds)
+			}
 		}
+		refused("written")
 		// Neither another credit of the song nor a scan of every file asks the others for it again.
 		if err := l.lib.EditFields(ctx, itemPIDByTitle(t, ctx, l.lib, "Song"), map[string]string{"album_artist": "Zeta"}, waxbin.EditOptions{Lock: model.LockOff}); err != nil {
 			t.Fatal(err)
 		}
-		if got := l.owing(t, ctx); !slices.Equal(got, []string{"names a guest too"}) {
-			t.Errorf("scanned first %v: owing after an edit = %q, want the one with a guest", scannedFirst, got)
-		}
+		refused("after an edit")
 		if _, err := l.lib.Scan(ctx, waxbin.ScanRequest{Force: true}); err != nil {
 			t.Fatal(err)
 		}
-		if got := l.owing(t, ctx); !slices.Equal(got, []string{"names a guest too"}) {
-			t.Errorf("scanned first %v: owing after a scan = %q, want the one with a guest", scannedFirst, got)
-		}
+		refused("after a scan")
 	}
 }
 
@@ -1088,5 +1095,320 @@ func TestAClearedIDTakesTheOthersAlongAndBack(t *testing.T) {
 		if got := rawTag(t, ctx, l.path("known guest"), meta.ArtistIDTagKey); !slices.Equal(got, step.want) {
 			t.Errorf("Alpha's id %q: the song with Beta lists %q, want %q", step.id, got, step.want)
 		}
+	}
+}
+
+// idsKeptOut reports an edit that was written but for a list of artist ids, which somebody new to the
+// credit has none for.
+func idsKeptOut(err error) bool {
+	wb, ok := errors.AsType[*waxbin.WriteBackError](err)
+	return ok && !slices.ContainsFunc(wb.Failures, func(f waxbin.WriteBackFailure) bool { return f.Code != model.ReasonArtistIDUnknown })
+}
+
+// wantIDs compares what a song's file lists beside its artist, or its album artist, with want.
+func (l artistIDLibrary) wantIDs(t *testing.T, ctx context.Context, step, song, key string, want ...string) {
+	t.Helper()
+	if got := rawTag(t, ctx, l.path(song), key); !slices.Equal(got, want) {
+		t.Errorf("%s: %s lists %q under %s, want %q", step, song, got, key, want)
+	}
+}
+
+const deltaMBID = "d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4"
+
+// TestAnApprovalBringsItsIDs: songs approved to other names with the ids they were matched to, in one
+// edit. Each file takes the whole list beside its credit, nobody else's file is written or owes anything,
+// and the edit made the other way round leaves everything as it was.
+func TestAnApprovalBringsItsIDs(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, to string
+		ids      map[string]string
+		album    string // the album artist given too
+	}{
+		{"to an artist that stands", "Beta", map[string]string{"Beta": betaMBID}, ""},
+		{"to a new name", "Gamma", map[string]string{"gamma": gammaMBID}, "Gamma"},
+		{"to a new name with a guest", "Gamma feat. Delta", map[string]string{"Gamma": gammaMBID, "Delta": deltaMBID}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			l := artistIDLibrary{root: t.TempDir(), db: filepath.Join(t.TempDir(), "catalog.db")}
+			songs := []string{"wrong 1", "wrong 2"}
+			for i, song := range songs {
+				writeCreditedSong(t, ctx, l.path(song), song, song, byte(i+1), []string{"Alfa"}, []string{alphaMBID})
+				tagFile(t, ctx, l.path(song), [][]string{{"ALBUMARTIST", "Alfa"}, {"MUSICBRAINZ_ALBUMARTISTID", alphaMBID}})
+			}
+			for i := range 20 {
+				name := "other " + strconv.Itoa(i)
+				writeCreditedSong(t, ctx, l.path(name), name, name, byte(i+10), []string{[]string{"Beta", "Delta"}[i%2]}, nil)
+			}
+			l.lib = openManaged(t, ctx, l.db, l.root)
+			scanLib(t, ctx, l.lib)
+			others := func() string {
+				return catalogScalar[string](t, ctx, l.db, "SELECT group_concat(content_hash) FROM (SELECT content_hash FROM file WHERE display_path LIKE '%other %' ORDER BY display_path)")
+			}
+			was := others()
+			approve := func(artist, albumArtist string, ids map[string]string) {
+				t.Helper()
+				var edits []model.ItemFieldEdit
+				for _, song := range songs {
+					fields := map[string]string{"artist": artist}
+					if albumArtist != "" {
+						fields["album_artist"] = albumArtist
+					}
+					edits = append(edits, model.ItemFieldEdit{ItemPID: itemPIDByTitle(t, ctx, l.lib, song), Fields: fields, ArtistIDs: ids})
+				}
+				res, err := l.lib.EditItemsFields(ctx, edits, waxbin.EditOptions{WriteBack: true})
+				if err != nil || len(res.WriteBackErrors) > 0 {
+					t.Fatalf("approve: %+v (err %v)", res, err)
+				}
+				if got := l.owing(t, ctx); len(got) > 0 || others() != was {
+					t.Errorf("%q owe an id and the other files changed: %v; want neither", got, others() != was)
+				}
+			}
+			approve(c.to, c.album, c.ids)
+			var want []string
+			for _, name := range strings.Split(c.to, " feat. ") {
+				want = append(want, map[string]string{"Beta": betaMBID, "Gamma": gammaMBID, "Delta": deltaMBID}[name])
+			}
+			for _, song := range songs {
+				l.wantIDs(t, ctx, "approved", song, meta.ArtistIDTagKey, want...)
+				if c.album != "" {
+					l.wantIDs(t, ctx, "approved", song, meta.AlbumArtistIDTagKey, want...)
+				} else {
+					l.wantIDs(t, ctx, "approved", song, meta.AlbumArtistIDTagKey, alphaMBID)
+				}
+			}
+			for name, id := range c.ids {
+				if got := artistIDs(t, ctx, l.db, strings.ToUpper(name[:1])+name[1:]); len(got) != 1 || !slices.Contains(slices.Collect(maps.Values(got)), id) {
+					t.Errorf("%s has the id %v in the catalog, want %s", name, got, id)
+				}
+			}
+			verifyClean(t, ctx, l.lib)
+			approve("Alfa", map[bool]string{true: "Alfa"}[c.album != ""], nil)
+			for _, song := range songs {
+				l.wantIDs(t, ctx, "undone", song, meta.ArtistIDTagKey, alphaMBID)
+				l.wantIDs(t, ctx, "undone", song, meta.AlbumArtistIDTagKey, alphaMBID)
+			}
+			if got := artistIDs(t, ctx, l.db, "Alfa"); got["Alfa"] != alphaMBID {
+				t.Errorf("Alfa has the id %q after the undo, want %s", got["Alfa"], alphaMBID)
+			}
+			verifyClean(t, ctx, l.lib)
+		})
+	}
+}
+
+// TestAnEditGivesIDsToWhomItCredits: an entry can carry ids alone, to the catalog or the files, and a name
+// it does not credit or an id that is none refuses the whole batch. An id a person gave or locked stands.
+func TestAnEditGivesIDsToWhomItCredits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	l := newArtistIDLibrary(t, ctx, "")
+	alone := itemPIDByTitle(t, ctx, l.lib, "alone")
+	for _, bad := range []map[string]string{{"Nobody": gammaMBID}, {"Alpha": "x"}, {"Alpha": ""}} {
+		if err := l.lib.EditFields(ctx, alone, map[string]string{"genre": "Rock"}, waxbin.EditOptions{ArtistIDs: bad}); !waxerr.Is(err, waxerr.CodeInvalid) {
+			t.Errorf("ids %v: err = %v, want it refused", bad, err)
+		}
+	}
+	if it, err := l.lib.Get(ctx, alone); err != nil || it.Genre != "" {
+		t.Errorf("genre = %q (%v) after the refusals, want none", it.Genre, err)
+	}
+	// Delta has none, and Alpha the one another of their files states, which stays.
+	if err := l.lib.EditFields(ctx, itemPIDByTitle(t, ctx, l.lib, "unknown guest"), nil, waxbin.EditOptions{ArtistIDs: map[string]string{"Alpha": gammaMBID, "Delta": deltaMBID}}); err != nil {
+		t.Fatal(err)
+	}
+	l.wantIDs(t, ctx, "in the catalog alone", "unknown guest", meta.ArtistIDTagKey)
+	if got := artistIDs(t, ctx, l.db, "Alpha", "Delta"); got["Alpha"] != alphaMBID || got["Delta"] != deltaMBID || len(l.owing(t, ctx)) != 0 {
+		t.Errorf("ids in the catalog %v and %q owe one, want Alpha's own, Delta's new one and none", got, l.owing(t, ctx))
+	}
+	if err := l.lib.EditFields(ctx, alone, nil, waxbin.EditOptions{WriteBack: true, ArtistIDs: map[string]string{"Alpha": gammaMBID}}); err != nil {
+		t.Fatal(err)
+	}
+	l.wantIDs(t, ctx, "with a write-back", "alone", meta.ArtistIDTagKey, gammaMBID)
+	l.wantIDs(t, ctx, "with a write-back", "alone", meta.AlbumArtistIDTagKey, gammaMBID)
+	l.wantIDs(t, ctx, "with a write-back", "album", meta.AlbumArtistIDTagKey)
+
+	l.setHere(t, ctx, "Alpha", alphaMBID)
+	if err := l.lib.EditFields(ctx, alone, nil, waxbin.EditOptions{WriteBack: true, ArtistIDs: map[string]string{"Alpha": gammaMBID}}); err != nil {
+		t.Fatal(err)
+	}
+	l.wantIDs(t, ctx, "over a person's", "alone", meta.ArtistIDTagKey, alphaMBID)
+	if got := artistIDs(t, ctx, l.db, "Alpha"); got["Alpha"] != alphaMBID {
+		t.Errorf("Alpha has the id %q, want the person's", got["Alpha"])
+	}
+	verifyClean(t, ctx, l.lib)
+}
+
+// TestAGuestsFoundIDWaitsForAWord: a guest's id was found by a lookup. A file that credits the guest beside
+// an artist given one says that nobody confirmed it and owes nothing it could not take. The refusal outlasts
+// another tag's write. It goes once the id is confirmed, and the file owes the artist's then.
+func TestAGuestsFoundIDWaitsForAWord(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, how := range []string{"locked", "allowed for one edit"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			l := newArtistIDLibrary(t, ctx, "")
+			delta := artistPIDByName(t, ctx, l.db, "Delta")
+			if rep, err := l.lib.ApplyArtistID(ctx, delta, deltaMBID); err != nil || !rep.Landed {
+				t.Fatalf("give: %+v (err %v)", rep, err)
+			}
+			refusals := func() []string {
+				t.Helper()
+				ds, err := l.lib.FileDiagnostics(ctx, model.DiagnosticFilter{Code: model.DiagTagWriteUnsynced})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out []string
+				for _, d := range ds {
+					out = append(out, filepath.Base(filepath.Dir(d.DisplayPath))+" "+d.TagKey)
+				}
+				return out
+			}
+			_, err := l.lib.EditEntity(ctx, model.MergeArtist, l.alpha, map[string]string{"mbid": gammaMBID}, waxbin.EntityEditOptions{WriteBack: true})
+			wb, ok := errors.AsType[*waxbin.WriteBackError](err)
+			if !ok || len(wb.Failures) != 1 || wb.Failures[0].Code != model.ReasonArtistIDUnconfirmed || !strings.Contains(wb.Failures[0].Reason, "nobody has confirmed the one found for Delta") {
+				t.Fatalf("err = %v, want the song with Delta reported as unconfirmed", err)
+			}
+			kept := []string{"unknown guest " + meta.ArtistIDTagKey}
+			if got := refusals(); !slices.Equal(got, kept) || len(l.owing(t, ctx)) != 0 {
+				t.Errorf("refused %q and owing %q, want the one song refused and owing nothing", got, l.owing(t, ctx))
+			}
+			if err := l.lib.EditFields(ctx, itemPIDByTitle(t, ctx, l.lib, "unknown guest"), map[string]string{"genre": "Rock"}, waxbin.EditOptions{WriteBack: true}); err != nil {
+				t.Fatal(err)
+			}
+			if got := refusals(); !slices.Equal(got, kept) {
+				t.Errorf("refused %q after another tag's write, want it said still", got)
+			}
+			again := waxbin.EntityEditOptions{WriteBack: true}
+			if how == "locked" {
+				if err := l.lib.LockEntity(ctx, model.MergeArtist, delta, waxbin.LockOptions{}, "mbid"); err != nil {
+					t.Fatal(err)
+				}
+				if got := refusals(); len(got) != 0 || !slices.Equal(l.owing(t, ctx), []string{"unknown guest"}) {
+					t.Errorf("refused %q and owing %q once the id is confirmed, want the song owing it", got, l.owing(t, ctx))
+				}
+			} else {
+				again.FoundIDs = true
+			}
+			if _, err := l.lib.EditEntity(ctx, model.MergeArtist, l.alpha, map[string]string{"mbid": gammaMBID}, again); err != nil {
+				t.Fatal(err)
+			}
+			l.wantIDs(t, ctx, how, "unknown guest", meta.ArtistIDTagKey, gammaMBID, deltaMBID)
+			if got := refusals(); len(got) != 0 || len(l.owing(t, ctx)) != 0 {
+				t.Errorf("refused %q and owing %q in the end, want none", got, l.owing(t, ctx))
+			}
+			verifyClean(t, ctx, l.lib)
+		})
+	}
+}
+
+// TestANewGuestTakesTheIDsOutLoud: a file lists its artist's id, and an edit credits a guest with none
+// beside them. The list comes off, and the edit says for whose sake.
+func TestANewGuestTakesTheIDsOutLoud(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	l := newArtistIDLibrary(t, ctx, alphaMBID)
+	err := l.lib.EditFields(ctx, itemPIDByTitle(t, ctx, l.lib, "alone"), map[string]string{"artist": "Alpha feat. Delta"}, waxbin.EditOptions{WriteBack: true})
+	wb, ok := errors.AsType[*waxbin.WriteBackError](err)
+	if !ok || len(wb.Failures) != 1 || wb.Failures[0].Key != meta.ArtistIDTagKey || wb.Failures[0].Code != model.ReasonArtistIDUnknown || !strings.Contains(wb.Failures[0].Reason, "Delta") {
+		t.Errorf("err = %v, want Delta named as having no id", err)
+	}
+	l.wantIDs(t, ctx, "with a guest", "alone", meta.ArtistIDTagKey)
+	l.wantIDs(t, ctx, "with a guest", "alone", meta.AlbumArtistIDTagKey, alphaMBID)
+	if err := l.lib.EditFields(ctx, itemPIDByTitle(t, ctx, l.lib, "alone"), map[string]string{"artist": "Zeta"}, waxbin.EditOptions{WriteBack: true}); err != nil {
+		t.Errorf("crediting somebody else altogether: %v, want nothing to report", err)
+	}
+}
+
+// TestARefusedCreditLeavesTheOtherOwing: a guest nobody knows an id of comes into the artist credit, which
+// keeps the artist's id out of that list. The album artist's has room for it still, so the file goes on owing
+// it, a copy's too, and a payment puts it there and says what it could not.
+func TestARefusedCreditLeavesTheOtherOwing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	l := artistIDLibrary{root: t.TempDir(), db: filepath.Join(t.TempDir(), "catalog.db")}
+	for _, name := range []string{"first", "second"} {
+		writeCreditedSong(t, ctx, l.path(name), "Song", "One", 1, []string{"Alpha feat. Delta"}, nil)
+		tagFile(t, ctx, l.path(name), [][]string{{"ALBUMARTIST", "Alpha"}})
+	}
+	l.lib = openManaged(t, ctx, l.db, l.root)
+	scanLib(t, ctx, l.lib)
+	l.setHere(t, ctx, "Alpha", gammaMBID)
+	both := []string{"first", "second"}
+	if got := l.owing(t, ctx); !slices.Equal(got, both) {
+		t.Fatalf("owing = %q, want both files for the album artist", got)
+	}
+	song := itemPIDByTitle(t, ctx, l.lib, "Song")
+	if err := l.lib.EditFields(ctx, song, map[string]string{"artist": "Alpha feat. Echo"}, waxbin.EditOptions{WriteBack: true}); !idsKeptOut(err) {
+		t.Fatalf("err = %v, want Echo named for the artist's list", err)
+	}
+	if got := l.owing(t, ctx); !slices.Equal(got, both) {
+		t.Errorf("owing = %q after the edit, want both files still", got)
+	}
+	rep, err := l.lib.PayOwed(ctx, []model.PID{song})
+	if err != nil || len(rep.Files) != 2 {
+		t.Fatalf("pay: %+v (%v)", rep, err)
+	}
+	for _, f := range rep.Files {
+		if !slices.Equal(f.Paid, []string{model.OwedArtistMBID}) || len(f.Unpaid) != 1 || f.Unpaid[0].Key != meta.ArtistIDTagKey || f.Unpaid[0].Code != model.ReasonArtistIDUnknown {
+			t.Errorf("%s: %+v, want the id paid and the artist's list named as refused", f.Path, f)
+		}
+	}
+	for _, name := range both {
+		l.wantIDs(t, ctx, "paid", name, meta.AlbumArtistIDTagKey, gammaMBID)
+		l.wantIDs(t, ctx, "paid", name, meta.ArtistIDTagKey)
+	}
+	if got := l.owing(t, ctx); len(got) != 0 {
+		t.Errorf("owing = %q once paid, want none", got)
+	}
+	verifyClean(t, ctx, l.lib)
+}
+
+// TestABatchSaysWhoseIDStayed: an edit gives ids to artists who have one by their files, by a person's edit
+// or under a lock. Each keeps theirs, and the result says so once an artist. What a person settled is not
+// kept for the files against them either.
+func TestABatchSaysWhoseIDStayed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	l := artistIDLibrary{root: t.TempDir(), db: filepath.Join(t.TempDir(), "catalog.db")}
+	seed := byte(0)
+	for _, name := range []string{"Alpha", "Beta", "Gamma", "Delta"} {
+		var ids []string
+		if name == "Alpha" {
+			ids = []string{alphaMBID}
+		}
+		for _, n := range []string{" 1", " 2"} {
+			seed++
+			writeCreditedSong(t, ctx, l.path(name+n), name+n, name, seed, []string{name}, ids)
+		}
+	}
+	l.lib = openManaged(t, ctx, l.db, l.root)
+	scanLib(t, ctx, l.lib)
+	l.setHere(t, ctx, "Beta", betaMBID)
+	if err := l.lib.LockEntity(ctx, model.MergeArtist, artistPIDByName(t, ctx, l.db, "Gamma"), waxbin.LockOptions{}, "mbid"); err != nil {
+		t.Fatal(err)
+	}
+	const other = "e5e5e5e5-e5e5-e5e5-e5e5-e5e5e5e5e5e5"
+	var edits []model.ItemFieldEdit
+	for _, name := range []string{"Alpha", "Beta", "Gamma", "Delta"} {
+		for _, n := range []string{" 1", " 2"} {
+			edits = append(edits, model.ItemFieldEdit{ItemPID: itemPIDByTitle(t, ctx, l.lib, name+n), ArtistIDs: map[string]string{name: other}})
+		}
+	}
+	res, err := l.lib.EditItemsFields(ctx, edits, waxbin.EditOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.KeptArtistID{
+		{Name: "Alpha", ArtistPID: artistPIDByName(t, ctx, l.db, "Alpha"), Given: other, MBID: alphaMBID, Kept: model.ArtistIDInFiles},
+		{Name: "Beta", ArtistPID: artistPIDByName(t, ctx, l.db, "Beta"), Given: other, MBID: betaMBID, Kept: model.ArtistIDEdited},
+		{Name: "Gamma", ArtistPID: artistPIDByName(t, ctx, l.db, "Gamma"), Given: other, Kept: model.ArtistIDLocked},
+	}
+	if !slices.Equal(res.KeptIDs, want) {
+		t.Errorf("kept:\n%+v\nwant\n%+v", res.KeptIDs, want)
+	}
+	if got := catalogScalar[string](t, ctx, l.db, "SELECT COALESCE(group_concat(DISTINCT names), '') FROM file_credit_taken"); strings.Contains(got, "Beta") || strings.Contains(got, "Gamma") {
+		t.Errorf("ids are kept for the files of %s, want none for an artist whose own a person settled", got)
 	}
 }

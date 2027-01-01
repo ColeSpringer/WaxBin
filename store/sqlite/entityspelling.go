@@ -28,6 +28,14 @@ type entitySpelling struct {
 	pool                string
 }
 
+// soleArtist and soleAlbumArtist are true of a track t whose artist or album artist credit names the
+// artist aliased e and nobody else.
+const (
+	soleArtist = `t.artist_id = e.id AND NOT EXISTS (SELECT 1 FROM item_contributor ic
+				WHERE ic.item_id = t.item_id AND ic.role = 'artist' AND ic.artist_id <> e.id)`
+	soleAlbumArtist = `t.album_artist_id = e.id AND (t.album_artist = e.name OR wb_sole_credit(t.album_artist, e.match_key))`
+)
+
 var (
 	albumSpelling = entitySpelling{table: "album", nameCol: "title", col: "title_sort", pool: `
 		SELECT t.album_sort AS s, t.item_id AS item_id FROM track t ` + votingMembers + `
@@ -37,13 +45,10 @@ var (
 		WHERE al.release_group_id = e.id AND t.album_sort <> ''`}
 	artistSpelling = entitySpelling{table: "artist", nameCol: "name", col: "name_sort", pool: `
 		SELECT t.artist_sort AS s, t.item_id AS item_id FROM track t ` + liveMembers + `
-		WHERE t.artist_id = e.id AND t.artist_sort <> ''
-			AND NOT EXISTS (SELECT 1 FROM item_contributor ic
-				WHERE ic.item_id = t.item_id AND ic.role = 'artist' AND ic.artist_id <> e.id)
+		WHERE ` + soleArtist + ` AND t.artist_sort <> ''
 		UNION ALL
 		SELECT t.album_artist_sort, t.item_id FROM track t ` + liveMembers + `
-		WHERE t.album_artist_id = e.id AND t.album_artist_sort <> ''
-			AND (t.album_artist = e.name OR wb_sole_credit(t.album_artist, e.match_key))
+		WHERE ` + soleAlbumArtist + ` AND t.album_artist_sort <> ''
 		UNION ALL
 		SELECT bk.author_sort, bk.item_id FROM book bk ` + liveBooks + `
 		WHERE bk.author_id = e.id AND bk.author_sort <> ''

@@ -63,15 +63,15 @@ type resolveIn struct {
 // It reports whether a locked id kept the track where its file does not say it is.
 func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in resolveIn, affected *affectedRollups) (lockHeld bool, err error) {
 	itemID, tr, place, fileID, held := in.itemID, in.tr, in.place, in.fileID, in.held
-	// The album and artist the track sat on before this resolve, read while the FKs still
-	// point at them. upsertTrack never writes either, so this is exactly what the last
+	// The album the track sat on before this resolve, read while the FK still
+	// points at it. upsertTrack never writes it, so this is exactly what the last
 	// resolve left, and a track row created moments ago reads NULL.
-	var priorAlbumID, priorArtistID sql.NullInt64
+	var priorAlbumID sql.NullInt64
 	var albumLock, groupLock lockedID
 	var wasHeld bool
-	if err := tx.QueryRowContext(ctx, "SELECT t.album_id, t.artist_id, t.album_id IS NOT NULL AND t.album_held = 1, "+lockedIDCols+`
+	if err := tx.QueryRowContext(ctx, "SELECT t.album_id, t.album_id IS NOT NULL AND t.album_held = 1, "+lockedIDCols+`
 		FROM track t LEFT JOIN album al ON al.id = t.album_id LEFT JOIN release_group rg ON rg.id = al.release_group_id WHERE t.item_id = ?`, itemID).
-		Scan(&priorAlbumID, &priorArtistID, &wasHeld, &albumLock.id, &albumLock.locked, &groupLock.id, &groupLock.locked); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		Scan(&priorAlbumID, &wasHeld, &albumLock.id, &albumLock.locked, &groupLock.id, &groupLock.locked); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return lockHeld, err
 	}
 	if fileID != 0 && !in.ignoreLocks {
@@ -307,10 +307,10 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in reso
 			}
 		}
 	}
-	if err := dropLeftEntityOwedTx(ctx, tx, itemID, "album", priorAlbumID, albumID); err != nil {
+	if err := dropLeftAlbumOwedTx(ctx, tx, itemID, priorAlbumID, albumID); err != nil {
 		return lockHeld, err
 	}
-	if err := dropLeftEntityOwedTx(ctx, tx, itemID, "artist", priorArtistID, artistID); err != nil {
+	if err := settleArtistSortOwedTx(ctx, tx, itemID); err != nil {
 		return lockHeld, err
 	}
 	if err := settleArtistIDsOwedTx(ctx, tx, itemID); err != nil {
@@ -506,8 +506,8 @@ func movedOnlyTx(ctx context.Context, tx *sql.Tx, albumID int64, tr model.Track,
 	return led.id == albumID, err
 }
 
-// dropLeftEntityOwedTx drops the owed rows about an album's or a primary artist's own
-// values ("album.label", "artist.sort") from an item's files once the item sits on another
+// dropLeftAlbumOwedTx drops the owed rows about an album's own
+// values ("album.label") from an item's files once the item sits on another
 // one and the one it left still stands: those files owe it nothing more. An entity merged
 // into the new one is the same identity carried over, so its rows stay, and so do the
 // release ids, which are what still ties a file to the album it left, the values the file is
@@ -515,7 +515,8 @@ func movedOnlyTx(ctx context.Context, tx *sql.Tx, albumID int64, tr model.Track,
 // (settleArtistIDsOwedTx). resolved is the id the resolve linked, so an item it left where it
 // was costs nothing to check; a re-key reconcile can still repoint the album after it, which
 // the probe reads.
-func dropLeftEntityOwedTx(ctx context.Context, tx *sql.Tx, itemID int64, entity string, prior sql.NullInt64, resolved int64) error {
+func dropLeftAlbumOwedTx(ctx context.Context, tx *sql.Tx, itemID int64, prior sql.NullInt64, resolved int64) error {
+	const entity = string(model.MergeAlbum)
 	if !prior.Valid || prior.Int64 == resolved {
 		return nil
 	}
@@ -530,7 +531,7 @@ func dropLeftEntityOwedTx(ctx context.Context, tx *sql.Tx, itemID int64, entity 
 		AND substr(tag_key, 1, ?) = ? AND tag_key NOT IN (?, ?, ?) AND strip = ''`,
 		itemID, string(model.OriginEdit), string(model.DiagTagWriteOwed), len(entity)+1, entity+".",
 		model.OwedAlbumMBID, model.OwedReleaseGroupMBID, model.OwedArtistMBID)
-	if err != nil || entity != string(model.MergeAlbum) {
+	if err != nil {
 		return err
 	}
 	// The release group left goes with the album.
@@ -1217,6 +1218,9 @@ func fillArtistIDTx(ctx context.Context, tx *sql.Tx, id int64, mbid string) erro
 		return err
 	}
 	if err := artistMBIDLandedTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := artistIDSettledTx(ctx, tx, id); err != nil {
 		return err
 	}
 	var pid string

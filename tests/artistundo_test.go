@@ -53,7 +53,7 @@ func TestAnArtistUndoneByAReviewKeepsTheirIdentity(t *testing.T) {
 			}
 			edit := func(artist, albumArtist string) {
 				t.Helper()
-				if err := lib.EditFields(ctx, pid, map[string]string{"artist": artist, "album_artist": albumArtist}, waxbin.EditOptions{WriteBack: true}); err != nil {
+				if err := lib.EditFields(ctx, pid, map[string]string{"artist": artist, "album_artist": albumArtist}, waxbin.EditOptions{WriteBack: true}); err != nil && !idsKeptOut(err) {
 					t.Fatal(err)
 				}
 			}

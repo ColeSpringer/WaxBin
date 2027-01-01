@@ -117,6 +117,11 @@ func detachHint(cmd *cobra.Command, g *globals, item model.PID, refusal error) s
 	case model.ReasonDetachFolded:
 		return "`waxbin entity folds album` lists the key its folder folded under, and " +
 			"`waxbin entity unfold album <key> --re-resolve` takes that folder back out"
+	case model.ReasonDetachNoID:
+		if strings.Contains(refusal.Error(), "pay what it owes") {
+			return fmt.Sprintf("run `waxbin diagnostics pay %s`", item)
+		}
+		return ""
 	case model.ReasonDetachOwnTags:
 	default:
 		return ""
@@ -157,7 +162,7 @@ func detachDurabilityWarning(writeBack bool, rep *model.DetachReport) string {
 // wrote in them of the release.
 func detachValuesWarning(rep *model.DetachReport) string {
 	return fmt.Sprintf("warning: %d file(s) still hold what enrichment wrote in them of the release. "+
-		"The catalog passes it over. Detach it again with --write-back to take them off.", rep.ValuesOwed)
+		"The catalog passes it over. Detach it again with --write-back to take them off.", rep.ValuesOwed) + payHint
 }
 
 // detachView is the JSON shape for a detach: the album left and the chain landed on. A

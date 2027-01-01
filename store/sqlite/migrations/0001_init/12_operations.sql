@@ -240,7 +240,7 @@ CREATE TABLE file_diagnostic (
   -- What paying an owed id or value takes off the file's tag: what the catalog gave up,
   -- one per line, or '*' for every value. Empty on every other row.
   strip    TEXT    NOT NULL DEFAULT '',
-  -- 1 where paying the row writes the catalog's value. Nothing sets it yet.
+  -- 1 where paying an owed row writes the catalog's value, 0 where it only takes off.
   writes   INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (file_id, origin, code, tag_key)
 );

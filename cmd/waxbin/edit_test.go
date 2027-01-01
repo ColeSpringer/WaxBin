@@ -61,13 +61,28 @@ func TestParseSetFlags(t *testing.T) {
 	})
 }
 
+func TestParseArtistIDs(t *testing.T) {
+	t.Parallel()
+	const id = "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3"
+	got, err := parseArtistIDs([]string{"Gamma=" + id, "E=MC2 = " + id})
+	if err != nil || len(got) != 2 || got["Gamma"] != id || got["E=MC2"] != id {
+		t.Errorf("ids = %v (err %v), want both, the name with an = in it whole", got, err)
+	}
+	for _, bad := range [][]string{{"Gamma"}, {"=" + id}, {"Gamma=x"}, {"Gamma=" + id, "Gamma=" + id}} {
+		if _, err := parseArtistIDs(bad); !waxerr.Is(err, waxerr.CodeInvalid) {
+			t.Errorf("%q: err = %v, want it refused", bad, err)
+		}
+	}
+}
+
 func TestLoadBatchEdits(t *testing.T) {
 	t.Parallel()
 	doc := `[
 		{"itemPid": "i1", "fields": {"title": "Opener", "track_no": "1"}},
 		{"itemPid": "i2", "fields": {"title": "Closer"}},
 		{"itemPid": "i3", "album": {"on": "a1"}},
-		{"itemPid": "i4", "fields": {"album": "Upload"}, "album": {"off": true}}
+		{"itemPid": "i4", "fields": {"album": "Upload"}, "album": {"off": true}},
+		{"itemPid": "i5", "artistIds": {"Gamma": "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3"}}
 	]`
 
 	t.Run("reads a file", func(t *testing.T) {
@@ -79,7 +94,7 @@ func TestLoadBatchEdits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("load: %v", err)
 		}
-		if len(edits) != 4 || edits[0].ItemPID != "i1" || edits[0].Fields["track_no"] != "1" ||
+		if len(edits) != 5 || edits[4].ArtistIDs["Gamma"] == "" || edits[0].ItemPID != "i1" || edits[0].Fields["track_no"] != "1" ||
 			edits[1].Fields["title"] != "Closer" || edits[1].Album.Named() ||
 			edits[2].Album != (model.AlbumTarget{On: "a1"}) || edits[3].Album != (model.AlbumTarget{Off: true}) {
 			t.Fatalf("edits = %+v", edits)
@@ -93,7 +108,7 @@ func TestLoadBatchEdits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("load: %v", err)
 		}
-		if len(edits) != 4 {
+		if len(edits) != 5 {
 			t.Fatalf("edits = %+v", edits)
 		}
 	})

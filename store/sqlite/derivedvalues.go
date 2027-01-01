@@ -96,14 +96,20 @@ type curatedValue struct {
 	value              string
 }
 
+// given reports a value an edit gave, or the lock on one, which the files' count for nothing beside.
+func (c curatedValue) given() bool { return c.locked || c.has && !c.found && c.value != "" }
+
 // stands is the value the field has: under a lock the one it holds, whoever gave it, then one an
-// edit gave, then what the files state, then what the pass found. moot says the row is about
+// edit gave, unless every song of it was given another since (songs), then what the files state, then
+// what the pass found. moot says the row is about
 // none of them, a clear or a found value the files have since answered, and goes.
-func (c curatedValue) stands(held, stated string) (value string, moot bool) {
+func (c curatedValue) stands(held, stated string, songs *string) (value string, moot bool) {
 	switch {
 	case c.locked:
 		return held, false
-	case c.has && !c.found && c.value != "":
+	case c.given() && songs != nil && *songs != c.value:
+		return *songs, true
+	case c.given():
 		return c.value, false
 	case stated != "":
 		return stated, c.has && c.value != stated
@@ -204,10 +210,13 @@ func mostStated(values []string) string {
 // statedField is a field of an entity (fromFiles): what its column holds, what its curation row
 // says, and what the files of its members state. Where every one of them is held there against
 // what it says (aside, by namesAnother), said is what the column holds, and raw is what they say.
+// songs is the one value every member was given for itself, nil where they were not; it is read for a field
+// somebody gave the entity a value of.
 type statedField struct {
 	name, held, said, raw string
 	aside                 bool
 	row                   curatedValue
+	songs                 *string
 }
 
 // statedEntity is an entity with every such field, and for an album its year and credit and those
@@ -224,7 +233,7 @@ type statedEntity struct {
 func (e statedEntity) move() (derivedMove, bool) {
 	m := derivedMove{id: e.id, pid: e.pid, yearWas: e.yearWas, year: e.year, creditWas: e.creditWas, credit: e.credit}
 	for _, f := range e.fields {
-		if is, moot := f.row.stands(f.held, f.said); is != f.held || moot {
+		if is, moot := f.row.stands(f.held, f.said, f.songs); is != f.held || moot {
 			m.values = append(m.values, valueMove{field: f.name, was: f.held, is: is, moot: moot})
 		}
 	}
@@ -373,6 +382,15 @@ func statedAlbums(ctx context.Context, q queryer, ids []int64) ([]statedEntity, 
 	if err != nil {
 		return nil, err
 	}
+	if err := songsSayTx(ctx, q, slices.Collect(func(yield func(*statedEntity) bool) {
+		for _, a := range order {
+			if !yield(&a.statedEntity) {
+				return
+			}
+		}
+	})); err != nil {
+		return nil, err
+	}
 	out := make([]statedEntity, len(order))
 	for i, a := range order {
 		a.year = model.AlbumYear(a.years)
@@ -502,6 +520,9 @@ func deriveAlbumsTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]derivedMove
 	if err := settleOwedValuesTx(ctx, tx, model.MergeAlbum, ids); err != nil {
 		return nil, err
 	}
+	if err := dropAgreeingTx(ctx, tx, ids); err != nil {
+		return nil, err
+	}
 	return slices.DeleteFunc(moves, func(m derivedMove) bool { return !m.moved() }), nil
 }
 
@@ -543,7 +564,7 @@ func dropUngivenOwedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, fi
 		AND NOT EXISTS (SELECT 1 FROM item_file gf JOIN track gt ON gt.item_id = gf.item_id JOIN entity_curation ec ON ec.entity_type = ? AND ec.entity_id = ` + owner + `
 			WHERE gf.file_id = file_diagnostic.file_id AND ec.field = substr(file_diagnostic.tag_key, ?) AND ` + somebodyGave + `)`
 	// One the file is to give up a value under goes on saying so.
-	if _, err := tx.ExecContext(ctx, `UPDATE file_diagnostic SET detail = tag_key || '`+gaveUpValue+`'`+ungiven+` AND strip <> ''`, args...); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE file_diagnostic SET writes = 0, detail = tag_key || '`+gaveUpValue+`'`+ungiven+` AND strip <> ''`, args...); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM file_diagnostic`+ungiven+` AND strip = ''`, args...)
@@ -558,8 +579,8 @@ var valueTagKeys = map[string]string{"label": "LABEL", "barcode": "BARCODE", "ca
 // settleOwedValuesTx has the files of the entities owe each value somebody gave one (an edit, not
 // a lock alone) for as long as their own tags say another, however that came about, and no
 // longer. A value a write-back found the file has no room for is not owed again until it is
-// edited, nor is a date whose year is all the file can hold, and a guest under a title of its own
-// takes none (ownTitled). The catalog keeps what a primary's tags say, so a copy's rows are left to
+// edited, nor is a date whose year is all the file can hold, and neither a guest under a title of its
+// own (ownTitled) nor a track that speaks for itself (ownValue) takes one. The catalog keeps what a primary's tags say, so a copy's rows are left to
 // the edits and the reads of it.
 //
 // A put settles what it touched, or only what it created where it defers its rollups. Few entities
@@ -602,23 +623,32 @@ func settleOwedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, i
 		} else {
 			lost += " AND d.seen_at >= ec.updated_at)"
 		}
+		// A track that speaks for itself takes none of the album's.
+		own := "0"
+		if et == model.MergeAlbum {
+			own = ownValue(field, "e")
+		}
 		owing := map[model.Attribution][]int64{}
-		var paid []int64
-		err := queryEach(ctx, tx, `SELECT DISTINCT f.id, `+agrees+` OR `+lost+` OR `+ownTitled+`, ec.source, COALESCE(ec.provider, ''),
-				EXISTS (SELECT 1 FROM file_diagnostic o WHERE o.file_id = f.id AND o.origin = 'edit' AND o.code = 'tag_write_owed' AND o.tag_key = ?1 AND o.detail = ?5)
+		var paid, spared []int64
+		err := queryEach(ctx, tx, `SELECT DISTINCT f.id, `+agrees+` OR `+lost+` OR `+ownTitled+`, `+own+`, ec.source, COALESCE(ec.provider, ''),
+				EXISTS (SELECT 1 FROM file_diagnostic o WHERE o.file_id = f.id AND o.origin = 'edit' AND o.code = 'tag_write_owed' AND o.tag_key = ?1 AND o.writes = 1)
 			FROM entity_curation ec JOIN `+from+` JOIN item_file jf ON jf.item_id = t.item_id AND jf.role = 'primary' JOIN file f ON f.id = jf.file_id
 			WHERE ec.entity_type = ?2 AND ec.entity_id = e.id AND e.id IN (SELECT value FROM json_each(?3)) AND ec.field = ?4
 				AND `+somebodyGave+` AND NOT `+fileSharedOrVirtualExpr+`
-			ORDER BY f.id`, []any{owed, string(et), idArray(ids), field, owedDetail(owed)}, func(scan func(...any) error) error {
+			ORDER BY f.id`, []any{owed, string(et), idArray(ids), field}, func(scan func(...any) error) error {
 			var file int64
-			var holds, noted bool
+			var holds, own, noted bool
 			var by model.Attribution
-			if err := scan(&file, &holds, &by.Source, &by.Provider, &noted); err != nil {
+			if err := scan(&file, &holds, &own, &by.Source, &by.Provider, &noted); err != nil {
 				return err
 			}
-			if holds && noted {
+			switch {
+			case own && noted:
+				spared = append(spared, file)
+			case own:
+			case holds && noted:
 				paid = append(paid, file)
-			} else if !holds && !noted {
+			case !holds && !noted:
 				owing[by] = append(owing[by], file)
 			}
 			return nil
@@ -627,6 +657,9 @@ func settleOwedValuesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, i
 			return err
 		}
 		if err := deleteOwedTx(ctx, tx, "file_id IN "+inArray, idArray(paid), []string{owed}); err != nil {
+			return err
+		}
+		if err := valueOwedNoMoreTx(ctx, tx, spared, []string{owed}); err != nil {
 			return err
 		}
 		for by, files := range owing {

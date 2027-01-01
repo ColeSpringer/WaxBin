@@ -78,8 +78,9 @@ const (
 	// lands the value clears it, so a failed or refused write-back leaves it standing, apart
 	// from a custom tag the file's format writes as a field of its own, which no write-back
 	// can ever carry there. A scan that re-reads the file clears it once the catalog holds
-	// what the file says; a writer replacing its set never drops one. Making the same edit
-	// again with write-back pays it, with force past a lock the first edit set.
+	// what the file says; a writer replacing its set never drops one. Library.PayOwed pays what
+	// an item's files owe, and so does making the same edit again with write-back, with force past a
+	// lock the first edit set.
 	DiagTagWriteOwed DiagnosticCode = "tag_write_owed"
 	// DiagCorruptAudio marks audio that is truncated, has no frames, or would not
 	// decode cleanly. Two writers record it. The scan's half comes from the tag parse,
@@ -133,7 +134,8 @@ const (
 // under decides how: one that holds an id has it set again with write-back, which
 // replaces the tag whole, and one that holds none has its mbid cleared again with
 // write-back, either with force while the field is locked; a detach with write-back pays
-// one member's file once neither its album nor its release group holds an id.
+// one member's file once neither its album nor its release group holds an id. Library.PayOwed does
+// whichever it is for the items it is given.
 const (
 	OwedArt              = "art"
 	OwedAcquisition      = "acquisition"
@@ -145,14 +147,15 @@ const (
 
 // AlbumValueOwed is the owed key of one of an album's values. A value the enrichment pass found by
 // a release id and wrote into the file is owed a strip once the album loses the id, or the track
-// the album: an edit of the album's mbid, a detach or an album-title edit with write-back pays it.
+// the album: Library.PayOwed pays it, and so does an edit of the album's mbid, a detach or an
+// album-title edit with write-back. A track given the value for itself owes none (model.ItemView.Label).
 func AlbumValueOwed(field string) string { return "album." + field }
 
-// OwedStrip is what paying an owed id takes off a file's tag: every value it holds (All, a
+// OwedStrip is what paying an owed row takes off a file's tag: every value it holds (All, a
 // detach's), or the ones the catalog gave up, a clear's ids or what the pass found by one.
 type OwedStrip struct {
-	All bool
-	IDs []string
+	All    bool
+	Values []string
 }
 
 // Merge returns s with o added. A strip of every value takes in any ids, and ids join
@@ -161,17 +164,17 @@ func (s OwedStrip) Merge(o OwedStrip) OwedStrip {
 	if s.All || o.All {
 		return OwedStrip{All: true}
 	}
-	out := OwedStrip{IDs: slices.Clone(s.IDs)}
-	for _, id := range o.IDs {
-		if !slices.ContainsFunc(out.IDs, func(have string) bool { return strings.EqualFold(have, id) }) {
-			out.IDs = append(out.IDs, id)
+	out := OwedStrip{Values: slices.Clone(s.Values)}
+	for _, id := range o.Values {
+		if !slices.ContainsFunc(out.Values, func(have string) bool { return strings.EqualFold(have, id) }) {
+			out.Values = append(out.Values, id)
 		}
 	}
 	return out
 }
 
 // Empty reports a strip that takes nothing off.
-func (s OwedStrip) Empty() bool { return !s.All && len(s.IDs) == 0 }
+func (s OwedStrip) Empty() bool { return !s.All && len(s.Values) == 0 }
 
 // Valid reports whether c is a known diagnostic code. Every writer records
 // codes from this vocabulary, so a filter naming anything else is a typo to
@@ -245,6 +248,10 @@ type FileDiagnostic struct {
 	SeenAt      int64
 	Source      ProvenanceSource
 	Provider    string
+	// Writes says that paying an owed row puts the catalog's value in the file, and Strip what
+	// paying it takes off the file's tag. A row can be owed both.
+	Writes bool
+	Strip  OwedStrip
 }
 
 // DiagnosticFilter selects a slice of the persisted per-file diagnostics. The

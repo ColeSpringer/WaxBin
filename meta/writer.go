@@ -73,28 +73,34 @@ func YearEdit(year int, date string) TagEdit {
 // catalog field-edit write-back look up their keys through TagKeyForField, so the two
 // cannot drift apart.
 var fieldTagKeys = map[string]string{
-	"title":         "TITLE",
-	"title_sort":    "TITLESORT",
-	"artist":        "ARTIST",
-	"album":         "ALBUM",
-	"album_sort":    "ALBUMSORT",
-	"album_artist":  "ALBUMARTIST",
-	"composer":      "COMPOSER",
-	"composer_sort": "COMPOSERSORT",
-	"comment":       "COMMENT",
-	"genre":         "GENRE",
-	"year":          DateTagKey, // its edit is YearEdit
-	"date":          DateTagKey,
-	"track_no":      "TRACKNUMBER",
-	"track_total":   "TRACKTOTAL",
-	"disc_no":       "DISCNUMBER",
-	"disc_total":    "DISCTOTAL",
-	"bpm":           "BPM",
-	"media":         "MEDIA",
-	"isrc":          "ISRC",
-	"mbid":          "MUSICBRAINZ_TRACKID", // recording MBID (track write-back only)
-	"compilation":   "COMPILATION",
-	"explicit":      string(tag.ITunesAdvisory),
+	"title":             "TITLE",
+	"title_sort":        "TITLESORT",
+	"artist":            "ARTIST",
+	"album":             "ALBUM",
+	"album_sort":        "ALBUMSORT",
+	"album_artist":      "ALBUMARTIST",
+	"composer":          "COMPOSER",
+	"composer_sort":     "COMPOSERSORT",
+	"comment":           "COMMENT",
+	"genre":             "GENRE",
+	"year":              DateTagKey, // its edit is YearEdit
+	"date":              DateTagKey,
+	"track_no":          "TRACKNUMBER",
+	"track_total":       "TRACKTOTAL",
+	"disc_no":           "DISCNUMBER",
+	"disc_total":        "DISCTOTAL",
+	"bpm":               "BPM",
+	"media":             "MEDIA",
+	"label":             string(tag.Label),
+	"barcode":           string(tag.Barcode),
+	"catalog_number":    string(tag.CatalogNumber),
+	"country":           string(tag.ReleaseCountry),
+	"artist_sort":       string(tag.ArtistSort),
+	"album_artist_sort": string(tag.AlbumArtistSort),
+	"isrc":              "ISRC",
+	"mbid":              "MUSICBRAINZ_TRACKID", // recording MBID (track write-back only)
+	"compilation":       "COMPILATION",
+	"explicit":          string(tag.ITunesAdvisory),
 }
 
 // DateTagKey is the tag a file states its release's date in, DATE in a Vorbis comment.
@@ -157,9 +163,8 @@ func AcquisitionTagEdits(sourceURL, sourceID string, acquiredAtNS int64) []TagEd
 }
 
 // DerivedSortPair names a display field whose edit drops the sort spelling beside it:
-// the catalog sort field that can carry an explicit value or a lock (empty for the artist
-// and the album artist, whose spellings have no edit surface of their own) and the
-// on-disk tag a scan reads the spelling from. The write-back uses it to clear the stale
+// the catalog sort field that can carry an explicit value or a lock, and the on-disk tag a
+// scan reads the spelling from. The write-back uses it to clear the stale
 // sort tag beside a display-name edit; a tag left behind would feed the next scan and
 // bring back the spelling of the name the edit replaced. See Library.writeBackFields.
 type DerivedSortPair struct {
@@ -174,9 +179,9 @@ type DerivedSortPair struct {
 var (
 	trackSortPairs = []DerivedSortPair{
 		{Field: "title", SortField: "title_sort", TagKey: string(tag.TitleSort)},
-		{Field: "artist", SortField: "", TagKey: string(tag.ArtistSort)},
+		{Field: "artist", SortField: "artist_sort", TagKey: string(tag.ArtistSort)},
 		{Field: "album", SortField: "album_sort", TagKey: string(tag.AlbumSort)},
-		{Field: "album_artist", SortField: "", TagKey: string(tag.AlbumArtistSort)},
+		{Field: "album_artist", SortField: "album_artist_sort", TagKey: string(tag.AlbumArtistSort)},
 		{Field: "composer", SortField: "composer_sort", TagKey: string(tag.ComposerSort)},
 	}
 	bookSortPairs = []DerivedSortPair{
@@ -239,7 +244,7 @@ func RoleTagKey(role model.ContributorRole) (string, bool) {
 // was leaves the file as it was. PERFORMER takes one for each instrument somebody plays.
 // NARRATOR takes the names joined with "; ", which the reader splits back apart. The book path
 // joins every key and leaves the writer to keep apart what a file states apart (keptApart), see
-// the KindBook arm of writeBackItemEdits.
+// the KindBook arm of Library.writeItem.
 func CreditTagValues(key string, names []string) []string {
 	k := tag.Key(key)
 	if names = creditTagValues(k, names); len(names) <= 1 || k.Multivalued() || k == tag.AlbumArtist || creditKeys[k] {

@@ -519,6 +519,9 @@ func (s *Store) ApplyArtistEnrichment(ctx context.Context, in model.ArtistEnrich
 			if err := artistMBIDLandedTx(ctx, tx, in.ArtistID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
+			if err := artistIDSettledTx(ctx, tx, in.ArtistID); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 		}
 		var aliases, relations int
 		holds := wroteMBID || !in.ByName
@@ -2385,7 +2388,7 @@ const narratorsApart = `(SELECT CASE WHEN COUNT(*) > 1 THEN GROUP_CONCAT(na.name
 // (enrichedIDJoins). A value a lookup found is left out where the track's file has another of its
 // own, which one it is to give up is not; the catalog does not keep what a copy's tags say, so a
 // write of one looks for itself (model.EnrichedValue). None goes in the file of a guest under a title
-// of its own (ownTitled).
+// of its own (ownTitled), or of a track that speaks for itself (ownValue).
 // foundAlbumValuesOwed is true of a file the write-back has yet to settle one for
 // (file_release_value), and foundAlbumValues reads those, for an enrichedValues.
 const (
@@ -2393,6 +2396,7 @@ const (
 	  AND ev.provider IS NOT '` + model.EnrichProviderMBEdition + `' AND ev.value <> '' AND ev.value = CASE ev.field
 		WHEN 'label' THEN al.label WHEN 'barcode' THEN al.barcode WHEN 'catalog_number' THEN al.catalog_number WHEN 'country' THEN al.country END
 	  AND NOT ` + ownTitled + `
+	  AND NOT (` + statedAlbumValue + ` <> ev.value AND EXISTS (SELECT 1 FROM field_provenance ow WHERE ow.item_id = t.item_id AND ow.field = ev.field))
 	  AND (ev.found = 0 OR ` + statedAlbumValue + ` IN ('', ev.value) OR replace(` + albumValueStrip + `, char(10), '; ') = ` + statedAlbumValue + ` COLLATE NOCASE)`
 	statedAlbumValue = `CASE ev.field WHEN 'label' THEN t.label WHEN 'barcode' THEN t.barcode WHEN 'catalog_number' THEN t.catalog_number WHEN 'country' THEN t.country END`
 	albumValueStrip  = `COALESCE((SELECT sd.strip FROM file_diagnostic sd WHERE sd.file_id = f.id AND sd.origin = 'edit'
@@ -2421,7 +2425,7 @@ func (v enrichedValues) Scan(src any) error {
 		return err
 	}
 	for _, r := range rows {
-		*v.out = append(*v.out, model.EnrichedValue{Field: r.Field, Value: r.Value, Found: r.Found == 1, Release: r.Release, Strip: parseOwedStrip(r.Strip).IDs})
+		*v.out = append(*v.out, model.EnrichedValue{Field: r.Field, Value: r.Value, Found: r.Found == 1, Release: r.Release, Strip: parseOwedStrip(r.Strip).Values})
 	}
 	return nil
 }

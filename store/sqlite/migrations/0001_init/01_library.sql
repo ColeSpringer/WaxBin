@@ -146,7 +146,8 @@ CREATE TABLE file_release_value (
 -- What a tag write took off a file beside its artist or album artist credit, the last write's
 -- the newest row: the people the credit named, the MusicBrainz ids listed for them ('' for one
 -- the catalog gave up since), and their names one by one (ARTISTS, ALBUMARTISTS), each a JSON
--- array. A write naming those people again puts them back. A read that finds the file changed
+-- array. A write naming those people again puts them back. An edit that gives an artist of the
+-- file's item an id leaves a row here too, until a write lists it. A read that finds the file changed
 -- drops its rows, since its own tags are the word on it then.
 CREATE TABLE file_credit_taken (
   id      INTEGER PRIMARY KEY,

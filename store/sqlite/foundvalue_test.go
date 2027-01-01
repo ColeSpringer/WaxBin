@@ -3,9 +3,11 @@ package sqlite
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/colespringer/waxbin/model"
+	"github.com/colespringer/waxbin/waxerr"
 )
 
 // curationOf is an entity field's row as "value by source/provider", with who locked it, or
@@ -139,8 +141,26 @@ func TestAFoundArtistIDIsOwedToNoFile(t *testing.T) {
 		t.Errorf("a credit edit: %d files owe the id, want none", n)
 	}
 	editEntity(t, st, model.MergeArtist, alpha, "mbid", alphaID, userAttr, model.LockUnchanged.By(nil))
+	if n := owing(); n != 2 {
+		t.Errorf("set by hand: %d files owe the id, want the two without a guest nobody has an id for", n)
+	}
+	// An id found for the guest is no more than that until somebody confirms it, which a lock does.
+	findArtistID(t, st, "Beta", betaID)
+	if n := owing(); n != 2 {
+		t.Errorf("the guest's found: %d files owe the id, want the two", n)
+	}
+	beta := entityPID(t, st, "artist", "Beta")
+	if err := st.LockEntityFields(ctx, model.MergeArtist, beta, userAttr, "mbid"); err != nil {
+		t.Fatal(err)
+	}
 	if n := owing(); n != 3 {
-		t.Errorf("set by hand: %d files owe the id, want the three", n)
+		t.Errorf("the guest's locked: %d files owe the id, want the three", n)
+	}
+	if err := st.UnlockEntityFields(ctx, model.MergeArtist, beta, "mbid"); err != nil {
+		t.Fatal(err)
+	}
+	if n := owing(); n != 2 {
+		t.Errorf("the guest's unlocked: %d files owe the id, want the two", n)
 	}
 }
 
@@ -166,4 +186,81 @@ func TestAFileGivingAClearedValueBackTakesItsRow(t *testing.T) {
 		t.Errorf("the album's label is %s, want no row", got)
 	}
 	assertVerifyClean(t, st)
+}
+
+// TestAnArtistTakesAMatchedID: an id given as a match lands where a lookup's would and nowhere else, is
+// owed to no file, and has the next pass ask about the artist again.
+func TestAnArtistTakesAMatchedID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	edit := func(id string, lock model.LockChange) func(*testing.T, *Store, model.PID) {
+		return func(t *testing.T, st *Store, alpha model.PID) {
+			editEntity(t, st, model.MergeArtist, alpha, "mbid", id, userAttr, lock.By(nil))
+		}
+	}
+	lock := func(t *testing.T, st *Store, alpha model.PID) {
+		if err := st.LockEntityFields(ctx, model.MergeArtist, alpha, userAttr, "mbid"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		files []string // the ids Alpha's file lists
+		first func(t *testing.T, st *Store, alpha model.PID)
+		want  model.ArtistIDReport
+		row   string
+		owed  string // what the file owes of an artist's id
+	}{
+		{"with none", nil, nil, model.ArtistIDReport{MBID: gammaID, Landed: true}, gammaID + " by enrichment/musicbrainz", ""},
+		{"with one cleared", nil, edit("", model.LockUnchanged), model.ArtistIDReport{MBID: gammaID, Landed: true}, gammaID + " by enrichment/musicbrainz", ""},
+		{"with the same one", nil, func(t *testing.T, st *Store, _ model.PID) { findArtistID(t, st, "Alpha", gammaID) },
+			model.ArtistIDReport{MBID: gammaID}, gammaID + " by enrichment/musicbrainz", ""},
+		{"with another found", nil, func(t *testing.T, st *Store, _ model.PID) { findArtistID(t, st, "Alpha", alphaID) },
+			model.ArtistIDReport{MBID: gammaID, Landed: true}, gammaID + " by enrichment/musicbrainz", ""},
+		{"with another found, which a file lists", nil, func(t *testing.T, st *Store, _ model.PID) {
+			findArtistID(t, st, "Alpha", alphaID)
+			settleWrite(t, st, model.PID(scalarStr(t, st, "SELECT pid FROM file")), xTrack("Alpha", "One", "1").content,
+				model.CreditLists{Names: []string{"Alpha"}}, model.CreditLists{Names: []string{"Alpha"}, IDs: []string{alphaID}})
+		}, model.ArtistIDReport{MBID: gammaID, Landed: true}, gammaID + " by enrichment/musicbrainz", alphaID + "|" + idStale},
+		{"with another found and locked", nil, func(t *testing.T, st *Store, alpha model.PID) {
+			findArtistID(t, st, "Alpha", alphaID)
+			lock(t, st, alpha)
+		},
+			model.ArtistIDReport{MBID: alphaID, Kept: model.ArtistIDLocked}, alphaID + " by enrichment/musicbrainz, locked by user", ""},
+		{"with another a person gave", nil, edit(alphaID, model.LockUnchanged), model.ArtistIDReport{MBID: alphaID, Kept: model.ArtistIDEdited}, alphaID + " by user", "|" + idUnwritten},
+		{"locked with none", nil, lock, model.ArtistIDReport{Kept: model.ArtistIDLocked}, "", ""},
+		{"with another from the file", []string{alphaID}, nil, model.ArtistIDReport{MBID: alphaID, Kept: model.ArtistIDInFiles}, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			song := xTrack("Alpha", "One", "1")
+			song.mbArtists = c.files
+			putTrack(t, st, lib.ID, song)
+			putTrack(t, st, lib.ID, xTrack("Beta", "Two", "2"))
+			alpha := entityPID(t, st, "artist", "Alpha")
+			if c.first != nil {
+				c.first(t, st, alpha)
+			}
+			for _, bad := range []string{"", "x"} {
+				if _, err := st.GiveArtistID(ctx, alpha, bad); !waxerr.Is(err, waxerr.CodeInvalid) {
+					t.Errorf("id %q: err = %v, want it refused", bad, err)
+				}
+			}
+			rep, err := st.GiveArtistID(ctx, alpha, strings.ToUpper(gammaID))
+			if err != nil || rep != c.want {
+				t.Errorf("report = %+v (err %v), want %+v", rep, err, c.want)
+			}
+			if got := curationOf(t, st, model.MergeArtist, alpha, "mbid"); c.row != "" && got != c.row {
+				t.Errorf("the row is %q, want %q", got, c.row)
+			}
+			if got := owedArtistIDs(t, st)[song.path]; got != c.owed {
+				t.Errorf("the file owes %q, want %q", got, c.owed)
+			}
+			if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_enrichment WHERE entity_type = ?", model.EnrichArtistType); rep.Landed && n != 0 {
+				t.Errorf("%d lookups of artists are settled, want them due", n)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
 }

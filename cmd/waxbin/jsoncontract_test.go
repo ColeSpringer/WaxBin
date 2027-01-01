@@ -244,6 +244,7 @@ func TestEveryCommandAnswersJSON(t *testing.T) {
 		{args: []string{"opml", "export", asset("out.opml")}},
 		{args: []string{"diagnostics", "list"}},
 		{args: []string{"diagnostics", "summary"}},
+		{args: []string{"diagnostics", "pay", p(fx.one)}},
 		{args: []string{"audit"}},
 		{args: []string{"upgrade"}},
 		{args: []string{"manifest"}},

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"strings"
 	"text/tabwriter"
 
+	"github.com/colespringer/waxbin"
 	"github.com/colespringer/waxbin/model"
 	"github.com/spf13/cobra"
 )
@@ -70,10 +73,66 @@ func newDiagnosticsCmd(g *globals) *cobra.Command {
 			"(duplicate_copy, alternate_encoding), and the rest, " +
 			"filtered by writer, code, severity, library, file, or item. An owed value names who set it " +
 			"(user, enrichment and its provider, normalize, ...), which --source and --exclude-source filter by. " +
-			"`list` prints the rows; `summary` prints grouped counts, most severe first.",
+			"An owed row says whether paying it writes the catalog's value, takes off what the catalog gave up, or both. " +
+			"`list` prints the rows; `summary` prints grouped counts, most severe first; `pay` writes what the files of items owe.",
 	}
-	cmd.AddCommand(newDiagnosticsListCmd(g), newDiagnosticsSummaryCmd(g))
+	cmd.AddCommand(newDiagnosticsListCmd(g), newDiagnosticsSummaryCmd(g), newDiagnosticsPayCmd(g))
 	return cmd
+}
+
+func newDiagnosticsPayCmd(g *globals) *cobra.Command {
+	return &cobra.Command{
+		Use:   "pay <item>...",
+		Short: "Write what the files of items owe",
+		Long: "Writes into the files of the items what their tag_write_owed rows name: what the catalog holds now, or " +
+			"what it gave up taken off. It is no edit, so no value, lock or provenance changes and a locked field is " +
+			"paid like any other.\n\n" +
+			"An album's or a release group's MusicBrainz id goes on every file of its own tracks or on none, so name " +
+			"all the tracks that owe it in one call. What could not be written stays owed and is listed with why: a " +
+			"read-only library, a file that cannot take the tag, an id somebody else in the credit has none beside.",
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			m, _, err := g.openMutator(cmd)
+			if err != nil {
+				return err
+			}
+			defer m.Close()
+			// One cut short says what it had paid by then.
+			rep, failure := m.PayOwed(ctx(cmd), toPIDs(args))
+			if rep == nil {
+				return failure
+			}
+			if g.jsonOut {
+				if rep.Files == nil {
+					rep.Files = []waxbin.PaidFile{}
+				}
+				return cmp.Or(printJSON(cmd, struct {
+					*waxbin.PayReport
+					Error string `json:"error,omitempty"`
+				}{rep, errText(failure)}), failure)
+			}
+			if len(rep.Files) == 0 && failure == nil {
+				fmt.Fprintln(out(cmd), "nothing owed")
+				return nil
+			}
+			for _, f := range rep.Files {
+				if len(f.Paid) > 0 {
+					fmt.Fprintf(out(cmd), "%s: paid %s\n", f.Path, strings.Join(f.Paid, ", "))
+				}
+				for _, u := range f.Unpaid {
+					what := "owes " + u.Key + " still"
+					switch {
+					case u.Lost:
+						what = "could not hold " + u.Key
+					case strings.ToUpper(u.Key) == u.Key:
+						what = "lists nothing under " + u.Key // a tag beside what was paid
+					}
+					fmt.Fprintf(errOut(cmd), "warning: %s %s: %s\n", f.Path, what, u.Reason)
+				}
+			}
+			return failure
+		},
+	}
 }
 
 func newDiagnosticsListCmd(g *globals) *cobra.Command {
@@ -114,6 +173,9 @@ func newDiagnosticsListCmd(g *globals) *cobra.Command {
 				detail := d.Detail
 				if d.TagKey != "" {
 					detail = "[" + d.TagKey + "] " + detail
+				}
+				if does := owedDoes(d); does != "" {
+					detail += " (" + does + ")"
 				}
 				if d.Source != "" {
 					detail += " (set by " + setterOf(d) + ")"
@@ -168,6 +230,21 @@ func newDiagnosticsSummaryCmd(g *globals) *cobra.Command {
 	return cmd
 }
 
+// owedDoes says what paying an owed row does to the file, "" for a row of another code.
+func owedDoes(d model.FileDiagnostic) string {
+	var does []string
+	if d.Code == model.DiagTagWriteOwed && d.Writes {
+		does = append(does, "to write")
+	}
+	switch {
+	case d.Strip.All:
+		does = append(does, "to take off whole")
+	case len(d.Strip.Values) > 0:
+		does = append(does, "to take off "+strings.Join(d.Strip.Values, ", "))
+	}
+	return strings.Join(does, ", ")
+}
+
 // setterOf names who set an owed value, with the provider that supplied it if any.
 func setterOf(d model.FileDiagnostic) string {
 	if d.Provider != "" {
@@ -189,6 +266,11 @@ type diagnosticView struct {
 	SeenAt   int64  `json:"seenAt,string"` // unix ns; a string, see playStateView
 	Source   string `json:"source,omitempty"`
 	Provider string `json:"provider,omitempty"`
+	// Of an owed row: whether paying it writes the catalog's value, and what it takes off the file's
+	// tag, each value or all of them.
+	Writes   bool     `json:"writes,omitempty"`
+	Strip    []string `json:"strip,omitempty"`
+	StripAll bool     `json:"stripAll,omitempty"`
 }
 
 func diagnosticViews(ds []model.FileDiagnostic) []diagnosticView {
@@ -199,6 +281,7 @@ func diagnosticViews(ds []model.FileDiagnostic) []diagnosticView {
 			Origin: string(d.Origin), Code: string(d.Code), Severity: string(d.Severity),
 			TagKey: d.TagKey, Detail: d.Detail, SeenAt: d.SeenAt,
 			Source: string(d.Source), Provider: d.Provider,
+			Writes: d.Writes, Strip: d.Strip.Values, StripAll: d.Strip.All,
 		}
 	}
 	return out

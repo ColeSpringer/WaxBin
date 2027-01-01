@@ -685,7 +685,7 @@ func TestDetachPaysAStripWhereItsOwnTagsKeepTheMember(t *testing.T) {
 	enrichAlbumID(t, st, model.PID(albumPID), release)
 	clearEntityMBID(t, st, model.MergeReleaseGroup, entityPIDByCol(t, st, "release_group", "match_key", "mbid:"+group))
 	pid1 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'T1'"))
-	if s, ok := stripOn(t, st, model.OwedReleaseGroupMBID, memberFile(t, st, pid1)); !ok || !slices.Equal(s.IDs, []string{group}) {
+	if s, ok := stripOn(t, st, model.OwedReleaseGroupMBID, memberFile(t, st, pid1)); !ok || !slices.Equal(s.Values, []string{group}) {
 		t.Fatalf("group strip after the clear = %+v (owed %t), want the group's id", s, ok)
 	}
 	seq, err := st.LatestChangeSeq(ctx)

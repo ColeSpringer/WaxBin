@@ -20,9 +20,8 @@ import (
 // provenance row, which would otherwise describe a value the item no longer holds.
 
 // scanFields are the item columns a track scan put writes, and the credits it writes that show in
-// none (creditFields). artist_sort, album_artist_sort and the values a track keeps for its album
-// (label through original_date) have no edit surface of their own, but a put that changes only
-// one still changes the item.
+// none (creditFields). original_date has no edit surface of its own, but a put that changes only it
+// still changes the item.
 var scanFields = append([]string{
 	"title", "title_sort", "artist", "artist_sort", "album", "album_sort", "album_artist", "album_artist_sort",
 	"composer", "composer_sort", "comment", "genre", "year", "date", "track_no", "track_total", "disc_no", "disc_total",

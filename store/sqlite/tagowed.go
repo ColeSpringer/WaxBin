@@ -64,6 +64,19 @@ func noteOwedMembersTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, en
 	return nil
 }
 
+// noteOwedCopiesTx owes copies of an entity's tracks a value it was given, but for those of a track
+// that speaks for itself in it.
+func noteOwedCopiesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, copies []int64, field string, attr model.Attribution) error {
+	if et == model.MergeAlbum && slices.Contains(writtenValueFields, field) {
+		own, err := ownValueFilesTx(ctx, tx, field, copies)
+		if err != nil {
+			return err
+		}
+		copies = slices.DeleteFunc(slices.Clone(copies), func(f int64) bool { return slices.Contains(own, f) })
+	}
+	return noteOwedTx(ctx, tx, copies, []string{string(et) + "." + field}, attr)
+}
+
 // owableMemberFilesTx lists the member files of an entity a write-back can reach.
 func owableMemberFilesTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, entityID int64) ([]int64, error) {
 	return queryInt64sTx(ctx, tx, "SELECT DISTINCT f.id "+entityMemberFilesFrom(et)+
@@ -84,7 +97,7 @@ func noteOwedTx(ctx context.Context, tx *sql.Tx, fileIDs []int64, keys []string,
 		for _, k := range keys {
 			if err := upsertFileDiagnosticTx(ctx, tx, id, model.OriginEdit, "", model.FileDiagnostic{
 				Code: model.DiagTagWriteOwed, Severity: model.SeverityInfo, TagKey: k,
-				Detail: owedDetail(k), Source: attr.Source, Provider: attr.Provider,
+				Detail: owedDetail(k, true), Source: attr.Source, Provider: attr.Provider, Writes: true,
 			}, now); err != nil {
 				return err
 			}
@@ -93,10 +106,19 @@ func noteOwedTx(ctx context.Context, tx *sql.Tx, fileIDs []int64, keys []string,
 	return nil
 }
 
-// owedDetail is an owed row's detail for a value the file has yet to take.
-func owedDetail(key string) string {
-	return key + " was edited in the catalog and not written to the file"
+// owedDetail is an owed row's detail, for one whose payment writes the catalog's value and for one that
+// only takes off what the catalog gave up.
+func owedDetail(key string, writes bool) string {
+	switch {
+	case writes:
+		return key + " was edited in the catalog and not written to the file"
+	case strings.HasSuffix(key, ".mbid"):
+		return key + ": the file still names an id the catalog gave up"
+	}
+	return key + gaveUpValue
 }
+
+const gaveUpValue = ": the file still holds a value of a release the catalog gave up"
 
 // owedStripAll is the strip column's spelling of every value the tag holds.
 const owedStripAll = "*"
@@ -108,7 +130,7 @@ func parseOwedStrip(s string) model.OwedStrip {
 	var out model.OwedStrip
 	for id := range strings.SplitSeq(s, "\n") {
 		if id != "" {
-			out.IDs = append(out.IDs, id)
+			out.Values = append(out.Values, id)
 		}
 	}
 	return out
@@ -118,13 +140,12 @@ func formatOwedStrip(s model.OwedStrip) string {
 	if s.All {
 		return owedStripAll
 	}
-	return strings.Join(s.IDs, "\n")
+	return strings.Join(s.Values, "\n")
 }
 
 // noteOwedStripTx owes key (an Owed id) on the files as noteOwedTx does, and adds
-// strip to what each row's payment takes off the file. The row says the file names an id
-// the catalog gave up, which tells a strip from a set; a later plain note (a set, a merge
-// owing the survivor's id) puts the set's sentence back and keeps the strip.
+// strip to what each row's payment takes off the file. The row writes nothing then, until a later
+// plain note (a set, a merge owing the survivor's id) has it write the value too and keeps the strip.
 func noteOwedStripTx(ctx context.Context, tx *sql.Tx, fileIDs []int64, key string, strip model.OwedStrip, attr model.Attribution) error {
 	if strip.Empty() {
 		return nil
@@ -139,9 +160,9 @@ func noteOwedStripTx(ctx context.Context, tx *sql.Tx, fileIDs []int64, key strin
 			id, string(model.OriginEdit), string(model.DiagTagWriteOwed), key).Scan(&cur); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE file_diagnostic SET strip = ?, detail = ?
+		if _, err := tx.ExecContext(ctx, `UPDATE file_diagnostic SET strip = ?, writes = 0, detail = ?
 			WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ?`,
-			formatOwedStrip(parseOwedStrip(cur).Merge(strip)), owedStripDetail(key),
+			formatOwedStrip(parseOwedStrip(cur).Merge(strip)), owedDetail(key, false),
 			id, string(model.OriginEdit), string(model.DiagTagWriteOwed), key); err != nil {
 			return err
 		}
@@ -159,17 +180,6 @@ func owedStripTx(ctx context.Context, tx *sql.Tx, fileID int64, key string) (mod
 	}
 	return parseOwedStrip(strip), err
 }
-
-// owedStripDetail is the detail of an owed row whose payment strips an id from the file, or a value
-// the pass found by one.
-func owedStripDetail(key string) string {
-	if !strings.HasSuffix(key, ".mbid") {
-		return key + gaveUpValue
-	}
-	return key + ": the file still names an id the catalog gave up"
-}
-
-const gaveUpValue = ": the file still holds a value of a release the catalog gave up"
 
 // idsNamedTx lists, for each of files that names one, the ids an album or a release group holds
 // that the file's tags name (file.release_mbid), so a clear owes a strip only there.
@@ -282,7 +292,7 @@ func (s *Store) SettleEntityIDWrite(ctx context.Context, et model.MergeEntity, e
 // ids it can name of an entity a clear took them from or a detach left, or the tag whole.
 // A file naming none has nothing to strip and agrees with the entity, which holds no id
 // for it any more: its row owing a set alone goes, and one carrying an earlier strip keeps
-// it under the strip's sentence.
+// that alone.
 func noteNamedStripsTx(ctx context.Context, tx *sql.Tx, files []int64, named map[int64][]string, key string, whole bool, attr model.Attribution) error {
 	var none, order []int64
 	same := map[string][]int64{}
@@ -307,7 +317,7 @@ func noteNamedStripsTx(ctx context.Context, tx *sql.Tx, files []int64, named map
 	for _, first := range order {
 		strip := model.OwedStrip{All: whole}
 		if !whole {
-			strip.IDs = named[first]
+			strip.Values = named[first]
 		}
 		if err := noteOwedStripTx(ctx, tx, same[sigOf(named[first])], key, strip, attr); err != nil {
 			return err
@@ -321,8 +331,8 @@ func noteNamedStripsTx(ctx context.Context, tx *sql.Tx, files []int64, named map
 	if _, err := tx.ExecContext(ctx, `DELETE FROM file_diagnostic WHERE `+where+` AND strip = ''`, args...); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE file_diagnostic SET detail = ? WHERE `+where+` AND strip <> ''`,
-		append([]any{owedStripDetail(key)}, args...)...)
+	_, err := tx.ExecContext(ctx, `UPDATE file_diagnostic SET writes = 0, detail = ? WHERE `+where+` AND strip <> ''`,
+		append([]any{owedDetail(key, false)}, args...)...)
 	return err
 }
 
@@ -410,17 +420,16 @@ func settleStripsTx(ctx context.Context, tx *sql.Tx, fileID int64, keys []string
 				return err
 			}
 		} else if slices.Contains(model.BookReleaseFields(), key) {
-			// The last note is a value's where one was given since the strip was owed.
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND detail = ?)`,
-				fileID, string(model.OriginEdit), string(model.DiagTagWriteOwed), key, owedDetail(key)).Scan(&held); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND writes = 1)`,
+				fileID, string(model.OriginEdit), string(model.DiagTagWriteOwed), key).Scan(&held); err != nil {
 				return err
 			}
 		}
 		q := `DELETE FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND ` + cond
 		args := []any{fileID, string(model.OriginEdit), string(model.DiagTagWriteOwed), key}
 		if held {
-			q = `UPDATE file_diagnostic SET strip = '', detail = ? WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND ` + cond
-			args = append([]any{owedDetail(key)}, args...)
+			q = `UPDATE file_diagnostic SET strip = '', writes = 1, detail = ? WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ? AND ` + cond
+			args = append([]any{owedDetail(key, true)}, args...)
 		}
 		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 			return err
@@ -451,7 +460,16 @@ func settleTagWriteOwedTx(ctx context.Context, tx *sql.Tx, fileID int64, fields 
 	if slices.Contains(fields, "date") {
 		fields = append(slices.Clone(fields), "year") // which the tag says too
 	}
+	// A track's own label goes in the same tag as its album's.
+	claimed, err := claimedTx(ctx, tx, fileID, fields)
+	if err != nil {
+		return err
+	}
+	fields = append(slices.Clone(fields), ownValueKeys(claimed)...)
 	if err := deleteOwedTx(ctx, tx, "file_id = ?", fileID, withOwedTwins(fields)); err != nil {
+		return err
+	}
+	if err := settleOwnByAlbumTx(ctx, tx, fileID, fields); err != nil {
 		return err
 	}
 	return overwrittenTx(ctx, tx, fileID, fields)
@@ -574,10 +592,10 @@ type scanSettle struct {
 // custom tag goes from this file when the file's values are the catalog's, and from
 // every file once the put replaced the catalog's values with the file's. An artist's id goes
 // once the file lists it and none taken back, and is owed by a file that comes to credit the
-// artist without it (settleArtistIDOwedTx). A value a track keeps for its album or its release
+// artist without it and could list it (settleArtistIDOwedTx). A value a track keeps for its album or its release
 // group goes once the file states the one they hold (statesEntityValueTx). An entity's sort and
 // an album's cover are never re-derived by a scan, so only the write-back that lands them pays
-// those; an item that moves off the entity drops them (dropLeftEntityOwedTx). A year or a date
+// those; an item that moves off the entity drops them (dropLeftAlbumOwedTx, settleArtistSortOwedTx). A year or a date
 // goes once the file says the one a write would leave it with (fileDateExpr), its original date
 // giving it included.
 func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s scanSettle) error {
@@ -587,7 +605,7 @@ func settleOwedByScanTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, s
 	}
 	artistIDs := slices.Contains(owed, model.OwedArtistMBID)
 	if !artistIDs {
-		if err := tx.QueryRowContext(ctx, "SELECT "+editedIDCredited, itemID).Scan(&artistIDs); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT "+editedIDCredited+" OR "+idRefused("?2"), itemID, fileID).Scan(&artistIDs); err != nil {
 			return err
 		}
 	}
@@ -810,7 +828,7 @@ func oweLockedEditsTx(ctx context.Context, tx *sql.Tx, fileID, itemID int64, boo
 // trackTagKeys and bookTagKeys are the tags a write-back puts an item's fields in where that is not
 // the field's own name. A test holds them to meta's.
 var (
-	trackTagKeys = map[string]string{"year": "RECORDINGDATE", "date": "RECORDINGDATE", "track_no": "TRACKNUMBER", "disc_no": "DISCNUMBER", "mbid": "MUSICBRAINZ_TRACKID", "explicit": "ITUNESADVISORY"}
+	trackTagKeys = map[string]string{"year": "RECORDINGDATE", "date": "RECORDINGDATE", "track_no": "TRACKNUMBER", "disc_no": "DISCNUMBER", "mbid": "MUSICBRAINZ_TRACKID", "explicit": "ITUNESADVISORY", "country": "RELEASECOUNTRY"}
 	bookTagKeys  = map[string]string{"title": "ALBUM", "title_sort": "ALBUMSORT", "author": "ALBUMARTIST", "author_sort": "ALBUMARTISTSORT",
 		"series": "GROUPING", "year": "RECORDINGDATE", "date": "RECORDINGDATE", "publisher": "LABEL", "mbid": "MUSICBRAINZ_ALBUMID"}
 )

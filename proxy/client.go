@@ -252,12 +252,12 @@ func (c *Client) Ping(ctx context.Context) error {
 // EditFields proxies a catalog field edit. A committed edit whose write-back
 // partially failed returns a non-nil result with the failed files; the transport
 // error stays nil, matching the local semantics where the catalog edit stands.
-func (c *Client) EditFields(ctx context.Context, itemPID model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force, album model.AlbumTarget) (*EditFieldsResult, error) {
+func (c *Client) EditFields(ctx context.Context, itemPID model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force, album model.AlbumTarget, artistIDs map[string]string) (*EditFieldsResult, error) {
 	var res EditFieldsResult
 	err := c.call(ctx, MethodEditFields, EditFieldsParams{
 		ItemPID: string(itemPID), Edits: edits, WriteBack: writeBack,
 		Source: string(attr.Source), Provider: attr.Provider, Lock: string(lock.Change), LockBy: lockHolder(lock.By), Force: force,
-		Album: NewAlbumTarget(album),
+		Album: NewAlbumTarget(album), ArtistIDs: artistIDs,
 	}, &res)
 	if err != nil {
 		return nil, err
@@ -268,14 +268,14 @@ func (c *Client) EditFields(ctx context.Context, itemPID model.PID, edits map[st
 // EditManyFields proxies a multi-item catalog field edit. The catalog batch is
 // atomic; per-item write-back failures come back in the result rather than as a
 // transport error, matching the local semantics.
-func (c *Client) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force, skipLocked bool, album model.AlbumTarget) (*EditManyFieldsResult, error) {
+func (c *Client) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force, skipLocked bool, album model.AlbumTarget, artistIDs map[string]string) (*EditManyFieldsResult, error) {
 	pids := make([]string, len(itemPIDs))
 	for i, p := range itemPIDs {
 		pids[i] = string(p)
 	}
 	var res EditManyFieldsResult
 	err := c.call(ctx, MethodEditManyFields, EditManyFieldsParams{
-		ItemPIDs: pids, Edits: edits, WriteBack: writeBack, Album: NewAlbumTarget(album),
+		ItemPIDs: pids, Edits: edits, WriteBack: writeBack, Album: NewAlbumTarget(album), ArtistIDs: artistIDs,
 		Source: string(attr.Source), Provider: attr.Provider,
 		Lock: string(lock.Change), LockBy: lockHolder(lock.By), Force: force, SkipLocked: skipLocked,
 	}, &res)
@@ -443,12 +443,12 @@ func (c *Client) SetTags(ctx context.Context, itemPID model.PID, edits []model.T
 // EditEntity proxies a curation edit to one shared entity (artist/release_group/
 // album). A committed edit whose member-file fan-out partially failed returns the failed
 // files in the result; the transport error stays nil, matching edit_fields.
-func (c *Client) EditEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force) (*EditEntityResult, error) {
+func (c *Client) EditEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force, foundIDs bool) (*EditEntityResult, error) {
 	var res EditEntityResult
 	err := c.call(ctx, MethodEditEntity, EditEntityParams{
 		EntityType: string(entityType), EntityPID: string(entityPID), Edits: edits,
 		Source: string(attr.Source), Provider: attr.Provider,
-		Lock: string(lock.Change), LockBy: lockHolder(lock.By), Force: force, WriteBack: writeBack,
+		Lock: string(lock.Change), LockBy: lockHolder(lock.By), Force: force, WriteBack: writeBack, FoundIDs: foundIDs,
 	}, &res)
 	if err != nil {
 		return nil, err
@@ -481,6 +481,19 @@ func (c *Client) Detach(ctx context.Context, itemPID model.PID, writeBack bool) 
 	var res DetachResult
 	err := c.call(ctx, MethodDetach, DetachParams{ItemPID: string(itemPID), WriteBack: writeBack}, &res)
 	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// PayOwed proxies writing what the files of items owe. What could not be written is in the result.
+func (c *Client) PayOwed(ctx context.Context, itemPIDs []model.PID) (*PayOwedResult, error) {
+	pids := make([]string, len(itemPIDs))
+	for i, p := range itemPIDs {
+		pids[i] = string(p)
+	}
+	var res PayOwedResult
+	if err := c.call(ctx, MethodPayOwed, PayOwedParams{ItemPIDs: pids}, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil

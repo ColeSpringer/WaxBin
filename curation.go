@@ -280,15 +280,22 @@ func (l *Library) writeBackPicture(ctx context.Context, op string, refPID model.
 	if len(files) == 0 {
 		return nil
 	}
-	wbErr := &WriteBackError{ItemPID: refPID, Edits: edits}
-	if err := l.writeBackFiles(ctx, op, model.OriginEdit, files, wbErr, nil, []string{owed},
-		func(w *meta.Writer, f *model.File) (fileWrite, error) {
-			res, err := w.ApplyPicture(ctx, string(f.Path), pedit)
-			return fileWrite{res: res, picture: true}, err
-		}); err != nil {
+	wbErr, err := l.embedPicture(ctx, op, refPID, files, pedit.Data, []string{owed})
+	if err != nil {
 		return err
 	}
+	wbErr.Edits = edits
 	return wbErr.result()
+}
+
+// embedPicture puts cover in files as their front, or takes that out where it is empty, which pays owed.
+func (l *Library) embedPicture(ctx context.Context, op string, refPID model.PID, files []model.ItemFileRef, cover []byte, owed []string) (*WriteBackError, error) {
+	wbErr := &WriteBackError{ItemPID: refPID}
+	return wbErr, l.writeBackFiles(ctx, op, model.OriginEdit, files, wbErr, nil, owed,
+		func(w *meta.Writer, f *model.File) (fileWrite, error) {
+			res, err := w.ApplyPicture(ctx, string(f.Path), meta.PictureEdit{Clear: len(cover) == 0, Data: cover})
+			return fileWrite{res: res, picture: true}, err
+		})
 }
 
 // artEditDesc is the WriteBackError.Edits record for a cover write-back (art has no
@@ -380,25 +387,34 @@ func (l *Library) SetItemTags(ctx context.Context, itemPID model.PID, edits []mo
 		return res, err
 	}
 	writes := make([]meta.TagEdit, len(stored))
-	settles := make([]string, len(stored))
 	for i, t := range stored {
 		writes[i] = meta.TagEdit{Key: t.Key, Values: model.CleanTagValues(edits[i].Values)}
-		settles[i] = model.TagLockField(t.Key)
 	}
-	err = l.writeBackItem(ctx, op, itemPID, settles, func(w *meta.Writer, f *model.File) (fileWrite, error) {
+	settles, apply := customTagWrite(ctx, writes, &res.Written)
+	err = l.writeBackItemFiles(ctx, op, itemPID, settles, apply)
+	return res, err
+}
+
+// customTagWrite is the write of custom tags in one file, which counts in written the files it changed,
+// and the owed fields it pays.
+func customTagWrite(ctx context.Context, writes []meta.TagEdit, written *int) ([]string, fileApply) {
+	settles := make([]string, len(writes))
+	for i, w := range writes {
+		settles[i] = model.TagLockField(w.Key)
+	}
+	return settles, func(w *meta.Writer, f *model.File) (fileWrite, error) {
 		wr, err := w.ApplyCustomTags(ctx, string(f.Path), writes)
 		if err != nil {
 			return fileWrite{}, err
 		}
 		if wr.Changed {
-			res.Written++
+			*written++
 		}
 		if len(wr.Refused) == 0 {
 			return fileWrite{res: &wr.WriteResult}, nil
 		}
 		return refusedKeys(wr, writes), nil
-	})
-	return res, err
+	}
 }
 
 // refusedKeys is the write-back outcome of a file that refused some of writes: the rewrite,

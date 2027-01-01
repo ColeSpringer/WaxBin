@@ -154,6 +154,12 @@ type itemView struct {
 	// or a day), each absent when nothing says.
 	Media        string `json:"media,omitempty"`
 	OriginalDate string `json:"originalDate,omitempty"`
+	// What the track says of its edition, which can differ from its album's. A label or a catalog
+	// number lists every one, joined with "; ".
+	Label         string `json:"label,omitempty"`
+	CatalogNumber string `json:"catalogNumber,omitempty"`
+	Barcode       string `json:"barcode,omitempty"`
+	Country       string `json:"country,omitempty"`
 	// Advisory is what the track or the episode says of itself, "explicit" or "clean", absent
 	// where it says neither, and explicit is true for the first.
 	Advisory string `json:"advisory,omitempty"`
@@ -224,6 +230,7 @@ func toItemView(v *model.ItemView) itemView {
 		ArtistMBID:       v.ArtistMBID, AlbumArtistMBID: v.AlbumArtistMBID,
 		TitleSort: v.TitleSort, ArtistSort: v.ArtistSort, AlbumSort: v.AlbumSort, AlbumArtistSort: v.AlbumArtistSort,
 		Composer: v.Composer, ComposerSort: v.ComposerSort, BPM: v.BPM, Media: v.Media, OriginalDate: v.OriginalDate,
+		Label: v.Label, CatalogNumber: v.CatalogNumber, Barcode: v.Barcode, Country: v.Country,
 		Advisory: string(v.Advisory), Explicit: v.Explicit, PodcastExplicit: v.PodcastExplicit,
 		Season: v.Season, PubDateNS: v.PubDateNS, PubDatePrecision: string(v.PubDatePrecision), Source: string(v.Source),
 		DurationMS: v.DurationMS, CreatedAt: v.CreatedAt, Codec: v.Codec, Container: v.Container,

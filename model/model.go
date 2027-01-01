@@ -547,6 +547,10 @@ type ItemView struct {
 	// Media is the medium the track is on ("CD", "DVD"), "" for one that states none. An
 	// album has its tracks' (read.EntityInfo.Media).
 	Media string
+	// Label, CatalogNumber, Barcode and Country are what the track's own file, or an edit of the
+	// track, says of the edition. They can differ from its album's (read.EntityInfo), which is what
+	// most of its tracks say. Label and CatalogNumber hold each value, joined with "; ".
+	Label, CatalogNumber, Barcode, Country string
 	// OriginalDate is when the track's release group first came out, a year, a month or a
 	// day, "" where nothing says: a remaster's Year is its own. The original_date query
 	// field has the item's year stand in for one that is missing.

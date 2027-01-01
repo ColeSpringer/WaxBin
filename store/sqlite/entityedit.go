@@ -141,8 +141,10 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 	}
 	sort.Strings(fields)
 	norm := make(map[string]string, len(edits))
+	sent := map[string]sentValue{}
 	for _, f := range fields {
 		v := strings.TrimSpace(edits[f])
+		was := v
 		switch f {
 		case "mbid":
 			if err := validateMBIDField(v, op); err != nil {
@@ -160,19 +162,16 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 			// fields, so the stored column, the curation row, and the fanned tag all
 			// carry the canonical digits.
 			nv, ok := model.NormalizeBarcode(v)
-			if !ok {
-				return nil, waxerr.New(waxerr.CodeInvalid, op, "invalid barcode value: "+v)
+			if sent[f] = (sentValue{value: was}); !ok {
+				sent[f] = sentValue{was, waxerr.New(waxerr.CodeInvalid, op, "invalid barcode value: "+v)}
 			}
 			v = nv
 		case "country":
-			// Stricter than the column, which holds whatever a tag said. The message names
-			// the accepted shape because `entity info` shows values this refuses. It does
-			// not promise the code exists: validating that would need the whole ISO table,
-			// and a code no release carries decides nothing anyway (see countryAffirmed).
+			// Stricter than the column, which holds whatever a tag said, so the message names
+			// the accepted shape. A code no release carries decides nothing (see countryAffirmed).
 			nv, ok := model.NormalizeCountry(v)
-			if !ok {
-				return nil, waxerr.New(waxerr.CodeInvalid, op,
-					"invalid country value: "+v+" (want one two-letter code, e.g. GB, an alpha-3 or UK alias, or XW/XE)")
+			if sent[f] = (sentValue{value: was}); !ok {
+				sent[f] = sentValue{was, waxerr.New(waxerr.CodeInvalid, op, "invalid country value: "+v+wantCountry)}
 			}
 			v = nv
 		case "label", "catalog_number", "media":
@@ -196,6 +195,20 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
+		// A value the files state in a form of their own is the one the album has, sent back.
+		if len(sent) > 0 {
+			held, err := entityPriorValuesTx(ctx, tx, entityType, table, entityID, slices.Sorted(maps.Keys(sent)))
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			for _, f := range fields {
+				if s, ok := sent[f]; ok && s.value == held[f] {
+					norm[f] = s.value
+				} else if s.invalid != nil {
+					return s.invalid
+				}
+			}
+		}
 		for _, f := range fields {
 			standing, err := entityFieldLockTx(ctx, tx, string(entityType), entityID, f)
 			if err != nil {
@@ -216,6 +229,7 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 				fields = slices.DeleteFunc(fields, func(f string) bool { return f == "mbid" })
 			}
 		}
+		rep.Values = maps.Clone(norm)
 		// Reject an MBID already held by another entity of this type. Enrichment treats an
 		// entity MBID as unique (relation resolution reads a single artist by mbid;
 		// setReleaseGroupMBIDTx refuses to set a duplicate), so a user edit must not
@@ -507,7 +521,8 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 //
 // Without a lock, a value that is the one the entity has is no edit of it: it goes on being its
 // files' or the pass's, or an earlier edit's, and one that is what the files state is left to
-// them. One cleared is what they state again. The files then owe what was given (settleOwedValuesTx),
+// them. One cleared is what they state again. The tracks that said in rows of their own what the album
+// did, or all of them the same, go along with it (takeOwnAlongTx). The files then owe what was given (settleOwedValuesTx),
 // a copy, whose tags the catalog does not keep, any value that moved.
 func editStatedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table string, id int64, fields []string, now map[string]string, attr model.Attribution, lock model.LockWrite, at int64) error {
 	read := statedAlbums
@@ -524,7 +539,9 @@ func editStatedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table s
 			continue
 		}
 		value, keep := now[f.name], true
-		switch locks := lock.Change == model.LockOn || lock.Change == model.LockUnchanged && f.row.locked; {
+		asked := value
+		locks := lock.Change == model.LockOn || lock.Change == model.LockUnchanged && f.row.locked
+		switch {
 		case locks:
 		case value == "":
 			if value = f.said; f.aside && f.row.has {
@@ -535,6 +552,21 @@ func editStatedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table s
 			continue
 		case value == f.said:
 			keep = false
+		}
+		// A clear gives the songs nothing in place of what they say (LetSongsGo).
+		if (asked != "" || locks) && value != f.held && slices.Contains(writtenValueFields, f.name) {
+			said := []string{f.held}
+			// Under a lock the album can hold another than the one its songs were all given.
+			if f.songs != nil && *f.songs != f.held {
+				said = append(said, *f.songs)
+			}
+			for _, was := range said {
+				took, err := takeOwnAlongTx(ctx, tx, id, f.name, was, value)
+				if err != nil {
+					return err
+				}
+				keep = keep || took // their files owe it
+			}
 		}
 		if value != f.held {
 			if err := applyEntityFieldTx(ctx, tx, et, table, id, f.name, value); err != nil {
@@ -567,8 +599,10 @@ func editStatedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, table s
 	if err != nil {
 		return err
 	}
-	if err := noteOwedTx(ctx, tx, copies, slices.DeleteFunc(given, func(k string) bool { return !slices.Contains(moved, k) }), attr); err != nil {
-		return err
+	for _, key := range slices.DeleteFunc(given, func(k string) bool { return !slices.Contains(moved, k) }) {
+		if err := noteOwedCopiesTx(ctx, tx, et, copies, strings.TrimPrefix(key, string(et)+"."), attr); err != nil {
+			return err
+		}
 	}
 	return settleOwedValuesTx(ctx, tx, et, []int64{id})
 }
@@ -1154,6 +1188,9 @@ func (s *Store) LockEntityFields(ctx context.Context, entityType model.MergeEnti
 	return s.changeEntityLocks(ctx, entityType, entityPID, fields, op, func(tx *sql.Tx, table string, entityID int64, field string, now int64) (bool, error) {
 		changed, err := entityFieldKey(string(entityType), entityID, field).lockTx(ctx, tx, model.SourceTag, by, now)
 		if err == nil && changed && field == "mbid" {
+			if entityType == model.MergeArtist {
+				return true, artistIDSettledTx(ctx, tx, entityID)
+			}
 			return true, settleValuesOfTx(ctx, tx, entityType, entityID)
 		}
 		sp, ok := spellingFor(entityType)
@@ -1184,6 +1221,10 @@ func (s *Store) UnlockEntityFields(ctx context.Context, entityType model.MergeEn
 		switch {
 		case field == "sort":
 			return true, refreshEntitySortKeyTx(ctx, tx, entityType, entityID)
+		case field == "mbid" && entityType == model.MergeArtist:
+			if err := artistIDSettledTx(ctx, tx, entityID); err != nil {
+				return false, err
+			}
 		case field == "mbid" || fromFiles(entityType, field):
 			if err := settleValuesOfTx(ctx, tx, entityType, entityID); err != nil {
 				return false, err

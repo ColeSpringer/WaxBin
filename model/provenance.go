@@ -273,7 +273,14 @@ var MetadataFields = map[string]bool{
 	"mbid":          true,
 	"compilation":   true,
 	"media":         true,
-	"explicit":      true, // a track's advisory (ParseAdvisory), and an episode's yes or no
+	// What a track's own file says of the album's edition, and how it spells its two artists.
+	"label":             true,
+	"barcode":           true,
+	"catalog_number":    true,
+	"country":           true,
+	"artist_sort":       true,
+	"album_artist_sort": true,
+	"explicit":          true, // a track's advisory (ParseAdvisory), and an episode's yes or no
 	// Audiobook fields.
 	"author":      true,
 	"author_sort": true,
@@ -402,20 +409,30 @@ func ParseBoolValue(s string) (val, ok bool) {
 
 // BatchEditResult reports the outcome of a multi-item field edit: the items whose
 // edit applied and, in skip-locked mode, the items skipped because a target field was
-// locked. The two lists are disjoint and preserve input order.
+// locked. The two lists are disjoint and preserve input order. KeptIDs names each artist the edit
+// gave an id that did not take it.
 type BatchEditResult struct {
 	Edited  []PID
 	Skipped []PID
+	KeptIDs []KeptArtistID
 }
 
 // ItemFieldEdit pairs one item with its own field-edit map, for the per-item-map
 // batch edit (EditItemsFields): each item in the batch gets different values,
 // where EditManyFields applies one map to every item. Album says which album a track goes on
 // with the edit, and an entry that names one, or none, needs no fields.
+//
+// ArtistIDs gives MusicBrainz ids by name to artists the item credits once the edit is made, as its
+// artist, its album artist or a book's author. An entry with ids needs no fields either. Each lands on the
+// artist as a lookup's would: one that an edit gave, a lock or the artist's files have in place stays. With a
+// write-back the item's own files take the ids of everybody they credit, where each has one that counts,
+// and no other file is written or owes them. They are kept for those files until they are in, so a later
+// write of the names, a payment of what the files owe included (Library.PayOwed), brings them along.
 type ItemFieldEdit struct {
-	ItemPID PID
-	Fields  map[string]string
-	Album   AlbumTarget
+	ItemPID   PID
+	Fields    map[string]string
+	Album     AlbumTarget
+	ArtistIDs map[string]string
 }
 
 // AlbumTarget is the album an item edit files a track on. The zero value leaves that to the

@@ -155,6 +155,8 @@ type EntityEditReport struct {
 	// IDKept says the edit left alone an mbid it was given: the guessed one an album has, sent
 	// without a lock beside other fields.
 	IDKept bool
+	// Values are the edit's fields as the catalog took them, less an mbid left alone.
+	Values map[string]string
 }
 
 // EntityRenamable reports whether an entity type can be renamed, which means it has

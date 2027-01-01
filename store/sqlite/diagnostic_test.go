@@ -3,6 +3,7 @@ package sqlite_test
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -395,7 +396,7 @@ func TestFileDiagnosticsPaging(t *testing.T) {
 		t.Fatalf("paged rows = %d, want %d", len(paged), len(all))
 	}
 	for i := range all {
-		if paged[i] != all[i] {
+		if !reflect.DeepEqual(paged[i], all[i]) {
 			t.Errorf("row %d differs across paging: %+v vs %+v", i, paged[i], all[i])
 		}
 	}
@@ -405,7 +406,7 @@ func TestFileDiagnosticsPaging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("offset-only: %v", err)
 	}
-	if len(tail) != len(all)-2 || tail[0] != all[2] {
+	if len(tail) != len(all)-2 || !reflect.DeepEqual(tail[0], all[2]) {
 		t.Errorf("offset-only tail = %d rows starting %+v, want %d starting %+v",
 			len(tail), tail[0], len(all)-2, all[2])
 	}

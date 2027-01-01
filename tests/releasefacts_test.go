@@ -939,8 +939,8 @@ func TestADetachTakesTheValuesOff(t *testing.T) {
 	if err := lib.EditFields(ctx, song, map[string]string{"album": "Bootleg"}, waxbin.EditOptions{Lock: model.LockOn}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lib.Detach(ctx, song, waxbin.DetachOptions{}); waxerr.ReasonOf(err) != model.ReasonDetachNoID {
-		t.Errorf("a detach without write-back: %v, want it refused for having no id", err)
+	if _, err := lib.Detach(ctx, song, waxbin.DetachOptions{}); waxerr.ReasonOf(err) != model.ReasonDetachNoID || !strings.Contains(err.Error(), "pay what it owes") {
+		t.Errorf("a detach without write-back: %v, want it refused for having no id and pointing at the payment", err)
 	}
 	wantTags(t, ctx, "before the detach", "Harvest|SHVL 804||GB|", paths[0])
 	if rep, err := lib.Detach(ctx, song, waxbin.DetachOptions{WriteBack: true}); err != nil || rep.OldAlbumPID != "" || rep.ValuesOwed != 0 {

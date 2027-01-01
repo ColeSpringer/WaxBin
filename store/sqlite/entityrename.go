@@ -296,7 +296,7 @@ func oneArtistName(name, credit string, split func(string) []string, op string) 
 
 // entityMemberPIDsTx lists every item the entity is made of, in id order. For an album
 // that is its tracks; for a release group, the tracks of all its albums; for an artist,
-// the tracks it is the primary artist of, the ones EntityMemberFiles fans an edit onto.
+// the ones that take its sort, which EntityMemberFiles fans an edit onto.
 func entityMemberPIDsTx(ctx context.Context, tx *sql.Tx, entityType model.MergeEntity, entityID int64, op string) ([]model.PID, error) {
 	q := `SELECT pi.pid FROM track t JOIN playable_item pi ON pi.id = t.item_id
 		WHERE t.album_id = ? ORDER BY t.item_id`
@@ -307,8 +307,8 @@ func entityMemberPIDsTx(ctx context.Context, tx *sql.Tx, entityType model.MergeE
 			JOIN playable_item pi ON pi.id = t.item_id
 			WHERE al.release_group_id = ? ORDER BY t.item_id`
 	case model.MergeArtist:
-		q = `SELECT pi.pid FROM track t JOIN playable_item pi ON pi.id = t.item_id
-			WHERE t.artist_id = ? ORDER BY t.item_id`
+		q = `SELECT pi.pid FROM ` + spelledTracks + ` JOIN playable_item pi ON pi.id = t.item_id
+			WHERE e.id = ?1 ORDER BY t.item_id`
 	}
 	rows, err := tx.QueryContext(ctx, q, entityID)
 	if err != nil {

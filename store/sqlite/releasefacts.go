@@ -280,7 +280,8 @@ func entityMovedTx(ctx context.Context, tx *sql.Tx, table string, id int64) erro
 
 // oweStripsTx owes the files of the tracks a query part picks (t the track, jf an edge of its, f the
 // file) the strip of each value a tag write put in them by another release than now, the one their
-// album is ("" for none). A file that states another by now keeps it. A copy's tags are not in the catalog, and a strip takes
+// album is ("" for none). A file that states another by now keeps it, as one does whose track was
+// given the value or locked to it. A copy's tags are not in the catalog, and a strip takes
 // nothing off that is not there.
 func oweStripsTx(ctx context.Context, tx *sql.Tx, from string, args []any, now string, attr model.Attribution) error {
 	type owed struct{ key, strip string }
@@ -288,7 +289,9 @@ func oweStripsTx(ctx context.Context, tx *sql.Tx, from string, args []any, now s
 	err := queryEach(ctx, tx, `SELECT f.id, fv.field, fv.value, jf.role = 'alternate',
 			CASE fv.field WHEN 'album.label' THEN t.label WHEN 'album.barcode' THEN t.barcode WHEN 'album.catalog_number' THEN t.catalog_number ELSE t.country END
 		FROM `+from+` JOIN file_release_value fv ON fv.file_id = f.id AND fv.release_mbid NOT IN ('', ?) AND fv.field IN (`+quotedList(albumValueKeys)+`)
-		WHERE NOT `+fileSharedOrVirtualExpr+` ORDER BY f.id`, append(args, normMBID(now)), func(scan func(...any) error) error {
+		WHERE NOT `+fileSharedOrVirtualExpr+`
+			AND NOT EXISTS (SELECT 1 FROM field_provenance ow WHERE ow.item_id = t.item_id AND 'album.' || ow.field = fv.field)
+		ORDER BY f.id`, append(args, normMBID(now)), func(scan func(...any) error) error {
 		var file int64
 		var key, value, stated string
 		var unread bool
@@ -297,7 +300,7 @@ func oweStripsTx(ctx context.Context, tx *sql.Tx, from string, args []any, now s
 		}
 		field := strings.TrimPrefix(key, "album.")
 		if strip := statedValues(field, value); unread || withoutStrip(field, stated, strip) != stated {
-			o := owed{key, formatOwedStrip(model.OwedStrip{IDs: strip})}
+			o := owed{key, formatOwedStrip(model.OwedStrip{Values: strip})}
 			files[o] = append(files[o], file)
 		}
 		return nil
@@ -451,7 +454,7 @@ func valueStripsTx(ctx context.Context, q queryer, albums []int64) ([]valueStrip
 		if err := scan(&v.album, &v.item, &v.file, &key, &v.copied, &v.stated, &strip); err != nil {
 			return err
 		}
-		v.field, v.values = strings.TrimPrefix(key, "album."), parseOwedStrip(strip).IDs
+		v.field, v.values = strings.TrimPrefix(key, "album."), parseOwedStrip(strip).Values
 		if v.copied {
 			v.stated = ""
 		}
@@ -492,7 +495,7 @@ func settleValueStripsTx(ctx context.Context, tx *sql.Tx, albums []int64) error 
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE file_diagnostic SET strip = ? WHERE file_id = ? AND origin = ? AND code = ? AND tag_key = ?",
-			formatOwedStrip(model.OwedStrip{IDs: left}), s.file, string(model.OriginEdit), string(model.DiagTagWriteOwed), key[0]); err != nil {
+			formatOwedStrip(model.OwedStrip{Values: left}), s.file, string(model.OriginEdit), string(model.DiagTagWriteOwed), key[0]); err != nil {
 			return err
 		}
 	}
@@ -529,7 +532,7 @@ func dropBookFactsTx(ctx context.Context, tx *sql.Tx, itemID int64, b *model.Boo
 		if read != nil && bookFieldValue(f, *read) != "" && (retagged || !slices.Contains(files, fileID)) {
 			continue
 		}
-		if err := noteOwedStripTx(ctx, tx, files, f, model.OwedStrip{IDs: []string{value}}, model.Attribution{Source: model.SourceUser}); err != nil {
+		if err := noteOwedStripTx(ctx, tx, files, f, model.OwedStrip{Values: []string{value}}, model.Attribution{Source: model.SourceUser}); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM field_provenance WHERE item_id = ? AND field = ?", itemID, f); err != nil {
@@ -591,7 +594,7 @@ func settlePartValuesTx(ctx context.Context, tx *sql.Tx, itemID, fileID int64, b
 			if !strings.EqualFold(value, bookFieldValue(field, *b)) {
 				continue
 			}
-			if err := noteOwedStripTx(ctx, tx, []int64{fileID}, field, model.OwedStrip{IDs: []string{value}}, model.Attribution{Source: model.SourceUser}); err != nil {
+			if err := noteOwedStripTx(ctx, tx, []int64{fileID}, field, model.OwedStrip{Values: []string{value}}, model.Attribution{Source: model.SourceUser}); err != nil {
 				return err
 			}
 		}

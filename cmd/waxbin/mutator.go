@@ -39,7 +39,7 @@ func (m *mutator) Close() error {
 
 func (m *mutator) EditFields(ctx context.Context, pid model.PID, edits map[string]string, opts waxbin.EditOptions) error {
 	if m.px != nil {
-		res, err := m.px.EditFields(ctx, pid, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.Album)
+		res, err := m.px.EditFields(ctx, pid, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.Album, opts.ArtistIDs)
 		if err != nil {
 			return err
 		}
@@ -50,11 +50,11 @@ func (m *mutator) EditFields(ctx context.Context, pid model.PID, edits map[strin
 
 func (m *mutator) EditManyFields(ctx context.Context, pids []model.PID, edits map[string]string, opts waxbin.EditOptions) (*waxbin.BatchEditResult, error) {
 	if m.px != nil {
-		res, err := m.px.EditManyFields(ctx, pids, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked, opts.Album)
+		res, err := m.px.EditManyFields(ctx, pids, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked, opts.Album, opts.ArtistIDs)
 		if err != nil {
 			return nil, err
 		}
-		out := &waxbin.BatchEditResult{Edited: toPIDs(res.Edited), Skipped: toPIDs(res.Skipped)}
+		out := &waxbin.BatchEditResult{Edited: toPIDs(res.Edited), Skipped: toPIDs(res.Skipped), KeptIDs: proxy.KeptArtistIDs(res.KeptIDs)}
 		out.WriteBackErrors = writeBackErrs(res.WriteBackFailures, func(string) map[string]string { return edits })
 		return out, nil
 	}
@@ -69,14 +69,17 @@ func (m *mutator) EditItemsFields(ctx context.Context, edits []model.ItemFieldEd
 			if !e.Album.Named() {
 				e.Album = opts.Album
 			}
-			items[i] = proxy.ItemFieldsEdit{ItemPID: string(e.ItemPID), Fields: e.Fields, Album: proxy.NewAlbumTarget(e.Album)}
+			if len(e.ArtistIDs) == 0 {
+				e.ArtistIDs = opts.ArtistIDs
+			}
+			items[i] = proxy.ItemFieldsEdit{ItemPID: string(e.ItemPID), Fields: e.Fields, Album: proxy.NewAlbumTarget(e.Album), ArtistIDs: e.ArtistIDs}
 			fieldsByPID[string(e.ItemPID)] = e.Fields
 		}
 		res, err := m.px.EditBatch(ctx, items, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.SkipLocked)
 		if err != nil {
 			return nil, err
 		}
-		out := &waxbin.BatchEditResult{Edited: toPIDs(res.Edited), Skipped: toPIDs(res.Skipped)}
+		out := &waxbin.BatchEditResult{Edited: toPIDs(res.Edited), Skipped: toPIDs(res.Skipped), KeptIDs: proxy.KeptArtistIDs(res.KeptIDs)}
 		out.WriteBackErrors = writeBackErrs(res.WriteBackFailures, func(pid string) map[string]string {
 			return fieldsByPID[pid]
 		})
@@ -246,7 +249,7 @@ func (m *mutator) SetArtPlaceholder(ctx context.Context, hash string, on bool) (
 
 func (m *mutator) EditEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, edits map[string]string, opts waxbin.EntityEditOptions) (*model.EntityEditReport, error) {
 	if m.px != nil {
-		res, err := m.px.EditEntity(ctx, entityType, entityPID, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force)
+		res, err := m.px.EditEntity(ctx, entityType, entityPID, edits, opts.WriteBack, opts.Attribution(), opts.Lock.By(opts.LockBy), opts.Force, opts.FoundIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -291,6 +294,24 @@ func (m *mutator) Detach(ctx context.Context, itemPID model.PID, opts waxbin.Det
 		return rep, writeBackErr(itemPID, nil, res.WriteBackFailures)
 	}
 	return m.lib.Detach(ctx, itemPID, opts)
+}
+
+func (m *mutator) PayOwed(ctx context.Context, items []model.PID) (*waxbin.PayReport, error) {
+	if m.px == nil {
+		return m.lib.PayOwed(ctx, items)
+	}
+	res, err := m.px.PayOwed(ctx, items)
+	if err != nil {
+		return nil, err
+	}
+	rep := &waxbin.PayReport{Files: make([]waxbin.PaidFile, len(res.Files))}
+	for i, f := range res.Files {
+		rep.Files[i] = waxbin.PaidFile{FilePID: model.PID(f.FilePID), Path: f.Path, Paid: f.Paid}
+		for _, u := range f.Unpaid {
+			rep.Files[i].Unpaid = append(rep.Files[i].Unpaid, waxbin.UnpaidKey{Key: u.Key, Lost: u.Lost, Reason: u.Reason, Code: waxerr.Reason(u.Code)})
+		}
+	}
+	return rep, nil
 }
 
 func (m *mutator) SetAcquisition(ctx context.Context, itemPID model.PID, in model.AcquisitionInput, opts waxbin.AcquisitionEditOptions) error {
@@ -732,7 +753,7 @@ func writeBackErrs(failures map[string][]proxy.WriteBackFailure,
 func fromProxyFailures(failures []proxy.WriteBackFailure) []waxbin.WriteBackFailure {
 	out := make([]waxbin.WriteBackFailure, len(failures))
 	for i, f := range failures {
-		out[i] = waxbin.WriteBackFailure{FilePID: model.PID(f.FilePID), Path: f.Path, Key: f.Key, Lost: f.Lost, Reason: f.Reason}
+		out[i] = waxbin.WriteBackFailure{FilePID: model.PID(f.FilePID), Path: f.Path, Key: f.Key, Lost: f.Lost, Reason: f.Reason, Code: waxerr.Reason(f.Code)}
 	}
 	return out
 }

@@ -164,7 +164,7 @@ func TestAnIDThatStayedIsKeptForTheNameItLeft(t *testing.T) {
 }
 
 // TestCreditArtists: a name comes back as the artist it files under, with every name that
-// artist goes by, the id it holds and whether a person chose it. A name another artist answers
+// artist goes by, the id it holds and whether an edit or a lock has it count. A name another artist answers
 // to is not its.
 func TestCreditArtists(t *testing.T) {
 	t.Parallel()
@@ -198,7 +198,7 @@ func TestCreditArtists(t *testing.T) {
 	want := []model.CreditArtist{
 		{Name: "the x", Keys: []string{"the x", "x"}, MBID: alphaID, Given: true},
 		{Name: "Omega", Keys: []string{"alpha", "omega"}},
-		{Name: "Beta", Keys: []string{"beta"}, MBID: betaID},
+		{Name: "Beta", Keys: []string{"beta"}, MBID: betaID, Found: true},
 		{Name: "Gamma", Keys: []string{"gamma"}, Given: true},
 		{Name: "Delta", Keys: []string{"delta"}, MBID: gammaID, Given: true},
 		{Name: "Nobody"},
@@ -230,7 +230,7 @@ func TestCreditArtists(t *testing.T) {
 	if _, err := st.RenameEntity(ctx, model.MergeArtist, pid("Beta"), map[string]string{"name": "Beth"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
-	names[2], want[2] = "Beth", model.CreditArtist{Name: "Beth", Keys: []string{"beta", "beth"}, MBID: betaID}
+	names[2], want[2] = "Beth", model.CreditArtist{Name: "Beth", Keys: []string{"beta", "beth"}, MBID: betaID, Found: true}
 	check("with Beta renamed")
 	song := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'Beta4'"))
 	if err := st.EditItemFields(ctx, song, map[string]string{"artist": "Psi"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
@@ -626,7 +626,7 @@ func TestAnOwedArtistIDNamesWhoSetIt(t *testing.T) {
 		}
 	}
 	set("Alpha", alphaID, service)
-	both := xTrack("Alpha feat. Beta", "Two", "2")
+	both := xTrack("Alpha", "Two", "2")
 	putTrack(t, st, lib.ID, both)
 	var seen []int
 	want := func(step string, want model.Attribution) {
@@ -643,9 +643,15 @@ func TestAnOwedArtistIDNamesWhoSetIt(t *testing.T) {
 		seen = append(seen, at)
 	}
 	want("with a new song", service)
+	putTrack(t, st, lib.ID, xTrack("Beta", "Three", "3"))
+	both.artist, both.content = "Alpha feat. Beta", "retagged"
+	putTrack(t, st, lib.ID, both)
+	if got := owedArtistIDs(t, st)[both.path]; got != "" {
+		t.Errorf("with a guest who has no id: owed %q, want nothing of a list no write could make", got)
+	}
 	set("Beta", betaID, userAttr)
 	want("with the guest's by hand", userAttr)
-	both.content = "retagged"
+	both.content = "retagged again"
 	putTrack(t, st, lib.ID, both)
 	want("read again", userAttr)
 	set("Alpha", gammaID, service)

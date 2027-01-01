@@ -479,6 +479,37 @@ type FactsReport struct {
 	Filled, Malformed []string
 }
 
+// ArtistIDReport is what came of a MusicBrainz id given to an artist as a match
+// (Library.ApplyArtistID). MBID is the id the artist holds now, and Landed says it is a new one. Kept
+// says what had another id, or none, stay in place of the one given.
+type ArtistIDReport struct {
+	MBID   string
+	Landed bool
+	Kept   ArtistIDKept
+}
+
+// ArtistIDKept is why an artist did not take an id they were given.
+type ArtistIDKept string
+
+const (
+	ArtistIDLocked  ArtistIDKept = "locked" // somebody locked the field
+	ArtistIDEdited  ArtistIDKept = "edited" // an edit gave the artist the one they have
+	ArtistIDInFiles ArtistIDKept = "files"  // their files state the one they have
+	ArtistIDGiven   ArtistIDKept = "given"  // the same edit gave them another first
+)
+
+// KeptArtistID is an artist who did not take the id an edit gave them by name
+// (ItemFieldEdit.ArtistIDs): the name and the id as given, the id the artist has in the catalog, "" for
+// none, and why it stayed. With a write-back the edited item's own files list the one given all the same,
+// unless an edit or a lock settled the artist's: two artists of one name are one in the catalog.
+type KeptArtistID struct {
+	Name      string
+	ArtistPID PID
+	Given     string
+	MBID      string
+	Kept      ArtistIDKept
+}
+
 // AlbumArtBackfill is the art one album-art backfill pass gathered, the album twin of
 // ArtistArtBackfill. It is keyed on the album's printed identifiers rather than on a
 // name, because the releases of one group share a title and the wrong edition's picture

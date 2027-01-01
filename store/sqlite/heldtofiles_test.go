@@ -3,8 +3,11 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/colespringer/waxbin/model"
@@ -478,4 +481,204 @@ func TestAFileOwesALockedEditARetagContradicts(t *testing.T) {
 	book.content, book.preserveLocks = "b1", true
 	putBook(t, st, lib.ID, book)
 	owes("a book read without its narrator", bres.FilePID, "narrator")
+}
+
+// TestASongsOwnLabelIsNotOwedTheAlbums: a song somebody gave a label of its own is asked for nothing of
+// what its album is given, whether by an edit, a merge or a pass, and its copy is not either.
+func TestASongsOwnLabelIsNotOwedTheAlbums(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	onDisk := func(name string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Error(err)
+		}
+		return path
+	}
+	build := func(t *testing.T) (*Store, *model.Library, *model.ScanItemResult, *model.ScanItemResult, model.PID) {
+		st, lib := entityFixture(t)
+		put := func(n int) *model.ScanItemResult {
+			song := moonTrack(n, 0, labelled("Harvest"))
+			song.path = onDisk(strconv.Itoa(n) + ".flac")
+			return putTrack(t, st, lib.ID, song)
+		}
+		rest := put(1)
+		put(2)
+		own := put(3)
+		song := moonTrack(3, 0, labelled("Harvest"))
+		song.path, song.content = onDisk("3 copy.flac"), "moon-3-copy"
+		putTrack(t, st, lib.ID, song)
+		copied := model.PID(scalarStr(t, st, "SELECT f.pid FROM file f JOIN item_file jf ON jf.file_id = f.id WHERE jf.role = 'alternate'"))
+		if n := scalarInt(t, st, "SELECT COUNT(DISTINCT album_id) FROM track"); n != 1 {
+			t.Fatalf("the songs are on %d albums, want the one", n)
+		}
+		if err := st.EditItemField(ctx, own.ItemPID, "label", "Capitol", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []model.PID{own.FilePID, copied} {
+			if got := owedOf(t, st, f); !slices.Equal(got, []string{"label"}) {
+				t.Errorf("the song's edit owes %v, want its label", got)
+			}
+			if err := st.SettleTagWriteOwed(ctx, f, []string{"label"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return st, lib, rest, own, copied
+	}
+	check := func(t *testing.T, st *Store, rest, own *model.ScanItemResult, copied model.PID) {
+		t.Helper()
+		if got := owedOf(t, st, rest.FilePID); !slices.Equal(got, []string{"album.label"}) {
+			t.Errorf("another song's file owes %v, want the album's label", got)
+		}
+		for what, f := range map[string]model.PID{"song": own.FilePID, "copy": copied} {
+			if got := owedOf(t, st, f); len(got) != 0 {
+				t.Errorf("the %s owes %v, want nothing", what, got)
+			}
+		}
+		assertVerifyClean(t, st)
+	}
+	t.Run("an edit", func(t *testing.T) {
+		t.Parallel()
+		st, lib, rest, own, copied := build(t)
+		editEntity(t, st, model.MergeAlbum, moonAlbum(t, st), "label", "EMI", userAttr, model.LockOn.By(nil))
+		check(t, st, rest, own, copied)
+		// It is still its own once the file is read again, and no longer once it goes by another.
+		again := func(rev int, label string) {
+			song := moonTrack(3, rev, labelled(label))
+			song.path = onDisk("3.flac")
+			putTrack(t, st, lib.ID, song)
+		}
+		again(1, "Capitol")
+		check(t, st, rest, own, copied)
+		again(2, "Columbia")
+		if got := owedOf(t, st, own.FilePID); !slices.Equal(got, []string{"album.label"}) {
+			t.Errorf("the song retagged owes %v, want the album's label", got)
+		}
+	})
+	t.Run("a merge", func(t *testing.T) {
+		t.Parallel()
+		st, lib, rest, own, copied := build(t)
+		other := moonTrack(4, 0, nil)
+		other.album, other.path = "Moon (Live)", "/lib/PF/Live/4.flac"
+		putTrack(t, st, lib.ID, other)
+		live := entityPIDByCol(t, st, "album", "title", "Moon (Live)")
+		editEntity(t, st, model.MergeAlbum, live, "label", "EMI", userAttr, model.LockOn.By(nil))
+		if _, err := st.MergeEntity(ctx, model.MergeAlbum, moonAlbum(t, st), live); err != nil {
+			t.Fatal(err)
+		}
+		check(t, st, rest, own, copied)
+	})
+	t.Run("its own edit after", func(t *testing.T) {
+		t.Parallel()
+		st, _, rest, own, copied := build(t)
+		label := func(label string) {
+			t.Helper()
+			if err := st.EditItemField(ctx, own.ItemPID, "label", label, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
+				t.Fatal(err)
+			}
+		}
+		label("Harvest")
+		editEntity(t, st, model.MergeAlbum, moonAlbum(t, st), "label", "EMI", userAttr, model.LockOn.By(nil))
+		for what, f := range map[string]model.PID{"song": own.FilePID, "copy": copied} {
+			if got := owedOf(t, st, f); !slices.Equal(got, []string{"album.label"}) {
+				t.Errorf("the %s goes with the album and owes %v, want its label", what, got)
+			}
+		}
+		label("Capitol")
+		if got := owedOf(t, st, rest.FilePID); !slices.Equal(got, []string{"album.label"}) {
+			t.Errorf("another song's file owes %v, want the album's label", got)
+		}
+		for what, f := range map[string]model.PID{"song": own.FilePID, "copy": copied} {
+			if got := owedOf(t, st, f); !slices.Equal(got, []string{"label"}) {
+				t.Errorf("the %s owes %v, want the song's label", what, got)
+			}
+		}
+		assertVerifyClean(t, st)
+		// One tag holds both, so the song's label in it leaves nothing of the album's to take off.
+		if err := st.writeTx(ctx, func(tx *sql.Tx) error {
+			ids, err := queryInt64sTx(ctx, tx, "SELECT id FROM file WHERE pid = ?", string(copied))
+			if err != nil {
+				return err
+			}
+			return noteOwedStripTx(ctx, tx, ids, "album.label", model.OwedStrip{Values: []string{"Harvest"}}, userAttr)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SettleTagWriteOwed(ctx, copied, []string{"label"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := owedOf(t, st, copied); len(got) != 0 {
+			t.Errorf("the copy written owes %v, want nothing", got)
+		}
+	})
+	t.Run("labelled song by song, then merged", func(t *testing.T) {
+		t.Parallel()
+		st, lib := entityFixture(t)
+		var songs []*model.ScanItemResult
+		for n := 1; n <= 2; n++ {
+			songs = append(songs, putTrack(t, st, lib.ID, moonTrack(n, 0, labelled("Harvest"))))
+		}
+		for _, s := range songs {
+			if err := st.EditItemField(ctx, s.ItemPID, "label", "Capitol", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.SettleTagWriteOwed(ctx, s.FilePID, []string{"label"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		other := moonTrack(4, 0, nil)
+		other.album, other.path = "Moon (Live)", "/lib/PF/Live/4.flac"
+		putTrack(t, st, lib.ID, other)
+		live := entityPIDByCol(t, st, "album", "title", "Moon (Live)")
+		editEntity(t, st, model.MergeAlbum, live, "label", "EMI", userAttr, model.LockOn.By(nil))
+		if _, err := st.MergeEntity(ctx, model.MergeAlbum, moonAlbum(t, st), live); err != nil {
+			t.Fatal(err)
+		}
+		for i, s := range songs {
+			if got := owedOf(t, st, s.FilePID); !slices.Equal(got, []string{"album.label"}) {
+				t.Errorf("song %d owes %v, want the label the merge brought", i+1, got)
+			}
+		}
+		assertVerifyClean(t, st)
+	})
+}
+
+// TestAnOwedRowSaysWhatPayingItDoes: an album's label is taken back with its release, then given by hand,
+// then left to the files again. The row of a file that holds the old one takes off, does both, and takes off.
+func TestAnOwedRowSaysWhatPayingItDoes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	song := putTrack(t, st, lib.ID, moonTrack(1, 0, labelled("Harvest")))
+	if _, err := st.wdb().ExecContext(ctx, "INSERT INTO file_release_value(file_id, field, value, release_mbid) SELECT id, 'album.label', 'Harvest', ? FROM file", alphaID); err != nil {
+		t.Fatal(err)
+	}
+	want := func(step string, writes bool, strip []string, detail string) {
+		t.Helper()
+		rows, err := st.FileDiagnostics(ctx, model.DiagnosticFilter{FilePID: song.FilePID, Code: model.DiagTagWriteOwed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(rows, func(d model.FileDiagnostic) bool { return d.TagKey == "album.label" })
+		if i < 0 {
+			t.Errorf("%s: no row for the label among %+v", step, rows)
+			return
+		}
+		if d := rows[i]; d.Writes != writes || !slices.Equal(d.Strip.Values, strip) || d.Strip.All || !strings.Contains(d.Detail, detail) {
+			t.Errorf("%s: writes %v, takes off %+v, %q; want %v, %v and %q", step, d.Writes, d.Strip, d.Detail, writes, strip, detail)
+		}
+	}
+	album := moonAlbum(t, st)
+	editEntity(t, st, model.MergeAlbum, album, "mbid", betaID, userAttr, model.LockUnchanged.By(nil))
+	want("its release taken back", false, []string{"Harvest"}, "the catalog gave up")
+	editEntity(t, st, model.MergeAlbum, album, "label", "EMI", userAttr, model.LockUnchanged.By(nil))
+	want("given another", true, []string{"Harvest"}, "was edited")
+	editEntity(t, st, model.MergeAlbum, album, "label", "", userAttr, model.LockUnchanged.By(nil))
+	want("left to the files", false, []string{"Harvest"}, "the catalog gave up")
+	other := putTrack(t, st, lib.ID, moonTrack(2, 0, labelled("Columbia")))
+	editEntity(t, st, model.MergeAlbum, album, "label", "EMI", userAttr, model.LockUnchanged.By(nil))
+	song = other
+	want("a file with nothing to give up", true, nil, "was edited")
+	assertVerifyClean(t, st)
 }

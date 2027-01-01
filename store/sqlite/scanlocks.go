@@ -508,6 +508,18 @@ func copyTrackField(tr *model.Track, cur model.Track, field string) {
 		tr.Advisory = cur.Advisory
 	case "media":
 		tr.Media = cur.Media
+	case "label":
+		tr.Label = cur.Label
+	case "barcode":
+		tr.Barcode = cur.Barcode
+	case "catalog_number":
+		tr.CatalogNumber = cur.CatalogNumber
+	case "country":
+		tr.Country = cur.Country
+	case "artist_sort":
+		tr.ArtistSort = cur.ArtistSort
+	case "album_artist_sort":
+		tr.AlbumArtistSort = cur.AlbumArtistSort
 	}
 	if role, ok := creditRoleOf(field); ok {
 		*tr = withTrackCredit(*tr, role, cur.Credits[role])

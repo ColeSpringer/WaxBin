@@ -235,7 +235,7 @@ func TestServeProxiedMutations(t *testing.T) {
 
 	// A field edit succeeds through the proxy while the server holds the lock.
 	res, err := c.EditFields(ctx, pid, map[string]string{"artist": "New Artist"}, false,
-		model.Attribution{}, model.LockOn.By(nil), model.ForceNone, model.AlbumTarget{})
+		model.Attribution{}, model.LockOn.By(nil), model.ForceNone, model.AlbumTarget{}, nil)
 	if err != nil {
 		t.Fatalf("proxied edit: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestServeProxiedMutations(t *testing.T) {
 	// fetched the value is the other half of the bug the art fields close, and a
 	// LockUnchanged write leaves the lock the first edit set.
 	if _, err := c.EditFields(ctx, pid, map[string]string{"comment": "fetched"}, false,
-		model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}, model.LockUnchanged.By(nil), model.ForceNone, model.AlbumTarget{}); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}, model.LockUnchanged.By(nil), model.ForceNone, model.AlbumTarget{}, nil); err != nil {
 		t.Fatalf("proxied stamped edit: %v", err)
 	}
 	prov, err = c.Provenance(ctx, pid)
@@ -1280,7 +1280,7 @@ func TestServeProxiedError(t *testing.T) {
 		t.Fatalf("proxied lock: %v", err)
 	}
 	_, err := c.EditFields(ctx, pid, map[string]string{"artist": "Nope"}, false,
-		model.Attribution{}, model.LockOff.By(nil), model.ForceNone, model.AlbumTarget{})
+		model.Attribution{}, model.LockOff.By(nil), model.ForceNone, model.AlbumTarget{}, nil)
 	if !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("edit of a locked field = %v, want CodeLocked", err)
 	}
@@ -2201,7 +2201,7 @@ func TestServeProxiedEditEntityNamesMovedAlbums(t *testing.T) {
 	c := dialWhenReady(t, sock)
 
 	res, err := c.EditEntity(ctx, model.MergeReleaseGroup, model.PID(group), map[string]string{"mbid": ""},
-		false, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone)
+		false, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone, false)
 	if err != nil {
 		t.Fatalf("proxied clear: %v", err)
 	}
@@ -2225,12 +2225,99 @@ func TestServeProxiedArtistIDSaysWhatItWrote(t *testing.T) {
 	openServed(t, ctx, db, root, sock)
 	c := dialWhenReady(t, sock)
 	res, err := c.EditEntity(ctx, model.MergeArtist, artistPIDByName(t, ctx, db, "Alpha"), map[string]string{"mbid": gammaMBID},
-		true, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone)
+		true, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone, false)
 	if err != nil {
 		t.Fatalf("proxied edit: %v", err)
 	}
 	if res.Written != 1 || len(res.WriteBackFailures) != 1 || res.WriteBackFailures[0].Key != meta.ArtistIDTagKey || !strings.Contains(res.WriteBackFailures[0].Reason, "Delta") {
 		t.Errorf("result = %+v, want one file written and Delta's reported", res)
+	}
+	if len(res.WriteBackFailures) == 1 && res.WriteBackFailures[0].Code != string(model.ReasonArtistIDUnknown) {
+		t.Errorf("code = %q, want %q", res.WriteBackFailures[0].Code, model.ReasonArtistIDUnknown)
+	}
+}
+
+// TestServeProxiedEditCarriesArtistIDs: the three edits of items give ids by name, and an artist's edit
+// says that found ids count, over the wire as in process.
+func TestServeProxiedEditCarriesArtistIDs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	l := artistIDLibrary{root: t.TempDir(), db: filepath.Join(t.TempDir(), "catalog.db")}
+	sock := testsock.Path(t)
+	for i, song := range []string{"one", "many", "batch", "found"} {
+		writeCreditedSong(t, ctx, l.path(song), song, song, byte(i+1), []string{map[bool]string{true: "Alpha feat. Delta", false: "Zeta"}[song == "found"]}, nil)
+	}
+	openServed(t, ctx, l.db, l.root, sock)
+	c := dialWhenReady(t, sock)
+	song := func(name string) model.PID {
+		return model.PID(catalogScalar[string](t, ctx, l.db, "SELECT pid FROM playable_item WHERE title = ?", name))
+	}
+	user, lock := model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil)
+	if res, err := c.EditFields(ctx, song("one"), map[string]string{"artist": "Gamma"}, true, user, lock, model.ForceNone, model.AlbumTarget{}, map[string]string{"Gamma": gammaMBID}); err != nil || len(res.WriteBackFailures) > 0 {
+		t.Fatalf("edit_fields: %+v (err %v)", res, err)
+	}
+	if res, err := c.EditManyFields(ctx, []model.PID{song("many")}, map[string]string{"artist": "Beta"}, true, user, lock, model.ForceNone, false, model.AlbumTarget{}, map[string]string{"Beta": betaMBID}); err != nil || len(res.WriteBackFailures) > 0 {
+		t.Fatalf("edit_many_fields: %+v (err %v)", res, err)
+	}
+	if res, err := c.EditBatch(ctx, []proxy.ItemFieldsEdit{{ItemPID: string(song("batch")), ArtistIDs: map[string]string{"Zeta": alphaMBID}}}, true, user, lock, model.ForceNone, false); err != nil || len(res.WriteBackFailures) > 0 {
+		t.Fatalf("edit_batch: %+v (err %v)", res, err)
+	}
+	// Once Gamma's is confirmed, another does not take its place.
+	if err := c.LockEntity(ctx, model.MergeArtist, artistPIDByName(t, ctx, l.db, "Gamma"), user, []string{"mbid"}); err != nil {
+		t.Fatal(err)
+	}
+	kept := proxy.KeptArtistID{Name: "Gamma", ArtistPID: string(artistPIDByName(t, ctx, l.db, "Gamma")), Given: deltaMBID, MBID: gammaMBID, Kept: string(model.ArtistIDLocked)}
+	if res, err := c.EditFields(ctx, song("one"), nil, false, user, lock, model.ForceNone, model.AlbumTarget{}, map[string]string{"Gamma": deltaMBID}); err != nil || !slices.Equal(res.KeptIDs, []proxy.KeptArtistID{kept}) {
+		t.Errorf("edit_fields: %+v (err %v), want Gamma's id named as kept", res, err)
+	}
+	if res, err := c.EditBatch(ctx, []proxy.ItemFieldsEdit{{ItemPID: string(song("one")), ArtistIDs: map[string]string{"Gamma": deltaMBID}}}, false, user, lock, model.ForceNone, false); err != nil || !slices.Equal(res.KeptIDs, []proxy.KeptArtistID{kept}) {
+		t.Errorf("edit_batch: %+v (err %v), want Gamma's id named as kept", res, err)
+	}
+	l.wantIDs(t, ctx, "over the wire", "one", meta.ArtistIDTagKey, gammaMBID)
+	l.wantIDs(t, ctx, "over the wire", "many", meta.ArtistIDTagKey, betaMBID)
+	l.wantIDs(t, ctx, "over the wire", "batch", meta.ArtistIDTagKey, alphaMBID)
+	if _, err := c.EditFields(ctx, song("found"), nil, false, user, lock, model.ForceNone, model.AlbumTarget{}, map[string]string{"Delta": deltaMBID}); err != nil {
+		t.Fatal(err)
+	}
+	const epsilon = "e5e5e5e5-e5e5-e5e5-e5e5-e5e5e5e5e5e5"
+	if res, err := c.EditEntity(ctx, model.MergeArtist, artistPIDByName(t, ctx, l.db, "Alpha"), map[string]string{"mbid": epsilon}, true, user, lock, model.ForceNone, true); err != nil || len(res.WriteBackFailures) > 0 {
+		t.Fatalf("edit_entity: %+v (err %v)", res, err)
+	}
+	l.wantIDs(t, ctx, "with found ids", "found", meta.ArtistIDTagKey, epsilon, deltaMBID)
+}
+
+// TestServeProxiedPaymentReports: a payment over the wire writes what it can and says what it left and why.
+func TestServeProxiedPaymentReports(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	l := artistIDLibrary{root: t.TempDir(), db: filepath.Join(t.TempDir(), "catalog.db")}
+	sock := testsock.Path(t)
+	writeCreditedSong(t, ctx, l.path("song"), "song", "One", 1, []string{"Alpha"}, nil)
+	writeCreditedSong(t, ctx, l.path("song")+".mp3", "other", "One", 2, []string{"Alpha"}, nil)
+	openServed(t, ctx, l.db, l.root, sock)
+	c := dialWhenReady(t, sock)
+	song := model.PID(catalogScalar[string](t, ctx, l.db, "SELECT pid FROM playable_item WHERE title = 'song'"))
+	user, lock := model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil)
+	if _, err := c.EditFields(ctx, song, map[string]string{"genre": "Rock"}, false, user, lock, model.ForceNone, model.AlbumTarget{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	album := model.PID(catalogScalar[string](t, ctx, l.db, "SELECT pid FROM album"))
+	if _, err := c.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": alphaMBID}, false, user, lock, model.ForceNone, false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.PayOwed(ctx, []model.PID{song})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Files) != 1 || res.Files[0].Path != l.path("song") || !slices.Equal(res.Files[0].Paid, []string{"genre"}) ||
+		len(res.Files[0].Unpaid) != 1 || res.Files[0].Unpaid[0].Key != model.OwedAlbumMBID || !strings.Contains(res.Files[0].Unpaid[0].Reason, "every member file") {
+		t.Errorf("result = %+v, want the genre paid and the album's id left for the other song", res)
+	}
+	if got := rawTag(t, ctx, l.path("song"), "GENRE"); !slices.Equal(got, []string{"Rock"}) {
+		t.Errorf("the file's genre = %q, want Rock", got)
+	}
+	if _, err := c.PayOwed(ctx, []model.PID{"01NOSUCHITEM"}); !waxerr.Is(err, waxerr.CodeNotFound) {
+		t.Errorf("an unknown item: err = %v, want it not found", err)
 	}
 }
 
@@ -2799,11 +2886,11 @@ func TestServeCarriesWhoseLockItIs(t *testing.T) {
 	force := model.ForceAll
 	for _, k := range []call{
 		{name: "edit_fields", item: song, on: "title", do: func(l model.LockWrite, _ model.Attribution) error {
-			_, err := c.EditFields(ctx, song, map[string]string{"title": "Song"}, false, user, l, force, model.AlbumTarget{})
+			_, err := c.EditFields(ctx, song, map[string]string{"title": "Song"}, false, user, l, force, model.AlbumTarget{}, nil)
 			return err
 		}},
 		{name: "edit_many_fields", item: song, on: "year", do: func(l model.LockWrite, _ model.Attribution) error {
-			_, err := c.EditManyFields(ctx, []model.PID{song}, map[string]string{"year": "2001"}, false, user, l, force, false, model.AlbumTarget{})
+			_, err := c.EditManyFields(ctx, []model.PID{song}, map[string]string{"year": "2001"}, false, user, l, force, false, model.AlbumTarget{}, nil)
 			return err
 		}},
 		{name: "edit_batch", item: song, on: "comment", do: func(l model.LockWrite, _ model.Attribution) error {
@@ -2859,7 +2946,7 @@ func TestServeCarriesWhoseLockItIs(t *testing.T) {
 			return err
 		}},
 		{name: "edit_entity", et: model.MergeArtist, pid: v.ArtistPID, on: "sort", do: func(l model.LockWrite, _ model.Attribution) error {
-			_, err := c.EditEntity(ctx, model.MergeArtist, v.ArtistPID, map[string]string{"sort": "A"}, false, user, l, force)
+			_, err := c.EditEntity(ctx, model.MergeArtist, v.ArtistPID, map[string]string{"sort": "A"}, false, user, l, force, false)
 			return err
 		}},
 		{name: "lock_entity", et: model.MergeArtist, pid: v.ArtistPID, on: "mbid", do: func(_ model.LockWrite, by model.Attribution) error {

@@ -1452,7 +1452,7 @@ func TestEntityEditClearRecordsWhatItsStripTakes(t *testing.T) {
 			t.Fatalf("%s: strips on %d files, want both members: %v", stage, len(got), got)
 		}
 		for file, s := range got {
-			if s.All || !slices.Equal(s.IDs, ids) {
+			if s.All || !slices.Equal(s.Values, ids) {
 				t.Errorf("%s: %s strips %+v, want %v", stage, file, s, ids)
 			}
 			if d := owedRowDetail(t, st, file, model.OwedAlbumMBID); !strings.Contains(d, "gave up") {
@@ -1469,7 +1469,7 @@ func TestEntityEditClearRecordsWhatItsStripTakes(t *testing.T) {
 	}
 	got := owedStripsOf(t, st, model.OwedAlbumMBID)
 	for file, s := range got {
-		if !slices.Equal(s.IDs, []string{keyed}) {
+		if !slices.Equal(s.Values, []string{keyed}) {
 			t.Errorf("after the set: %s strips %+v, want the first clear's id kept", file, s)
 		}
 		if d := owedRowDetail(t, st, file, model.OwedAlbumMBID); strings.Contains(d, "gave up") {
@@ -1579,7 +1579,7 @@ func wantStrips(t *testing.T, st *Store, key string, want map[model.PID][]string
 	t.Helper()
 	got := owedStripsOf(t, st, key)
 	for file, ids := range want {
-		if s := got[file]; s.All || !slices.Equal(s.IDs, ids) {
+		if s := got[file]; s.All || !slices.Equal(s.Values, ids) {
 			t.Errorf("%s strips %+v, want %v", file, s, ids)
 		}
 	}

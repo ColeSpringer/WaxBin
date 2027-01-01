@@ -224,7 +224,7 @@ func TestAnIDAMergeReplacesTakesItsMatchAlong(t *testing.T) {
 		t.Error("the artist keeps the marker of a match on the replaced id")
 	}
 	strip := scalarStr(t, st, "SELECT strip FROM file_diagnostic d JOIN file f ON f.id = d.file_id WHERE d.tag_key = ? AND f.pid = ?", model.OwedArtistMBID, string(file))
-	if got := parseOwedStrip(strip).IDs; len(got) != 1 || got[0] != alphaID {
+	if got := parseOwedStrip(strip).Values; len(got) != 1 || got[0] != alphaID {
 		t.Errorf("the file listing the replaced id owes the strip of %q, want it", got)
 	}
 	assertVerifyClean(t, st)

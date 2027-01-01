@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 
 	"github.com/colespringer/waxbin/identity"
 	"github.com/colespringer/waxbin/model"
@@ -106,8 +108,7 @@ func (s *Store) rekeyItem(ctx context.Context, op string, itemPID model.PID, wan
 // entityMemberFilesFrom selects the primary files of an entity's members (see
 // EntityMemberFiles), aliased f, with the entity's id as its one argument. The selection
 // mirrors affectedItemPIDs (merge.go): an album or release group gathers its tracks, and
-// an artist the tracks it is the primary artist of, since ARTISTSORT is that artist's
-// tag and an album-artist or contributor track must not receive it.
+// an artist the tracks that take its sort (spelledTracks).
 func entityMemberFilesFrom(et model.MergeEntity) string {
 	switch et {
 	case model.MergeAlbum:
@@ -122,10 +123,10 @@ func entityMemberFilesFrom(et model.MergeEntity) string {
 			JOIN file f ON f.id = itf.file_id
 			WHERE al.release_group_id = ?`
 	default:
-		return `FROM track t
+		return `FROM ` + spelledTracks + `
 			JOIN item_file itf ON itf.item_id = t.item_id AND itf.role IN ('primary', 'alternate')
 			JOIN file f ON f.id = itf.file_id
-			WHERE t.artist_id = ?`
+			WHERE e.id = ?1`
 	}
 }
 
@@ -141,11 +142,8 @@ func takingValues(et model.MergeEntity) string {
 // EntityMemberFiles returns the primary and alternate files of every item an entity-level
 // edit fans onto, so a copy carries the value too. For an album or release group that is
 // its member tracks, less those that take no value of it (takingValues). For an artist it is
-// only the tracks the artist is the primary artist of, and that restriction matters: the
-// one artist field that fans out is its sort, and ARTISTSORT is the primary artist's tag.
-// Writing it to a track where the artist is merely the album-artist or a featured
-// contributor would put the wrong artist's sort into that track's ARTISTSORT and its
-// artist_sort column. A file that carries an offset window or is shared by several items
+// the tracks that credit the artist alone, as artist or as album artist, whose ARTISTSORT or
+// ALBUMARTISTSORT is the artist's sort. A file that carries an offset window or is shared by several items
 // is still returned; the caller's write-back guard refuses it. A file backing more than
 // one member appears once.
 func (s *Store) EntityMemberFiles(ctx context.Context, et model.MergeEntity, entityPID model.PID) ([]model.ItemFileRef, error) {
@@ -222,7 +220,7 @@ func (s *Store) MemberFiles(ctx context.Context, items []model.PID) ([]model.Ite
 
 // writtenEditionTx gives the track a file is the primary of what a write left the file stating of
 // its edition and its original date, as the next scan of it would read, and settles its album and
-// release group from it. Either is nil for a write that named none. A release date that was the
+// release group from it. What an edit of the track gave it stays (keptEditionTx). Either is nil for a write that named none. A release date that was the
 // file's goes on being so, as where the original date is all the file has to give one; a locked one
 // stays, and the file owes it (heldDateTx).
 func writtenEditionTx(ctx context.Context, tx *sql.Tx, fileID int64, ed *model.FileEdition, date *string) error {
@@ -253,6 +251,13 @@ func writtenEditionTx(ctx context.Context, tx *sql.Tx, fileID int64, ed *model.F
 		is := was
 		if ed != nil {
 			is.Label, is.CatalogNumber, is.Barcode, is.Country, is.OriginalDate = ed.Label, ed.CatalogNumber, ed.Barcode, ed.Country, ed.OriginalDate
+			kept, err := keptEditionTx(ctx, tx, item, fileID)
+			if err != nil {
+				return err
+			}
+			for _, f := range kept {
+				copyTrackField(&is, was, f)
+			}
 		}
 		if dateIs != dateWas && was.Date == dateWas {
 			held, by, err := heldDateTx(ctx, tx, item, dateIs)
@@ -299,6 +304,39 @@ func writtenEditionTx(ctx context.Context, tx *sql.Tx, fileID int64, ed *model.F
 		return err
 	}
 	return maintainRollupsTx(ctx, tx, affected, nowNS())
+}
+
+// SettleUnchangedValues is writtenEditionTx for a write of an album's values, keys as they are owed
+// (model.AlbumValueOwed), that found the file to state them already: its track can have said otherwise, from an
+// edit that never reached the file.
+func (s *Store) SettleUnchangedValues(ctx context.Context, filePID model.PID, keys []string) error {
+	const op = "store.SettleUnchangedValues"
+	keys = slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return !slices.Contains(albumValueKeys, k) })
+	if len(keys) == 0 {
+		return nil
+	}
+	return waxerr.Wrap(waxerr.CodeIO, op, s.writeTx(ctx, func(tx *sql.Tx) error {
+		var fileID, item int64
+		var album model.Track
+		err := tx.QueryRowContext(ctx, `SELECT f.id, t.item_id, COALESCE(al.label, ''), COALESCE(al.barcode, ''), COALESCE(al.catalog_number, ''), COALESCE(al.country, '')
+			FROM file f JOIN item_file jf ON jf.file_id = f.id AND jf.role = 'primary' JOIN track t ON t.item_id = jf.item_id JOIN album al ON al.id = t.album_id
+			WHERE f.pid = ? LIMIT 1`, string(filePID)).Scan(&fileID, &item, &album.Label, &album.Barcode, &album.CatalogNumber, &album.Country)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		is, err := readTrackColumnsTx(ctx, tx, item)
+		if err != nil {
+			return err
+		}
+		for _, k := range keys {
+			copyTrackField(&is, album, strings.TrimPrefix(k, "album."))
+		}
+		return writtenEditionTx(ctx, tx, fileID, &model.FileEdition{Label: is.Label, CatalogNumber: is.CatalogNumber, Barcode: is.Barcode,
+			Country: is.Country, OriginalDate: is.OriginalDate}, nil)
+	}))
 }
 
 // FollowAlbumSortWrite gives each track of the album whose primary file is among files the
@@ -388,67 +426,6 @@ func noteHeldAlbumSortsTx(ctx context.Context, tx *sql.Tx, q string, args []any)
 		if err := noteOwedTx(ctx, tx, ids, []string{"album_sort"}, a); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-// FollowArtistSortWrite gives each track the artist is the primary artist of, whose primary
-// file is among files, the sort spelling a write-back just put in those files' ARTISTSORT,
-// as the next scan of them would read it, with the key folded from it. A spelling folds to
-// one key for all of them, so each batch is two statements; with none, each key folds its
-// own track's names.
-func (s *Store) FollowArtistSortWrite(ctx context.Context, artistPID model.PID, files []model.PID, spelling string) error {
-	const op = "store.FollowArtistSortWrite"
-	if len(files) == 0 {
-		return nil
-	}
-	err := s.writeTx(ctx, func(tx *sql.Tx) error {
-		err := chunkSlice(uniquePIDs(files), idBatchSize, func(chunk []model.PID) error {
-			args := []any{string(artistPID), spelling}
-			for _, p := range chunk {
-				args = append(args, string(p))
-			}
-			members := `SELECT t.item_id FROM track t JOIN artist a ON a.id = t.artist_id
-				JOIN item_file e ON e.item_id = t.item_id AND e.role = 'primary'
-				JOIN file f ON f.id = e.file_id
-				WHERE a.pid = ? AND t.artist_sort != ? AND f.pid IN ` + placeholders(len(chunk))
-			if _, err := tx.ExecContext(ctx, `INSERT INTO change_log(ts, entity_type, entity_pid, op)
-				SELECT ?, 'item', pi.pid, 'update' FROM playable_item pi WHERE pi.id IN (`+members+`)`,
-				append([]any{nowNS()}, args...)...); err != nil {
-				return err
-			}
-			if spelling != "" {
-				_, err := tx.ExecContext(ctx, "UPDATE track SET artist_sort = ?, artist_sort_key = ? WHERE item_id IN ("+members+")",
-					append([]any{spelling, model.SortKey(spelling)}, args...)...)
-				return err
-			}
-			ids, err := queryInt64sTx(ctx, tx, members, args...)
-			if err != nil {
-				return err
-			}
-			for _, id := range ids {
-				if _, err := tx.ExecContext(ctx, "UPDATE track SET artist_sort = '' WHERE item_id = ?", id); err != nil {
-					return err
-				}
-				if err := refreshSortSpellingKeysTx(ctx, tx, id, string(model.KindTrack)); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-		// The artist's own spelling derives from what its tracks now state.
-		ids, err := queryInt64sTx(ctx, tx, "SELECT id FROM artist WHERE pid = ?", string(artistPID))
-		if err != nil {
-			return err
-		}
-		_, _, err = settleSpellingsTx(ctx, tx, artistSpelling, ids)
-		return err
-	})
-	if err != nil {
-		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	return nil
 }

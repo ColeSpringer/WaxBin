@@ -50,6 +50,11 @@ func idHeldByHand(typ, alias string) string {
 		`' AND ec.entity_id = ` + alias + `.id AND ec.field = 'mbid' AND ec.locked = 1))`
 }
 
+// idCounts is true of an artist a whose id counts for the files that credit them: an edit gave it, or
+// somebody locked the field, on no id too. One a lookup or another file brought does not until then.
+const idCounts = `EXISTS (SELECT 1 FROM entity_curation gc WHERE gc.entity_type = 'artist' AND gc.entity_id = a.id AND gc.field = 'mbid'
+	AND (gc.locked = 1 OR gc.found = 0 AND a.mbid <> '' AND gc.value = a.mbid COLLATE NOCASE))`
+
 // CreditArtists returns each name as the artist the catalog files it under, with the match keys
 // of every name that artist goes by. An old name another artist has by now is not one of them.
 func (s *Store) CreditArtists(ctx context.Context, names []string) ([]model.CreditArtist, error) {
@@ -69,7 +74,7 @@ func creditArtist(ctx context.Context, q queryer, name string) (model.CreditArti
 	a := model.CreditArtist{Name: name}
 	var id int64
 	var key string
-	err := q.QueryRowContext(ctx, "SELECT a.id, a.match_key, COALESCE(a.mbid, ''), "+idHeldByHand("artist", "a")+
+	err := q.QueryRowContext(ctx, "SELECT a.id, a.match_key, COALESCE(a.mbid, ''), "+idCounts+
 		" FROM artist a WHERE a.id = "+artistByKeySQL, identity.NameKey(name)).Scan(&id, &key, &a.MBID, &a.Given)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, nil
@@ -77,6 +82,7 @@ func creditArtist(ctx context.Context, q queryer, name string) (model.CreditArti
 	if err != nil {
 		return a, err
 	}
+	a.Found = a.MBID != "" && !a.Given
 	spellings, err := artistSpellings(ctx, q, []string{key})
 	if err != nil {
 		return a, err
@@ -114,7 +120,7 @@ func (s *Store) FileCredits(ctx context.Context, filePID model.PID) (model.FileC
 		return out, waxerr.New(waxerr.CodeNotFound, op, "no such file: "+string(filePID))
 	}
 	if err == nil {
-		out.GaveUp = parseOwedStrip(strip.String).IDs
+		out.GaveUp = parseOwedStrip(strip.String).Values
 		var taken []takenCredit
 		taken, err = takenCredits(ctx, s.rdb(), fileID)
 		for _, t := range taken {
@@ -216,10 +222,11 @@ func settleCreditWritesTx(ctx context.Context, tx *sql.Tx, filePID model.PID, co
 		return err
 	}
 	names := copyUnread
+	var refused []string
 	for _, w := range writes {
 		switch {
 		case len(w.Lacks) > 0:
-			names = copyNames
+			names, refused = copyNames, append(refused, w.Field)
 		case w.Relisted && names == copyUnread:
 			names = copyNamesNot
 		}
@@ -232,7 +239,11 @@ func settleCreditWritesTx(ctx context.Context, tx *sql.Tx, filePID model.PID, co
 			}
 		}
 	}
-	return settleArtistIDOwedTx(ctx, tx, fileID, names)
+	// A write of both of a copy's credits has read all it says of anybody.
+	if len(refused) > 0 && len(writes) > 1 {
+		names = copyRefused
+	}
+	return settleArtistIDOwedTx(ctx, tx, fileID, names, refused...)
 }
 
 func sameLists(a, b model.CreditLists) bool {
@@ -285,7 +296,7 @@ func owedArtistStripTx(ctx context.Context, tx *sql.Tx, fileID int64) ([]string,
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
-	return parseOwedStrip(strip).IDs, err
+	return parseOwedStrip(strip).Values, err
 }
 
 // withoutIDs puts "" in the place of each of gone in ids, and is nil when none is left.
@@ -303,6 +314,15 @@ func withoutIDs(ids, gone []string) []string {
 	return out
 }
 
+// pairedIDs is the id beside each person of a credit, by match key.
+func pairedIDs(l model.CreditLists) map[string]string {
+	text := ""
+	if len(l.Names) == 1 {
+		text = l.Names[0]
+	}
+	return identity.CreditIDs(text, l.Names, l.Each, l.IDs)
+}
+
 // says reports whether a file's lists give everything taken holds: each id beside the same
 // person, and each of the names one by one.
 func says(is, taken model.CreditLists) bool {
@@ -316,14 +336,7 @@ func says(is, taken model.CreditLists) bool {
 	if slices.ContainsFunc(artistKeys(taken.Each), func(k string) bool { return !each[k] }) {
 		return false
 	}
-	paired := func(l model.CreditLists) map[string]string {
-		text := ""
-		if len(l.Names) == 1 {
-			text = l.Names[0]
-		}
-		return identity.CreditIDs(text, l.Names, l.Each, l.IDs)
-	}
-	now, was := paired(is), paired(taken)
+	now, was := pairedIDs(is), pairedIDs(taken)
 	if len(was) == 0 && len(taken.IDs) > 0 {
 		return false
 	}
@@ -488,13 +501,14 @@ func oweArtistIDTx(ctx context.Context, tx *sql.Tx, artistID int64, gone string,
 	if err != nil {
 		return err
 	}
-	if err := noteOwedStripTx(ctx, tx, naming, model.OwedArtistMBID, model.OwedStrip{IDs: []string{gone}}, attr); err != nil {
+	if err := noteOwedStripTx(ctx, tx, naming, model.OwedArtistMBID, model.OwedStrip{Values: []string{gone}}, attr); err != nil {
 		return err
 	}
 	crediting, err := queryInt64sTx(ctx, tx, `SELECT DISTINCT f.id FROM item_contributor ic JOIN artist a ON a.id = ic.artist_id
 		JOIN item_file itf ON itf.item_id = ic.item_id JOIN file f ON f.id = itf.file_id
 		WHERE ic.artist_id = ? AND ic.role IN ('artist', 'album_artist', 'author')
 		AND (EXISTS (SELECT 1 FROM file_diagnostic d WHERE d.file_id = f.id AND d.origin = ? AND d.code = ? AND d.tag_key = ?)
+			OR `+idRefused("f.id")+`
 			OR a.mbid <> '' AND instr(char(10) || CASE ic.role WHEN 'artist' THEN f.artist_mbids WHEN 'album_artist' THEN f.album_artist_mbids
 				ELSE f.artist_mbids || char(10) || f.album_artist_mbids END || char(10), char(10) || lower(a.mbid) || char(10)) = 0)`,
 		artistID, string(model.OriginEdit), string(model.DiagTagWriteOwed), model.OwedArtistMBID)
@@ -511,6 +525,25 @@ func oweArtistIDTx(ctx context.Context, tx *sql.Tx, artistID int64, gone string,
 		}
 	}
 	for _, f := range naming {
+		if err := settleArtistIDOwedTx(ctx, tx, f, copyUnread); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// artistIDSettledTx settles what files owe of artist ids once an artist came to hold an id, or one to
+// count or to count no longer (idCounts): those that credit the artist and owe an id, were refused one,
+// or credit somebody whose id was edited.
+func artistIDSettledTx(ctx context.Context, tx *sql.Tx, artistID int64) error {
+	files, err := queryInt64sTx(ctx, tx, `SELECT DISTINCT itf.file_id FROM item_contributor c JOIN item_file itf ON itf.item_id = c.item_id
+		WHERE c.artist_id = ?1 AND c.role IN ('artist', 'album_artist', 'author')
+			AND (EXISTS (SELECT 1 FROM file_diagnostic d WHERE d.file_id = itf.file_id AND d.tag_key = ?2) OR `+idRefused("itf.file_id")+` OR `+editedIDCreditedBy("c.item_id")+`)`,
+		artistID, model.OwedArtistMBID)
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
 		if err := settleArtistIDOwedTx(ctx, tx, f, copyUnread); err != nil {
 			return err
 		}
@@ -535,24 +568,45 @@ func oweMergedArtistIDTx(ctx context.Context, tx *sql.Tx, artistID int64, moved 
 			return err
 		}
 	}
-	return nil
+	return artistIDSettledTx(ctx, tx, artistID)
 }
 
 // editedIDJoin joins, as ec, the row of whoever edited the id an artist aliased a holds. One the
 // pass found is no edit.
-const editedIDJoin = `entity_curation ec ON ec.entity_type = 'artist' AND ec.entity_id = a.id AND ec.field = 'mbid'
+const (
+	editedIDIs = `ec.entity_type = 'artist' AND ec.entity_id = a.id AND ec.field = 'mbid'
 	AND ec.found = 0 AND a.mbid <> '' AND ec.value = a.mbid COLLATE NOCASE`
+	editedIDJoin = `entity_curation ec ON ` + editedIDIs
+	editedIDRow  = `entity_curation ec WHERE ` + editedIDIs
+)
 
 // editedIDCredited is true of an item, ?1, that credits an artist whose id somebody edited, if
 // only to none. It is the cheap half of settleArtistIDOwedTx, for a put, which few items need
 // the rest of.
-const editedIDCredited = `EXISTS (SELECT 1 FROM item_contributor ic JOIN entity_curation ec ON ec.entity_type = 'artist'
-	AND ec.entity_id = ic.artist_id AND ec.field = 'mbid' AND ec.found = 0 WHERE ic.item_id = ?1)`
+var editedIDCredited = editedIDCreditedBy("?1")
+
+// editedIDCreditedBy is editedIDCredited of the item that item names.
+func editedIDCreditedBy(item string) string {
+	return `EXISTS (SELECT 1 FROM item_contributor ic JOIN entity_curation ec ON ec.entity_type = 'artist'
+	AND ec.entity_id = ic.artist_id AND ec.field = 'mbid' AND ec.found = 0 WHERE ic.item_id = ` + item + `)`
+}
+
+// artistIDTags are the tags a file lists artist ids in, and idRefused is true of a file whose id file
+// names that a write could not put one in, for want of somebody else's.
+var artistIDTags = []string{"MUSICBRAINZ_ARTISTID", "MUSICBRAINZ_ALBUMARTISTID"}
+
+func idRefused(file string) string {
+	return `EXISTS (SELECT 1 FROM file_diagnostic rd WHERE ` + idRefusals(file) + `)`
+}
+
+func idRefusals(file string) string {
+	return `rd.file_id = ` + file + ` AND rd.origin = 'edit' AND rd.code = 'tag_write_unsynced' AND rd.tag_key IN (` + quotedList(artistIDTags) + `)`
+}
 
 // settleArtistIDsOwedTx is settleArtistIDOwedTx for the files of an item whose credits moved.
 func settleArtistIDsOwedTx(ctx context.Context, tx *sql.Tx, itemID int64) error {
 	files, err := queryInt64sTx(ctx, tx, `SELECT itf.file_id FROM item_file itf WHERE itf.item_id = ?1
-		AND (EXISTS (SELECT 1 FROM file_diagnostic d WHERE d.file_id = itf.file_id AND d.tag_key = ?2) OR `+editedIDCredited+`)`,
+		AND (EXISTS (SELECT 1 FROM file_diagnostic d WHERE d.file_id = itf.file_id AND d.tag_key = ?2) OR `+idRefused("itf.file_id")+` OR `+editedIDCredited+`)`,
 		itemID, model.OwedArtistMBID)
 	if err != nil {
 		return err
@@ -573,100 +627,176 @@ const (
 	copyUnread   copyTags = iota // nothing has read them: the copy owes what it did
 	copyNames                    // they do, or are taken to until something reads them
 	copyNamesNot                 // they do not, or list the id
+	copyRefused                  // they do, beside somebody who kept the id out of every list it could be in
 )
 
-// readCopyTagsTx is copyTags for a copy a scan has read, whose tags name names and list ids.
-func readCopyTagsTx(ctx context.Context, tx *sql.Tx, names, ids []string) (copyTags, error) {
-	for _, name := range names {
-		var id string
-		err := tx.QueryRowContext(ctx, "SELECT a.mbid FROM artist a JOIN "+editedIDJoin+" WHERE a.id = "+artistByKeySQL, identity.NameKey(name)).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
+// statedNames is the people a copy's own tags name in a credit, and the ids they list there.
+type statedNames struct{ names, ids []string }
+
+// readCopyTagsTx is copyTags for a copy a scan has read, whose tags state credits. It asks for an id
+// where one of them names an artist whose id somebody edited, without listing it, and could list it:
+// it lists ids already, or everybody it names has one that counts.
+func readCopyTagsTx(ctx context.Context, tx *sql.Tx, credits ...statedNames) (copyTags, error) {
+	out := copyNamesNot
+	for _, c := range credits {
+		lacks, short := false, false
+		for _, name := range c.names {
+			var id string
+			var edited, counts bool
+			err := tx.QueryRowContext(ctx, "SELECT COALESCE(a.mbid, ''), "+idCounts+", EXISTS (SELECT 1 FROM "+editedIDRow+") FROM artist a WHERE a.id = "+artistByKeySQL,
+				identity.NameKey(name)).Scan(&id, &counts, &edited)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return copyUnread, err
+			}
+			short = short || !counts || id == ""
+			lacks = lacks || edited && !slices.ContainsFunc(c.ids, func(have string) bool { return strings.EqualFold(strings.TrimSpace(have), id) })
 		}
-		if err != nil {
-			return copyUnread, err
-		}
-		if !slices.ContainsFunc(ids, func(have string) bool { return strings.EqualFold(strings.TrimSpace(have), id) }) {
+		switch listsSome := slices.ContainsFunc(c.ids, func(id string) bool { return strings.TrimSpace(id) != "" }); {
+		case !lacks:
+		case !short || listsSome:
 			return copyNames, nil
+		default:
+			out = copyRefused
 		}
 	}
-	return copyNamesNot, nil
+	return out, nil
+}
+
+// idCredit is what settleArtistIDOwedTx reads of one credit of a file.
+type idCredit struct {
+	people map[string]bool // the ids of its people
+	lacks  bool            // the file does not list one of theirs that was edited
+	short  bool            // somebody in it has no id that could go in the list
+	// refused says a write found as much, which in a copy its own tags say.
+	refused bool
 }
 
 // settleArtistIDOwedTx holds what a file owes of artist ids to what it lists now. It owes the
 // strip of an id given up while it lists it beside a credit of nobody who holds it, and a set
-// while it credits an artist whose id somebody edited and does not list it beside them. A copy
-// owes a set only where its own tags name the artist, in either credit (names).
-func settleArtistIDOwedTx(ctx context.Context, tx *sql.Tx, fileID int64, names copyTags) error {
+// while it credits an artist whose id somebody edited, does not list it beside them, and could: a
+// list has an id for everybody the credit names, so where somebody has none that counts
+// the file lacks the id and owes nothing. What a write was refused for that stays noted until
+// then. A copy owes a set only where its own tags name the artist, in either credit (names). in is the
+// credits, "artist" or "album_artist", that a write just found somebody in who kept the id out, which
+// says nothing of the other.
+func settleArtistIDOwedTx(ctx context.Context, tx *sql.Tx, fileID int64, names copyTags, in ...string) error {
 	const row = " file_id = ? AND origin = ? AND code = ? AND tag_key = ?"
 	where := []any{fileID, string(model.OriginEdit), string(model.DiagTagWriteOwed), model.OwedArtistMBID}
-	rows, err := tx.QueryContext(ctx, `SELECT f.artist_mbids, f.album_artist_mbids, d.strip, COALESCE(d.detail, ''), COALESCE(itf.role, ''),
-			COALESCE(ic.role, ''), lower(COALESCE(a.mbid, '')), COALESCE(ec.source, ''), COALESCE(ec.provider, ''), COALESCE(ec.updated_at, 0)
+	type person struct {
+		edge, role, id, key string
+		counts              bool
+		by                  model.Attribution // who edited the id, and when
+		at                  int64
+	}
+	var ids artistIDLists
+	var strip sql.NullString // set where the file has the row
+	var writes bool
+	var standing string // the tags of artistIDTags it was refused before
+	var people []person
+	err := queryEach(ctx, tx, `SELECT f.artist_mbids, f.album_artist_mbids, d.strip, COALESCE(d.writes, 0), COALESCE((SELECT group_concat(rd.tag_key, char(10)) FROM file_diagnostic rd WHERE `+idRefusals("f.id")+`), ''), COALESCE(itf.role, ''),
+			COALESCE(ic.role, ''), lower(COALESCE(a.mbid, '')), COALESCE(a.match_key, ''), COALESCE(`+idCounts+`, 0), COALESCE(ec.source, ''), COALESCE(ec.provider, ''), COALESCE(ec.updated_at, 0)
 		FROM file f LEFT JOIN file_diagnostic d ON d.file_id = f.id AND d.origin = ? AND d.code = ? AND d.tag_key = ?
 		LEFT JOIN item_file itf ON itf.file_id = f.id
 		LEFT JOIN item_contributor ic ON ic.item_id = itf.item_id AND ic.role IN ('artist', 'album_artist', 'author')
 		LEFT JOIN artist a ON a.id = ic.artist_id LEFT JOIN `+editedIDJoin+`
-		WHERE f.id = ? AND (d.file_id IS NOT NULL OR ec.entity_id IS NOT NULL)`, append(slices.Clone(where[1:]), fileID)...)
+		WHERE f.id = ?`, append(slices.Clone(where[1:]), fileID), func(scan func(...any) error) error {
+		var p person
+		if err := scan(&ids.artist, &ids.albumArtist, &strip, &writes, &standing, &p.edge, &p.role, &p.id, &p.key, &p.counts, &p.by.Source, &p.by.Provider, &p.at); err != nil {
+			return err
+		}
+		if p.role != "" {
+			people = append(people, p)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	var ids artistIDLists
-	listed := map[string]map[string]bool{} // the ids the file lists for each credit
+	refused := standing != ""
+	if !strip.Valid && !refused && !slices.ContainsFunc(people, func(p person) bool { return p.by.Source != "" }) {
+		return nil
+	}
 	lists := func(role, id string) bool {
-		of, read := listed[role]
-		if !read {
-			of = map[string]bool{}
-			for _, list := range ids.beside(role) {
-				for _, id := range list {
-					of[id] = true
+		return id != "" && slices.ContainsFunc(ids.beside(role), func(list []string) bool { return slices.Contains(list, id) })
+	}
+	// kept reports whether a credit of a role was refused. What was of a copy before says it until
+	// something reads the copy, whose credits are not the item's: where it owed the id all the same, the
+	// other one could take it.
+	kept := func(role string, copied bool) bool {
+		of := in
+		if copied && names == copyUnread {
+			for i, field := range []string{string(model.RoleArtist), string(model.RoleAlbumArtist)} {
+				if slices.Contains(strings.Split(standing, "\n"), artistIDTags[i]) {
+					of = append(of, field)
 				}
 			}
-			listed[role] = of
 		}
-		return of[id]
+		switch {
+		case copied && names == copyRefused:
+			return true
+		case len(of) == 0:
+			return false
+		}
+		return role == string(model.RoleAuthor) || slices.Contains(of, role) || copied && !writes
 	}
-	held := map[string]map[string]bool{string(model.RoleArtist): {}, string(model.RoleAlbumArtist): {}} // the ids of each credit's people
-	var strip sql.NullString                                                                            // set where the file has the row
-	var detail string
-	var lacks bool
+	gone := parseOwedStrip(strip.String).Values
+	var taken map[string]string // what earlier writes took off the file, by match key
+	credits := map[string]*idCredit{string(model.RoleArtist): {people: map[string]bool{}}, string(model.RoleAlbumArtist): {people: map[string]bool{}}}
 	var by model.Attribution // who edited the id it lacks, the last of them, and when
 	var at int64
-	for rows.Next() {
-		var edge, role, id string
-		var attr model.Attribution
-		var since int64
-		if err := rows.Scan(&ids.artist, &ids.albumArtist, &strip, &detail, &edge, &role, &id, &attr.Source, &attr.Provider, &since); err != nil {
+	for _, p := range people {
+		c := credits[p.role]
+		if c == nil {
+			c = &idCredit{people: map[string]bool{}}
+			credits = map[string]*idCredit{p.role: c} // a book's file lists its authors' in either
+		}
+		if p.id != "" {
+			c.people[p.id] = true
+		}
+		if !p.counts && !lists(string(model.RoleAuthor), p.id) {
+			if taken == nil {
+				if taken, err = takenIDsTx(ctx, tx, fileID, gone); err != nil {
+					return err
+				}
+			}
+			c.short = c.short || taken[p.key] == ""
+		} else if p.id == "" {
+			c.short = true // locked without one
+		}
+		if p.by.Source == "" || lists(p.role, p.id) {
+			continue
+		}
+		if p.edge == alternateRole && (lists(string(model.RoleAuthor), p.id) || names == copyNamesNot || names == copyUnread && !writes && !refused) {
+			continue
+		}
+		c.refused = kept(p.role, p.edge == alternateRole)
+		if c.lacks = true; p.at >= at {
+			by, at = p.by, p.at
+		}
+	}
+	lacks, short := false, []string{} // the tags of the credits it lacks an id in and cannot list one for
+	for role, c := range credits {
+		switch payable := !c.refused && (!c.short || slices.ContainsFunc(ids.beside(role), func(list []string) bool { return len(list) > 0 })); {
+		case !c.lacks:
+		case payable:
+			lacks = true
+		case role == string(model.RoleArtist):
+			short = append(short, artistIDTags[0])
+		case role == string(model.RoleAlbumArtist):
+			short = append(short, artistIDTags[1])
+		default:
+			short = artistIDTags
+		}
+	}
+	if refused {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM file_diagnostic WHERE file_id = ? AND origin = ? AND code = ? AND tag_key IN (`+quotedList(artistIDTags)+`)
+			AND tag_key NOT IN (SELECT value FROM json_each(?))`, fileID, string(model.OriginEdit), string(model.DiagTagWriteUnsynced), jsonOf(short)); err != nil {
 			return err
 		}
-		if role == "" {
-			continue
-		}
-		if _, known := held[role]; !known {
-			held = map[string]map[string]bool{role: {}} // a book's file lists its authors' in either
-		}
-		if id == "" {
-			continue
-		}
-		held[role][id] = true
-		if attr.Source == "" || lists(role, id) {
-			continue
-		}
-		if edge == alternateRole && (lists(string(model.RoleAuthor), id) || names == copyNamesNot ||
-			names == copyUnread && detail != owedDetail(model.OwedArtistMBID)) {
-			continue
-		}
-		if lacks = true; since >= at {
-			by, at = attr, since
-		}
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
-	stale := slices.DeleteFunc(parseOwedStrip(strip.String).IDs, func(id string) bool {
-		for role, people := range held {
-			if lists(role, id) && !people[id] {
+	stale := slices.DeleteFunc(slices.Clone(gone), func(id string) bool {
+		for role, c := range credits {
+			if lists(role, id) && !c.people[id] {
 				return false
 			}
 		}
@@ -686,13 +816,28 @@ func settleArtistIDOwedTx(ctx context.Context, tx *sql.Tx, fileID int64, names c
 		return err
 	}
 	if lacks {
-		_, err = tx.ExecContext(ctx, "UPDATE file_diagnostic SET strip = ?, detail = ?, source = ?, provider = ?, seen_at = MAX(seen_at, ?) WHERE"+row,
-			append([]any{formatOwedStrip(model.OwedStrip{IDs: stale}), owedDetail(model.OwedArtistMBID), string(by.Source), by.Provider, at}, where...)...)
+		_, err = tx.ExecContext(ctx, "UPDATE file_diagnostic SET strip = ?, writes = 1, detail = ?, source = ?, provider = ?, seen_at = MAX(seen_at, ?) WHERE"+row,
+			append([]any{formatOwedStrip(model.OwedStrip{Values: stale}), owedDetail(model.OwedArtistMBID, true), string(by.Source), by.Provider, at}, where...)...)
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE file_diagnostic SET strip = ?, detail = ? WHERE"+row,
-		append([]any{formatOwedStrip(model.OwedStrip{IDs: stale}), owedStripDetail(model.OwedArtistMBID)}, where...)...)
+	_, err = tx.ExecContext(ctx, "UPDATE file_diagnostic SET strip = ?, writes = 0, detail = ? WHERE"+row,
+		append([]any{formatOwedStrip(model.OwedStrip{Values: stale}), owedDetail(model.OwedArtistMBID, false)}, where...)...)
 	return err
+}
+
+// takenIDsTx is the id beside each name in what earlier writes took off a file's lists, by match key,
+// less those in gone.
+func takenIDsTx(ctx context.Context, tx *sql.Tx, fileID int64, gone []string) (map[string]string, error) {
+	taken, err := takenCredits(ctx, tx, fileID)
+	out := map[string]string{}
+	for _, t := range taken {
+		for name, id := range pairedIDs(t.lists) {
+			if out[name] == "" && !slices.ContainsFunc(gone, func(g string) bool { return strings.EqualFold(g, id) }) {
+				out[name] = id
+			}
+		}
+	}
+	return out, err
 }
 
 // forgetTakenIDTx takes an id out of what the catalog remembers of files, wherever it is the

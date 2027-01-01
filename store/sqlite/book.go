@@ -1174,7 +1174,7 @@ func (s *Store) attachBookCopyTx(ctx context.Context, tx *sql.Tx, in model.PutSc
 	if len(authors) == 0 {
 		authors = identity.SplitCredits(fileBook.Author)
 	}
-	names, err := readCopyTagsTx(ctx, tx, authors, slices.Concat(in.MBArtistIDs, in.MBAlbumArtistIDs))
+	names, err := readCopyTagsTx(ctx, tx, statedNames{authors, slices.Concat(in.MBArtistIDs, in.MBAlbumArtistIDs)})
 	if err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}

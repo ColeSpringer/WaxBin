@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/query"
 	"github.com/colespringer/waxbin/read"
+	"github.com/colespringer/waxbin/waxerr"
 )
 
 // editionSongs writes an album of one song in each format a write-back takes, tagged alike, and
@@ -564,4 +566,620 @@ func TestAnAlbumFormSavedFollowsALaterRetag(t *testing.T) {
 			got.Label, got.CatalogNumber, got.Media, got.Country, got.Barcode, got.SortKey)
 	}
 	verifyClean(t, ctx, lib)
+}
+
+// songLabels lists what the files at paths state under LABEL.
+func songLabels(t *testing.T, ctx context.Context, paths []string) []string {
+	t.Helper()
+	var out []string
+	for _, p := range paths {
+		out = append(out, strings.Join(rawTag(t, ctx, p, "LABEL"), "; "))
+	}
+	return out
+}
+
+// TestASongsOwnLabelReachesItsFileAlone: two singles of two labels in one folder, one put right by
+// hand. Neither the other single nor an edit of the album's label touches what the song says.
+func TestASongsOwnLabelReachesItsFileAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+	paths := editionSongs(t, ctx, root, [][]string{{"LABEL", "Harvest"}, {"CATALOGNUMBER", "SHVL 804"}, {"BARCODE", "077774600125"}, {"RELEASECOUNTRY", "GB"}})
+	lib := openManaged(t, ctx, db, root)
+	scanLib(t, ctx, lib)
+	album := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").PID
+	var songs []model.PID
+	for i := range paths {
+		songs = append(songs, itemPIDByTitle(t, ctx, lib, "Song "+strconv.Itoa(i+1)))
+	}
+	own := map[string]string{"label": "Capitol; EMI", "catalog_number": "SMAS-11163", "barcode": "0094638241621", "country": "us"}
+	if err := lib.EditFields(ctx, songs[1], own, waxbin.EditOptions{WriteBack: true}); err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	if got := rawTag(t, ctx, paths[1], "LABEL"); !slices.Equal(got, []string{"Capitol", "EMI"}) {
+		t.Errorf("the song's file holds the labels %q, want one value each", got)
+	}
+	check := func(when, others string) {
+		t.Helper()
+		for i, p := range paths {
+			want := []string{others, "SHVL 804", "077774600125", "GB"}
+			if i == 1 {
+				want = []string{"Capitol; EMI", "SMAS-11163", "0094638241621", "US"}
+			}
+			var tags []string
+			for _, key := range []string{"LABEL", "CATALOGNUMBER", "BARCODE", "RELEASECOUNTRY"} {
+				tags = append(tags, strings.Join(rawTag(t, ctx, p, key), "; "))
+			}
+			it, err := lib.Get(ctx, songs[i])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(tags, want) {
+				t.Errorf("%s: %s states %q, want %q", when, filepath.Base(p), tags, want)
+			}
+			if got := []string{it.Label, it.CatalogNumber, it.Barcode, it.Country}; !slices.Equal(got, want) {
+				t.Errorf("%s: song %d reads %q, want %q", when, i+1, got, want)
+			}
+			if owed := owedOn(t, ctx, lib, songs[i]); len(owed) > 0 {
+				t.Errorf("%s: song %d owes %v, want nothing", when, i+1, owed)
+			}
+		}
+		verifyClean(t, ctx, lib)
+	}
+	check("after the song's edit", "Harvest")
+	if _, err := lib.Scan(ctx, waxbin.ScanRequest{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	check("after a forced scan", "Harvest")
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"label": "Parlophone"}, waxbin.EntityEditOptions{WriteBack: true}); err != nil {
+		t.Fatalf("album edit: %v", err)
+	}
+	check("after the album's edit", "Parlophone")
+	// Given the album's value, the song goes with the album again.
+	if err := lib.EditFields(ctx, songs[1], map[string]string{"label": "Parlophone"}, waxbin.EditOptions{WriteBack: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"label": "Apple"}, waxbin.EntityEditOptions{WriteBack: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := songLabels(t, ctx, paths); !slices.Equal(got, []string{"Apple", "Apple", "Apple"}) {
+		t.Errorf("the files state the labels %q, want the album's in each", got)
+	}
+	verifyClean(t, ctx, lib)
+}
+
+// TestAnAlbumLabelledSongBySongStaysOne: every song is given one label in the item editor, locked as
+// the command line does or not, where the album had its files' or one an edit gave it, held there or not.
+// An edit of the album's label then reaches every file.
+func TestAnAlbumLabelledSongBySongStaysOne(t *testing.T) {
+	t.Parallel()
+	for i := range 12 {
+		lock := []model.LockChange{model.LockOn, model.LockUnchanged}[i%2]
+		writeBack, album := i/2%2 == 0, []string{"its files'", "given", "held"}[i/4]
+		{
+			t.Run(fmt.Sprintf("%s label, %s songs, written %v", album, lock, writeBack), func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+				paths := editionSongs(t, ctx, root, [][]string{{"LABEL", "Harvest"}})
+				lib := openManaged(t, ctx, db, root)
+				scanLib(t, ctx, lib)
+				if album != "its files'" {
+					if _, err := lib.EditEntity(ctx, model.MergeAlbum, editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").PID, map[string]string{"label": "EMI"},
+						waxbin.EntityEditOptions{WriteBack: writeBack, Lock: map[string]model.LockChange{"held": model.LockOn}[album]}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for i := range paths {
+					if err := lib.EditFields(ctx, itemPIDByTitle(t, ctx, lib, "Song "+strconv.Itoa(i+1)), map[string]string{"label": "Capitol"},
+						waxbin.EditOptions{Lock: lock, WriteBack: writeBack}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				says := map[bool]string{true: "EMI", false: "Capitol"}[album == "held"]
+				if got := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").Label; got != says {
+					t.Errorf("the album's label = %q, want %s", got, says)
+				}
+				verifyClean(t, ctx, lib)
+				// A write of another value does not bring back what the files say of this one.
+				if _, err := lib.EditEntity(ctx, model.MergeAlbum, editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").PID,
+					map[string]string{"catalog_number": "ST 1"}, waxbin.EntityEditOptions{WriteBack: true}); err != nil {
+					t.Fatal(err)
+				}
+				if got := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").Label; got != says {
+					t.Errorf("the album's label = %q after a catalog number, want %s", got, says)
+				}
+				for _, label := range []string{"Parlophone", ""} {
+					if _, err := lib.EditEntity(ctx, model.MergeAlbum, editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").PID,
+						map[string]string{"label": label}, waxbin.EntityEditOptions{WriteBack: true, Force: model.ForceAll}); err != nil {
+						t.Fatal(err)
+					}
+					if got := songLabels(t, ctx, paths); !slices.Equal(got, []string{label, label, label}) {
+						t.Errorf("the files state the labels %q, want %q in each", got, label)
+					}
+					if got := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").Label; got != label {
+						t.Errorf("the album's label = %q, want %q", got, label)
+					}
+					for i := range paths {
+						if owed := owedOn(t, ctx, lib, itemPIDByTitle(t, ctx, lib, "Song "+strconv.Itoa(i+1))); len(owed) > 0 {
+							t.Errorf("song %d owes %v, want nothing", i+1, owed)
+						}
+					}
+				}
+				verifyClean(t, ctx, lib)
+			})
+		}
+	}
+}
+
+// TestASongSpeaksForItselfUntilItsFileIsRetagged: a label of its own, none included, is left alone by
+// an edit of the album's and comes from the file again once another program writes one.
+func TestASongSpeaksForItselfUntilItsFileIsRetagged(t *testing.T) {
+	t.Parallel()
+	for _, own := range []string{"Capitol", ""} {
+		t.Run("label "+strconv.Quote(own), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+			paths := editionSongs(t, ctx, root, [][]string{{"LABEL", "Harvest"}})
+			lib := openManaged(t, ctx, db, root)
+			scanLib(t, ctx, lib)
+			album := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").PID
+			song := itemPIDByTitle(t, ctx, lib, "Song 2")
+			edit := func(label string) {
+				t.Helper()
+				if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"label": label}, waxbin.EntityEditOptions{WriteBack: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Edited in the catalog alone, the song's label outlasts a write of another value.
+			if err := lib.EditFields(ctx, song, map[string]string{"label": own}, waxbin.EditOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			edit("Parlophone")
+			if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"catalog_number": "SHVL 804"}, waxbin.EntityEditOptions{WriteBack: true}); err != nil {
+				t.Fatal(err)
+			}
+			if it, err := lib.Get(ctx, song); err != nil || it.Label != own {
+				t.Errorf("the song's label = %q (%v) after the album's edits, want %q", it.Label, err, own)
+			}
+			if got := owedOn(t, ctx, lib, song); !slices.Equal(got, []string{"label"}) {
+				t.Errorf("the song's file owes %v, want its own label", got)
+			}
+			if err := lib.EditFields(ctx, song, map[string]string{"label": own}, waxbin.EditOptions{WriteBack: true}); err != nil {
+				t.Fatal(err)
+			}
+			if got := songLabels(t, ctx, paths); !slices.Equal(got, []string{"Parlophone", own, "Parlophone"}) {
+				t.Errorf("the files state the labels %q, want the song's own in its file", got)
+			}
+			tagFile(t, ctx, paths[1], [][]string{{"LABEL", "Parlophone"}})
+			scanLib(t, ctx, lib)
+			edit("Apple")
+			if got := songLabels(t, ctx, paths); !slices.Equal(got, []string{"Apple", "Apple", "Apple"}) {
+				t.Errorf("the files state the labels %q after the retag, want the album's in each", got)
+			}
+			verifyClean(t, ctx, lib)
+		})
+	}
+}
+
+// TestAPassLeavesASongsOwnLabelAlone: the pass finds a label for the album and writes it in the files. A
+// song given another, or none, or held to the one it has keeps that, through another pass and another
+// release of the album's.
+func TestAPassLeavesASongsOwnLabelAlone(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		label     string
+		lock      model.LockChange
+		writeBack bool
+	}{
+		"another": {"Capitol", model.LockUnchanged, true}, "none": {"", model.LockUnchanged, true}, "the same, held": {"Harvest", model.LockOn, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+			paths := editionSongs(t, ctx, root, [][]string{{"MUSICBRAINZ_ALBUMID", firstRelease}})
+			lib := openWithReleases(t, ctx, db, root, twoPressings)
+			enrichAll(t, ctx, lib)
+			wantTags(t, ctx, "after the pass", "Harvest|SHVL 804||GB|", paths...)
+			song := itemPIDByTitle(t, ctx, lib, "Song 2")
+			if err := lib.EditFields(ctx, song, map[string]string{"label": c.label}, waxbin.EditOptions{WriteBack: c.writeBack, Lock: c.lock}); err != nil {
+				t.Fatal(err)
+			}
+			if res := enrichAll(t, ctx, lib); res.Result.TagsWritten != 0 {
+				t.Errorf("the pass after the edit wrote %d files, want none", res.Result.TagsWritten)
+			}
+			wantTags(t, ctx, "after the song's edit", c.label+"|SHVL 804||GB|", paths[1])
+			setAlbumID(t, ctx, lib, onlyAlbum(t, ctx, db), secondRelease, true)
+			wantTags(t, ctx, "after another id", c.label+"||||", paths[1])
+			wantTags(t, ctx, "after another id", "||||", paths[0], paths[2])
+			if owed := owedOn(t, ctx, lib, song); len(owed) > 0 {
+				t.Errorf("the song's file owes %v, want nothing", owed)
+			}
+			verifyClean(t, ctx, lib)
+		})
+	}
+}
+
+// TestASongsLabelPaysWhatItsFileWasToGiveUp: the album's release was taken back and its label is still
+// in the files. A label of the song's own, or one its album is given that the song says already, takes
+// its place.
+func TestASongsLabelPaysWhatItsFileWasToGiveUp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+	paths := editionSongs(t, ctx, root, [][]string{{"MUSICBRAINZ_ALBUMID", firstRelease}})
+	lib := openWithReleases(t, ctx, db, root, twoPressings)
+	enrichAll(t, ctx, lib)
+	setAlbumID(t, ctx, lib, onlyAlbum(t, ctx, db), secondRelease, false)
+	own, said := itemPIDByTitle(t, ctx, lib, "Song 2"), itemPIDByTitle(t, ctx, lib, "Song 3")
+	for song, writeBack := range map[model.PID]bool{own: true, said: false} {
+		if err := lib.EditFields(ctx, song, map[string]string{"label": map[bool]string{true: "Capitol", false: "EMI"}[writeBack]}, waxbin.EditOptions{WriteBack: writeBack}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if owed := owedOn(t, ctx, lib, own); slices.Contains(owed, "album.label") {
+		t.Errorf("the song's file owes %v, want no label of the album's", owed)
+	}
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, onlyAlbum(t, ctx, db), map[string]string{"label": "EMI"}, waxbin.EntityEditOptions{WriteBack: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := songLabels(t, ctx, paths); !slices.Equal(got, []string{"EMI", "Capitol", "EMI"}) {
+		t.Errorf("the files state the labels %q", got)
+	}
+	if owed := owedOn(t, ctx, lib, said); slices.Contains(owed, "label") || slices.Contains(owed, "album.label") {
+		t.Errorf("the song that said the album's label owes %v, want neither label", owed)
+	}
+	verifyClean(t, ctx, lib)
+}
+
+// songForm is a track's edition as a host's song editor shows it, to be sent back whole.
+func songForm(t *testing.T, ctx context.Context, lib *waxbin.Library, song model.PID, changed ...string) map[string]string {
+	t.Helper()
+	it, err := lib.Get(ctx, song)
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := map[string]string{"label": it.Label, "catalog_number": it.CatalogNumber, "barcode": it.Barcode, "country": it.Country, "genre": it.Genre, "isrc": it.ISRC}
+	for i := 0; i < len(changed); i += 2 {
+		form[changed[i]] = changed[i+1]
+	}
+	return form
+}
+
+// TestASongsFormSaysNothingOfWhatItLeaves: a host sends every field of a song's form back with one
+// changed. What came back as it was is no word of the song's own: a label an edit gave the album stays and is
+// owed still, and what a pass wrote by a wrong release goes with it.
+func TestASongsFormSaysNothingOfWhatItLeaves(t *testing.T) {
+	t.Parallel()
+	for _, writeBack := range []bool{false, true} {
+		t.Run("over an album's label, written "+strconv.FormatBool(writeBack), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+			paths := editionSongs(t, ctx, root, [][]string{{"LABEL", "Harvest"}})
+			lib := openManaged(t, ctx, db, root)
+			scanLib(t, ctx, lib)
+			album := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").PID
+			if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"label": "EMI"}, waxbin.EntityEditOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			for i := range paths {
+				song := itemPIDByTitle(t, ctx, lib, "Song "+strconv.Itoa(i+1))
+				if err := lib.EditFields(ctx, song, songForm(t, ctx, lib, song, "genre", "Rock"), waxbin.EditOptions{WriteBack: writeBack}); err != nil {
+					t.Fatal(err)
+				}
+				if got := owesAny(t, ctx, lib, song, "label", "album.label"); !slices.Equal(got, []string{"album.label"}) {
+					t.Errorf("song %d owes %v, want the album's label", i+1, got)
+				}
+			}
+			if got := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").Label; got != "EMI" {
+				t.Errorf("the album's label = %q, want the one it was given", got)
+			}
+			verifyClean(t, ctx, lib)
+		})
+	}
+	t.Run("over a wrong release's", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+		paths := editionSongs(t, ctx, root, [][]string{{"MUSICBRAINZ_ALBUMID", firstRelease}})
+		lib := openWithReleases(t, ctx, db, root, twoPressings)
+		enrichAll(t, ctx, lib)
+		song := itemPIDByTitle(t, ctx, lib, "Song 2")
+		if err := lib.EditFields(ctx, song, songForm(t, ctx, lib, song, "genre", "Rock"), waxbin.EditOptions{WriteBack: true}); err != nil {
+			t.Fatal(err)
+		}
+		setAlbumID(t, ctx, lib, onlyAlbum(t, ctx, db), secondRelease, true)
+		wantTags(t, ctx, "after another id", "||||", paths...)
+		if got := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").Label; got != "" {
+			t.Errorf("the album's label = %q, want the wrong release's gone", got)
+		}
+		verifyClean(t, ctx, lib)
+	})
+}
+
+// TestAFormSentBackOverWhatAFileStates: a file tagged from Discogs states a country and a barcode that are
+// none by the rules an edit goes by. Sent back as they stand, by the song's form or the album's, they
+// refuse nothing and stay in the files. Another such value is refused as before.
+func TestAFormSentBackOverWhatAFileStates(t *testing.T) {
+	t.Parallel()
+	for _, country := range []string{"Europe", "UK"} {
+		t.Run(country, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+			paths := editionSongs(t, ctx, root, [][]string{{"RELEASECOUNTRY", country}, {"BARCODE", "none"}, {"ISRC", "unknown"}})
+			lib := openManaged(t, ctx, db, root)
+			scanLib(t, ctx, lib)
+			song := itemPIDByTitle(t, ctx, lib, "Song 2")
+			if err := lib.EditFields(ctx, song, songForm(t, ctx, lib, song, "genre", "Rock"), waxbin.EditOptions{WriteBack: true}); err != nil {
+				t.Fatalf("the song's form: %v", err)
+			}
+			if got := rawTag(t, ctx, paths[1], "RELEASECOUNTRY"); !slices.Equal(got, []string{country}) {
+				t.Errorf("the song's file states the country %q once its form was saved, want it as it was", got)
+			}
+			album := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album")
+			if _, err := lib.EditEntity(ctx, model.MergeAlbum, album.PID, map[string]string{"country": album.Country, "barcode": album.Barcode, "label": "EMI"},
+				waxbin.EntityEditOptions{WriteBack: true}); err != nil {
+				t.Fatalf("the album's form: %v", err)
+			}
+			for _, p := range paths {
+				if c, b, i := rawTag(t, ctx, p, "RELEASECOUNTRY"), rawTag(t, ctx, p, "BARCODE"), rawTag(t, ctx, p, "ISRC"); !slices.Equal(c, []string{country}) ||
+					!slices.Equal(b, []string{"none"}) || !slices.Equal(i, []string{"unknown"}) {
+					t.Errorf("%s states the country %q, the barcode %q and the ISRC %q, want them as they were", filepath.Base(p), c, b, i)
+				}
+			}
+			if got := owedOn(t, ctx, lib, song); len(got) != 0 {
+				t.Errorf("the song owes %v, want nothing", got)
+			}
+			if got := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album"); got.Country != country || got.Barcode != "none" {
+				t.Errorf("the album has the country %q and the barcode %q, want its files'", got.Country, got.Barcode)
+			}
+			for _, bad := range []map[string]string{{"country": "Atlantis"}, {"barcode": "12"}, {"isrc": "x"}} {
+				if err := lib.EditFields(ctx, song, bad, waxbin.EditOptions{}); !waxerr.Is(err, waxerr.CodeInvalid) {
+					t.Errorf("%v: err = %v, want it refused", bad, err)
+				}
+			}
+			verifyClean(t, ctx, lib)
+		})
+	}
+}
+
+// TestALockOnASongsLabelKeepsIt: a person locks the label a song has, by the lock alone or an edit, once
+// its file owes the album's or is to give the value up. Paying what the file owes leaves it there.
+func TestALockOnASongsLabelKeepsIt(t *testing.T) {
+	t.Parallel()
+	lockIt := map[string]func(ctx context.Context, lib *waxbin.Library, song model.PID) error{
+		"locked": func(ctx context.Context, lib *waxbin.Library, song model.PID) error {
+			return lib.Lock(ctx, song, waxbin.LockOptions{}, "label")
+		},
+		"edited": func(ctx context.Context, lib *waxbin.Library, song model.PID) error {
+			return lib.EditFields(ctx, song, map[string]string{"label": "Harvest"}, waxbin.EditOptions{Lock: model.LockOn})
+		},
+	}
+	for how, lock := range lockIt {
+		for _, owes := range []string{"the album's", "a strip"} {
+			t.Run(how+" owing "+owes, func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+				paths := editionSongs(t, ctx, root, [][]string{{"MUSICBRAINZ_ALBUMID", firstRelease}})
+				lib := openWithReleases(t, ctx, db, root, twoPressings)
+				enrichAll(t, ctx, lib)
+				album := onlyAlbum(t, ctx, db)
+				if owes == "a strip" {
+					setAlbumID(t, ctx, lib, album, secondRelease, false)
+				} else if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"label": "EMI"}, waxbin.EntityEditOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				song := itemPIDByTitle(t, ctx, lib, "Song 2")
+				if err := lock(ctx, lib, song); err != nil {
+					t.Fatal(err)
+				}
+				if got := owesAny(t, ctx, lib, song, "album.label", "label"); len(got) != 0 {
+					t.Errorf("the song owes %v, want nothing of a label", got)
+				}
+				payAll(t, ctx, lib, song)
+				if got := rawTag(t, ctx, paths[1], "LABEL"); !slices.Equal(got, []string{"Harvest"}) {
+					t.Errorf("the file states the label %q once paid, want the one held", got)
+				}
+				verifyClean(t, ctx, lib)
+				if owes == "a strip" {
+					return
+				}
+				// Let go, the song goes with its album again.
+				if err := lib.Unlock(ctx, song, "label"); err != nil {
+					t.Fatal(err)
+				}
+				if got := owesAny(t, ctx, lib, song, "album.label", "label"); !slices.Equal(got, []string{"album.label"}) {
+					t.Errorf("the song unlocked owes %v, want the album's label", got)
+				}
+			})
+		}
+	}
+}
+
+// TestAGuestsLockedLabelStaysThroughAnAlbumEdit: a song of another title was put on the album, and its
+// label is locked at what the album says. An edit of the album's does not go into its file, nor let go of it.
+func TestAGuestsLockedLabelStaysThroughAnAlbumEdit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+	paths := editionSongs(t, ctx, root, [][]string{{"LABEL", "Reprise"}})
+	tagFile(t, ctx, paths[2], [][]string{{"ALBUM", "Another"}})
+	lib := openManaged(t, ctx, db, root)
+	scanLib(t, ctx, lib)
+	own, err := lib.Get(ctx, itemPIDByTitle(t, ctx, lib, "Song 1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest := itemPIDByTitle(t, ctx, lib, "Song 3")
+	if err := lib.EditFields(ctx, guest, nil, waxbin.EditOptions{Album: model.AlbumTarget{On: own.AlbumPID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.EditFields(ctx, guest, map[string]string{"label": "Reprise"}, waxbin.EditOptions{Lock: model.LockOn}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.EditEntity(ctx, model.MergeAlbum, own.AlbumPID, map[string]string{"label": "Warner"}, waxbin.EntityEditOptions{WriteBack: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := songLabels(t, ctx, paths); !slices.Equal(got, []string{"Warner", "Warner", "Reprise"}) {
+		t.Errorf("the files state the labels %q, want the guest's left", got)
+	}
+	rows, err := lib.Provenance(ctx, guest)
+	if err != nil || !slices.ContainsFunc(rows, func(r model.FieldProvenance) bool { return r.Field == "label" && r.Locked }) {
+		t.Errorf("the guest's rows = %+v (%v), want its label locked still", rows, err)
+	}
+	verifyClean(t, ctx, lib)
+}
+
+// TestLocksOnEverySongLeaveTheAlbumItsLabel: an album was given a label in the catalog, and then every song's
+// own is locked, by the lock alone or a form sent back with one. Nobody gave the songs a label, so the album
+// keeps the one it was given.
+func TestLocksOnEverySongLeaveTheAlbumItsLabel(t *testing.T) {
+	t.Parallel()
+	for name, lock := range map[string]func(context.Context, *testing.T, *waxbin.Library, model.PID) error{
+		"the lock": func(ctx context.Context, _ *testing.T, lib *waxbin.Library, song model.PID) error {
+			return lib.Lock(ctx, song, waxbin.LockOptions{}, "label")
+		},
+		"a form": func(ctx context.Context, t *testing.T, lib *waxbin.Library, song model.PID) error {
+			return lib.EditFields(ctx, song, songForm(t, ctx, lib, song, "genre", "Rock"), waxbin.EditOptions{Lock: model.LockOn})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+			paths := editionSongs(t, ctx, root, [][]string{{"LABEL", "Harvest"}})
+			lib := openManaged(t, ctx, db, root)
+			scanLib(t, ctx, lib)
+			album := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").PID
+			if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"label": "EMI"}, waxbin.EntityEditOptions{Lock: model.LockOff}); err != nil {
+				t.Fatal(err)
+			}
+			for i := range paths {
+				song := itemPIDByTitle(t, ctx, lib, "Song "+strconv.Itoa(i+1))
+				if err := lock(ctx, t, lib, song); err != nil {
+					t.Fatal(err)
+				}
+				if it, err := lib.Get(ctx, song); err != nil || it.Label != "Harvest" {
+					t.Errorf("song %d has the label %q (%v), want the one held", i+1, it.Label, err)
+				}
+				rows, err := lib.Provenance(ctx, song)
+				if err != nil || !slices.ContainsFunc(rows, func(r model.FieldProvenance) bool {
+					return r.Field == "label" && r.Locked && r.LockSource == model.SourceUser
+				}) {
+					t.Errorf("song %d has the rows %+v (%v), want its label locked", i+1, rows, err)
+				}
+			}
+			if got := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").Label; got != "EMI" {
+				t.Errorf("the album's label = %q, want the one it was given", got)
+			}
+			verifyClean(t, ctx, lib)
+		})
+	}
+}
+
+// TestAClearedAlbumLabelLeavesTheSongsLocks: an album's label is let go of in the catalog and falls back to
+// what its files say. A song locked at that stays locked. With a write-back the label comes out of the
+// files, that song's too.
+func TestAClearedAlbumLabelLeavesTheSongsLocks(t *testing.T) {
+	t.Parallel()
+	for _, writeBack := range []bool{false, true} {
+		t.Run("written "+strconv.FormatBool(writeBack), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+			paths := editionSongs(t, ctx, root, [][]string{{"LABEL", "Harvest"}})
+			lib := openManaged(t, ctx, db, root)
+			scanLib(t, ctx, lib)
+			album := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").PID
+			edit := func(label string, lock model.LockChange, writeBack bool) {
+				t.Helper()
+				if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"label": label}, waxbin.EntityEditOptions{Lock: lock, Force: model.ForceAll, WriteBack: writeBack}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			edit("Harvest", model.LockOn, false)
+			song := itemPIDByTitle(t, ctx, lib, "Song 1")
+			if err := lib.Lock(ctx, song, waxbin.LockOptions{}, "label"); err != nil {
+				t.Fatal(err)
+			}
+			edit("", model.LockOff, writeBack)
+			want := map[bool]string{false: "Harvest"}[writeBack]
+			if got := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").Label; got != want {
+				t.Errorf("the album's label = %q, want %q", got, want)
+			}
+			if got := songLabels(t, ctx, paths); !slices.Equal(got, []string{want, want, want}) {
+				t.Errorf("the files state the labels %q, want %q in each", got, want)
+			}
+			rows, err := lib.Provenance(ctx, song)
+			if locked := slices.ContainsFunc(rows, func(r model.FieldProvenance) bool { return r.Field == "label" && r.Locked }); err != nil || locked == writeBack {
+				t.Errorf("the song's rows = %+v (%v), want its label locked %v", rows, err, !writeBack)
+			}
+			if got := owedOn(t, ctx, lib, song); len(got) != 0 {
+				t.Errorf("the song owes %v, want nothing", got)
+			}
+			verifyClean(t, ctx, lib)
+		})
+	}
+}
+
+// TestASongTakenAlongToWhatTheFilesSayOwesIt: an album and one of its songs are labelled alike in the catalog,
+// the song's locked, and then the album is given the label its files have all along. The song goes along, and
+// its file, which the catalog had otherwise, is asked for that label until it is known to have it.
+func TestASongTakenAlongToWhatTheFilesSayOwesIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, db := t.TempDir(), filepath.Join(t.TempDir(), "catalog.db")
+	paths := editionSongs(t, ctx, root, [][]string{{"LABEL", "Harvest"}})
+	lib := openManaged(t, ctx, db, root)
+	scanLib(t, ctx, lib)
+	album := editionInfo(t, ctx, lib, db, read.EntityAlbum, "album").PID
+	give := func(label string) {
+		t.Helper()
+		if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"label": label}, waxbin.EntityEditOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	give("EMI")
+	song := itemPIDByTitle(t, ctx, lib, "Song 1")
+	if err := lib.EditFields(ctx, song, map[string]string{"label": "EMI"}, waxbin.EditOptions{Lock: model.LockOn}); err != nil {
+		t.Fatal(err)
+	}
+	give("Harvest")
+	if got := owedOn(t, ctx, lib, song); !slices.Equal(got, []string{"album.label"}) {
+		t.Errorf("the song owes %v, want the album's label", got)
+	}
+	payAll(t, ctx, lib, song)
+	it, err := lib.Get(ctx, song)
+	if got := songLabels(t, ctx, paths); err != nil || it.Label != "Harvest" || !slices.Equal(got, []string{"Harvest", "Harvest", "Harvest"}) {
+		t.Errorf("the song has the label %q (%v) and the files %q, want Harvest in all", it.Label, err, got)
+	}
+	if got := owedOn(t, ctx, lib, song); len(got) != 0 {
+		t.Errorf("the song owes %v once paid, want nothing", got)
+	}
+	verifyClean(t, ctx, lib)
+}
+
+// TestAMalformedValueIsNamed: an edit with several things wrong says the same one each time, and the one
+// that is wrong.
+func TestAMalformedValueIsNamed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib, _, one, _ := twoMemberAlbum(t, ctx, nil)
+	it, err := lib.Get(ctx, one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.EditFields(ctx, one, map[string]string{"year": "2019", "date": "March 2019"}, waxbin.EditOptions{}); err == nil || !strings.Contains(err.Error(), "invalid date value: March 2019") {
+		t.Errorf("a date that is none beside a year: %v, want the date named", err)
+	}
+	for range 20 {
+		if _, err := lib.EditEntity(ctx, model.MergeAlbum, it.AlbumPID, map[string]string{"barcode": "x", "country": "Europe"}, waxbin.EntityEditOptions{}); err == nil || !strings.Contains(err.Error(), "barcode") {
+			t.Fatalf("two malformed values: %v, want the barcode named each time", err)
+		}
+	}
 }

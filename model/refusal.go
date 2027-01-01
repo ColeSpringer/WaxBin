@@ -23,7 +23,8 @@ const (
 	ReasonDetachOwnTags waxerr.Reason = "detach_own_tags"
 	ReasonDetachFolded  waxerr.Reason = "detach_folded"
 	// ReasonDetachStripOwed is an item that would stay for either of those or for want of an
-	// id, whose files still name an id the catalog gave up: a detach with write-back strips it.
+	// id, whose files still name an id the catalog gave up: a detach with write-back strips it, and so
+	// does Library.PayOwed.
 	ReasonDetachStripOwed waxerr.Reason = "detach_strip_owed"
 	ReasonDetachUnmoved   waxerr.Reason = "detach_unmoved" // the re-resolve left it on its album
 )
@@ -35,6 +36,15 @@ const ReasonAlbumOtherLibrary waxerr.Reason = "album_other_library"
 // ReasonFactsOtherID is facts given of another release or release group than the one the album or the
 // group holds the id of, or to one that holds none (Library.ApplyAlbumFacts, CodeConflict).
 const ReasonFactsOtherID waxerr.Reason = "facts_other_id"
+
+// ReasonArtistIDUnknown and ReasonArtistIDUnconfirmed are why a file was left without a list of artist
+// ids, which names everybody a credit does or nobody: somebody in it has no known id, or the ones they
+// have were found and nobody has confirmed them. An edit or a lock of an artist's mbid confirms it, and
+// EntityEditOptions.FoundIDs has the found ones count for one edit.
+const (
+	ReasonArtistIDUnknown     waxerr.Reason = "artist_id_unknown"
+	ReasonArtistIDUnconfirmed waxerr.Reason = "artist_id_unconfirmed"
+)
 
 // The reasons a trim is refused (Library.SetTrim), each CodeInvalid.
 const (

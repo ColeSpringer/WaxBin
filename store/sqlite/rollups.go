@@ -231,6 +231,17 @@ func (a *affectedRollups) collectAlbumOf(ctx context.Context, tx *sql.Tx, itemID
 	return nil
 }
 
+// collectFilers records the artist and the album artist a track is filed under as affected, for a
+// write that moves only how the track spells them.
+func (a *affectedRollups) collectFilers(ctx context.Context, tx *sql.Tx, itemID int64) error {
+	ids, err := queryInt64sTx(ctx, tx, `SELECT artist_id FROM track WHERE item_id = ?1 AND artist_id IS NOT NULL
+		UNION SELECT album_artist_id FROM track WHERE item_id = ?1 AND album_artist_id IS NOT NULL`, itemID)
+	for _, id := range ids {
+		a.artists[id] = true
+	}
+	return err
+}
+
 // rollupKind is one kind rollup_dirty records: the set of its ids an affectedRollups holds,
 // its recompute, and the count it adds to a settle's report.
 type rollupKind struct {

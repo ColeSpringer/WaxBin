@@ -144,7 +144,8 @@ const (
 // fifth probe and another 797 -> 842 us, 5.6% over 8 runs (p=0.01). A rowid seek into a
 // one-row table is not free, so measure before adding a sixth. The file's size and
 // bitrate and the added time cost no probe (606 -> 616 us over 5 interleaved runs, within
-// this machine's noise), nor does a book's edition (631 -> 641 us over 3). The archive
+// this machine's noise), nor does a book's edition (631 -> 641 us over 3) or a track's (803 and
+// 791 us medians over 5). The archive
 // reason, last, probes the trash only for an item the trash archived, and a page reads in
 // the same 600 us with it as with the plain column (602 and 615 us medians over 5
 // interleaved runs). A track's trim and its file's length are read off the same rows.
@@ -189,7 +190,8 @@ const itemViewCols = `pi.pid, pi.kind, pi.state, pi.title,
 	COALESCE((SELECT vaapm.mbid FROM artist vaapm WHERE vaapm.id = ` + itemAlbumArtistIDExpr + `),''),
 	t.bpm, COALESCE(t.advisory,''), bk.track_total, f.size, f.bitrate, pi.created_at, pi.title_sort, COALESCE(t.album_sort,''),
 	COALESCE(t.album_artist_sort,''), COALESCE(t.media,''), COALESCE(rg.original_date,''), ` + itemDateExpr + `, ` + archiveReasonExpr + `,
-	CASE WHEN ` + trimApplies + ` THEN t.trim_start_ms END, t.trim_end_ms, f.duration_ms`
+	CASE WHEN ` + trimApplies + ` THEN t.trim_start_ms END, t.trim_end_ms, f.duration_ms,
+	COALESCE(t.label,''), COALESCE(t.catalog_number,''), COALESCE(t.barcode,''), COALESCE(t.country,'')`
 
 const itemSelect = `SELECT ` + itemViewCols + itemJoins
 
@@ -249,6 +251,7 @@ func itemViewDests(v *model.ItemView, n *itemViewNulls) []any {
 		&n.bpm, &v.Advisory, &n.partTotal, &n.fileSize, &n.bitrate, &v.CreatedAt, &v.TitleSort, &v.AlbumSort,
 		&v.AlbumArtistSort, &v.Media, &v.OriginalDate, &v.Date, &v.ArchiveReason,
 		&n.trimStart, &n.trimEnd, &n.fileDur,
+		&v.Label, &v.CatalogNumber, &v.Barcode, &v.Country,
 	}
 }
 

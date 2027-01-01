@@ -124,7 +124,7 @@ func TestAnIDLockedAsTheFilesHaveItReachesTheFilesItReplaces(t *testing.T) {
 	owes := func(step string) {
 		t.Helper()
 		if got := scalarStr(t, st, "SELECT COALESCE((SELECT d.detail FROM file_diagnostic d JOIN file f ON f.id = d.file_id WHERE d.tag_key = ? AND f.pid = ?), '')",
-			model.OwedArtistMBID, string(file)); got != owedDetail(model.OwedArtistMBID) {
+			model.OwedArtistMBID, string(file)); got != owedDetail(model.OwedArtistMBID, true) {
 			t.Errorf("%s, the file listing the other id owes %q, want the id set", step, got)
 		}
 	}

@@ -140,7 +140,7 @@ func TestAnEditedAlbumArtistReplacesTheWholeCredit(t *testing.T) {
 		{"one name where it stands", "Delta, Beta", "Delta, Beta", []string{"Delta", "Beta"}, []string{"Delta", "Beta"}, nil, nil},
 		{"the credit to two names", "", "Beta, Delta", []string{"Beta", "Delta"}, []string{"Beta", "Delta"}, nil, func(j jointAlbum, _ string, names []string) error {
 			for _, pid := range j.items {
-				if _, _, err := j.lib.SetCredits(ctx, pid, model.RoleAlbumArtist, names, waxbin.CreditEditOptions{Lock: model.LockOff, WriteBack: true}); err != nil {
+				if _, _, err := j.lib.SetCredits(ctx, pid, model.RoleAlbumArtist, names, waxbin.CreditEditOptions{Lock: model.LockOff, WriteBack: true}); err != nil && !idsKeptOut(err) {
 					return err
 				}
 			}

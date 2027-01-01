@@ -21,6 +21,7 @@ var trackEditFields = map[string]bool{
 	"composer": true, "composer_sort": true, "comment": true, "genre": true, "year": true, "date": true,
 	"track_no": true, "track_total": true, "disc_no": true, "disc_total": true, "bpm": true,
 	"isrc": true, "mbid": true, "compilation": true, "media": true, "explicit": true,
+	"label": true, "barcode": true, "catalog_number": true, "country": true, "artist_sort": true, "album_artist_sort": true,
 }
 
 // bookEditFields are the fields editable on a book item.
@@ -39,9 +40,10 @@ var editEntityFields = map[string]bool{
 	"artist": true, "album_artist": true, "album": true, "compilation": true, "genre": true,
 }
 
-// albumVoteFields are the track fields an album takes its year and its medium from, and the
+// albumVoteFields are the track fields an album takes its year and its values from, and the
 // ones that say which of its tracks comes first (albumMoves). An edit of one marks the album.
-var albumVoteFields = map[string]bool{"year": true, "date": true, "media": true, "disc_no": true, "track_no": true}
+var albumVoteFields = map[string]bool{"year": true, "date": true, "media": true, "label": true, "barcode": true,
+	"catalog_number": true, "country": true, "disc_no": true, "track_no": true}
 
 // editKeyFields are the track fields that participate in the album-chain identity keys
 // (albumChainKeys), so editing any of them can move a member onto another entity chain
@@ -104,39 +106,90 @@ func (s *Store) EditItemField(ctx context.Context, itemPID model.PID, field, val
 // normalized value; a malformed identifier rejects the whole edit, as a date that is
 // none does, and a year beside a date of another.
 func normalizeEdits(edits map[string]string, op string) ([]string, map[string]string, error) {
+	fields, norm, sent, err := readEdits(edits, op)
+	if err == nil {
+		for _, f := range fields {
+			if err := sent[f].invalid; err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	return fields, norm, err
+}
+
+// sentValue is an edit's value as it was sent, where that is not the form the catalog keeps one in, and
+// the refusal of one that has none.
+type sentValue struct {
+	value   string
+	invalid error
+}
+
+// readEdits is normalizeEdits for an edit of an item that can hold what it is sent already, as a form
+// saved whole sends back a country or a barcode as the file states it (settleSentTx).
+func readEdits(edits map[string]string, op string) ([]string, map[string]string, map[string]sentValue, error) {
 	if len(edits) == 0 {
-		return nil, nil, waxerr.New(waxerr.CodeInvalid, op, "no fields to edit")
+		return nil, nil, nil, waxerr.New(waxerr.CodeInvalid, op, "no fields to edit")
 	}
 	fields := make([]string, 0, len(edits))
 	for f := range edits {
 		if !model.IsMetadataField(f) {
-			return nil, nil, waxerr.New(waxerr.CodeInvalid, op, "not an editable metadata field: "+f)
+			return nil, nil, nil, waxerr.New(waxerr.CodeInvalid, op, "not an editable metadata field: "+f)
 		}
 		fields = append(fields, f)
 	}
 	sort.Strings(fields)
 	norm := make(map[string]string, len(edits))
+	sent := map[string]sentValue{}
 	for _, f := range fields {
 		trimmed := strings.TrimSpace(edits[f])
 		v, ok := model.NormalizeIdentifierField(f, trimmed)
 		if !ok {
 			msg := "invalid " + f + " value: " + trimmed
-			if f == "date" {
+			switch f {
+			case "date":
 				msg += wantDate
+			case "country":
+				msg += wantCountry
 			}
-			return nil, nil, waxerr.New(waxerr.CodeInvalid, op, msg)
+			sent[f] = sentValue{trimmed, waxerr.New(waxerr.CodeInvalid, op, msg)}
+		} else if v != trimmed {
+			sent[f] = sentValue{value: trimmed}
 		}
 		norm[f] = v
 	}
 	date, dated := norm["date"]
-	if year, ok := norm["year"]; ok && dated && yearNumber(year) != model.DateYear(date) {
-		return nil, nil, waxerr.New(waxerr.CodeInvalid, op, "year "+strconv.Quote(year)+" is not that of the date "+strconv.Quote(date)+" beside it")
+	if year, ok := norm["year"]; ok && dated && sent["date"].invalid == nil && yearNumber(year) != model.DateYear(date) {
+		return nil, nil, nil, waxerr.New(waxerr.CodeInvalid, op, "year "+strconv.Quote(year)+" is not that of the date "+strconv.Quote(date)+" beside it")
 	}
-	return fields, norm, nil
+	return fields, norm, sent, nil
+}
+
+// settleSentTx takes for each value an entry sent in a form of its own the one its item holds, where they
+// are the same. A malformed one that is not is refused.
+func settleSentTx(ctx context.Context, tx *sql.Tx, e *editEntry) error {
+	if len(e.sent) == 0 {
+		return nil
+	}
+	held, err := editFieldValuesTx(ctx, tx, e.itemID, e.kind, slices.Sorted(maps.Keys(e.sent)))
+	if err != nil {
+		return err
+	}
+	for _, f := range e.fields {
+		s, ok := e.sent[f]
+		if has, known := held[f]; ok && known && s.value == has && (s.invalid != nil || slices.Contains(writtenValueFields, f)) {
+			e.norm[f] = has
+		} else if s.invalid != nil {
+			return s.invalid
+		}
+	}
+	return nil
 }
 
 // wantDate ends the refusal of a date with what one looks like.
 const wantDate = " (want a year, a month or a day: 2019, 2019-03 or 2019-03-08)"
+
+// wantCountry is wantDate for a country. It does not promise that the code exists.
+const wantCountry = " (want one two-letter code, e.g. GB, an alpha-3 or UK alias, or XW/XE)"
 
 // yearNumber is the year a value gives, 0 for none and for what is no number.
 func yearNumber(value string) int {
@@ -180,14 +233,14 @@ func (s *Store) EditItemFields(ctx context.Context, itemPID model.PID, edits map
 	}
 	// Validate every field name and normalize every value up front so a bad field
 	// or a malformed identifier rejects the whole edit before any write.
-	fields, norm, err := normalizeEdits(edits, op)
+	fields, norm, sent, err := readEdits(edits, op)
 	if err != nil {
 		return err
 	}
 
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
 		entries, err := collectEditEntriesTx(ctx, tx,
-			[]editEntry{{pid: itemPID, fields: fields, norm: norm}}, force, false, op, nil)
+			[]editEntry{{pid: itemPID, fields: fields, norm: norm, sent: sent}}, force, false, op, nil)
 		if err != nil {
 			return err
 		}
@@ -348,6 +401,7 @@ type editEntry struct {
 	kind   string
 	fields []string
 	norm   map[string]string
+	sent   map[string]sentValue // see settleSentTx
 	// lists holds the names of a field whose credit somebody states name by name: the
 	// credit path's already-cleaned list, or a rename's. The norm value is the joined
 	// display, and no splitter can recover the list from it: "Gaiman & Pratchett" is one
@@ -365,6 +419,8 @@ type editEntry struct {
 	// where it was a song of that already (placeTx).
 	album model.AlbumTarget
 	owns  int64
+	// artistIDs are ids for artists the item credits after the edit, by name (landArtistIDsTx).
+	artistIDs map[string]string
 	// was is how a track was filed before the batch's rename pre-pass, which has since renamed
 	// the artists its stored credits name and moved its album (buildRenameMember). It is nil
 	// for an entry that edits no key.
@@ -419,6 +475,10 @@ func collectEditEntriesTx(ctx context.Context, tx *sql.Tx, targets []editEntry, 
 		if e.album.Named() && kind != string(model.KindTrack) {
 			return nil, waxerr.New(waxerr.CodeInvalid, op, "a "+kind+" item goes on no album")
 		}
+		e.itemID, e.kind = itemID, kind
+		if err := settleSentTx(ctx, tx, &e); err != nil {
+			return nil, err
+		}
 		if err := validateEditTargetTx(ctx, tx, itemID, kind, e.writes(), force, op); err != nil {
 			// A locked field is skippable when skipLocked is set; a kind mismatch
 			// always aborts the batch (the field set is wrong for that item).
@@ -428,7 +488,6 @@ func collectEditEntriesTx(ctx context.Context, tx *sql.Tx, targets []editEntry, 
 			}
 			return nil, err
 		}
-		e.itemID, e.kind = itemID, kind
 		entries = append(entries, e)
 	}
 	return entries, nil
@@ -493,6 +552,16 @@ func applyItemEditTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry, a
 	// the column writes, so the whole edit commits or rolls back together.
 	now := nowNS()
 	for _, f := range e.fields {
+		if said, err := saysOfItselfTx(ctx, tx, e, f, kept[f]); err != nil {
+			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		} else if !said {
+			if lock.Change == model.LockOn {
+				if _, err := itemFieldKey(e.itemID, f).lockTx(ctx, tx, model.SourceTag, lock.Holder(attr), now); err != nil {
+					return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+			}
+			continue
+		}
 		if err := upsertEditProvenanceTx(ctx, tx, e.itemID, f, attr, e.norm[f], lock, now); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -501,6 +570,15 @@ func applyItemEditTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry, a
 		}
 		if lock.Change == model.LockOff && e.norm[f] == "" {
 			if err := emptyUnlockedItemTx(ctx, tx, e.itemID, e.kind, f); err != nil {
+				return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+		}
+		if lock.Change != model.LockUnchanged && e.kind == string(model.KindTrack) && (f == "artist_sort" || f == "album_artist_sort") {
+			settle := settleArtistSortOwedTx
+			if lock.Change == model.LockOff && e.norm[f] == "" {
+				settle = oweOtherSortsTx // it is the artist's to spell again
+			}
+			if err := settle(ctx, tx, e.itemID); err != nil {
 				return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
@@ -546,6 +624,11 @@ func noteOwedEntryTx(ctx context.Context, tx *sql.Tx, e editEntry, before map[st
 	for _, f := range e.fields {
 		if before[f] != after[f] {
 			changed = append(changed, f)
+		}
+	}
+	if e.kind == string(model.KindTrack) {
+		if err := spokeTx(ctx, tx, e.itemID, e.fields, changed); err != nil {
+			return err
 		}
 	}
 	dates := slices.ContainsFunc(e.fields, func(f string) bool { return f == "year" || f == "date" })
@@ -627,7 +710,7 @@ func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits 
 	if err := checkForce(force, op); err != nil {
 		return res, err
 	}
-	fields, norm, err := normalizeEdits(edits, op)
+	fields, norm, sent, err := readEdits(edits, op)
 	if err != nil {
 		return res, err
 	}
@@ -647,7 +730,7 @@ func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits 
 		targets := make([]editEntry, 0, len(unique))
 		for _, pid := range unique {
 			// A map each, since a book's edit records in it the display the text made there.
-			targets = append(targets, editEntry{pid: pid, fields: fields, norm: maps.Clone(norm)})
+			targets = append(targets, editEntry{pid: pid, fields: fields, norm: maps.Clone(norm), sent: sent})
 		}
 		entries, err := collectEditEntriesTx(ctx, tx, targets, force, skipLocked, op, &res.Skipped)
 		if err != nil {
@@ -679,7 +762,9 @@ func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits 
 // are a caller bug rather than something to merge.
 //
 // An entry can put its track on an album, or take it off the one it is on, with its fields or
-// alone (model.AlbumTarget). Only a track goes on one, and only of its own library.
+// alone (model.AlbumTarget). Only a track goes on one, and only of its own library. It can give the
+// artists its item credits ids, with fields or alone (model.ItemFieldEdit.ArtistIDs); a name the item
+// does not credit is CodeInvalid.
 func (s *Store) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit, attr model.Attribution, lock model.LockWrite, force model.Force, skipLocked bool) (model.BatchEditResult, error) {
 	const op = "store.EditItemsFields"
 	var res model.BatchEditResult
@@ -709,8 +794,11 @@ func (s *Store) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit
 			return res, err
 		}
 		target := editEntry{pid: e.ItemPID, norm: map[string]string{}, album: e.Album}
-		if len(e.Fields) > 0 || !e.Album.Named() {
-			if target.fields, target.norm, err = normalizeEdits(e.Fields, op); err != nil {
+		if target.artistIDs, err = checkArtistIDs(e.ArtistIDs, op); err != nil {
+			return res, err
+		}
+		if len(e.Fields) > 0 || !e.Album.Named() && len(e.ArtistIDs) == 0 {
+			if target.fields, target.norm, target.sent, err = readEdits(e.Fields, op); err != nil {
 				return res, err
 			}
 		}
@@ -727,7 +815,8 @@ func (s *Store) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit
 			return err
 		}
 		res.Edited = append(res.Edited, edited...)
-		return nil
+		res.KeptIDs, err = landArtistIDsTx(ctx, tx, entries, op)
+		return err
 	})
 	if err != nil {
 		return model.BatchEditResult{}, err
@@ -748,10 +837,9 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 	}
 	loaded := tr
 	kept = map[string]bool{}
-	origComposerSort, origAlbumSort := tr.ComposerSort, tr.AlbumSort
 
 	var touchTitle, touchTrack, touchEntities, relink, resent, editedComposer, editedComposerSort, editedVote bool
-	var editedAlbum, editedAlbumSort bool
+	var editedAlbum, editedAlbumSort, respelled bool
 	newTitle := title
 	for _, f := range fields {
 		if f == "title" || f == "title_sort" {
@@ -773,6 +861,7 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 		editedComposerSort = editedComposerSort || f == "composer_sort"
 		editedAlbum = editedAlbum || f == "album"
 		editedAlbumSort = editedAlbumSort || f == "album_sort"
+		respelled = respelled || f == "artist_sort" || f == "album_artist_sort"
 		editedVote = editedVote || albumVoteFields[f]
 		if editEntityFields[f] {
 			touchEntities = true
@@ -789,7 +878,7 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 		}
 	}
 
-	// A composer, album or title edit drops the spelling beside it, but a locked spelling
+	// A composer, artist, album or title edit drops the spelling beside it, but a locked spelling
 	// the edit did not name is curated state it must not clobber. The lock validation
 	// above checks only the target fields, so probe the side-cleared one here and restore
 	// it. An explicitly edited spelling passed that validation (or was forced), so the
@@ -799,8 +888,10 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 		field         string
 		restore       func()
 	}{
-		{editedComposer, editedComposerSort, "composer_sort", func() { tr.ComposerSort = origComposerSort }},
-		{editedAlbum, editedAlbumSort, "album_sort", func() { tr.AlbumSort = origAlbumSort }},
+		{editedComposer, editedComposerSort, "composer_sort", func() { tr.ComposerSort = loaded.ComposerSort }},
+		{editedAlbum, editedAlbumSort, "album_sort", func() { tr.AlbumSort = loaded.AlbumSort }},
+		{tr.Artist != loaded.Artist, slices.Contains(fields, "artist_sort"), "artist_sort", func() { tr.ArtistSort = loaded.ArtistSort }},
+		{tr.AlbumArtist != loaded.AlbumArtist, slices.Contains(fields, "album_artist_sort"), "album_artist_sort", func() { tr.AlbumArtistSort = loaded.AlbumArtistSort }},
 		{newTitle.title != title.title, slices.Contains(fields, "title_sort"), "title_sort", func() { newTitle.sort = title.sort }},
 	} {
 		if !side.edited || side.named {
@@ -833,10 +924,16 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
-	// The album's year and medium follow its members', and the album and its release group
-	// take their spellings from what members state.
+	// The album's year and values follow its members', and the album, its release group and the
+	// artists take their spellings from what members state.
 	if editedVote || editedAlbumSort {
 		if err := affected.collectAlbumOf(ctx, tx, itemID, editedAlbumSort); err != nil {
+			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+	}
+
+	if respelled {
+		if err := affected.collectFilers(ctx, tx, itemID); err != nil {
 			return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
@@ -1208,6 +1305,18 @@ func applyTrackEdit(tr *model.Track, field, value, op string) error {
 		tr.Comment = value
 	case "media":
 		tr.Media = value
+	case "label":
+		tr.Label = value
+	case "barcode":
+		tr.Barcode = value
+	case "catalog_number":
+		tr.CatalogNumber = value
+	case "country":
+		tr.Country = value
+	case "artist_sort":
+		tr.ArtistSort = value
+	case "album_artist_sort":
+		tr.AlbumArtistSort = value
 	case "genre":
 		tr.Genre = value
 		tr.Genres = identity.SplitGenres(value)
