@@ -103,19 +103,24 @@ func TestFindUpgradesSkipsWhatItCannotResolve(t *testing.T) {
 		t.Fatalf("analyze: %v", err)
 	}
 	// The ownerless row: beta's file and fingerprint cloned under a path no item holds.
+	betaPath := filepath.Join(root, "beta.wav")
 	rawExec(t, db, `INSERT INTO file (pid, library_id, path, display_path, rel_path, kind, size, mtime_ns,
 			content_hash, essence_hash, scan_state, first_seen, last_seen)
 		SELECT 'ORPHANFILE0000000000000000', library_id, CAST('/nowhere/beta.wav' AS BLOB), '/nowhere/beta.wav',
 			CAST('beta.wav' AS BLOB), kind, size, mtime_ns, content_hash, essence_hash, scan_state, first_seen, last_seen
-		FROM file WHERE display_path LIKE '%/beta.wav'`)
+		FROM file WHERE display_path = ?`, betaPath)
 	rawExec(t, db, `INSERT INTO fingerprint (file_id, essence_hash, algo_version, duration_bucket, fp)
 		SELECT o.id, fp.essence_hash, fp.algo_version, fp.duration_bucket, fp.fp FROM fingerprint fp
-		JOIN file b ON b.id = fp.file_id AND b.display_path LIKE '%/beta.wav' AND b.pid <> 'ORPHANFILE0000000000000000'
-		JOIN file o ON o.pid = 'ORPHANFILE0000000000000000'`)
+		JOIN file b ON b.id = fp.file_id AND b.display_path = ?
+		JOIN file o ON o.pid = 'ORPHANFILE0000000000000000'`, betaPath)
 	rawExec(t, db, `INSERT INTO fingerprint_term (term, file_id)
 		SELECT ft.term, o.id FROM fingerprint_term ft
-		JOIN file b ON b.id = ft.file_id AND b.display_path LIKE '%/beta.wav' AND b.pid <> 'ORPHANFILE0000000000000000'
-		JOIN file o ON o.pid = 'ORPHANFILE0000000000000000'`)
+		JOIN file b ON b.id = ft.file_id AND b.display_path = ?
+		JOIN file o ON o.pid = 'ORPHANFILE0000000000000000'`, betaPath)
+	if n := catalogScalar[int](t, ctx, db, `SELECT COUNT(*) FROM file o JOIN fingerprint fp ON fp.file_id = o.id
+		JOIN fingerprint_term ft ON ft.file_id = o.id WHERE o.pid = 'ORPHANFILE0000000000000000'`); n == 0 {
+		t.Fatal("the ownerless file has no fingerprint to match, want beta's")
+	}
 
 	groups, err := lib.FindUpgrades(ctx)
 	if err != nil {

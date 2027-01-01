@@ -408,7 +408,7 @@ func TestPayingABooksCopyKeepsTheBook(t *testing.T) {
 	}
 	lib := openManaged(t, ctx, db, root)
 	scanLib(t, ctx, lib)
-	if role := catalogScalar[string](t, ctx, db, "SELECT jf.role FROM item_file jf JOIN file f ON f.id = jf.file_id WHERE f.display_path LIKE '%/b/%'"); role != "alternate" {
+	if role := catalogScalar[string](t, ctx, db, "SELECT jf.role FROM item_file jf JOIN file f ON f.id = jf.file_id WHERE f.display_path = ?", filepath.Join(root, "b", "1.mp3")); role != "alternate" {
 		t.Fatalf("the second file is the book's %s, want a copy", role)
 	}
 	book := itemPIDByTitle(t, ctx, lib, "Dune")
