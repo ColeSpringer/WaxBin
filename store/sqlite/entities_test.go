@@ -590,7 +590,7 @@ func TestArtistMBIDBackfillRespectsLock(t *testing.T) {
 	putTrack(t, st, lib.ID, spec)
 	artistPID := entityPIDByName(t, st, "artist", "name", "Radiohead")
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, artistPID,
-		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("lock mbid empty: %v", err)
 	}
 
@@ -697,11 +697,11 @@ func TestMBIDAdoptionJoinsEnrichedEntity(t *testing.T) {
 		t.Fatalf("star album: %v", err)
 	}
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, albumPID, model.ArtRoleFront, tinyPNG(t), "image/png",
-		model.Attribution{}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set album art: %v", err)
 	}
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPID,
-		map[string]string{"label": "Curated Label"}, model.Attribution{}, model.LockUnchanged.By(nil), false); err != nil {
+		map[string]string{"label": "Curated Label"}, model.Attribution{}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("curate album: %v", err)
 	}
 
@@ -823,7 +823,7 @@ func TestAdoptedMemberSurvivesAnEdit(t *testing.T) {
 	}
 
 	if err := st.EditItemFields(ctx, adopted.ItemPID, map[string]string{"genre": "Rock"},
-		model.Attribution{}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit the adopted member: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {

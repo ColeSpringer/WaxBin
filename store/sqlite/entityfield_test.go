@@ -985,7 +985,7 @@ func TestHasArtAcrossKinds(t *testing.T) {
 	// album leaves its own cover absent, which is exactly what has_art exists
 	// to find.
 	albumPID := scalarStr(t, st, "SELECT pid FROM album WHERE title = ?", "Al")
-	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, model.PID(albumPID), model.ArtRoleFront, tinyPNG(t), "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, model.PID(albumPID), model.ArtRoleFront, tinyPNG(t), "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set album art: %v", err)
 	}
 	if n := countWhere(t, st, "has_art", query.OpIs, 0); n != 2 {
@@ -1049,14 +1049,14 @@ func TestAnEpisodeIsExplicitOrNot(t *testing.T) {
 	putFeedAdvisory(t, st, "http://cast.example/f", false, nil, "Ep")
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'Ep'"))
 	for value, want := range map[string]model.Advisory{"yes": model.AdvisoryExplicit, "no": ""} {
-		if err := st.EditItemField(ctx, pid, "explicit", value, model.Attribution{}, model.LockWrite{}, false); err != nil {
+		if err := st.EditItemField(ctx, pid, "explicit", value, model.Attribution{}, model.LockWrite{}, model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 		if v, err := st.ItemByPID(ctx, pid); err != nil || v.Advisory != want || v.Explicit != (want != "") {
 			t.Errorf("set to %s, the episode says %q, explicit %v (err %v)", value, v.Advisory, v.Explicit, err)
 		}
 	}
-	if err := st.EditItemField(ctx, pid, "explicit", "clean", model.Attribution{}, model.LockWrite{}, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if err := st.EditItemField(ctx, pid, "explicit", "clean", model.Attribution{}, model.LockWrite{}, model.ForceNone); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("clean on an episode: %v, want it refused", err)
 	}
 }

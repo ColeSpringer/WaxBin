@@ -111,7 +111,7 @@ func TestRenumberingATrackMovesATie(t *testing.T) {
 	st, lib := entityFixture(t)
 	one := putTrack(t, st, lib.ID, moonTrack(1, 0, labelled("Capitol")))
 	putTrack(t, st, lib.ID, moonTrack(2, 0, labelled("Harvest")))
-	if err := st.EditItemField(context.Background(), one.ItemPID, "track_no", "3", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(context.Background(), one.ItemPID, "track_no", "3", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if got := albumValue(t, st, "label"); got != "Harvest" {
@@ -137,7 +137,7 @@ func TestAnAlbumHasEachMediumOnce(t *testing.T) {
 	// A track's own medium and disc are its fields.
 	edit := func(field, value string, lock model.LockChange) {
 		t.Helper()
-		if err := st.EditItemField(ctx, bonus.ItemPID, field, value, userAttr, lock.By(nil), true); err != nil {
+		if err := st.EditItemField(ctx, bonus.ItemPID, field, value, userAttr, lock.By(nil), model.ForceAll); err != nil {
 			t.Fatal(err)
 		}
 		assertVerifyClean(t, st)
@@ -391,7 +391,7 @@ func TestAReleaseGroupsOriginalDate(t *testing.T) {
 	findDate(t, st, alphaID, "1970")
 	shown("found beside the files'", "1973-03-01")
 	for _, bad := range []string{"1973-13", "March 1973", "73"} {
-		if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"original_date": bad}, userAttr, model.LockOn.By(nil), false); err == nil {
+		if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"original_date": bad}, userAttr, model.LockOn.By(nil), model.ForceNone); err == nil {
 			t.Errorf("the date %q was taken", bad)
 		}
 	}
@@ -463,7 +463,7 @@ func TestAWrittenFilesTrackSaysWhatTheFileDoes(t *testing.T) {
 			ctx := context.Background()
 			res := putTrack(t, st, lib.ID, moonTrack(1, 0, func(s *trackSpec) { s.date, s.originalDate = c.was, "1973" }))
 			if c.date != c.was {
-				if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{"date": c.date}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+				if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{"date": c.date}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -580,7 +580,7 @@ func TestASongThatLeavesAGroupOwesItNoDate(t *testing.T) {
 	ctx := context.Background()
 	for name, leave := range map[string]func(t *testing.T, st *Store, song, other *model.ScanItemResult){
 		"an edit": func(t *testing.T, st *Store, song, _ *model.ScanItemResult) {
-			if err := st.EditItemField(ctx, song.ItemPID, "album", "Live", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if err := st.EditItemField(ctx, song.ItemPID, "album", "Live", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 		},

@@ -129,7 +129,11 @@ func (m *mutator) SetItemKind(ctx context.Context, pids []model.PID, kind model.
 	for i, p := range pids {
 		ids[i] = string(p)
 	}
-	jobPID, err := m.px.RunSetKind(ctx, proxy.SetKindParams{ItemPIDs: ids, Kind: string(kind), WriteBack: opts.WriteBack, Force: opts.Force})
+	params := proxy.SetKindParams{ItemPIDs: ids, Kind: string(kind), WriteBack: opts.WriteBack, Force: opts.Force}
+	if by := opts.LockBy; by != nil {
+		params.LockBy = &proxy.LockHolder{Source: string(by.Source), Provider: by.Provider}
+	}
+	jobPID, err := m.px.RunSetKind(ctx, params)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +186,7 @@ func toCreditEdits(items []proxy.ItemCreditsEdit) []model.ItemCreditEdit {
 	return out
 }
 
-func (m *mutator) SetLyrics(ctx context.Context, pid model.PID, ly *model.Lyrics, lock model.LockWrite, force bool) error {
+func (m *mutator) SetLyrics(ctx context.Context, pid model.PID, ly *model.Lyrics, lock model.LockWrite, force model.Force) error {
 	if m.px != nil {
 		return m.px.SetLyrics(ctx, pid, ly, lock, force)
 	}
@@ -196,7 +200,7 @@ func (m *mutator) SetTrim(ctx context.Context, pid model.PID, startMS, endMS int
 	return m.lib.SetTrim(ctx, pid, startMS, endMS)
 }
 
-func (m *mutator) SetChapters(ctx context.Context, pid model.PID, chapters []model.Chapter, lock model.LockWrite, force bool) error {
+func (m *mutator) SetChapters(ctx context.Context, pid model.PID, chapters []model.Chapter, lock model.LockWrite, force model.Force) error {
 	if m.px != nil {
 		return m.px.SetChapters(ctx, pid, chapters, lock, force)
 	}

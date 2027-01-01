@@ -135,7 +135,7 @@ func TestARetagOfTheArtistLeavesALockedProducer(t *testing.T) {
 	res := putTrack(t, st, lib.ID, spec)
 
 	if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleProducer,
-		[]string{"Rick Rubin"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		[]string{"Rick Rubin"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set producer: %v", err)
 	}
 
@@ -175,12 +175,12 @@ func TestLockedArtistCreditSurvivesAForcedRescan(t *testing.T) {
 
 			if field == "artist" {
 				if err := st.EditItemField(ctx, res.ItemPID, "artist", "Jay-Z feat. Alicia Keys",
-					model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+					model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 					t.Fatalf("edit artist: %v", err)
 				}
 			} else {
 				if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleArtist,
-					[]string{"Jay-Z", "Alicia Keys"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+					[]string{"Jay-Z", "Alicia Keys"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 					t.Fatalf("set artist credit: %v", err)
 				}
 			}
@@ -309,7 +309,7 @@ func TestSetArtistCreditRewritesTheTrackDisplayAndItsArtistID(t *testing.T) {
 		artist: "Old Name", albumArt: "Old Name", album: "Album", durationMS: 100,
 	})
 	if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleArtist,
-		[]string{"Jay-Z", "Alicia Keys"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
+		[]string{"Jay-Z", "Alicia Keys"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set artist credit: %v", err)
 	}
 	if got := scalarStr(t, st, "SELECT artist FROM track"); got != "Jay-Z, Alicia Keys" {
@@ -340,7 +340,7 @@ func TestSetArtistCreditRefreshesTheOutgoingArtistRollup(t *testing.T) {
 	}
 
 	if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleArtist,
-		[]string{"New Name"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
+		[]string{"New Name"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set artist credit: %v", err)
 	}
 	if n := scalarInt(t, st,
@@ -370,7 +370,7 @@ func TestSetArtistCreditRefreshesTheTrackSearchRow(t *testing.T) {
 		artist: "Old Name", albumArt: "Old Name", album: "Album", durationMS: 100,
 	})
 	if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleArtist,
-		[]string{"Jay-Z"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
+		[]string{"Jay-Z"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set artist credit: %v", err)
 	}
 	got := scalarStr(t, st, "SELECT artist FROM search_fts WHERE rowid = (SELECT id FROM playable_item)")
@@ -690,7 +690,7 @@ func TestTrackCreditResavedSurvivesARescan(t *testing.T) {
 		t.Fatalf("the second credit resolved to %q, want the entity the first minted", got)
 	}
 	if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleArtist, []string{"Jay-Z"},
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("re-save the credit: %v", err)
 	}
 	id := scalarInt(t, st, "SELECT id FROM playable_item WHERE pid = ?", string(res.ItemPID))

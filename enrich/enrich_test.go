@@ -394,7 +394,7 @@ func TestANameSearchLandsNoNamesOnALockedEmptyID(t *testing.T) {
 	seedTrack(t, st, lib.ID, "/lib/a.mp3", "ess-a", "Shine On", "Pink Floyd", "Wish You Were Here")
 	artist := model.PID(scalarStr(t, roDB(t, dbPath), "SELECT pid FROM artist WHERE name = 'Pink Floyd'"))
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, artist, map[string]string{"mbid": ""},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("lock the empty id: %v", err)
 	}
 	mb := pinkFloydMB(t)
@@ -817,7 +817,7 @@ func TestLockedCoverIsNotFetched(t *testing.T) {
 	seedTrack(t, st, lib.ID, "/lib/a.mp3", "ess-a", "Shine On", "Pink Floyd", "Wish You Were Here")
 
 	rgPID := scalarStr(t, roDB(t, dbPath), "SELECT pid FROM release_group WHERE title='Wish You Were Here'")
-	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, model.PID(rgPID), model.ArtRoleFront, pngBytes(t), "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, model.PID(rgPID), model.ArtRoleFront, pngBytes(t), "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("SetEntityArt: %v", err)
 	}
 

@@ -51,8 +51,10 @@ import (
 // can lock carries lockBy, whose lock it is: an older server would drop either and record
 // somebody else's; lock_entity and unlock_entity are added methods. On 29 edit_fields,
 // edit_many_fields and the entries of edit_batch carry album, which an older server would drop and
-// then file the track by its names; set_trim is an added method.
-const ProtocolVersion = 29
+// then file the track by its names; set_trim is an added method. On 30 the force of every edit that a
+// lock can refuse, and of run_set_kind, is a model.Force, a string, where it was true or false,
+// and run_set_kind carries lockBy, which an older server would drop and lock the kind as a person's.
+const ProtocolVersion = 30
 
 // ReasonUnknownMethod is a server's refusal of a method it does not have, which is how a
 // client meets a server built before the method was added.
@@ -229,7 +231,7 @@ type EditFieldsParams struct {
 	Provider  string            `json:"provider,omitempty"`
 	Lock      string            `json:"lock"`
 	LockBy    *LockHolder       `json:"lockBy,omitempty"`
-	Force     bool              `json:"force"`
+	Force     model.Force       `json:"force"`
 	Album     *AlbumTarget      `json:"album,omitempty"`
 }
 
@@ -285,7 +287,7 @@ type EditManyFieldsParams struct {
 	Provider   string            `json:"provider,omitempty"`
 	Lock       string            `json:"lock"`
 	LockBy     *LockHolder       `json:"lockBy,omitempty"`
-	Force      bool              `json:"force"`
+	Force      model.Force       `json:"force"`
 	SkipLocked bool              `json:"skipLocked"`
 	Album      *AlbumTarget      `json:"album,omitempty"`
 }
@@ -318,7 +320,7 @@ type EditBatchParams struct {
 	Provider   string           `json:"provider,omitempty"`
 	Lock       string           `json:"lock"`
 	LockBy     *LockHolder      `json:"lockBy,omitempty"`
-	Force      bool             `json:"force"`
+	Force      model.Force      `json:"force"`
 	SkipLocked bool             `json:"skipLocked"`
 }
 
@@ -333,7 +335,7 @@ type SetCreditsParams struct {
 	Provider   string      `json:"provider,omitempty"`
 	Lock       string      `json:"lock"`
 	LockBy     *LockHolder `json:"lockBy,omitempty"`
-	Force      bool        `json:"force"`
+	Force      model.Force `json:"force"`
 	SkipLocked bool        `json:"skipLocked"`
 }
 
@@ -364,7 +366,7 @@ type SetCreditsBatchParams struct {
 	Provider   string            `json:"provider,omitempty"`
 	Lock       string            `json:"lock"`
 	LockBy     *LockHolder       `json:"lockBy,omitempty"`
-	Force      bool              `json:"force"`
+	Force      model.Force       `json:"force"`
 	SkipLocked bool              `json:"skipLocked"`
 }
 
@@ -396,7 +398,7 @@ type SetLyricsParams struct {
 	Lyrics  *model.Lyrics `json:"lyrics,omitempty"`
 	Lock    string        `json:"lock"`
 	LockBy  *LockHolder   `json:"lockBy,omitempty"`
-	Force   bool          `json:"force"`
+	Force   model.Force   `json:"force"`
 }
 
 // SetChaptersParams is the set_chapters request payload. An empty list clears the
@@ -406,7 +408,7 @@ type SetChaptersParams struct {
 	Chapters []model.Chapter `json:"chapters,omitempty"`
 	Lock     string          `json:"lock"`
 	LockBy   *LockHolder     `json:"lockBy,omitempty"`
-	Force    bool            `json:"force"`
+	Force    model.Force     `json:"force"`
 }
 
 // SetItemArtParams is the set_item_art request payload. Empty Data clears the
@@ -429,7 +431,7 @@ type SetItemArtParams struct {
 	Format    string      `json:"format,omitempty"`
 	Lock      string      `json:"lock"`
 	LockBy    *LockHolder `json:"lockBy,omitempty"`
-	Force     bool        `json:"force"`
+	Force     model.Force `json:"force"`
 	WriteBack bool        `json:"writeBack"`
 }
 
@@ -456,7 +458,7 @@ type SetEntityArtParams struct {
 	Format     string      `json:"format,omitempty"`
 	Lock       string      `json:"lock"`
 	LockBy     *LockHolder `json:"lockBy,omitempty"`
-	Force      bool        `json:"force"`
+	Force      model.Force `json:"force"`
 	WriteBack  bool        `json:"writeBack"`
 }
 
@@ -524,7 +526,7 @@ type SetTagsParams struct {
 	Provider  string      `json:"provider,omitempty"`
 	Lock      string      `json:"lock"`
 	LockBy    *LockHolder `json:"lockBy,omitempty"`
-	Force     bool        `json:"force"`
+	Force     model.Force `json:"force"`
 	WriteBack bool        `json:"writeBack"`
 }
 
@@ -563,7 +565,7 @@ type EditEntityParams struct {
 	Provider   string            `json:"provider,omitempty"`
 	Lock       string            `json:"lock"`
 	LockBy     *LockHolder       `json:"lockBy,omitempty"`
-	Force      bool              `json:"force"`
+	Force      model.Force       `json:"force"`
 	WriteBack  bool              `json:"writeBack"`
 }
 
@@ -611,7 +613,7 @@ type RenameEntityParams struct {
 	Provider   string            `json:"provider,omitempty"`
 	Lock       string            `json:"lock"`
 	LockBy     *LockHolder       `json:"lockBy,omitempty"`
-	Force      bool              `json:"force"`
+	Force      model.Force       `json:"force"`
 	WriteBack  bool              `json:"writeBack"`
 }
 
@@ -682,7 +684,7 @@ type SetAcquisitionParams struct {
 	OptionsJSON     string      `json:"options"`
 	Lock            string      `json:"lock"`
 	LockBy          *LockHolder `json:"lockBy,omitempty"`
-	Force           bool        `json:"force"`
+	Force           model.Force `json:"force"`
 	WriteBack       bool        `json:"writeBack"`
 }
 
@@ -694,7 +696,7 @@ type ClearAcquisitionParams struct {
 	ItemPID   string      `json:"itemPid"`
 	Lock      string      `json:"lock"`
 	LockBy    *LockHolder `json:"lockBy,omitempty"`
-	Force     bool        `json:"force"`
+	Force     model.Force `json:"force"`
 	WriteBack bool        `json:"writeBack"`
 }
 
@@ -1212,10 +1214,11 @@ type UnfoldParams struct {
 // to change them to, track or book. The server checks the request before starting the
 // job, and the job's result is the KindReport, its checkpoints while it runs.
 type SetKindParams struct {
-	ItemPIDs  []string `json:"itemPids"`
-	Kind      string   `json:"kind"`
-	WriteBack bool     `json:"writeBack,omitempty"`
-	Force     bool     `json:"force,omitempty"`
+	ItemPIDs  []string    `json:"itemPids"`
+	Kind      string      `json:"kind"`
+	WriteBack bool        `json:"writeBack,omitempty"`
+	Force     model.Force `json:"force,omitempty"`
+	LockBy    *LockHolder `json:"lockBy,omitempty"` // whose the lock on the kind is, a person's where absent
 }
 
 // BookPartsParams is the run_book_parts request payload: the parts to file (see

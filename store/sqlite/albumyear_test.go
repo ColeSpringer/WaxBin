@@ -150,7 +150,7 @@ func TestAlbumYearFromEnrichmentStays(t *testing.T) {
 		t.Errorf("album updates for the fill = %d, want 1", n)
 	}
 
-	if err := st.EditItemField(ctx, pids[0], "genre", "Soul", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pids[0], "genre", "Soul", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 	again := yearTrack(2, 0, "/lib/AP/Venice", "Venice")
@@ -345,7 +345,7 @@ func TestAlbumYearClearsWithItsMembers(t *testing.T) {
 	}
 
 	kept := putTrack(t, st, lib.ID, yearTrack(1, 1999, "/lib/AP/Venice", "Venice"))
-	if err := st.EditItemField(ctx, kept.ItemPID, "year", "", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, kept.ItemPID, "year", "", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear the year: %v", err)
 	}
 	if got := albumYearOf(t, st, "Venice"); got != "" {

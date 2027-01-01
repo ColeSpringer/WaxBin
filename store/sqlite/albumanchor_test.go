@@ -105,11 +105,11 @@ func TestACompilationWithNoAlbumArtistIsOneAlbum(t *testing.T) {
 		t.Errorf("%d album artists credited, want none", n)
 	}
 	// The flag decides who the album is by, so an edit of it files the song again.
-	if _, err := st.EditManyFields(ctx, pids, map[string]string{"compilation": "false"}, userAttr, model.LockOn.By(nil), false, false); err != nil {
+	if _, err := st.EditManyFields(ctx, pids, map[string]string{"compilation": "false"}, userAttr, model.LockOn.By(nil), model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
 	wantAlbums(t, st, "flag off", "Album by A of 1", "Album by B of 1", "Album by C of 1")
-	if _, err := st.EditManyFields(ctx, pids, map[string]string{"compilation": "true"}, userAttr, model.LockOn.By(nil), true, false); err != nil {
+	if _, err := st.EditManyFields(ctx, pids, map[string]string{"compilation": "true"}, userAttr, model.LockOn.By(nil), model.ForceAll, false); err != nil {
 		t.Fatal(err)
 	}
 	wantAlbums(t, st, "flag on", "Album by Various Artists of 3")
@@ -132,7 +132,7 @@ func TestARenameOfVariousArtistsTakesItsFlaggedSongs(t *testing.T) {
 	stated.compilation, stated.albumArt, stated.album = true, "Various Artists", "Other"
 	putTrack(t, st, lib.ID, flagged)
 	putTrack(t, st, lib.ID, stated)
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Various Artists"), map[string]string{"name": "Diverse"}, userAttr, model.LockOn.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Various Artists"), map[string]string{"name": "Diverse"}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 	wantAlbums(t, st, "renamed", "Album by Diverse of 1", "Other by Diverse of 1")
@@ -149,14 +149,14 @@ func TestAnEditFilesASongAsAScanDoes(t *testing.T) {
 	ctx := context.Background()
 	for name, change := range map[string]func(st *Store, item model.PID) error{
 		"edit": func(st *Store, item model.PID) error {
-			return st.EditItemFields(ctx, item, map[string]string{"artist": "A (feat. C)"}, userAttr, model.LockOn.By(nil), false)
+			return st.EditItemFields(ctx, item, map[string]string{"artist": "A (feat. C)"}, userAttr, model.LockOn.By(nil), model.ForceNone)
 		},
 		"credit": func(st *Store, item model.PID) error {
-			_, _, err := st.SetItemCredits(ctx, item, model.RoleArtist, []string{"A", "C"}, userAttr, model.LockOn.By(nil), false, false)
+			_, _, err := st.SetItemCredits(ctx, item, model.RoleArtist, []string{"A", "C"}, userAttr, model.LockOn.By(nil), model.ForceNone, false)
 			return err
 		},
 		"rename": func(st *Store, item model.PID) error {
-			_, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "B"), map[string]string{"name": "A"}, userAttr, model.LockOn.By(nil), false)
+			_, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "B"), map[string]string{"name": "A"}, userAttr, model.LockOn.By(nil), model.ForceNone)
 			return err
 		},
 	} {
@@ -172,7 +172,7 @@ func TestAnEditFilesASongAsAScanDoes(t *testing.T) {
 	// A rename keeps the guest's brackets as they are written.
 	st, lib := entityFixture(t)
 	putTrack(t, st, lib.ID, anchorSong("/lib/x/two.flac", "B (feat. C)"))
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "C"), map[string]string{"name": "D"}, userAttr, model.LockOn.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "C"), map[string]string{"name": "D"}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if got := scalarStr(t, st, "SELECT artist FROM track"); got != "B (feat. D)" {
@@ -214,7 +214,7 @@ func TestNamesOfSymbolsAreNames(t *testing.T) {
 		t.Errorf("credited %+v, %v", credits, err)
 	}
 	// Named by its symbols, the band is renamed and merged as any artist is.
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "!!!"), map[string]string{"name": "Chk Chk Chk"}, userAttr, model.LockOn.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "!!!"), map[string]string{"name": "Chk Chk Chk"}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if got := scalarStr(t, st, "SELECT artist FROM track t JOIN playable_item pi ON pi.id = t.item_id WHERE pi.title = 'two'"); got != "Chk Chk Chk feat. Mates of State" {
@@ -268,7 +268,7 @@ func TestASongOfOneIDStaysByItsWholeCredit(t *testing.T) {
 	item := putTrack(t, st, lib.ID, duo).ItemPID
 	album := albumPIDByItem(t, st, item)
 	for _, edits := range []map[string]string{{"genre": "Rock"}, {"artist": "A feat. B", "album": "Album"}, {"compilation": "true"}, {"compilation": "false"}} {
-		if err := st.EditItemFields(ctx, item, edits, userAttr, model.LockUnchanged.By(nil), true); err != nil {
+		if err := st.EditItemFields(ctx, item, edits, userAttr, model.LockUnchanged.By(nil), model.ForceAll); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -289,7 +289,7 @@ func TestAnArtistWithAGuestInTheNameIsRenamed(t *testing.T) {
 		s := anchorSong("/lib/x/one.flac", credit)
 		s.mbArtists = []string{"id-ab"}
 		putTrack(t, st, lib.ID, s)
-		if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", credit), map[string]string{"name": "Duo"}, userAttr, model.LockOn.By(nil), false); err != nil {
+		if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", credit), map[string]string{"name": "Duo"}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 		if got := scalarStr(t, st, "SELECT artist FROM track"); got != want {
@@ -323,7 +323,7 @@ func TestTheCompilationFlagRenamesNobody(t *testing.T) {
 	s.compilation = true
 	item := putTrack(t, st, lib.ID, s).ItemPID
 	various := entityPID(t, st, "artist", "Various Artists")
-	if err := st.EditItemFields(ctx, item, map[string]string{"compilation": "false"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemFields(ctx, item, map[string]string{"compilation": "false"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	wantAlbums(t, st, "flag off", "Album by A of 1")
@@ -349,7 +349,7 @@ func TestASongJoinsAnIdentifiedAlbumByItsNames(t *testing.T) {
 			s := anchorSong(fmt.Sprintf("/lib/x/new-%v.flac", compilation), "A")
 			s.album, s.compilation = "Other", compilation
 			item := putTrack(t, st, lib.ID, s).ItemPID
-			if err := st.EditItemFields(ctx, item, map[string]string{"album": title}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if err := st.EditItemFields(ctx, item, map[string]string{"album": title}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -412,7 +412,7 @@ func TestVariousArtistsOfFlaggedSongsAloneIsRenamed(t *testing.T) {
 	s.compilation = true
 	putTrack(t, st, lib.ID, s)
 	various := entityPID(t, st, "artist", "Various Artists")
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, various, map[string]string{"name": "Diverse"}, userAttr, model.LockOn.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, various, map[string]string{"name": "Diverse"}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 	if got := entityPID(t, st, "artist", "Diverse"); got != various {
@@ -502,7 +502,7 @@ func TestAFillerAlbumArtistIsNone(t *testing.T) {
 	putTrack(t, st, lib.ID, flagged)
 	wantAlbums(t, st, "scan", "Album by Queen of 2", "Hits by Various Artists of 1")
 	for from, to := range map[string]string{"Queen": "Q", "Various Artists": "Diverse"} {
-		if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", from), map[string]string{"name": to}, userAttr, model.LockOn.By(nil), false); err != nil {
+		if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", from), map[string]string{"name": to}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Errorf("rename %s: %v", from, err)
 		}
 	}

@@ -92,7 +92,7 @@ func TestEditEntityWriteBackFanOut(t *testing.T) {
 		rep, err := lib.EditEntity(ctx, model.MergeAlbum, albumPID, map[string]string{
 			"barcode": "0123456789012",
 			"sort":    "Night Moves, The",
-		}, waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: true})
+		}, waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: model.ForceAll})
 		if err != nil {
 			t.Fatalf("entity edit write-back: %v", err)
 		}
@@ -169,7 +169,7 @@ func TestEditEntityArtistSortOnlyPrimaryArtist(t *testing.T) {
 	}
 	// Cleared, the tag goes from the file and the spelling from the track.
 	if _, err := lib.EditEntity(ctx, model.MergeArtist, xavier, map[string]string{"sort": ""},
-		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: true}); err != nil {
+		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: model.ForceAll}); err != nil {
 		t.Fatalf("artist sort clear: %v", err)
 	}
 	if fmA, _ := r.Read(ctx, primary); fmA.Tags.ArtistSort != "" {
@@ -395,7 +395,7 @@ func TestEditComposerWriteBackClearsStaleSortTag(t *testing.T) {
 	// Force writes through the composer's own lock from the first edit without releasing
 	// it; the subject here is the sort tag, which the locked composer_sort must keep.
 	if err := lib.EditField(ctx, pid, "composer", "Third Composer",
-		waxbin.EditOptions{Lock: model.LockOn, Force: true, WriteBack: true}); err != nil {
+		waxbin.EditOptions{Lock: model.LockOn, Force: model.ForceAll, WriteBack: true}); err != nil {
 		t.Fatalf("composer edit over locked sort: %v", err)
 	}
 	fm, err = meta.NewReader().Read(ctx, src)
@@ -453,13 +453,13 @@ func TestWriteBackOfAnUnchangedNameKeepsItsSortTag(t *testing.T) {
 	}
 	check("an edit to the same names")
 	if _, _, err := lib.SetCredits(ctx, pid, model.RoleArtist, []string{"The Artist"},
-		waxbin.CreditEditOptions{Lock: model.LockOn, Force: true, WriteBack: true}); err != nil {
+		waxbin.CreditEditOptions{Lock: model.LockOn, Force: model.ForceAll, WriteBack: true}); err != nil {
 		t.Fatalf("credit edit with write-back: %v", err)
 	}
 	check("a credit edit to the same name")
 	// The catalog trims what an edit sets, so a title padded with space is the same title.
 	if err := lib.EditFields(ctx, pid, map[string]string{"title": " The Song "},
-		waxbin.EditOptions{Lock: model.LockOn, Force: true, WriteBack: true}); err != nil {
+		waxbin.EditOptions{Lock: model.LockOn, Force: model.ForceAll, WriteBack: true}); err != nil {
 		t.Fatalf("padded title edit: %v", err)
 	}
 	check("a title edit padded with space")
@@ -2729,7 +2729,7 @@ func TestSetItemTagWriteBackRefusesAFormatsOwnSpelling(t *testing.T) {
 	if err != nil || len(ds) != 1 || ds[0].TagKey != "X" {
 		t.Errorf("lost rows = %+v (err %v), want X recorded as lost", ds, err)
 	}
-	if _, _, err := setItemTag(ctx, lib, pack, "X", nil, waxbin.TagEditOptions{Lock: model.LockOff, WriteBack: true, Force: true}); err != nil {
+	if _, _, err := setItemTag(ctx, lib, pack, "X", nil, waxbin.TagEditOptions{Lock: model.LockOff, WriteBack: true, Force: model.ForceAll}); err != nil {
 		t.Fatalf("clear X: %v", err)
 	}
 	if ds, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{ItemPID: pack, Code: model.DiagTagWriteLost}); err != nil || len(ds) != 0 {
@@ -2769,7 +2769,7 @@ func TestTitleSortClearLandsBesideALossyValue(t *testing.T) {
 	if err != nil || slices.ContainsFunc(tags, func(it model.ItemTag) bool { return it.Key == "TITLESORT" }) {
 		t.Errorf("catalog tags = %+v (err %v), want TITLESORT dropped with the file's", tags, err)
 	}
-	if err := lib.EditFields(ctx, pid, map[string]string{"track_no": "5"}, waxbin.EditOptions{Force: true, WriteBack: true}); err != nil {
+	if err := lib.EditFields(ctx, pid, map[string]string{"track_no": "5"}, waxbin.EditOptions{Force: model.ForceAll, WriteBack: true}); err != nil {
 		t.Fatal(err)
 	}
 	if ds, err := lib.FileDiagnostics(ctx, model.DiagnosticFilter{ItemPID: pid, Code: model.DiagTagWriteLost}); err != nil || len(ds) != 0 {
@@ -2941,7 +2941,7 @@ func TestALostKeyIsNamedInItsFailure(t *testing.T) {
 func clearGroupID(t *testing.T, ctx context.Context, lib *waxbin.Library, group model.PID, writeBack bool) (*model.EntityEditReport, error) {
 	t.Helper()
 	return lib.EditEntity(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": ""},
-		waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: true})
+		waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: model.ForceAll})
 }
 
 // TestAMovedEditionsStripIsPaidThroughItsNewGroup: a catalog-only group clear that settles
@@ -3097,7 +3097,7 @@ func TestARetryOnTheSurvivorStripsOnlyTheMovers(t *testing.T) {
 	}
 	// The merge carried the clear's lock onto the survivor, so the repeat forces it.
 	if _, err := lib.EditEntity(ctx, model.MergeAlbum, rep.MergedInto, map[string]string{"mbid": ""},
-		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: true}); err != nil {
+		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: model.ForceAll}); err != nil {
 		t.Fatalf("clear the survivor with write-back: %v", err)
 	}
 	if a, _ := fileIDs(t, tagged); a != "" {
@@ -3214,7 +3214,7 @@ func TestARecreditWriteBackStripsTheFilesArtistIDs(t *testing.T) {
 					t.Fatalf("credit edit with write-back: %v", err)
 				}
 			} else if err := lib.EditFields(ctx, pid, edit,
-				waxbin.EditOptions{Lock: model.LockOn, Force: c.later, WriteBack: true}); err != nil {
+				waxbin.EditOptions{Lock: model.LockOn, Force: model.ForceOf(c.later), WriteBack: true}); err != nil {
 				t.Fatalf("edit with write-back: %v", err)
 			}
 			fm, err := meta.NewReader().Read(ctx, src)
@@ -3245,7 +3245,7 @@ func TestARecreditWriteBackStripsTheFilesArtistIDs(t *testing.T) {
 			if !c.credit {
 				back["album_artist"] = "Alpha"
 			}
-			if err := lib.EditFields(ctx, pid, back, waxbin.EditOptions{Lock: model.LockOn, Force: true, WriteBack: true}); err != nil {
+			if err := lib.EditFields(ctx, pid, back, waxbin.EditOptions{Lock: model.LockOn, Force: model.ForceAll, WriteBack: true}); err != nil {
 				t.Fatalf("credit it back: %v", err)
 			}
 			if fm, err = meta.NewReader().Read(ctx, src); err != nil {

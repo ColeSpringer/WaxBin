@@ -76,7 +76,7 @@ func TestSetLyricsStoresLinesInTimeOrder(t *testing.T) {
 	pid := itemPIDByTitle(t, ctx, lib, "Song")
 	sent := []model.SyncedLine{{TimeMS: 2000, Text: "c"}, {TimeMS: 500, Text: "a"}, {TimeMS: 2000, Text: "d"}, {TimeMS: 900, Text: "b"}}
 	lines := slices.Clone(sent)
-	if err := lib.SetLyrics(ctx, pid, &model.Lyrics{Synced: lines}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := lib.SetLyrics(ctx, pid, &model.Lyrics{Synced: lines}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	ly, err := lib.Lyrics(ctx, pid)
@@ -161,7 +161,7 @@ func TestEditWriteBackNormalizesIdentifier(t *testing.T) {
 
 	// A malformed identifier is a usage error, refused before the catalog write.
 	if err := lib.EditFields(ctx, pid, map[string]string{"isrc": "nope"},
-		waxbin.EditOptions{Lock: model.LockOn, Force: true}); !waxerr.Is(err, waxerr.CodeInvalid) {
+		waxbin.EditOptions{Lock: model.LockOn, Force: model.ForceAll}); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("malformed isrc = %v, want CodeInvalid", err)
 	}
 }
@@ -833,7 +833,7 @@ func TestCatalogOnlyEditOwesATagWrite(t *testing.T) {
 	}
 
 	if err := lib.EditFields(ctx, pid, map[string]string{"genre": "Jazz"},
-		waxbin.EditOptions{Lock: model.LockOn, Force: true, WriteBack: true}); err != nil {
+		waxbin.EditOptions{Lock: model.LockOn, Force: model.ForceAll, WriteBack: true}); err != nil {
 		t.Fatalf("write-back: %v", err)
 	}
 	if got := owed(); len(got) != 1 || got["comment"] == "" {

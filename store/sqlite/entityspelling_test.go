@@ -183,7 +183,7 @@ func TestCuratedSortOutranksTheMembers(t *testing.T) {
 	edit := func(v string) {
 		t.Helper()
 		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"sort": v},
-			model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), true); err != nil {
+			model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceAll); err != nil {
 			t.Fatalf("edit sort %q: %v", v, err)
 		}
 	}
@@ -295,7 +295,7 @@ func TestSpellingWritersOutsideAPutRefreshTheArtist(t *testing.T) {
 	}
 	assertVerifyClean(t, st)
 	if _, _, err := st.SetItemCredits(ctx, tr.ItemPID, model.RoleArtist, []string{"Declan MacManus"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, k := entitySpellingOf(t, st, "artist", "Elvis Costello"); sp != "" || k != model.SortKey("Elvis Costello") {
@@ -422,7 +422,7 @@ func TestFollowingAnAlbumSortWriteKeepsALockedSpelling(t *testing.T) {
 	two := putTrack(t, st, lib.ID, trackSpec{path: "/lib/w/2.flac", essence: "e2", content: "c2", title: "Two",
 		artist: "Pink Floyd", albumArt: "Pink Floyd", album: "Wall"})
 	if err := st.EditItemField(ctx, two.ItemPID, "album_sort", "Mine", model.Attribution{Source: model.SourceUser},
-		model.LockOf(true).By(nil), false); err != nil {
+		model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	// As though the locked spelling had been written back: the file states it and owes nothing.
@@ -461,7 +461,7 @@ func TestRefreshReportSaysWhichSpellingsMovedAKey(t *testing.T) {
 		artist: "Elvis Costello", artistSort: "Costello, Elvis", album: "Armed Forces", albumSort: "Forces, Armed"})
 	album := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE title = 'Armed Forces'"))
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"sort": "Zzz"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.wdb().ExecContext(ctx, "UPDATE album SET title_sort = 'stale'"); err != nil {

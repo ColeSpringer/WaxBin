@@ -435,14 +435,14 @@ func TestAFileOwesALockedEditARetagContradicts(t *testing.T) {
 	}
 	res := putTrack(t, st, lib.ID, moonTrack(1, 0, say("Time", "Pink Floyd", "Waters")))
 	for f, v := range map[string]string{"title": "Time", "artist": "Pink Floyd", "composer": "Waters"} {
-		if err := st.EditItemField(ctx, res.ItemPID, f, v, userAttr, model.LockOn.By(nil), false); err != nil {
+		if err := st.EditItemField(ctx, res.ItemPID, f, v, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := st.LockFields(ctx, res.ItemPID, userAttr, "isrc"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.EditItemField(ctx, res.ItemPID, "genre", "Rock", model.Attribution{Source: model.SourceEnrichment, Provider: "discogs"}, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, res.ItemPID, "genre", "Rock", model.Attribution{Source: model.SourceEnrichment, Provider: "discogs"}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	owes := func(what string, file model.PID, want ...string) {
@@ -453,7 +453,7 @@ func TestAFileOwesALockedEditARetagContradicts(t *testing.T) {
 	}
 	// A tag write puts YEAR in another field, so no file can be given one of its own.
 	if _, err := st.SetItemTags(ctx, res.ItemPID, []model.TagEdit{{Key: "YEAR", Values: []string{"1973"}}, {Key: "MOOD", Values: []string{"Uneasy"}}},
-		userAttr, model.LockOn.By(nil), false); err != nil {
+		userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SettleTagWriteOwed(ctx, res.FilePID, []string{"tag.MOOD"}); err != nil {
@@ -469,7 +469,7 @@ func TestAFileOwesALockedEditARetagContradicts(t *testing.T) {
 
 	book := bookSpec{path: "/lib/b.m4b", essence: "b", content: "b0", title: "Emma", author: "Jane Austen"}
 	bres := putBook(t, st, lib.ID, book)
-	if err := st.EditItemField(ctx, bres.ItemPID, "narrator", "Juliet Stevenson", userAttr, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, bres.ItemPID, "narrator", "Juliet Stevenson", userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SettleTagWriteOwed(ctx, bres.FilePID, []string{"narrator"}); err != nil {

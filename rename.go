@@ -30,8 +30,9 @@ type RenameOptions struct {
 	Lock model.LockChange
 	// LockBy is whose lock a LockOn sets, nil for the edit's own.
 	LockBy *model.Attribution
-	// Force overrides a locked keying field, or a locked credit role, on a member.
-	Force bool
+	// Force passes the lock on a keying field, or a credit role, of a member, every one or a
+	// service's alone.
+	Force model.Force
 	// Source is where the values came from; empty records a user edit.
 	Source model.ProvenanceSource
 	// Provider names the service that supplied an enrichment value, and is required

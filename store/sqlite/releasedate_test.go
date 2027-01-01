@@ -79,7 +79,7 @@ func TestAYearAndItsDateAreOneValue(t *testing.T) {
 			{"year", "0", model.LockOn, false, "", "date= by user year= by user*"},
 			{"year", "0000", model.LockUnchanged, true, "", "date= by user year= by user*"},
 		} {
-			err := st.EditItemFields(ctx, pid, map[string]string{c.field: c.value}, userAttr, c.lock.By(nil), c.force)
+			err := st.EditItemFields(ctx, pid, map[string]string{c.field: c.value}, userAttr, c.lock.By(nil), model.ForceOf(c.force))
 			if c.rows == "" {
 				if !waxerr.Is(err, waxerr.CodeLocked) {
 					t.Fatalf("%s, step %d: err = %v, want it locked", kind, i, err)
@@ -113,7 +113,7 @@ func TestARescanTellsTheDayFromTheYear(t *testing.T) {
 	for kind, pid := range pids {
 		edit := func(field, value string) {
 			t.Helper()
-			if err := st.EditItemFields(ctx, pid, map[string]string{field: value}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if err := st.EditItemFields(ctx, pid, map[string]string{field: value}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -207,7 +207,7 @@ func TestAnEmptyDateUnlockedIsLookedUpAgain(t *testing.T) {
 		st, pids, _ := datedKinds(t)
 		book := pids["book"]
 		id := int64(scalarInt(t, st, "SELECT id FROM playable_item WHERE pid = ?", string(book)))
-		if err := st.EditItemFields(ctx, book, map[string]string{field: ""}, userAttr, model.LockOn.By(nil), false); err != nil {
+		if err := st.EditItemFields(ctx, book, map[string]string{field: ""}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 		answer := model.ItemFieldsEnrichment{ItemID: id, PID: book, Matched: true, Provider: "audible", Fields: map[string]string{"year": "2017-11-14"}}
@@ -326,7 +326,7 @@ func TestAPartAWriteMissedOwesItsDate(t *testing.T) {
 	st, book, parts, again, write := datedBook(t, "2019-03-08", "2019-03-15")
 	edit := func(date string) {
 		t.Helper()
-		if err := st.EditItemFields(ctx, book, map[string]string{"date": date}, userAttr, model.LockOn.By(nil), true); err != nil {
+		if err := st.EditItemFields(ctx, book, map[string]string{"date": date}, userAttr, model.LockOn.By(nil), model.ForceAll); err != nil {
 			t.Fatal(err)
 		}
 	}

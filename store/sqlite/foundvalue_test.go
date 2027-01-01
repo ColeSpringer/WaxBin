@@ -57,7 +57,7 @@ func findGroup(t *testing.T, st *Store, title, id, typ string) {
 
 func editEntity(t *testing.T, st *Store, et model.MergeEntity, pid model.PID, field, value string, attr model.Attribution, lock model.LockWrite) {
 	t.Helper()
-	if _, err := st.EditEntityFields(context.Background(), et, pid, map[string]string{field: value}, attr, lock, true); err != nil {
+	if _, err := st.EditEntityFields(context.Background(), et, pid, map[string]string{field: value}, attr, lock, model.ForceAll); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -132,7 +132,7 @@ func TestAFoundArtistIDIsOwedToNoFile(t *testing.T) {
 	if n := owing(); n != 0 {
 		t.Errorf("a merge: %d files owe the id, want none", n)
 	}
-	if _, _, err := st.SetItemCredits(ctx, later.ItemPID, model.RoleArtist, []string{"Alpha", "Beta"}, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, later.ItemPID, model.RoleArtist, []string{"Alpha", "Beta"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
 	if n := owing(); n != 0 {

@@ -21,7 +21,7 @@ func newCreditCmd(g *globals) *cobra.Command {
 		writeBack  bool
 		noLock     bool
 		keepLock   bool
-		force      bool
+		force      model.Force
 		batchPath  string
 		dryRun     bool
 		assumeYes  bool
@@ -86,7 +86,7 @@ func newCreditCmd(g *globals) *cobra.Command {
 	f.BoolVar(&noLock, "no-lock", false, "unlock the credit (it defaults to locked)")
 	f.BoolVar(&keepLock, "keep-lock", false, keepLockUsage("the credit"))
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")
-	f.BoolVar(&force, "force", false, "override a locked credit role, or the locked field it fills")
+	forceVar(cmd, &force, "override a locked credit role, or the locked field it fills")
 	f.StringVar(&batchPath, "batch", "", "set several credits from a JSON file (\"-\" = stdin)")
 	f.BoolVar(&dryRun, "dry-run", false, "preview the edit without applying it")
 	f.BoolVar(&assumeYes, "yes", false, "apply a batch without the preview gate")

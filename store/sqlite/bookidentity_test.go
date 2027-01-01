@@ -76,7 +76,7 @@ func TestBookAdoptsByEditionColumn(t *testing.T) {
 		title: "The Hobbit", author: "J.R.R. Tolkien", durationMS: 1000, position: 1,
 	})
 	if err := st.EditItemField(ctx, first.ItemPID, "edition", "75th Anniversary Edition",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit edition: %v", err)
 	}
 
@@ -114,7 +114,7 @@ func TestAdoptedBookPartSeesTheLockOverlay(t *testing.T) {
 		title: "The Hobbit", author: "J.R.R. Tolkien", durationMS: 1000, position: 1,
 	})
 	if err := st.EditItemField(ctx, first.ItemPID, "title", "The Hobbit (Unabridged)",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit title: %v", err)
 	}
 	setBookASIN(t, st, first.ItemPID, "B00XASIN")
@@ -427,7 +427,7 @@ func TestAPartWithoutTheIdentifierABookWasGivenJoinsIt(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "user":
-				if err := st.EditItemField(ctx, book.ItemPID, "asin", "B002V1OF70", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+				if err := st.EditItemField(ctx, book.ItemPID, "asin", "B002V1OF70", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -56,7 +56,7 @@ var renameKeyFields = map[model.MergeEntity]map[string]bool{
 // refusal (or a force), never a skip.
 //
 // Three conditions that today cause a silent split are refused up front instead: a locked
-// keying field on any member without force, a rename to an empty name, and, at the
+// keying field on any member whose lock force does not pass, a rename to an empty name, and, at the
 // release-group rung, a group whose albums do not share a title. See the checks below for
 // what each one would otherwise do. A member with no file, one deleted and kept for its play
 // history, is renamed with the rest (trackPlace).
@@ -67,7 +67,7 @@ var renameKeyFields = map[model.MergeEntity]map[string]bool{
 // carry no album_artist of their own moves the group anchor underneath it, and the report
 // says so through MovedAlbums.
 func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID,
-	fields map[string]string, attr model.Attribution, lock model.LockWrite, force bool) (*model.EntityRenameReport, error) {
+	fields map[string]string, attr model.Attribution, lock model.LockWrite, force model.Force) (*model.EntityRenameReport, error) {
 	const op = "store.RenameEntity"
 	vocab, ok := renameKeyFields[entityType]
 	if !ok {
@@ -115,6 +115,9 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 		return nil, err
 	}
 	if err := checkLockWrite(lock, op); err != nil {
+		return nil, err
+	}
+	if err := checkForce(force, op); err != nil {
 		return nil, err
 	}
 
@@ -213,7 +216,9 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 			return err
 		}
 		rep.MemberEdits = make([]model.ItemFieldEdit, 0, len(entries))
+		named := itemsOf(entries)
 		for i, e := range entries {
+			e.named = named
 			carries := maps.Clone(e.norm)
 			for _, f := range e.spared {
 				delete(carries, f)
@@ -385,7 +390,7 @@ func (r *artistRename) reindexTx(ctx context.Context, tx *sql.Tx, itemID int64, 
 // when it points at this artist. It is filed under the first artist it credits, so editing
 // artist already moves it, or by the compilation flag under Various Artists, whose row takes it
 // along. Writing an album_artist that was never there would say more than the file does.
-func (r *artistRename) targetsTx(ctx context.Context, tx *sql.Tx, force bool, op string) ([]editEntry, []creditEntry, error) {
+func (r *artistRename) targetsTx(ctx context.Context, tx *sql.Tx, force model.Force, op string) ([]editEntry, []creditEntry, error) {
 	refs, err := contributorRefsTx(ctx, tx, r.id)
 	if err != nil {
 		return nil, nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -539,7 +544,7 @@ func (r *artistRename) renamedList(c creditState) ([]string, bool) {
 // checks the field half up front, and a rename that refused halfway would have moved some
 // of an artist's references and not others. skipLocked has no counterpart: a skipped
 // credit leaves a reference behind, which is the split this verb exists to prevent.
-func (r *artistRename) creditEntryTx(ctx context.Context, tx *sql.Tx, c contributorRef, force bool, op string) (creditEntry, error) {
+func (r *artistRename) creditEntryTx(ctx context.Context, tx *sql.Tx, c contributorRef, force model.Force, op string) (creditEntry, error) {
 	pid, err := pidByIDTx(ctx, tx, "playable_item", c.itemID)
 	if err != nil {
 		return creditEntry{}, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -568,16 +573,12 @@ func (r *artistRename) creditEntryTx(ctx context.Context, tx *sql.Tx, c contribu
 			return creditEntry{}, err
 		}
 	}
-	if force {
-		return e, nil
-	}
-	locked, err := fieldLockedTx(ctx, tx, c.itemID, model.CreditField(e.role))
+	standing, err := fieldLockTx(ctx, tx, c.itemID, model.CreditField(e.role))
 	if err != nil {
-		return creditEntry{}, err
+		return creditEntry{}, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	if locked {
-		return creditEntry{}, waxerr.New(waxerr.CodeLocked, op,
-			"item "+string(pid)+" has a locked "+c.role+" credit (use force to override)")
+	if err := standing.refusal(force, op, "the "+c.role+" credit of item "+string(pid)); err != nil {
+		return creditEntry{}, err
 	}
 	return e, nil
 }

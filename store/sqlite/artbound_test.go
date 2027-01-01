@@ -165,7 +165,7 @@ func TestUserArtIsBounded(t *testing.T) {
 	set := func() {
 		t.Helper()
 		if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, raw, "",
-			model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), true); err != nil {
+			model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceAll); err != nil {
 			t.Fatalf("SetItemArt: %v", err)
 		}
 	}
@@ -203,7 +203,7 @@ func TestGCArtDropsTheResizedMemo(t *testing.T) {
 		t.Fatalf("art_resized rows = %d, want 1", n)
 	}
 	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, widePNG(t, 40, 20), "",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("SetItemArt: %v", err)
 	}
 	// The file still states the picture, which keeps it, until a read finds it gone.
@@ -307,7 +307,7 @@ func TestExaminingOnAClosedStoreAnswersAsAWriteWould(t *testing.T) {
 		t.Fatalf("suspend: %v", err)
 	}
 	_, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, widePNG(t, art.MaxSourceDim+200, 300), "",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false)
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone)
 	if !waxerr.Is(err, waxerr.CodeUnsupported) {
 		t.Errorf("set on a suspended store = %v, want the write refusal (CodeUnsupported)", err)
 	}
@@ -328,7 +328,7 @@ func TestALockedItemsOversizedCoverIsExaminedOnce(t *testing.T) {
 		title: "One", artist: "X", albumArt: "X", album: "Al"}
 	pid := putTrack(t, st, lib.ID, spec).ItemPID
 	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, widePNG(t, 40, 20), "",
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("lock a cover: %v", err)
 	}
 	raw := widePNG(t, art.MaxSourceDim+200, 300)

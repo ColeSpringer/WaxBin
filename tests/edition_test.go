@@ -487,7 +487,7 @@ func TestAReleaseIDPutBackInTheFilesGivesThemTheirSay(t *testing.T) {
 	}
 	check("retagged", "Harvest", "1973")
 	if _, err := lib.EditEntity(ctx, model.MergeAlbum, album.PID, map[string]string{"mbid": alphaMBID},
-		waxbin.EntityEditOptions{Lock: model.LockUnchanged, Force: true, WriteBack: true}); err != nil {
+		waxbin.EntityEditOptions{Lock: model.LockUnchanged, Force: model.ForceAll, WriteBack: true}); err != nil {
 		t.Fatal(err)
 	}
 	check("the id put back", "Capitol", "2003")

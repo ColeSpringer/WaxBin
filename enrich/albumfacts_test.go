@@ -118,7 +118,7 @@ func TestFactsLeaveWhatAPersonOrAnotherProviderGave(t *testing.T) {
 		value string
 		lock  model.LockChange
 	}{"country": {"US", model.LockUnchanged}, "catalog_number": {"", model.LockOn}} {
-		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{field: e.value}, model.Attribution{Source: model.SourceUser}, e.lock.By(nil), false); err != nil {
+		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{field: e.value}, model.Attribution{Source: model.SourceUser}, e.lock.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -180,7 +180,7 @@ func TestAScopedRunFillsAnAlbumAtOnce(t *testing.T) {
 	}
 	db := roDB(t, dbPath)
 	album := model.PID(scalarStr(t, db, "SELECT pid FROM album"))
-	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": relOneMBID}, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": relOneMBID}, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	mb.known = map[string]string{relOneMBID: editionDoc}

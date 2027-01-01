@@ -3071,7 +3071,7 @@ func (s *Store) applyAlbumYearTx(ctx context.Context, tx *sql.Tx, in model.Album
 	// skipLocked leaves out a member whose year is locked, the empty value it holds
 	// included, and fills the rest.
 	var skipped []model.PID
-	entries, err := collectEditEntriesTx(ctx, tx, targets, false, true, op, &skipped)
+	entries, err := collectEditEntriesTx(ctx, tx, targets, model.ForceNone, true, op, &skipped)
 	if err != nil || len(entries) == 0 {
 		return err
 	}

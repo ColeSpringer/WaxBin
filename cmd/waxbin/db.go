@@ -255,7 +255,9 @@ func newDBVacuumCmd(g *globals) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "vacuum",
 		Short: "Reclaim space and compact the database",
-		Long: "Garbage-collects orphaned art, compacts the database file (VACUUM), and " +
+		Long: "Garbage-collects orphaned art and the artists, albums, release groups, genres and series " +
+			"that an earlier vacuum, a day or more before, found without items and that have had none since, except an artist, album or release group that somebody " +
+			"starred, rated, locked or gave a value or picture. Compacts the database file (VACUUM), and " +
 			"optionally runs SQLite's integrity check, trims the change_log, and prunes the " +
 			"organize journal of every job whose moves have all settled and were made more " +
 			"than --journal-days days ago (a pruned organize can no longer be undone). Takes " +

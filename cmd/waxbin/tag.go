@@ -22,7 +22,7 @@ func newTagCmd(g *globals) *cobra.Command {
 		groups    tagGroups
 		noLock    bool
 		keepLock  bool
-		force     bool
+		force     model.Force
 		writeBack bool
 	)
 	cmd := &cobra.Command{
@@ -64,7 +64,7 @@ func newTagCmd(g *globals) *cobra.Command {
 	f.BoolVar(&keepLock, "keep-lock", false, keepLockUsage("the tags")+
 		"; clearing a tag forgets it entirely, lock included, whichever lock flag is given")
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")
-	f.BoolVar(&force, "force", false, "override a locked tag")
+	forceVar(cmd, &force, "override a locked tag")
 	f.BoolVar(&writeBack, "write-back", false, "also write the tags into the item's file(s) on disk")
 	// `tag keys` is a catalog-wide read subcommand. Routing is unambiguous because an item
 	// pid is a ULID and can never be the literal "keys", so `tag <ulid>` still hits the

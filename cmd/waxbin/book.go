@@ -235,7 +235,7 @@ func newChaptersSetCmd(g *globals) *cobra.Command {
 		clear    bool
 		noLock   bool
 		keepLock bool
-		force    bool
+		force    model.Force
 	)
 	cmd := &cobra.Command{
 		Use:   "set <pid> --file <cue>",
@@ -296,7 +296,7 @@ func newChaptersSetCmd(g *globals) *cobra.Command {
 	f.BoolVar(&noLock, "no-lock", false, "unlock the chapters field (it defaults to locked)")
 	f.BoolVar(&keepLock, "keep-lock", false, keepLockUsage("the chapters field"))
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")
-	f.BoolVar(&force, "force", false, "override a locked chapters field")
+	forceVar(cmd, &force, "override a locked chapters field")
 	return cmd
 }
 

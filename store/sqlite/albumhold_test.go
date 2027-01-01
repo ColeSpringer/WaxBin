@@ -40,7 +40,7 @@ func heldPID(t *testing.T, st *Store, title string) model.PID {
 func editAlbum(t *testing.T, st *Store, title string, album model.AlbumTarget, fields map[string]string) {
 	t.Helper()
 	if _, err := st.EditItemsFields(context.Background(), []model.ItemFieldEdit{{ItemPID: heldPID(t, st, title), Fields: fields, Album: album}},
-		model.Attribution{}, model.LockUnchanged.By(nil), true, false); err != nil {
+		model.Attribution{}, model.LockUnchanged.By(nil), model.ForceAll, false); err != nil {
 		t.Fatalf("edit %s: %v", title, err)
 	}
 }
@@ -104,7 +104,7 @@ func TestAGuestLeadsNoClear(t *testing.T) {
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE id = ?", album))
 	editAlbum(t, st, "T3", model.AlbumTarget{On: pid}, nil)
 	putTrack(t, st, lib.ID, trackSpec{path: "/lib/two/1.flac", title: "T3", essence: "e3", content: "c3b", artist: "Beta", albumArt: "Beta", album: "One", mbRelease: release, preserveLocks: true})
-	rep, err := st.EditEntityFields(context.Background(), model.MergeAlbum, pid, map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false)
+	rep, err := st.EditEntityFields(context.Background(), model.MergeAlbum, pid, map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestAnEditOfAGuestLeavesItsAlbumAlone(t *testing.T) {
 	if got := albumLine(t, st, album); got != was || memberAlbumID(t, st, heldPID(t, st, "T3")) != album {
 		t.Errorf("a guest given another artist: the album is %q, want %q with the guest still on it", got, was)
 	}
-	if _, err := st.EditManyFields(ctx, []model.PID{heldPID(t, st, "T1"), heldPID(t, st, "T2")}, map[string]string{"album": "Uno"}, model.Attribution{}, model.LockUnchanged.By(nil), true, false); err != nil {
+	if _, err := st.EditManyFields(ctx, []model.PID{heldPID(t, st, "T1"), heldPID(t, st, "T2")}, map[string]string{"album": "Uno"}, model.Attribution{}, model.LockUnchanged.By(nil), model.ForceAll, false); err != nil {
 		t.Fatal(err)
 	}
 	// With no song of its own left it has the year and the artist the guest states.
@@ -190,7 +190,7 @@ func TestAnEditOfAGuestLeavesItsAlbumAlone(t *testing.T) {
 		t.Errorf("its own songs retitled: they are on %q, want both on Uno", got)
 	}
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE id = ?", album))
-	if _, err := st.RenameEntity(ctx, model.MergeAlbum, pid, map[string]string{"album": "Eins"}, model.Attribution{}, model.LockUnchanged.By(nil), true); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeAlbum, pid, map[string]string{"album": "Eins"}, model.Attribution{}, model.LockUnchanged.By(nil), model.ForceAll); err != nil {
 		t.Fatal(err)
 	}
 	if got := albumLine(t, st, album); got != "Eins|2011|al:rg:gamma/eins///lib two|-|Eins|Gamma" || memberAlbumID(t, st, heldPID(t, st, "T3")) != album {

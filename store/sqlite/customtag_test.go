@@ -15,7 +15,7 @@ import (
 // setTag sets one custom tag through SetItemTags, returning its key as stored and how many
 // values it holds.
 func setTag(ctx context.Context, st *Store, pid model.PID, key string, values []string, attr model.Attribution, lock model.LockChange, force bool) (string, int, error) {
-	res, err := st.SetItemTags(ctx, pid, []model.TagEdit{{Key: key, Values: values}}, attr, lock.By(nil), force)
+	res, err := st.SetItemTags(ctx, pid, []model.TagEdit{{Key: key, Values: values}}, attr, lock.By(nil), model.ForceOf(force))
 	if err != nil {
 		return "", 0, err
 	}
@@ -793,7 +793,7 @@ func TestSetItemTagsWritesEveryKeyInOneDelta(t *testing.T) {
 	mb := model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}
 	got, err := st.SetItemTags(ctx, pid, []model.TagEdit{
 		{Key: "mood", Values: []string{"calm", " bright "}}, {Key: "occasion"}, {Key: "Style", Values: []string{"lofi"}},
-	}, mb, model.LockOn.By(nil), false)
+	}, mb, model.LockOn.By(nil), model.ForceNone)
 	if err != nil {
 		t.Fatalf("set tags: %v", err)
 	}
@@ -860,7 +860,7 @@ func TestSetItemTagsRefusesTheWholeBatch(t *testing.T) {
 		{"a key given twice", []model.TagEdit{{Key: "MOOD", Values: []string{"x"}}, {Key: "mood", Values: []string{"y"}}}, waxerr.CodeInvalid},
 		{"no keys", nil, waxerr.CodeInvalid},
 	} {
-		if _, err := st.SetItemTags(ctx, pid, c.edits, user, model.LockOn.By(nil), false); !waxerr.Is(err, c.code) {
+		if _, err := st.SetItemTags(ctx, pid, c.edits, user, model.LockOn.By(nil), model.ForceNone); !waxerr.Is(err, c.code) {
 			t.Errorf("%s: err = %v, want %s", c.name, err, c.code)
 		}
 		if v := tagValues(t, st, pid, "MOOD"); v != nil {
@@ -882,7 +882,7 @@ func TestSetItemTagsRefusesAValueNoFileCanHold(t *testing.T) {
 	pid := putTrackCustom(t, st, lib.ID, "/lib/1.flac", "e1", "c1", "One", nil, true).ItemPID
 	for _, bad := range []string{"a\x00b", "caf\xe9"} {
 		_, err := st.SetItemTags(ctx, pid, []model.TagEdit{{Key: "MOOD", Values: []string{"calm"}}, {Key: "STYLE", Values: []string{"ok", bad}}},
-			model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false)
+			model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone)
 		if !waxerr.Is(err, waxerr.CodeInvalid) {
 			t.Errorf("value %q: err = %v, want CodeInvalid", bad, err)
 		}

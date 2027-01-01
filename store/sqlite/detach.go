@@ -491,7 +491,7 @@ func groupGoesAlongTx(ctx context.Context, tx *sql.Tx, itemID, left int64, affec
 		return err
 	}
 	from, to := &rekeyAlbum{id: album, rgID: sql.NullInt64{Int64: left, Valid: true}}, &rekeyAlbum{id: album, rgID: sql.NullInt64{Int64: now, Valid: true}}
-	return foldDrainedReleaseGroupTx(ctx, tx, from, to, false, false, affected)
+	return foldDrainedReleaseGroupTx(ctx, tx, from, to, false, false, false, affected)
 }
 
 // followAsideTx files an album's only track by the ids its file names, which a lock now gone had set
@@ -514,7 +514,7 @@ func followAsideTx(ctx context.Context, tx *sql.Tx, log logger, itemID, albumID 
 			return err
 		}
 		if prior != nil && dest != nil {
-			if err := carryAlbumTx(ctx, tx, prior, dest, false, affected); err != nil {
+			if err := carryAlbumTx(ctx, tx, prior, dest, false, false, affected); err != nil {
 				return err
 			}
 		}

@@ -18,11 +18,11 @@ func TestSetItemCreditsMusicRoles(t *testing.T) {
 	ctx := context.Background()
 
 	// Set producers on the track.
-	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleProducer, []string{"Prod One", "Prod Two"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleProducer, []string{"Prod One", "Prod Two"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set producers: %v", err)
 	}
 	// Set composers via the credit API; the denormalized track.composer follows.
-	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Comp A", "Comp B"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Comp A", "Comp B"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set composers: %v", err)
 	}
 
@@ -50,7 +50,7 @@ func TestSetItemCreditsMusicRoles(t *testing.T) {
 
 	// Setting producers again rewrites ONLY that role, so composers survive. The first
 	// set locked credit.producer, so this uses force.
-	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleProducer, []string{"Prod Solo"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleProducer, []string{"Prod Solo"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceAll, false); err != nil {
 		t.Fatalf("reset producers: %v", err)
 	}
 	credits, _ = st.ItemCredits(ctx, pid)
@@ -89,11 +89,11 @@ func TestSetItemCreditsRoleKindValidation(t *testing.T) {
 	ctx := context.Background()
 
 	// A book role on a track is rejected.
-	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleNarrator, []string{"X"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleNarrator, []string{"X"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("narrator on track = %v, want CodeInvalid", err)
 	}
 	// An unknown role is rejected.
-	if _, _, err := st.SetItemCredits(ctx, pid, model.ContributorRole("bogus"), []string{"X"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.ContributorRole("bogus"), []string{"X"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("bogus role = %v, want CodeInvalid", err)
 	}
 }
@@ -103,7 +103,7 @@ func TestSetItemCreditsBookAuthorSyncsDenorm(t *testing.T) {
 	st, bpid := bookEditFixture(t)
 	ctx := context.Background()
 
-	if _, _, err := st.SetItemCredits(ctx, bpid, model.RoleAuthor, []string{"New Author"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, bpid, model.RoleAuthor, []string{"New Author"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set author: %v", err)
 	}
 	// The denormalized book.author and its item view follow.
@@ -115,7 +115,7 @@ func TestSetItemCreditsBookAuthorSyncsDenorm(t *testing.T) {
 		t.Fatalf("book author view = %q, want New Author", v.Artist)
 	}
 	// A music role is rejected on a book.
-	if _, _, err := st.SetItemCredits(ctx, bpid, model.RoleDJMixer, []string{"X"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, _, err := st.SetItemCredits(ctx, bpid, model.RoleDJMixer, []string{"X"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("djmixer on book = %v, want CodeInvalid", err)
 	}
 }
@@ -127,7 +127,7 @@ func TestSetItemCreditsDedupAndCount(t *testing.T) {
 
 	// "Bob"/"bob" fold to one artist (match key), and "" / "-" resolve to nothing.
 	stored, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer,
-		[]string{"Bob", "bob", "", "-"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false)
+		[]string{"Bob", "bob", "", "-"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false)
 	if err != nil {
 		t.Fatalf("set: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestSetItemCreditsDedupAndCount(t *testing.T) {
 	}
 
 	// An all-unresolvable set clears the role and reports 0 stored (not a false "set").
-	stored, _, err = st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"-"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true, false)
+	stored, _, err = st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"-"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceAll, false)
 	if err != nil {
 		t.Fatalf("clear: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestSetCreditsArtistRenamesSingleRefArtistInPlace(t *testing.T) {
 
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, artPID,
 		map[string]string{"mbid": "88888888-8888-8888-8888-888888888888"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed curation: %v", err)
 	}
 	if _, err := st.SetEntityStar(ctx, "", model.MergeArtist, artPID, true, nil); err != nil {
@@ -208,7 +208,7 @@ func TestSetCreditsArtistRenamesSingleRefArtistInPlace(t *testing.T) {
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleArtist, []string{"Beta"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set credits: %v", err)
 	}
 
@@ -266,7 +266,7 @@ func TestSetCreditsAuthorRenamesInPlace(t *testing.T) {
 
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, artPID,
 		map[string]string{"mbid": "99999999-9999-9999-9999-999999999999"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed curation: %v", err)
 	}
 	if _, err := st.SetEntityStar(ctx, "", model.MergeArtist, artPID, true, nil); err != nil {
@@ -275,7 +275,7 @@ func TestSetCreditsAuthorRenamesInPlace(t *testing.T) {
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleAuthor, []string{"Janet Author"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set author credits: %v", err)
 	}
 
@@ -337,7 +337,7 @@ func TestSetCreditsMultiRefArtistStillSplits(t *testing.T) {
 	alphaPID := entityPID(t, st, "artist", "Alpha")
 
 	if _, _, err := st.SetItemCredits(ctx, pid1, model.RoleArtist, []string{"Beta"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set credits: %v", err)
 	}
 
@@ -372,7 +372,7 @@ func TestSetCreditsTwoAuthorsRenamesOntoFirst(t *testing.T) {
 	janePID := entityPID(t, st, "artist", "Jane Author")
 
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleAuthor, []string{"Neil Gaiman", "Terry Pratchett"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set authors: %v", err)
 	}
 
@@ -417,7 +417,7 @@ func TestSetCreditsAmpersandNameStaysWhole(t *testing.T) {
 	janePID := entityPID(t, st, "artist", "Jane Author")
 
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleAuthor, []string{"Gaiman & Pratchett"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set author: %v", err)
 	}
 
@@ -456,7 +456,7 @@ func TestSetCreditsTwoArtistsRenamesOntoFirst(t *testing.T) {
 	alphaPID := entityPID(t, st, "artist", "Alpha")
 
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleArtist, []string{"Beta", "Gamma"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set credits: %v", err)
 	}
 
@@ -510,7 +510,7 @@ func TestSetCreditsRefusedRenameMovesTheAlbumAlone(t *testing.T) {
 	was := scalarStr(t, st, "SELECT match_key FROM album WHERE title='Two'")
 
 	if _, _, err := st.SetItemCredits(ctx, pid1, model.RoleArtist, []string{"Beta"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set credits: %v", err)
 	}
 
@@ -555,7 +555,7 @@ func TestSetItemCreditsBatchCoveredRenameLandsInPlace(t *testing.T) {
 	res, err := st.SetItemCreditsBatch(ctx, []model.ItemCreditEdit{
 		{ItemPID: pid1, Role: model.RoleArtist, Names: []string{"Beta"}},
 		{ItemPID: pid2, Role: model.RoleArtist, Names: []string{"Beta"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false)
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false)
 	if err != nil {
 		t.Fatalf("batch: %v", err)
 	}
@@ -617,7 +617,7 @@ func TestSetItemCreditsBatchCoverageComparesTarget(t *testing.T) {
 	if _, err := st.SetItemCreditsBatch(ctx, []model.ItemCreditEdit{
 		{ItemPID: pid1, Role: model.RoleArtist, Names: []string{"Beta"}},
 		{ItemPID: pid2, Role: model.RoleArtist, Names: []string{"Delta"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("batch: %v", err)
 	}
 
@@ -653,14 +653,14 @@ func TestSetItemCreditsBatchContributorRoleCardinality(t *testing.T) {
 
 	// Two holders, one new name: neither may be renamed.
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleProducer, []string{"Prod One", "Prod Two"},
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("seed producers: %v", err)
 	}
 	oneID := entityIDByCol(t, st, "artist", "name", "Prod One")
 	twoID := entityIDByCol(t, st, "artist", "name", "Prod Two")
 	if _, err := st.SetItemCreditsBatch(ctx, []model.ItemCreditEdit{
 		{ItemPID: pid, Role: model.RoleProducer, Names: []string{"Prod Solo"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false, false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("collapse producers: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM artist WHERE id=? AND name='Prod One'", oneID); n != 1 {
@@ -678,7 +678,7 @@ func TestSetItemCreditsBatchContributorRoleCardinality(t *testing.T) {
 	soloPID := entityPID(t, st, "artist", "Prod Solo")
 	if _, err := st.SetItemCreditsBatch(ctx, []model.ItemCreditEdit{
 		{ItemPID: pid, Role: model.RoleProducer, Names: []string{"Prod Renamed"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false, false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("rename producer: %v", err)
 	}
 	var name, gotPID string
@@ -709,7 +709,7 @@ func TestSetItemCreditsBatchTwoRolesOneItem(t *testing.T) {
 	res, err := st.SetItemCreditsBatch(ctx, []model.ItemCreditEdit{
 		{ItemPID: pid, Role: model.RoleAuthor, Names: []string{"Janet Author"}},
 		{ItemPID: pid, Role: model.RoleNarrator, Names: []string{"Nina Narrator"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false)
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false)
 	if err != nil {
 		t.Fatalf("batch: %v", err)
 	}
@@ -756,7 +756,7 @@ func TestSetItemCreditsBatchFoldBackIntoSiblingRoleBlocksRename(t *testing.T) {
 	if _, err := st.SetItemCreditsBatch(ctx, []model.ItemCreditEdit{
 		{ItemPID: pid, Role: model.RoleAuthor, Names: []string{"Janet Author"}},
 		{ItemPID: pid, Role: model.RoleNarrator, Names: []string{"Ned Narrator", "Jane Author"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("batch: %v", err)
 	}
 
@@ -783,24 +783,24 @@ func TestSetItemCreditsBatchValidation(t *testing.T) {
 	ctx := context.Background()
 	attr := model.Attribution{Source: model.SourceUser}
 
-	if _, err := st.SetItemCreditsBatch(ctx, nil, attr, model.LockOff.By(nil), false, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, err := st.SetItemCreditsBatch(ctx, nil, attr, model.LockOff.By(nil), model.ForceNone, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("empty batch = %v, want CodeInvalid", err)
 	}
 	if _, err := st.SetItemCreditsBatch(ctx, []model.ItemCreditEdit{
 		{ItemPID: pid, Role: model.ContributorRole("bogus"), Names: []string{"X"}},
-	}, attr, model.LockOff.By(nil), false, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	}, attr, model.LockOff.By(nil), model.ForceNone, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("bogus role = %v, want CodeInvalid", err)
 	}
 	if _, err := st.SetItemCreditsBatch(ctx, []model.ItemCreditEdit{
 		{ItemPID: pid, Role: model.RoleAuthor, Names: []string{"A"}},
 		{ItemPID: pid, Role: model.RoleAuthor, Names: []string{"B"}},
-	}, attr, model.LockOff.By(nil), false, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	}, attr, model.LockOff.By(nil), model.ForceNone, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("repeated pair = %v, want CodeInvalid", err)
 	}
 	// A music role on a book still fails the kind check.
 	if _, err := st.SetItemCreditsBatch(ctx, []model.ItemCreditEdit{
 		{ItemPID: pid, Role: model.RoleDJMixer, Names: []string{"X"}},
-	}, attr, model.LockOff.By(nil), false, false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	}, attr, model.LockOff.By(nil), model.ForceNone, false); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("djmixer on book = %v, want CodeInvalid", err)
 	}
 }
@@ -820,10 +820,10 @@ func TestSetItemCreditsBatchSkipsLocked(t *testing.T) {
 		{ItemPID: pid, Role: model.RoleAuthor, Names: []string{"Janet Author"}},
 		{ItemPID: pid, Role: model.RoleNarrator, Names: []string{"Nina Narrator"}},
 	}
-	if _, err := st.SetItemCreditsBatch(ctx, edits, attr, model.LockOff.By(nil), false, false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if _, err := st.SetItemCreditsBatch(ctx, edits, attr, model.LockOff.By(nil), model.ForceNone, false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("locked entry = %v, want CodeLocked", err)
 	}
-	res, err := st.SetItemCreditsBatch(ctx, edits, attr, model.LockOff.By(nil), false, true)
+	res, err := st.SetItemCreditsBatch(ctx, edits, attr, model.LockOff.By(nil), model.ForceNone, true)
 	if err != nil {
 		t.Fatalf("skip-locked batch: %v", err)
 	}
@@ -852,11 +852,11 @@ func TestLockCreditRole(t *testing.T) {
 		t.Fatalf("lock credit.producer: %v", err)
 	}
 	// Setting the locked role without force is refused.
-	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleProducer, []string{"X"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleProducer, []string{"X"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("set locked credit = %v, want CodeLocked", err)
 	}
 	// Force overrides it.
-	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleProducer, []string{"X"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleProducer, []string{"X"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceAll, false); err != nil {
 		t.Fatalf("forced set: %v", err)
 	}
 	// A book-only credit role cannot be locked on a track.
@@ -889,7 +889,7 @@ func TestExportCreditsStreamsInItemOrder(t *testing.T) {
 		{skipped, model.RoleArtist, []string{"Nope"}},
 	} {
 		if _, _, err := st.SetItemCredits(ctx, in.item, in.role, in.names,
-			model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false, false); err != nil {
+			model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 			t.Fatalf("SetItemCredits(%s, %s): %v", in.item, in.role, err)
 		}
 	}
@@ -934,11 +934,11 @@ func TestAVeryLongArtistNameIsEditedLikeAnother(t *testing.T) {
 		pid := putTrack(t, st, lib.ID, spec).ItemPID
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		if err := st.EditItemField(ctx, pid, "genre", "Rock", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+		if err := st.EditItemField(ctx, pid, "genre", "Rock", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 		for from, to := range map[string]string{"Beta": "Gamma", long: "Alpha"} {
-			if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", from), map[string]string{"name": to}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", from), map[string]string{"name": to}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 		}

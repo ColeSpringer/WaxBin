@@ -403,7 +403,7 @@ func TestAReplacedEncodeKeepsWhatWasSaidOfTheSong(t *testing.T) {
 			if _, _, err := m.lib.SetCredits(ctx, was, model.RoleProducer, []string{"Quincy", "Rick"}, waxbin.CreditEditOptions{Lock: model.LockOn}); err != nil {
 				t.Fatal(err)
 			}
-			if err := m.lib.SetLyrics(ctx, was, &model.Lyrics{Unsynced: "la la", Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+			if err := m.lib.SetLyrics(ctx, was, &model.Lyrics{Unsynced: "la la", Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			if err := m.lib.SetItemArt(ctx, was, "", bigCoverPNG(t, 9), waxbin.ArtEditOptions{Lock: model.LockOn}); err != nil {

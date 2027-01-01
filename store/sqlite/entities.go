@@ -45,6 +45,8 @@ type resolveIn struct {
 	restated bool
 	// back is a scan of a file that has a row only from it, which may be one the catalog had before.
 	back bool
+	// edit is an item or credit edit, which leaves a release group it takes the last album from as it is.
+	edit bool
 }
 
 // resolveAndLinkEntities resolves the normalized entities a scanned track
@@ -240,7 +242,7 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in reso
 			}
 		}
 	} else {
-		err = reconcileAlbumRekeyTx(ctx, tx, priorAlbumID.Int64, albumID, in.priorPath, fileID, own, in.ignoreLocks, affected)
+		err = reconcileAlbumRekeyTx(ctx, tx, priorAlbumID.Int64, albumID, in.priorPath, fileID, own, in.ignoreLocks, in.edit, affected)
 	}
 	if err != nil {
 		return lockHeld, err
@@ -1411,7 +1413,8 @@ func newAlbumTx(ctx context.Context, tx *sql.Tx, key string, releaseGroupID int6
 //     group is born childless, orphan.go sweeps it, and the next scan mints it again.
 //
 // Nothing enforces uniqueness on either mbid column (see 03_entities.sql), so more than
-// one row can answer. The lowest id wins for determinism and the extra hits are logged,
+// one row can answer. A release group with tracks goes ahead of one an edit left without, the
+// lowest id wins for determinism and the extra hits are logged,
 // which is the shape setAlbumMBIDTx already uses for its own collision; audit's
 // duplicate_album and duplicate_release_group report the pair for merge to collapse.
 //
@@ -1423,8 +1426,12 @@ func adoptEntityByMBIDTx(ctx context.Context, tx *sql.Tx, log logger, table, key
 	if !ok || mbid == "" {
 		return 0, nil
 	}
+	order := "e.id"
+	if table == "release_group" {
+		order = "NOT " + groupHasTracks("e.id") + ", e.id"
+	}
 	rows, err := tx.QueryContext(ctx,
-		"SELECT id FROM "+table+" WHERE mbid = ? ORDER BY id LIMIT 2", mbid)
+		"SELECT e.id FROM "+table+" e WHERE e.mbid = ? ORDER BY "+order+" LIMIT 2", mbid)
 	if err != nil {
 		return 0, err
 	}
@@ -1444,7 +1451,7 @@ func adoptEntityByMBIDTx(ctx context.Context, tx *sql.Tx, log logger, table, key
 		return 0, nil
 	}
 	if len(ids) > 1 {
-		log.Warn("scan: MBID held by more than one entity; adopting the lowest",
+		log.Warn("scan: MBID held by more than one entity; adopting one",
 			"table", table, "mbid", mbid, "adopted", ids[0], "other", ids[1])
 	}
 	return ids[0], nil

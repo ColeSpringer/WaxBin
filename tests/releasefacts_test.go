@@ -122,7 +122,7 @@ func TestAReleasesFactsReachTheFilesAndComeOffThem(t *testing.T) {
 			album := model.PID(catalogScalar[string](t, ctx, db, "SELECT pid FROM album"))
 			set := func(id string, writeBack bool) *model.EntityEditReport {
 				t.Helper()
-				rep, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": id}, waxbin.EntityEditOptions{Lock: model.LockOn, Force: true, WriteBack: writeBack})
+				rep, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": id}, waxbin.EntityEditOptions{Lock: model.LockOn, Force: model.ForceAll, WriteBack: writeBack})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -187,7 +187,7 @@ func TestAReleasesFactsReachTheFilesAndComeOffThem(t *testing.T) {
 			}
 			// A label given along with a third id goes in whole, in place of the one that comes off.
 			if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": thirdRelease, "label": "Parlophone"},
-				waxbin.EntityEditOptions{Lock: model.LockUnchanged, Force: true, WriteBack: true}); err != nil {
+				waxbin.EntityEditOptions{Lock: model.LockUnchanged, Force: model.ForceAll, WriteBack: true}); err != nil {
 				t.Fatal(err)
 			}
 			for _, p := range paths[:2] {
@@ -397,7 +397,7 @@ func TestARightReleaseReplacesAWrongOnesTags(t *testing.T) {
 			album := model.PID(catalogScalar[string](t, ctx, db, "SELECT pid FROM album"))
 			set := func(id string, writeBack bool) {
 				t.Helper()
-				if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": id}, waxbin.EntityEditOptions{Lock: model.LockOn, Force: true, WriteBack: writeBack}); err != nil {
+				if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": id}, waxbin.EntityEditOptions{Lock: model.LockOn, Force: model.ForceAll, WriteBack: writeBack}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -512,7 +512,7 @@ const secondOverlap = "Capitol|SMAS-11163|077774600125|GB|"
 // setAlbumID edits an album's release id, locked.
 func setAlbumID(t *testing.T, ctx context.Context, lib *waxbin.Library, album model.PID, id string, writeBack bool) *model.EntityEditReport {
 	t.Helper()
-	rep, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": id}, waxbin.EntityEditOptions{Lock: model.LockOn, Force: true, WriteBack: writeBack})
+	rep, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": id}, waxbin.EntityEditOptions{Lock: model.LockOn, Force: model.ForceAll, WriteBack: writeBack})
 	if err != nil {
 		t.Fatal(err)
 	}

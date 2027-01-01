@@ -468,7 +468,7 @@ func takenBackSong(t *testing.T, before bool) {
 			t.Fatal(err)
 		}
 	}
-	if err := lib.SetLyrics(ctx, wrong.ItemPID, &model.Lyrics{Source: model.SourceEnrichment, Provider: "lrclib", Unsynced: "another song"}, model.LockWrite{Change: model.LockOn}, false); err != nil {
+	if err := lib.SetLyrics(ctx, wrong.ItemPID, &model.Lyrics{Source: model.SourceEnrichment, Provider: "lrclib", Unsynced: "another song"}, model.LockWrite{Change: model.LockOn}, model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if got := takeBackOne(t, ctx, lib, wrong); got.Code != "" {

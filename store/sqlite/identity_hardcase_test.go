@@ -142,7 +142,7 @@ func TestDiscFolderMembersStayOneAlbumThroughAnEdit(t *testing.T) {
 	albumID := scalarInt(t, st, "SELECT id FROM album")
 	seq, _ := st.LatestChangeSeq(context.Background())
 	if _, err := st.EditManyFields(context.Background(), pids, map[string]string{"album": "The Wall (Remastered)"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("retitle: %v", err)
 	}
 	if got := countRows(t, st, "album"); got != 1 {
@@ -158,7 +158,7 @@ func TestDiscFolderMembersStayOneAlbumThroughAnEdit(t *testing.T) {
 		}
 	}
 	if err := st.EditItemField(context.Background(), pids[1], "genre", "Rock",
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 	if got := countRows(t, st, "album"); got != 1 {

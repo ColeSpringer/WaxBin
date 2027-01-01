@@ -18,7 +18,7 @@ import (
 func (m *identified) lockID(t *testing.T, id string, write bool) error {
 	t.Helper()
 	_, err := m.lib.EditEntity(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": id},
-		waxbin.EntityEditOptions{WriteBack: write, Lock: model.LockOn, Force: true})
+		waxbin.EntityEditOptions{WriteBack: write, Lock: model.LockOn, Force: model.ForceAll})
 	return err
 }
 
@@ -243,7 +243,7 @@ func TestALockedGroupIsNotWrittenIntoAnotherAlbum(t *testing.T) {
 	set := func() {
 		t.Helper()
 		if _, err := m.lib.EditEntity(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": locked},
-			waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: true}); err != nil {
+			waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: model.ForceAll}); err != nil {
 			t.Fatal(err)
 		}
 	}

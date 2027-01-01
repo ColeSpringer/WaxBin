@@ -72,8 +72,8 @@ type EntityEditOptions struct {
 	Lock model.LockChange
 	// LockBy is whose lock a LockOn sets, nil for the edit's own.
 	LockBy *model.Attribution
-	// Force overrides a locked entity field.
-	Force bool
+	// Force passes the lock on an entity field, every one or a service's alone.
+	Force model.Force
 	// Source is where the values came from; empty records a user edit.
 	Source model.ProvenanceSource
 	// Provider names the service that supplied an enrichment value, and is required
@@ -98,7 +98,7 @@ func (o EntityEditOptions) Attribution() model.Attribution {
 // whole leaves the rest of its fields to the files. A label or catalog number takes several
 // values, parted by ";". The catalog write is atomic. A
 // field that does not apply to the entity type, or an invalid value, is rejected; a
-// locked field returns CodeLocked unless opts.Force is set. Clearing an mbid re-keys the
+// locked field returns CodeLocked unless opts.Force passes the lock. Clearing an mbid re-keys the
 // entity chain, and when that lands on a heuristic twin the entity merges into it, which
 // the returned report names so a caller does not go on talking about a pid that is gone;
 // only such a merging clear is refused alongside another field, with CodeConflict naming

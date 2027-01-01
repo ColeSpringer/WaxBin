@@ -104,7 +104,7 @@ func TestAlbumGainOfARipOnTwoAlbums(t *testing.T) {
 	// The first of the rip's tracks, which any order would read first or last.
 	first := model.PID(scalarStr(t, st, "SELECT pi.pid FROM playable_item pi JOIN track t ON t.item_id = pi.id WHERE t.track_no = 1 AND t.album = 'Album'"))
 	rest := model.PID(scalarStr(t, st, "SELECT pi.pid FROM playable_item pi JOIN track t ON t.item_id = pi.id WHERE t.track_no = 2 AND t.album = 'Album'"))
-	if _, err := st.EditItemsFields(ctx, []model.ItemFieldEdit{{ItemPID: first, Album: model.AlbumTarget{On: v.AlbumPID}}}, model.Attribution{}, model.LockWrite{}, false, false); err != nil {
+	if _, err := st.EditItemsFields(ctx, []model.ItemFieldEdit{{ItemPID: first, Album: model.AlbumTarget{On: v.AlbumPID}}}, model.Attribution{}, model.LockWrite{}, model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
 	both := -10 * math.Log10((math.Pow(10, 0.6)+math.Pow(10, 1.2))/2)

@@ -87,7 +87,7 @@ func editableFieldsForKind(kind string) map[string]bool {
 
 // EditItemField edits one metadata field on an item. It is EditItemFields with a
 // single-entry map; see there for the full contract.
-func (s *Store) EditItemField(ctx context.Context, itemPID model.PID, field, value string, attr model.Attribution, lock model.LockWrite, force bool) error {
+func (s *Store) EditItemField(ctx context.Context, itemPID model.PID, field, value string, attr model.Attribution, lock model.LockWrite, force model.Force) error {
 	return s.EditItemFields(ctx, itemPID, map[string]string{field: value}, attr, lock, force)
 }
 
@@ -158,7 +158,7 @@ func yearNumber(value string) int {
 // artists, and the track stays on its album (editEntry.overlayTrack).
 //
 // The edit is DB-only. On-disk tags are left alone; the facade's opt-in write-back
-// handles those. A locked field is refused with CodeLocked unless force is set. A
+// handles those. A locked field is refused with CodeLocked unless force passes the lock. A
 // field that does not apply to the item's kind, such as artist on a book or author on
 // a track, returns CodeInvalid, and an episode returns CodeUnsupported.
 //
@@ -166,13 +166,16 @@ func yearNumber(value string) int {
 // rollup row instead of being deleted here, which db verify reads as clean (its
 // rollup query LEFT JOINs from the entity, so every entity has a row). The standing
 // orphan-GC pass removes it later, so the edit needs no in-transaction GC.
-func (s *Store) EditItemFields(ctx context.Context, itemPID model.PID, edits map[string]string, attr model.Attribution, lock model.LockWrite, force bool) error {
+func (s *Store) EditItemFields(ctx context.Context, itemPID model.PID, edits map[string]string, attr model.Attribution, lock model.LockWrite, force model.Force) error {
 	const op = "store.EditItemFields"
 	attr, err := checkFieldAttribution(attr, op)
 	if err != nil {
 		return err
 	}
 	if err := checkLockWrite(lock, op); err != nil {
+		return err
+	}
+	if err := checkForce(force, op); err != nil {
 		return err
 	}
 	// Validate every field name and normalize every value up front so a bad field
@@ -221,6 +224,10 @@ func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []e
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
+	was, err := heldItemsTx(ctx, tx, itemsOf(entries))
+	if err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
 	affected := newAffectedRollups()
 	// Ahead of the renames, which then see the albums these leave without them.
 	for i := range entries {
@@ -263,7 +270,11 @@ func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []e
 		}
 	}
 	if !affected.empty() {
-		if err := maintainRollupsTx(ctx, tx, affected, nowNS()); err != nil {
+		err := markEditedTx(ctx, tx, was, affected)
+		if err == nil {
+			err = maintainRollupsTx(ctx, tx, affected, nowNS())
+		}
+		if err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}
@@ -398,7 +409,7 @@ func (e editEntry) overlayTrack(tr *model.Track, f, op string) (bool, error) {
 // identical: everything runs in the one write transaction, and a batch never contains
 // the same item twice, so no target is validated against state an earlier apply
 // changed.
-func collectEditEntriesTx(ctx context.Context, tx *sql.Tx, targets []editEntry, force, skipLocked bool, op string, skipped *[]model.PID) ([]editEntry, error) {
+func collectEditEntriesTx(ctx context.Context, tx *sql.Tx, targets []editEntry, force model.Force, skipLocked bool, op string, skipped *[]model.PID) ([]editEntry, error) {
 	entries := make([]editEntry, 0, len(targets))
 	for _, e := range targets {
 		itemID, kind, err := itemIDKindByPIDTx(ctx, tx, e.pid, op)
@@ -424,10 +435,10 @@ func collectEditEntriesTx(ctx context.Context, tx *sql.Tx, targets []editEntry, 
 }
 
 // validateEditTargetTx checks that every field applies to the item's kind and, unless
-// force is set, that no target field is locked. A kind mismatch (album on a book,
+// force passes its lock, that no target field is locked. A kind mismatch (album on a book,
 // author on a track) or a missing edit path is CodeInvalid/CodeUnsupported; a locked
 // field is CodeLocked.
-func validateEditTargetTx(ctx context.Context, tx *sql.Tx, itemID int64, kind string, fields []string, force bool, op string) error {
+func validateEditTargetTx(ctx context.Context, tx *sql.Tx, itemID int64, kind string, fields []string, force model.Force, op string) error {
 	allowed := editableFieldsForKind(kind)
 	if allowed == nil {
 		return waxerr.New(waxerr.CodeUnsupported, op, "metadata editing is not supported for a "+kind+" item")
@@ -437,18 +448,18 @@ func validateEditTargetTx(ctx context.Context, tx *sql.Tx, itemID int64, kind st
 			return waxerr.New(waxerr.CodeInvalid, op, "field "+f+" is not editable on a "+kind+" item")
 		}
 	}
-	if force {
+	if force == model.ForceAll {
 		return nil
 	}
 	// One query for the item's locked set, then membership checks, rather than a
 	// per-field probe (which is N×F queries across a batch).
-	locked, err := lockedFieldSetTx(ctx, tx, itemID)
+	locks, err := fieldLocksTx(ctx, tx, itemID)
 	if err != nil {
-		return err
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
 	for _, f := range fields {
-		if locked[f] {
-			return waxerr.New(waxerr.CodeLocked, op, "field is locked (use force to override): "+f)
+		if err := locks[f].refusal(force, op, "field "+f); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -597,10 +608,10 @@ func editFieldValuesTx(ctx context.Context, tx *sql.Tx, itemID int64, kind strin
 // one transaction, so the whole batch commits or rolls back together. Validation runs
 // per item up front inside the transaction: a field that does not apply to an item's
 // kind is CodeInvalid and aborts the batch. A locked target field aborts with
-// CodeLocked unless force is set; with skipLocked the locked item is skipped (and
+// CodeLocked unless force passes the lock; with skipLocked the locked item is skipped (and
 // reported) instead of failing the batch. The touched entities' rollups are
 // recomputed once over the union of every edited item. Duplicate pids are collapsed.
-func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits map[string]string, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (model.BatchEditResult, error) {
+func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits map[string]string, attr model.Attribution, lock model.LockWrite, force model.Force, skipLocked bool) (model.BatchEditResult, error) {
 	const op = "store.EditManyFields"
 	var res model.BatchEditResult
 	if len(itemPIDs) == 0 {
@@ -611,6 +622,9 @@ func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits 
 		return res, err
 	}
 	if err := checkLockWrite(lock, op); err != nil {
+		return res, err
+	}
+	if err := checkForce(force, op); err != nil {
 		return res, err
 	}
 	fields, norm, err := normalizeEdits(edits, op)
@@ -660,13 +674,13 @@ func (s *Store) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits 
 // entity lands in one shared affected set, and the rollups are recomputed once
 // over the union. Any hard failure (a bad field, a malformed identifier, a missing
 // item, a kind mismatch) rolls the whole batch back. A locked target aborts with
-// CodeLocked unless force is set; with skipLocked the locked item is skipped and
+// CodeLocked unless force passes the lock; with skipLocked the locked item is skipped and
 // reported instead. A duplicate pid is CodeInvalid, since two maps for one item
 // are a caller bug rather than something to merge.
 //
 // An entry can put its track on an album, or take it off the one it is on, with its fields or
 // alone (model.AlbumTarget). Only a track goes on one, and only of its own library.
-func (s *Store) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (model.BatchEditResult, error) {
+func (s *Store) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit, attr model.Attribution, lock model.LockWrite, force model.Force, skipLocked bool) (model.BatchEditResult, error) {
 	const op = "store.EditItemsFields"
 	var res model.BatchEditResult
 	if len(edits) == 0 {
@@ -677,6 +691,9 @@ func (s *Store) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit
 		return res, err
 	}
 	if err := checkLockWrite(lock, op); err != nil {
+		return res, err
+	}
+	if err := checkForce(force, op); err != nil {
 		return res, err
 	}
 	// Validate and normalize every entry before the transaction opens, so a bad
@@ -869,8 +886,8 @@ func editTrackFieldsTx(ctx context.Context, tx *sql.Tx, log logger, e editEntry,
 // strip. The caller finalizes the rollups, so a batch unions every item's touched entities and
 // recomputes once.
 //
-// named are the items the edit names. An own song that leaves an album with a song put there that is
-// none of them leaves it as it is, though it is the last of its own.
+// named are the items the edit names. A song that leaves an album with others that are none of them
+// leaves it to those as it is, though it is the last of its own (leftToOthersTx).
 func refileTrackTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, from filing, now model.Track, place trackPlace, named []int64, affected *affectedRollups) error {
 	if err := affected.collect(ctx, tx, itemID); err != nil {
 		return err
@@ -891,13 +908,13 @@ func refileTrackTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, fr
 		if err := tx.QueryRowContext(ctx, "SELECT album_id FROM track WHERE item_id = ?", itemID).Scan(&on); err != nil {
 			return err
 		}
-		if leaves, err = holdsOthersTx(ctx, tx, on.Int64, named); err != nil {
+		if leaves, err = leftToOthersTx(ctx, tx, on.Int64, named, now, place); err != nil {
 			return err
 		}
 	}
 	// No prior path and no file id: an edit moves no file, so the folder the album
 	// key names is the one the item still sits in.
-	if _, err := resolveAndLinkEntities(ctx, tx, log, resolveIn{itemID: itemID, tr: now, place: place, held: from, keepAlbum: keepAlbum, leaves: leaves}, affected); err != nil {
+	if _, err := resolveAndLinkEntities(ctx, tx, log, resolveIn{itemID: itemID, tr: now, place: place, held: from, keepAlbum: keepAlbum, leaves: leaves, edit: true}, affected); err != nil {
 		return err
 	}
 	if err := dropMootIDsOwedTx(ctx, tx, itemID); err != nil {

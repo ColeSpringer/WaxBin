@@ -98,7 +98,7 @@ func newCreditedLibrary(t *testing.T, ctx context.Context, name string, tags [][
 // edit sets fields on the song with write-back.
 func (c creditedLibrary) edit(t *testing.T, ctx context.Context, fields map[string]string) {
 	t.Helper()
-	if err := c.lib.EditFields(ctx, c.item, fields, waxbin.EditOptions{Lock: model.LockOff, Force: true, WriteBack: true}); err != nil {
+	if err := c.lib.EditFields(ctx, c.item, fields, waxbin.EditOptions{Lock: model.LockOff, Force: model.ForceAll, WriteBack: true}); err != nil {
 		t.Fatalf("edit %v: %v", fields, err)
 	}
 }

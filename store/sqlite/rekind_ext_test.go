@@ -40,7 +40,7 @@ func TestLockKindsSkipsAVirtualTrack(t *testing.T) {
 	}
 	items := vtItems(t, st)
 	track := mustPut(t, st, input(lib.ID, "/lib/song.mp3", "lk2", "lkc2", "Song")).ItemPID
-	if err := st.LockKinds(ctx, []model.PID{items[0].PID, track}); err != nil {
+	if err := st.LockKinds(ctx, []model.PID{items[0].PID, track}, model.Attribution{}); err != nil {
 		t.Fatalf("lock kinds: %v", err)
 	}
 	locked := func(pid model.PID) bool {

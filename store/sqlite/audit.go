@@ -19,7 +19,8 @@ import (
 // DuplicateArtists finds artist entities that likely should be one: they share an
 // MBID (an enrichment collision left for the merge primitive) or their names fold to the
 // same collation key ("Beatles" vs "The Beatles"), which the match-key dedup keeps apart.
-// The names are compared, not the sort keys, which a sort spelling moves.
+// The names are compared, not the sort keys, which a sort spelling moves. One nothing credits is
+// left out: an edit left it so, for its items to be credited back to.
 func (s *Store) DuplicateArtists(ctx context.Context) ([]model.DuplicateSet, error) {
 	byMBID, err := s.artistDupSets(ctx, "mbid", model.ReasonSharedMBID)
 	if err != nil {
@@ -41,12 +42,15 @@ const (
 )
 
 func (s *Store) artistDupSets(ctx context.Context, col string, reason model.DuplicateReason) ([]model.DuplicateSet, error) {
+	credited := func(artist string) string {
+		return "(" + itemsBy(artist) + " OR EXISTS (SELECT 1 FROM item_contributor dc WHERE dc.artist_id = " + artist + "))"
+	}
 	q := `SELECT e.` + col + `, e.pid, e.name, ` + artistLiveTracks + ` AS n
 		FROM artist e
 		WHERE e.` + col + ` IN (
-			SELECT ` + col + ` FROM artist
-			WHERE ` + col + ` IS NOT NULL AND ` + col + ` <> ''
-			GROUP BY ` + col + ` HAVING COUNT(*) > 1)
+			SELECT d.` + col + ` FROM artist d
+			WHERE d.` + col + ` IS NOT NULL AND d.` + col + ` <> '' AND ` + credited("d.id") + `
+			GROUP BY d.` + col + ` HAVING COUNT(*) > 1) AND ` + credited("e.id") + `
 		ORDER BY e.` + col + `, n DESC, e.pid`
 	return s.scanDupSets(ctx, q, model.MergeArtist, reason)
 }
@@ -70,7 +74,7 @@ func (s *Store) DuplicateAlbums(ctx context.Context) ([]model.DuplicateSet, erro
 	// Order each group by track count DESC so scanDupSets picks the album with the
 	// most tracks as the survivor (re-pointing the fewest tracks), matching the
 	// "survivor = most tracks" contract the artist/genre queries honor.
-	byMBID, err := s.scanDupSets(ctx, effectiveMBIDDupQuery("album", fmt.Sprintf(liveAlbumMembers, "k.id")),
+	byMBID, err := s.scanDupSets(ctx, effectiveMBIDDupQuery("album", fmt.Sprintf(liveAlbumMembers, "k.id"), "1"),
 		model.MergeAlbum, model.ReasonSharedMBID)
 	if err != nil {
 		return nil, err
@@ -184,10 +188,10 @@ const liveAlbumMembers = `(SELECT COUNT(*) FROM track t ` + liveMembers + ` WHER
 // DuplicateReleaseGroups finds release-group entities that share a MusicBrainz
 // release-group id. Ordered by member-album count DESC, which is the group rung's
 // reading of "survivor = the row holding the most", so a merge repoints the fewest
-// albums.
+// albums. One with no track is left out, as an artist nothing credits is.
 func (s *Store) DuplicateReleaseGroups(ctx context.Context) ([]model.DuplicateSet, error) {
 	return s.scanDupSets(ctx, effectiveMBIDDupQuery("release_group",
-		"(SELECT COUNT(*) FROM album a WHERE a.release_group_id = k.id)"),
+		"(SELECT COUNT(*) FROM album a WHERE a.release_group_id = k.id)", groupHasTracks("k.id")),
 		model.MergeReleaseGroup, model.ReasonSharedMBID)
 }
 
@@ -199,13 +203,14 @@ func (s *Store) DuplicateReleaseGroups(ctx context.Context) ([]model.DuplicateSe
 //
 // The bare = grouping is only right because every write site folds the id to lowercase
 // (normMBID) and identity's keys already do; a case-divergent spelling would read here
-// as a different identity. table and count are caller constants, never caller text.
-func effectiveMBIDDupQuery(table, count string) string {
+// as a different identity. counts is true of the rows that are compared, k each. table, count
+// and counts are caller constants, never caller text.
+func effectiveMBIDDupQuery(table, count, counts string) string {
 	return `WITH keyed AS (
-			SELECT id, pid, title,
-				COALESCE(NULLIF(mbid,''),
-					CASE WHEN match_key LIKE 'mbid:%' THEN substr(match_key, 6) END) AS mb
-			FROM ` + table + `)
+			SELECT k.id, k.pid, k.title,
+				COALESCE(NULLIF(k.mbid,''),
+					CASE WHEN k.match_key LIKE 'mbid:%' THEN substr(k.match_key, 6) END) AS mb
+			FROM ` + table + ` k WHERE ` + counts + `)
 		SELECT k.mb, k.pid, k.title, ` + count + ` AS n
 		FROM keyed k
 		WHERE k.mb IS NOT NULL AND k.mb <> '' AND k.mb IN (

@@ -41,10 +41,10 @@ func TestPlainComposerEditSupersedesTheCredit(t *testing.T) {
 	res := putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1",
 		title: "Main Theme", artist: "Orchestra", album: "Al"})
 	if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleComposer, []string{"Hans Zimmer"},
-		userAttr, model.LockOf(false).By(nil), false, false); err != nil {
+		userAttr, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set composer credit: %v", err)
 	}
-	if err := st.EditItemField(ctx, res.ItemPID, "composer", "John Williams", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, res.ItemPID, "composer", "John Williams", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit composer: %v", err)
 	}
 	if got := composerCredits(t, st, res.ItemPID); len(got) != 0 {
@@ -66,10 +66,10 @@ func TestPlainComposerEditKeepsACreditItRepeats(t *testing.T) {
 	res := putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1",
 		title: "Main Theme", artist: "Orchestra", album: "Al"})
 	if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleComposer, []string{"Hans Zimmer", "Lorne Balfe"},
-		userAttr, model.LockOf(false).By(nil), false, false); err != nil {
+		userAttr, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set composer credit: %v", err)
 	}
-	if err := st.EditItemField(ctx, res.ItemPID, "composer", "Hans Zimmer; Lorne Balfe", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, res.ItemPID, "composer", "Hans Zimmer; Lorne Balfe", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit composer: %v", err)
 	}
 	if got := composerCredits(t, st, res.ItemPID); len(got) != 2 {
@@ -88,11 +88,11 @@ func TestCreditEditSupersedesThePlainField(t *testing.T) {
 	ctx := context.Background()
 	res := putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1",
 		title: "Main Theme", artist: "Orchestra", album: "Al"})
-	if err := st.EditItemField(ctx, res.ItemPID, "composer", "John Williams", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, res.ItemPID, "composer", "John Williams", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit composer: %v", err)
 	}
 	if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleComposer, []string{"Hans Zimmer"},
-		userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+		userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set composer credit: %v", err)
 	}
 	if provenanceRows(t, st, res.ItemPID, "composer") != 0 ||
@@ -113,13 +113,13 @@ func TestTwinLocksHoldBothWays(t *testing.T) {
 	tr := putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1",
 		title: "Main Theme", artist: "Orchestra", album: "Al"}).ItemPID
 	if _, _, err := st.SetItemCredits(ctx, tr, model.RoleComposer, []string{"Hans Zimmer"},
-		userAttr, model.LockOf(true).By(nil), false, false); err != nil {
+		userAttr, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set locked composer credit: %v", err)
 	}
-	if err := st.EditItemField(ctx, tr, "composer", "John Williams", userAttr, model.LockUnchanged.By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if err := st.EditItemField(ctx, tr, "composer", "John Williams", userAttr, model.LockUnchanged.By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("plain edit over a locked credit: err = %v, want CodeLocked", err)
 	}
-	if err := st.EditItemField(ctx, tr, "composer", "John Williams", userAttr, model.LockUnchanged.By(nil), true); err != nil {
+	if err := st.EditItemField(ctx, tr, "composer", "John Williams", userAttr, model.LockUnchanged.By(nil), model.ForceAll); err != nil {
 		t.Fatalf("forced plain edit: %v", err)
 	}
 	if provenanceLocked(t, st, tr, "composer") != 1 || provenanceLocked(t, st, tr, credit) != -1 {
@@ -127,11 +127,11 @@ func TestTwinLocksHoldBothWays(t *testing.T) {
 			provenanceLocked(t, st, tr, "composer"), provenanceLocked(t, st, tr, credit))
 	}
 	if _, _, err := st.SetItemCredits(ctx, tr, model.RoleComposer, []string{"Howard Shore"},
-		userAttr, model.LockUnchanged.By(nil), false, false); !waxerr.Is(err, waxerr.CodeLocked) {
+		userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("credit edit over a locked plain field: err = %v, want CodeLocked", err)
 	}
 	if _, _, err := st.SetItemCredits(ctx, tr, model.RoleComposer, []string{"Howard Shore"},
-		userAttr, model.LockUnchanged.By(nil), true, false); err != nil {
+		userAttr, model.LockUnchanged.By(nil), model.ForceAll, false); err != nil {
 		t.Fatalf("forced credit edit: %v", err)
 	}
 	if provenanceLocked(t, st, tr, credit) != 1 || provenanceLocked(t, st, tr, "composer") != -1 {
@@ -143,10 +143,10 @@ func TestTwinLocksHoldBothWays(t *testing.T) {
 	art := putTrack(t, st, lib.ID, trackSpec{path: "/lib/2.flac", essence: "e2", content: "c2",
 		title: "Song", artist: "Someone", album: "Al"}).ItemPID
 	if _, _, err := st.SetItemCredits(ctx, art, model.RoleArtist, []string{"Someone"},
-		userAttr, model.LockOf(true).By(nil), false, false); err != nil {
+		userAttr, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set locked artist credit: %v", err)
 	}
-	if err := st.EditItemField(ctx, art, "artist", "Someone Else", userAttr, model.LockUnchanged.By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if err := st.EditItemField(ctx, art, "artist", "Someone Else", userAttr, model.LockUnchanged.By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Errorf("artist edit over a locked artist credit: err = %v, want CodeLocked", err)
 	}
 
@@ -154,17 +154,17 @@ func TestTwinLocksHoldBothWays(t *testing.T) {
 	book := putBook(t, st, lib.ID, bookSpec{path: "/lib/b/1.m4b", essence: "b1", content: "bc1",
 		title: "Book", author: "Writer", narrators: []string{"Reader"}}).ItemPID
 	if _, _, err := st.SetItemCredits(ctx, book, model.RoleAuthor, []string{"Writer"},
-		userAttr, model.LockOf(true).By(nil), false, false); err != nil {
+		userAttr, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set locked author credit: %v", err)
 	}
-	if err := st.EditItemField(ctx, book, "author", "Other Writer", userAttr, model.LockUnchanged.By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if err := st.EditItemField(ctx, book, "author", "Other Writer", userAttr, model.LockUnchanged.By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Errorf("author edit over a locked author credit: err = %v, want CodeLocked", err)
 	}
 	if err := st.LockFields(ctx, book, model.Attribution{}, "narrator"); err != nil {
 		t.Fatalf("lock narrator: %v", err)
 	}
 	if _, _, err := st.SetItemCredits(ctx, book, model.RoleNarrator, []string{"Other Reader"},
-		userAttr, model.LockUnchanged.By(nil), false, false); !waxerr.Is(err, waxerr.CodeLocked) {
+		userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Errorf("narrator credit over a locked narrator: err = %v, want CodeLocked", err)
 	}
 
@@ -173,7 +173,7 @@ func TestTwinLocksHoldBothWays(t *testing.T) {
 	ren := putTrack(t, st, lib.ID, trackSpec{path: "/lib/3.flac", essence: "e3", content: "c3",
 		title: "Other Theme", artist: "Orchestra", album: "Al"}).ItemPID
 	if _, _, err := st.SetItemCredits(ctx, ren, model.RoleComposer, []string{"Rename Me"},
-		userAttr, model.LockOf(false).By(nil), false, false); err != nil {
+		userAttr, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set composer credit: %v", err)
 	}
 	if err := st.LockFields(ctx, ren, model.Attribution{}, "composer"); err != nil {
@@ -181,7 +181,7 @@ func TestTwinLocksHoldBothWays(t *testing.T) {
 	}
 	artistPID := model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = 'Rename Me'"))
 	if _, err := st.RenameEntity(ctx, model.MergeArtist, artistPID, map[string]string{"name": "Renamed"},
-		userAttr, model.LockUnchanged.By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
+		userAttr, model.LockUnchanged.By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Errorf("rename over a locked composer field: err = %v, want CodeLocked", err)
 	}
 }
@@ -195,7 +195,7 @@ func TestTwinLockReaders(t *testing.T) {
 	pid := putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1",
 		title: "Main Theme", artist: "Orchestra", album: "Al"}).ItemPID
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Hans Zimmer"},
-		userAttr, model.LockOf(true).By(nil), false, false); err != nil {
+		userAttr, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set locked composer credit: %v", err)
 	}
 	locked, err := st.LockedFields(ctx, pid)
@@ -233,7 +233,7 @@ func TestEnrichmentFillHonoursTwinLocks(t *testing.T) {
 		{tr, model.RoleComposer, "composer", "SELECT composer FROM track t JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?"},
 		{book, model.RoleNarrator, "narrator", "SELECT narrator FROM book b JOIN playable_item pi ON pi.id = b.item_id WHERE pi.pid = ?"},
 	} {
-		if _, _, err := st.SetItemCredits(ctx, c.pid, c.role, nil, userAttr, model.LockOf(true).By(nil), false, false); err != nil {
+		if _, _, err := st.SetItemCredits(ctx, c.pid, c.role, nil, userAttr, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 			t.Fatalf("clear and lock %s credit: %v", c.role, err)
 		}
 		itemID := int64(scalarInt(t, st, "SELECT id FROM playable_item WHERE pid = ?", string(c.pid)))
@@ -261,26 +261,26 @@ func TestUnlockThroughEitherSpelling(t *testing.T) {
 	pid := putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1",
 		title: "Main Theme", artist: "Orchestra", album: "Al"}).ItemPID
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Hans Zimmer"},
-		userAttr, model.LockOf(true).By(nil), false, false); err != nil {
+		userAttr, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set locked composer credit: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "composer", "Hans Zimmer", userAttr, model.LockOf(false).By(nil), true); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer", "Hans Zimmer", userAttr, model.LockOf(false).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("unlocking edit: %v", err)
 	}
 	if provenanceLocked(t, st, pid, credit) != 0 || provenanceLocked(t, st, pid, "composer") != 0 {
 		t.Errorf("after an unlocking edit: credit lock %d, composer lock %d; want both unlocked",
 			provenanceLocked(t, st, pid, credit), provenanceLocked(t, st, pid, "composer"))
 	}
-	if err := st.EditItemField(ctx, pid, "composer", "John Williams", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer", "John Williams", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Errorf("an edit after the unlock was refused: %v", err)
 	}
 
 	// The credit spelling unlocks a plain lock the same way.
-	if err := st.EditItemField(ctx, pid, "composer", "Howard Shore", userAttr, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer", "Howard Shore", userAttr, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("locking edit: %v", err)
 	}
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Howard Shore"},
-		userAttr, model.LockOf(false).By(nil), true, false); err != nil {
+		userAttr, model.LockOf(false).By(nil), model.ForceAll, false); err != nil {
 		t.Fatalf("unlocking credit: %v", err)
 	}
 	if ok, err := st.IsFieldLocked(ctx, pid, "composer"); err != nil || ok {
@@ -289,7 +289,7 @@ func TestUnlockThroughEitherSpelling(t *testing.T) {
 
 	// UnlockFields names one spelling and clears the column.
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Howard Shore"},
-		userAttr, model.LockOf(true).By(nil), false, false); err != nil {
+		userAttr, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("relock credit: %v", err)
 	}
 	if err := st.UnlockFields(ctx, pid, "composer"); err != nil {
@@ -298,7 +298,7 @@ func TestUnlockThroughEitherSpelling(t *testing.T) {
 	if provenanceLocked(t, st, pid, credit) == 1 {
 		t.Error("UnlockFields(composer) left the credit locked")
 	}
-	if err := st.EditItemField(ctx, pid, "composer", "Ennio Morricone", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer", "Ennio Morricone", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Errorf("an edit after UnlockFields was refused: %v", err)
 	}
 }

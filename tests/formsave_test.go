@@ -287,7 +287,7 @@ func TestGenresAFileKeepsApartStayApart(t *testing.T) {
 					t.Errorf("%s = %q, want %q", key, got, want)
 				}
 			}
-			if err := lib.EditFields(ctx, pid, map[string]string{"genre": "Rock"}, waxbin.EditOptions{WriteBack: true, Force: true}); err != nil {
+			if err := lib.EditFields(ctx, pid, map[string]string{"genre": "Rock"}, waxbin.EditOptions{WriteBack: true, Force: model.ForceAll}); err != nil {
 				t.Fatalf("edit: %v", err)
 			}
 			if got := rawTag(t, ctx, src, "GENRE"); !slices.Equal(got, []string{"Rock"}) {

@@ -83,7 +83,7 @@ func TestReadOnlyLibraryRefusesTheTagWriteBack(t *testing.T) {
 	}
 
 	setReadOnly(t, ctx, lib, libraryPIDFor(t, ctx, lib, root), false)
-	if err := lib.EditFields(ctx, pid, map[string]string{"bpm": "130"}, waxbin.EditOptions{Lock: model.LockOn, WriteBack: true, Force: true}); err != nil {
+	if err := lib.EditFields(ctx, pid, map[string]string{"bpm": "130"}, waxbin.EditOptions{Lock: model.LockOn, WriteBack: true, Force: model.ForceAll}); err != nil {
 		t.Fatalf("edit once writable: %v", err)
 	}
 	if fm, err := meta.NewReader().Read(ctx, src); err != nil || fm.Tags.BPM != 130 {
@@ -133,7 +133,7 @@ func TestReadOnlyLibraryRefusesTheCustomTagWriteBack(t *testing.T) {
 	}
 
 	setReadOnly(t, ctx, lib, libraryPIDFor(t, ctx, lib, root), false)
-	if _, _, err := setItemTag(ctx, lib, pid, "MOOD", []string{"calm"}, waxbin.TagEditOptions{Lock: model.LockOn, WriteBack: true, Force: true}); err != nil {
+	if _, _, err := setItemTag(ctx, lib, pid, "MOOD", []string{"calm"}, waxbin.TagEditOptions{Lock: model.LockOn, WriteBack: true, Force: model.ForceAll}); err != nil {
 		t.Fatalf("set once writable: %v", err)
 	}
 	if got := mood(); !slices.Equal(got, []string{"calm"}) {

@@ -93,6 +93,9 @@ import (
 // and adopts the new key, while a destination holding attachments or albums of its own
 // survives instead. Artist rows are untouched, since a move never re-keys them.
 //
+// An edit of the last live song an album has comes here too. One that leaves others there does not
+// (leftToOthersTx).
+//
 // What falls through to the ghost, silently and on purpose:
 //
 //   - a partial move, where the old row still holds members. The reconciliation waits
@@ -139,14 +142,14 @@ type rekeyGroup struct {
 // path the file was relinked from (empty when it was found where it already was) and its
 // file id, for the organize journal. own says the track was one the old album is keyed by.
 // Any guard failure returns nil and leaves the old row to ghost.
-func reconcileAlbumRekeyTx(ctx context.Context, tx *sql.Tx, priorAlbumID, newAlbumID int64, priorPath string, fileID int64, own, ignoreLocks bool, affected *affectedRollups) error {
+func reconcileAlbumRekeyTx(ctx context.Context, tx *sql.Tx, priorAlbumID, newAlbumID int64, priorPath string, fileID int64, own, ignoreLocks, byEdit bool, affected *affectedRollups) error {
 	if priorAlbumID == 0 || newAlbumID == 0 || priorAlbumID == newAlbumID {
 		return nil
 	}
 	if err := noteRefiledTx(ctx, tx, priorAlbumID, newAlbumID); err != nil {
 		return err
 	}
-	return carryDrainedTx(ctx, tx, priorAlbumID, newAlbumID, priorPath, fileID, own, ignoreLocks, affected)
+	return carryDrainedTx(ctx, tx, priorAlbumID, newAlbumID, priorPath, fileID, own, ignoreLocks, byEdit, affected)
 }
 
 // followedTx is reconcileAlbumRekeyTx for a song somebody had put on the album prior, which its file has
@@ -157,11 +160,11 @@ func followedTx(ctx context.Context, tx *sql.Tx, prior, dest int64, priorPath st
 		AND NOT EXISTS(SELECT 1 FROM track WHERE album_id = ?1)`, prior, dest).Scan(&last); err != nil || !last {
 		return err
 	}
-	return carryDrainedTx(ctx, tx, prior, dest, priorPath, fileID, false, ignoreLocks, affected)
+	return carryDrainedTx(ctx, tx, prior, dest, priorPath, fileID, false, ignoreLocks, false, affected)
 }
 
 // carryDrainedTx is reconcileAlbumRekeyTx once the song is counted.
-func carryDrainedTx(ctx context.Context, tx *sql.Tx, priorAlbumID, newAlbumID int64, priorPath string, fileID int64, own, ignoreLocks bool, affected *affectedRollups) error {
+func carryDrainedTx(ctx context.Context, tx *sql.Tx, priorAlbumID, newAlbumID int64, priorPath string, fileID int64, own, ignoreLocks, byEdit bool, affected *affectedRollups) error {
 	var members int
 	if err := tx.QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM track t "+liveMembers+" WHERE t.album_id=?", priorAlbumID).Scan(&members); err != nil {
@@ -196,7 +199,7 @@ func carryDrainedTx(ctx context.Context, tx *sql.Tx, priorAlbumID, newAlbumID in
 		if fileID == 0 {
 			return nil
 		}
-		return carryAlbumTx(ctx, tx, prior, dest, ignoreLocks, affected)
+		return carryAlbumTx(ctx, tx, prior, dest, ignoreLocks, false, affected)
 	}
 	corroborated, err := rekeyCorroboratedTx(ctx, tx, prior, dest, priorPath, fileID)
 	if err != nil || !corroborated {
@@ -207,7 +210,7 @@ func carryDrainedTx(ctx context.Context, tx *sql.Tx, priorAlbumID, newAlbumID in
 	if albumKeyFolder(dest.key) == "" {
 		return nil
 	}
-	return carryAlbumTx(ctx, tx, prior, dest, ignoreLocks, affected)
+	return carryAlbumTx(ctx, tx, prior, dest, ignoreLocks, byEdit, affected)
 }
 
 // releaseTakenTx follows a song that left the album prior for the row holding a release key. That
@@ -254,7 +257,7 @@ func releaseTakenTx(ctx context.Context, tx *sql.Tx, log logger, key string, pri
 			return err
 		}
 	}
-	return carryDrainedTx(ctx, tx, prior, to.id, "", fileID, true, ignoreLocks, affected)
+	return carryDrainedTx(ctx, tx, prior, to.id, "", fileID, true, ignoreLocks, false, affected)
 }
 
 // folderTakenTx has the album a song is on answer for its release group in its folder. A fold of the
@@ -384,8 +387,9 @@ func ownSongsGoneTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, ow
 }
 
 // carryAlbumTx makes one album of prior and dest, the row holding the key prior's files have
-// come to. Two that name different releases stay two. ignoreLocks is of a scan (heldIDTx).
-func carryAlbumTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, ignoreLocks bool, affected *affectedRollups) error {
+// come to. Two that name different releases stay two. ignoreLocks is of a scan (heldIDTx), and
+// byEdit says that an edit and no file took the songs there.
+func carryAlbumTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, ignoreLocks, byEdit bool, affected *affectedRollups) error {
 	// Two different MusicBrainz ids are two different releases, whatever the folders
 	// say. A row keeps its heuristic key while enrichment fills the mbid column, so a
 	// pair like this reaches here with every guard above satisfied. Where the files came to
@@ -458,7 +462,7 @@ func carryAlbumTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, igno
 				return err
 			}
 		}
-		if err := foldDrainedReleaseGroupTx(ctx, tx, prior, dest, restated, ignoreLocks, affected); err != nil {
+		if err := foldDrainedReleaseGroupTx(ctx, tx, prior, dest, restated, ignoreLocks, byEdit, affected); err != nil {
 			return err
 		}
 		return foldLeftIDsTx(ctx, tx, model.PID(dest.pid), restated)
@@ -518,7 +522,7 @@ func carryAlbumTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, igno
 	if keepsGroup {
 		return foldLeftIDsTx(ctx, tx, model.PID(prior.pid), restated)
 	}
-	if err := foldDrainedReleaseGroupTx(ctx, tx, prior, dest, restated, ignoreLocks, affected); err != nil {
+	if err := foldDrainedReleaseGroupTx(ctx, tx, prior, dest, restated, ignoreLocks, byEdit, affected); err != nil {
 		return err
 	}
 	return foldLeftIDsTx(ctx, tx, model.PID(prior.pid), restated)
@@ -641,8 +645,9 @@ func organizeMovedFolderTx(ctx context.Context, tx *sql.Tx, fileID int64, priorF
 // created for the new key holds nothing but the album that carried onto it, so the old
 // group survives, keeps its pid and attachments, and adopts the new identity, the way
 // an in-place rename would. A destination that stands against it (destinationStandsTx), or
-// carries albums of its own, survives instead and the drained group folds into it.
-func foldDrainedReleaseGroupTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, restated, ignoreLocks bool, affected *affectedRollups) error {
+// carries albums of its own, survives instead and the drained group folds into it. An edit
+// leaves that one as it is, with no album, to be found by its names again.
+func foldDrainedReleaseGroupTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, restated, ignoreLocks, byEdit bool, affected *affectedRollups) error {
 	if !prior.rgID.Valid || !dest.rgID.Valid || prior.rgID.Int64 == dest.rgID.Int64 {
 		return nil
 	}
@@ -677,6 +682,9 @@ func foldDrainedReleaseGroupTx(ctx context.Context, tx *sql.Tx, prior, dest *rek
 		return err
 	}
 	if !fresh {
+		if byEdit {
+			return nil
+		}
 		if _, err := mergeEntityTx(ctx, tx, model.MergeReleaseGroup, "release_group",
 			model.PID(destGroup.pid), model.PID(priorGroup.pid), mergeByItems); err != nil {
 			return err

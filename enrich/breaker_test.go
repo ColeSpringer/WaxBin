@@ -572,7 +572,7 @@ func TestAnOwedLookupNothingAsksSettlesAfterAWeek(t *testing.T) {
 		t.Fatalf("run 1: %v", err)
 	}
 	pid := model.PID(scalarStr(t, roDB(t, dbPath), "SELECT pid FROM playable_item LIMIT 1"))
-	if err := st.SetItemLyrics(ctx, pid, &model.Lyrics{Unsynced: "typed in"}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.SetItemLyrics(ctx, pid, &model.Lyrics{Unsynced: "typed in"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set lyrics: %v", err)
 	}
 	weekAgo := time.Now().Add(-8 * 24 * time.Hour).UnixNano()

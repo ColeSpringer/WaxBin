@@ -649,7 +649,7 @@ func newArtSetCmd(g *globals) *cobra.Command {
 		clear     bool
 		noLock    bool
 		keepLock  bool
-		force     bool
+		force     model.Force
 		writeBack bool
 		source    string
 		provider  string
@@ -772,7 +772,7 @@ func newArtSetCmd(g *globals) *cobra.Command {
 		"unlock this role's art field (a set defaults to locked; an unlocked slot may be replaced by a scan, an enrichment pass, or the next feed sync)")
 	f.BoolVar(&keepLock, "keep-lock", false, keepLockUsage("this role's art field"))
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")
-	f.BoolVar(&force, "force", false, "override this role's art lock for this one write")
+	forceVar(cmd, &force, "override this role's art lock for this one write")
 	f.BoolVar(&writeBack, "write-back", false, "also embed a front cover into the backing file(s) on disk")
 	f.StringVar(&source, "source", "", "where the image came from: "+artSourceList+" (default user)")
 	f.StringVar(&provider, "provider", "", "service that supplied the image, with --source enrichment")

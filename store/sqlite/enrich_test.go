@@ -154,7 +154,7 @@ func TestANameMatchTheLockRefusedLandsNoNames(t *testing.T) {
 	st, db, lib := openStoreAt(t)
 	band := seedBandAndMember(t, st, lib.ID, "")
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, band.PID, map[string]string{"mbid": ""},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("lock the empty id: %v", err)
 	}
 	if err := st.ApplyArtistEnrichment(ctx, model.ArtistEnrichment{
@@ -342,7 +342,7 @@ func albumIDByTitle(t *testing.T, db *sql.DB, title string) int64 {
 func setEntityMBID(t *testing.T, st *sqlite.Store, et model.MergeEntity, pid, mbid string, lock bool) {
 	t.Helper()
 	if _, err := st.EditEntityFields(context.Background(), et, model.PID(pid),
-		map[string]string{"mbid": mbid}, model.Attribution{Source: model.SourceUser}, model.LockOf(lock).By(nil), false); err != nil {
+		map[string]string{"mbid": mbid}, model.Attribution{Source: model.SourceUser}, model.LockOf(lock).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set %s mbid: %v", et, err)
 	}
 }
@@ -850,7 +850,7 @@ func TestApplyReleaseGroupEnrichmentAuxRoles(t *testing.T) {
 
 	// A hand-set back cover already in place.
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, model.PID(rgPID), model.ArtRoleBack,
-		[]byte("user-back"), "png", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		[]byte("user-back"), "png", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed user back: %v", err)
 	}
 	userBackHash := scalarQueryStr(t, db,
@@ -1006,7 +1006,7 @@ func auxRGMBID(n int) string {
 func setRGArt(t *testing.T, st *sqlite.Store, pid model.PID, role model.ArtRole, data string) {
 	t.Helper()
 	_, err := st.SetEntityArt(context.Background(), model.ArtReleaseGroup, pid, role,
-		[]byte(data), "png", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false)
+		[]byte(data), "png", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone)
 	if err != nil {
 		t.Fatalf("set %s art: %v", role, err)
 	}
@@ -1258,7 +1258,7 @@ func TestGroupArtMarkerClearsOnAuxClear(t *testing.T) {
 	setRGArt(t, st, pid, model.ArtRoleBack, "back-image")
 	markGroupArt(t, st, id, pid)
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, pid, model.ArtRoleBack, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear back: %v", err)
 	}
 	if n := markers(); n != 0 {
@@ -1268,7 +1268,7 @@ func TestGroupArtMarkerClearsOnAuxClear(t *testing.T) {
 	setRGArt(t, st, pid, model.ArtRoleDisc, "disc-image")
 	markGroupArt(t, st, id, pid)
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, pid, model.ArtRoleDisc, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear and lock disc: %v", err)
 	}
 	if n := markers(); n != 1 {
@@ -1280,7 +1280,7 @@ func TestGroupArtMarkerClearsOnAuxClear(t *testing.T) {
 	setRGArt(t, st, pid, model.ArtRoleBooklet, "booklet-image")
 	markGroupArt(t, st, id, pid)
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, pid, model.ArtRoleBooklet, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear booklet leaving its lock alone: %v", err)
 	}
 	if n := markers(); n != 0 {
@@ -1296,7 +1296,7 @@ func TestGroupArtMarkerClearsOnAuxClear(t *testing.T) {
 	}
 	markGroupArt(t, st, id, pid)
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, pid, model.ArtRoleBackground, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear background under the whole lock: %v", err)
 	}
 	if n := markers(); n != 1 {
@@ -1308,14 +1308,14 @@ func TestGroupArtMarkerClearsOnAuxClear(t *testing.T) {
 	// taken just above is also what refuses them.
 	markGroupArt(t, st, id, pid)
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, pid, model.ArtRoleFront, []byte("kept-front"), "png",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), true); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceAll); err != nil {
 		t.Fatalf("set front leaving the lock alone: %v", err)
 	}
 	if n := markers(); n != 1 {
 		t.Errorf("markers after a front set that left the lock standing = %d, want it kept", n)
 	}
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, pid, model.ArtRoleFront, []byte("freed-front"), "png",
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), true); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceAll); err != nil {
 		t.Fatalf("set front with --no-lock: %v", err)
 	}
 	if n := markers(); n != 0 {
@@ -1512,7 +1512,7 @@ func TestArtBackfillMarkersReopenOnRename(t *testing.T) {
 
 	if err := st.EditItemFields(ctx, itemPID,
 		map[string]string{"artist": "Typo Bandd", "album_artist": "Typo Bandd", "album": "Typo Albumm"},
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("rename edit: %v", err)
 	}
 	if n := artMarkerCount(t, db, "artist_art"); n != 0 {
@@ -1959,7 +1959,7 @@ func TestEnrichedAlbumFiles(t *testing.T) {
 	// A user's edit takes the label out of the enrichment write-back's hands, on the
 	// item select's rows as much as the plan's.
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPID, map[string]string{"label": "Harvest Records"},
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("EditEntityFields: %v", err)
 	}
 	if got = plan(t, nil); len(got) != 0 {
@@ -2594,7 +2594,7 @@ func TestAlbumsNeedingArtGuards(t *testing.T) {
 	folderTrack(t, st, lib.ID, "/lib/ghost/1.mp3", "ess-ghost", 1,
 		model.Track{Album: "Ghost"})
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, model.PID(scalarQueryStr(t, db, "SELECT pid FROM album WHERE title = 'Ghost'")),
-		map[string]string{"barcode": "0724383024131"}, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+		map[string]string{"barcode": "0724383024131"}, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	folderTrack(t, st, lib.ID, "/lib/ghost/1.mp3", "ess-ghost", 2, model.Track{})
@@ -2816,7 +2816,7 @@ func TestAlbumArtMarkerLifecycle(t *testing.T) {
 	editPID := model.PID(scalarQueryStr(t, db, "SELECT pid FROM album WHERE title='Edited'"))
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, editPID,
 		map[string]string{"barcode": "5099902154251"}, model.Attribution{Source: model.SourceUser},
-		model.LockOf(false).By(nil), false); err != nil {
+		model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit barcode: %v", err)
 	}
 	if albumArtMarkers(t, db, editID) != 0 {
@@ -2833,12 +2833,12 @@ func TestAlbumArtMarkerLifecycle(t *testing.T) {
 	clearID := albumIDByTitle(t, db, "Cleared")
 	clearPID := model.PID(scalarQueryStr(t, db, "SELECT pid FROM album WHERE title='Cleared'"))
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, clearPID, model.ArtRoleFront, pngFixture(), "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set album art: %v", err)
 	}
 	mark("Cleared")
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, clearPID, model.ArtRoleFront, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear album art: %v", err)
 	}
 	if albumArtMarkers(t, db, clearID) != 0 {
@@ -2869,7 +2869,7 @@ func TestAlbumArtMarkerLifecycle(t *testing.T) {
 		model.Track{Barcode: "0724383024124"}, pngFixture())
 	membID := mark("Member")
 	if _, err := st.SetEntityArt(ctx, model.ArtTrack, trackFrontPID("Member"), model.ArtRoleFront, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear track art through SetEntityArt: %v", err)
 	}
 	frontMarkers := func(id int64) int {
@@ -2883,7 +2883,7 @@ func TestAlbumArtMarkerLifecycle(t *testing.T) {
 		model.Track{Barcode: "0724383024148"}, pngFixture())
 	itemID := mark("ItemSurface")
 	if _, err := st.SetItemArt(ctx, trackFrontPID("ItemSurface"), model.ArtRoleFront, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear track art through SetItemArt: %v", err)
 	}
 	if frontMarkers(itemID) != 0 || albumArtMarkers(t, db, itemID) != 1 {
@@ -3151,7 +3151,7 @@ func TestAlbumsNeedingArtCarriesTheGroupFrontHash(t *testing.T) {
 	}
 
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, rgPID, model.ArtRoleFront, pngFixture(), "",
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("hand-set the group front: %v", err)
 	}
 	if tgt := only(t); tgt.GroupFrontHash != "" {
@@ -3193,7 +3193,7 @@ func TestReleaseGroupsNeedingEnrichmentCarriesTheGroupFrontHash(t *testing.T) {
 	}
 
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, rgPID, model.ArtRoleFront, pngFixture(), "",
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("hand-set the group front: %v", err)
 	}
 	if tgt := only(t); tgt.GroupFrontHash != "" {
@@ -3556,7 +3556,7 @@ func TestClearingAnOwedGroupsMBIDTakesItsArtBack(t *testing.T) {
 		t.Fatal("the enrichment back did not land beside the owed lookup")
 	}
 	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, f.rgPID, map[string]string{"mbid": ""},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear mbid: %v", err)
 	}
 	if n := backs(); n != 0 {

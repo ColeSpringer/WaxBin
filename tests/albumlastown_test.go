@@ -738,7 +738,7 @@ func TestALeftAlbumRenamedLeavesASongItsTitle(t *testing.T) {
 	t.Run("the song retitled", func(t *testing.T) {
 		t.Parallel()
 		m := left(t, false)
-		if err := m.lib.EditFields(ctx, m.pids[1], map[string]string{"album": "Mine 2"}, waxbin.EditOptions{WriteBack: true, Force: true}); err != nil {
+		if err := m.lib.EditFields(ctx, m.pids[1], map[string]string{"album": "Mine 2"}, waxbin.EditOptions{WriteBack: true, Force: model.ForceAll}); err != nil {
 			t.Fatal(err)
 		}
 		m.twice(t, func(when string) {
@@ -746,5 +746,71 @@ func TestALeftAlbumRenamedLeavesASongItsTitle(t *testing.T) {
 				t.Errorf("%s: the album is %q and the song on %q, want the album as it was and the song off it", when, got, m.titleOf(t, ctx, 1))
 			}
 		})
+	})
+}
+
+// TestTheOwnSongOfAMergedAlbumIsRetitled: two songs of one release came in folders of their own and their
+// albums were merged. The one the album is keyed by is given another title. It is that song's alone, and
+// the album is left to the other with its star, its cover and its id, whether the files name that or not.
+func TestTheOwnSongOfAMergedAlbumIsRetitled(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, id := range []string{"", releaseX} {
+		t.Run("id "+id, func(t *testing.T) {
+			t.Parallel()
+			m := newSongs(t, ctx, taggedSong{folder: "d1", artist: "Alfa", albumArtist: "Alfa", album: "One"}, taggedSong{folder: "d2", artist: "Alfa", albumArtist: "Alfa", album: "One"})
+			if _, err := m.lib.Merge(ctx, model.MergeAlbum, m.album, m.on(t, 1)); err != nil {
+				t.Fatal(err)
+			}
+			m.star(t, ctx, m.album)
+			if err := m.lib.SetEntityArt(ctx, model.ArtAlbum, m.album, model.ArtRoleFront, coverPNG(t), waxbin.ArtEditOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if id != "" {
+				if _, err := m.lib.EditEntity(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": id}, waxbin.EntityEditOptions{WriteBack: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			was := m.releaseLine(t, ctx)
+			m.names(t, ctx, 0, map[string]string{"album": "Other"}, model.AlbumTarget{})
+			m.twice(t, func(when string) {
+				if got := m.releaseLine(t, ctx); got != was || m.on(t, 1) != m.album {
+					t.Errorf("%s: the album is %q and the second song on %q, want it on %q", when, got, m.titleOf(t, ctx, 1), was)
+				}
+				if got := m.titleOf(t, ctx, 0); got != "Other -" {
+					t.Errorf("%s: the first song is on %q, want Other of its own", when, got)
+				}
+				if r, _ := fileIDs(t, m.path(t, 0)); r != "" {
+					t.Errorf("%s: the first song's file names %s still", when, r)
+				}
+				if owed := owedFields(t, ctx, m.db, m.pids[0]); owed != "" {
+					t.Errorf("%s: the first song's file is owed %q", when, owed)
+				}
+			})
+			m.names(t, ctx, 0, map[string]string{"album": "One"}, model.AlbumTarget{})
+			m.twice(t, func(when string) {
+				if got := m.albums(t); got != "11" {
+					t.Errorf("%s: given its title back the songs are on albums %s, want one", when, got)
+				}
+			})
+		})
+	}
+}
+
+// TestTheOwnSongOfAnAlbumOfPutOnSongsIsRetitled: two songs somebody put on the album keep it.
+func TestTheOwnSongOfAnAlbumOfPutOnSongsIsRetitled(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m := newSongs(t, ctx, taggedSong{folder: "d1", artist: "Alfa", albumArtist: "Alfa", album: "One"}, taggedSong{folder: "d2", artist: "Channel", album: "Upload B"},
+		taggedSong{folder: "d3", artist: "Channel", album: "Upload C"})
+	m.star(t, ctx, m.album)
+	m.names(t, ctx, 1, approved, model.AlbumTarget{On: m.album})
+	m.names(t, ctx, 2, approved, model.AlbumTarget{On: m.album})
+	m.names(t, ctx, 0, map[string]string{"album": "Other"}, model.AlbumTarget{})
+	m.twice(t, func(when string) {
+		if got := m.albums(t); got != "122" || m.on(t, 1) != m.album || m.titleOf(t, ctx, 1) != "One -" || m.titleOf(t, ctx, 0) != "Other -" {
+			t.Errorf("%s: the songs are on albums %s, %q and %q, want the two put there on One", when, got, m.titleOf(t, ctx, 0), m.titleOf(t, ctx, 1))
+		}
+		m.wantStarred(t, ctx, m.album)
 	})
 }

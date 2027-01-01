@@ -88,7 +88,7 @@ func TestRoundTripAndResultPayload(t *testing.T) {
 	ctx := context.Background()
 
 	editAttr := model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}
-	res, err := c.EditFields(ctx, "item1", map[string]string{"artist": "New"}, true, editAttr, model.LockOn.By(nil), false, model.AlbumTarget{})
+	res, err := c.EditFields(ctx, "item1", map[string]string{"artist": "New"}, true, editAttr, model.LockOn.By(nil), model.ForceNone, model.AlbumTarget{})
 	if err != nil {
 		t.Fatalf("edit: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestEditBatchRoundTrip(t *testing.T) {
 				p.Items[1].ItemPID != "i2" || p.Items[1].Fields["track_no"] != "9" {
 				t.Errorf("server got items %+v", p.Items)
 			}
-			if !p.WriteBack || p.Lock != string(model.LockOn) || p.Force || !p.SkipLocked {
+			if !p.WriteBack || p.Lock != string(model.LockOn) || p.Force != model.ForceNone || !p.SkipLocked {
 				t.Errorf("server got flags %+v", p)
 			}
 			return proxy.EditManyFieldsResult{
@@ -137,7 +137,7 @@ func TestEditBatchRoundTrip(t *testing.T) {
 	res, err := c.EditBatch(context.Background(), []proxy.ItemFieldsEdit{
 		{ItemPID: "i1", Fields: map[string]string{"title": "Opener"}},
 		{ItemPID: "i2", Fields: map[string]string{"track_no": "9"}},
-	}, true, model.Attribution{}, model.LockOn.By(nil), false, true)
+	}, true, model.Attribution{}, model.LockOn.By(nil), model.ForceNone, true)
 	if err != nil {
 		t.Fatalf("edit batch: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestCurationRoundTrip(t *testing.T) {
 		proxy.MethodSetEntityArt: func(_ context.Context, raw json.RawMessage) (any, error) {
 			var p proxy.SetEntityArtParams
 			_ = json.Unmarshal(raw, &p)
-			if p.EntityType != "album" || p.Role != "front" || p.Lock != string(model.LockUnchanged) || p.Force {
+			if p.EntityType != "album" || p.Role != "front" || p.Lock != string(model.LockUnchanged) || p.Force != model.ForceNone {
 				t.Errorf("entity art params = %+v", p)
 			}
 			if p.Source != "" || p.Provider != "" {
@@ -228,7 +228,7 @@ func TestCurationRoundTrip(t *testing.T) {
 	c := dial(t, startServer(t, handlers, nil))
 	ctx := context.Background()
 
-	res, err := c.SetCredits(ctx, "i1", "producer", []string{"A", "B"}, true, model.Attribution{}, model.LockOn.By(nil), false, false)
+	res, err := c.SetCredits(ctx, "i1", "producer", []string{"A", "B"}, true, model.Attribution{}, model.LockOn.By(nil), model.ForceNone, false)
 	if err != nil {
 		t.Fatalf("set credits: %v", err)
 	}
@@ -237,7 +237,7 @@ func TestCurationRoundTrip(t *testing.T) {
 	}
 	// skipLocked rides the request and the skipped answer rides the result, the two
 	// scalar fields the version-15 protocol added.
-	skipRes, err := c.SetCredits(ctx, "i1", "producer", []string{"A", "B"}, false, model.Attribution{}, model.LockOn.By(nil), false, true)
+	skipRes, err := c.SetCredits(ctx, "i1", "producer", []string{"A", "B"}, false, model.Attribution{}, model.LockOn.By(nil), model.ForceNone, true)
 	if err != nil {
 		t.Fatalf("skip-locked set credits: %v", err)
 	}
@@ -246,7 +246,7 @@ func TestCurationRoundTrip(t *testing.T) {
 	}
 
 	ly := &model.Lyrics{Synced: []model.SyncedLine{{TimeMS: 10, Text: "hi"}}}
-	if err := c.SetLyrics(ctx, "i1", ly, model.LockOn.By(nil), false); err != nil {
+	if err := c.SetLyrics(ctx, "i1", ly, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set lyrics: %v", err)
 	}
 	if gotLyrics == nil || len(gotLyrics.Synced) != 1 || gotLyrics.Synced[0].Text != "hi" {
@@ -256,7 +256,7 @@ func TestCurationRoundTrip(t *testing.T) {
 	artAttr := model.Attribution{
 		Source: model.SourceEnrichment, Provider: "itunes", SourceURL: "https://itunes.example/c.png",
 	}
-	if _, err := c.SetItemArt(ctx, "i1", model.ArtRoleBack, []byte{1, 2, 3, 4}, "image/tiff", artAttr, model.LockOn.By(nil), false, false); err != nil {
+	if _, err := c.SetItemArt(ctx, "i1", model.ArtRoleBack, []byte{1, 2, 3, 4}, "image/tiff", artAttr, model.LockOn.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set item art: %v", err)
 	}
 	if len(gotArt) != 4 || gotArt[0] != 1 {
@@ -265,7 +265,7 @@ func TestCurationRoundTrip(t *testing.T) {
 
 	// Unstamped and lock-unchanged: the wire carries the caller's silence as silence.
 	if _, err := c.SetEntityArt(ctx, model.ArtAlbum, "a1", model.ArtRoleFront, []byte{9}, "bmp",
-		model.Attribution{}, model.LockUnchanged.By(nil), false, false); err != nil {
+		model.Attribution{}, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set entity art: %v", err)
 	}
 
@@ -306,7 +306,7 @@ func TestEditEntityRoundTrip(t *testing.T) {
 	c := dial(t, startServer(t, handlers, nil))
 
 	res, err := c.EditEntity(context.Background(), model.MergeAlbum, "al-1",
-		map[string]string{"mbid": ""}, false, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false)
+		map[string]string{"mbid": ""}, false, model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone)
 	if err != nil {
 		t.Fatalf("edit entity: %v", err)
 	}
@@ -352,7 +352,7 @@ func TestRenameEntityRoundTrip(t *testing.T) {
 
 	res, err := c.RenameEntity(context.Background(), model.MergeArtist, "ar-1",
 		map[string]string{"name": "Alpha Prime"}, true,
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false)
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone)
 	if err != nil {
 		t.Fatalf("rename entity: %v", err)
 	}
@@ -999,7 +999,7 @@ func TestAcquisitionRoundTrip(t *testing.T) {
 	res, err := c.SetAcquisition(ctx, "i1", model.AcquisitionInput{
 		SourceType: model.SourceManual, SourceURL: "https://right.test/y",
 		AcquiredAt: 1_700_000_000_000_000_000,
-	}, model.LockOn.By(nil), true, true)
+	}, model.LockOn.By(nil), model.ForceAll, true)
 	if err != nil {
 		t.Fatalf("set_acquisition: %v", err)
 	}
@@ -1009,7 +1009,7 @@ func TestAcquisitionRoundTrip(t *testing.T) {
 	if setP.AcquiredAt != 1_700_000_000_000_000_000 {
 		t.Errorf("acquired at = %d, want the ns stamp intact across the wire", setP.AcquiredAt)
 	}
-	if setP.Lock != string(model.LockOn) || !setP.Force || !setP.WriteBack {
+	if setP.Lock != string(model.LockOn) || setP.Force != model.ForceAll || !setP.WriteBack {
 		t.Errorf("set params lost the lock/force/write-back trio: %+v", setP)
 	}
 	// The emptied fields travel rather than being elided, which is what makes the
@@ -1023,10 +1023,10 @@ func TestAcquisitionRoundTrip(t *testing.T) {
 		t.Errorf("write-back failures = %v, want the one the handler reported", res.WriteBackFailures)
 	}
 
-	if _, err := c.ClearAcquisition(ctx, "i2", model.LockUnchanged.By(nil), false, false); err != nil {
+	if _, err := c.ClearAcquisition(ctx, "i2", model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("clear_acquisition: %v", err)
 	}
-	if clearP.ItemPID != "i2" || clearP.Lock != "" || clearP.Force || clearP.WriteBack {
+	if clearP.ItemPID != "i2" || clearP.Lock != "" || clearP.Force != model.ForceNone || clearP.WriteBack {
 		t.Errorf("clear params = %+v, want a bare clear on i2", clearP)
 	}
 }

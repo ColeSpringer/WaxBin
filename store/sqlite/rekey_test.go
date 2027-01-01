@@ -175,7 +175,7 @@ func TestAColumnMovedByAnEditLeavesNoStaleKey(t *testing.T) {
 	ctx := context.Background()
 	item := put("A/one.flac", "rk-1", "c1", "flac", rekeyR1).ItemPID
 	if err := st.EditItemFields(ctx, item, map[string]string{"mbid": rekeyR2},
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	if got := put("A/one.flac", "rk-1", "c2", "flac", rekeyR2).ItemPID; got != item {
@@ -199,7 +199,7 @@ func TestACatalogOnlyIDGathersAFileTaggedWithIt(t *testing.T) {
 	ctx := context.Background()
 	item := put("A/one.flac", "rk-1", "c1", "flac", "").ItemPID
 	if err := st.EditItemFields(ctx, item, map[string]string{"mbid": rekeyR1},
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	if got := put("A/one.mp3", "rk-2", "m1", "mp3", rekeyR1).ItemPID; got != item {

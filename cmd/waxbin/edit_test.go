@@ -15,6 +15,7 @@ import (
 	"github.com/colespringer/waxbin/internal/testaudio"
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/query"
+	"github.com/colespringer/waxbin/waxerr"
 	"github.com/spf13/cobra"
 )
 
@@ -397,5 +398,32 @@ func TestEditSetsADate(t *testing.T) {
 	}
 	if _, err := runCLIJSON(t, db, root, "edit", string(pid), "--set", "year=2019-03-08", "--force"); err == nil || !strings.Contains(err.Error(), "field date") {
 		t.Errorf("a day given as the year: err = %v, want it to name the date field", err)
+	}
+}
+
+// TestForceNamesTheLocksItPasses: --force alone passes every lock, --force=services leaves one a person
+// holds, and anything else is a malformed command line.
+func TestForceNamesTheLocksItPasses(t *testing.T) {
+	t.Parallel()
+	db, root, pid := creditCLIFixture(t)
+	set := func(title string, flags ...string) error {
+		_, err := runCLIJSON(t, db, root, append([]string{"edit", string(pid), "--set", "title=" + title}, flags...)...)
+		return err
+	}
+	if err := set("One"); err != nil {
+		t.Fatal(err)
+	}
+	for _, flags := range [][]string{nil, {"--force=services"}, {"--force=false"}} {
+		if err := set("Two", flags...); !waxerr.Is(err, waxerr.CodeLocked) || waxerr.ReasonOf(err) != model.ReasonUserLock {
+			t.Errorf("%v over the lock of the edit before: %v, want it refused for a person's lock", flags, err)
+		}
+	}
+	for _, flag := range []string{"--force", "--force=all", "--force=true"} {
+		if err := set("Two", flag); err != nil {
+			t.Errorf("%s: %v", flag, err)
+		}
+	}
+	if err := set("Three", "--force=service"); err == nil || !strings.Contains(err.Error(), "want all or services") {
+		t.Errorf("--force=service: %v, want it refused", err)
 	}
 }

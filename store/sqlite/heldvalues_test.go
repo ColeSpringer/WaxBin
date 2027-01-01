@@ -20,7 +20,7 @@ func TestARenameKeepsWhoHoldsTheSameID(t *testing.T) {
 	alpha, alfa := entityPID(t, st, "artist", "Alpha"), entityPID(t, st, "artist", "Alfa")
 	editEntity(t, st, model.MergeArtist, alfa, "mbid", alphaID, userAttr, model.LockOn.By(nil))
 	findArtistID(t, st, "Alpha", alphaID)
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, alfa, map[string]string{"name": "Alpha"}, userAttr, model.LockOff.By(nil), true); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, alfa, map[string]string{"name": "Alpha"}, userAttr, model.LockOff.By(nil), model.ForceAll); err != nil {
 		t.Fatal(err)
 	}
 	if got := curationOf(t, st, model.MergeArtist, alpha, "mbid"); got != alphaID+" by user, locked by user" {
@@ -168,7 +168,7 @@ func TestUnlockingAnEmptyItemFieldAsksAgain(t *testing.T) {
 		if how == "unlock" {
 			err = st.UnlockFields(ctx, item, "isrc")
 		} else {
-			err = st.EditItemField(ctx, item, "isrc", "", userAttr, model.LockOff.By(nil), true)
+			err = st.EditItemField(ctx, item, "isrc", "", userAttr, model.LockOff.By(nil), model.ForceAll)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -199,7 +199,7 @@ func TestAStraysValuesStayBehind(t *testing.T) {
 		editEntity(t, st, model.MergeAlbum, entityPIDByCol(t, st, "album", "title", "Kai"), "label", "Capitol", userAttr, model.LockOn.By(nil))
 		editEntity(t, st, model.MergeReleaseGroup, entityPIDByCol(t, st, "release_group", "title", "Kai"), "type", "single", userAttr, model.LockOn.By(nil))
 		if how == "retitled" {
-			if err := st.EditItemField(ctx, song, "album", "Kay", userAttr, model.LockOn.By(nil), true); err != nil {
+			if err := st.EditItemField(ctx, song, "album", "Kay", userAttr, model.LockOn.By(nil), model.ForceAll); err != nil {
 				t.Fatal(err)
 			}
 		} else {
@@ -286,25 +286,30 @@ func TestUnlockingAGroupsDefaultTypeAsksAgain(t *testing.T) {
 }
 
 // TestAPictureKeepsItsOwnLocksHolder: both artists hold a locked picture. The one that stays keeps its
-// own, locked by whoever locked it. Where it has none, the other's comes with its lock.
+// own, locked by whoever locked it, unless that is a service and a person locked the other's. Where it
+// has none, the other's comes with its lock.
 func TestAPictureKeepsItsOwnLocksHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fanart := model.Attribution{Source: model.SourceEnrichment, Provider: "fanart"}
 	for _, role := range []model.ArtRole{model.ArtRoleFront, model.ArtRoleBackground} {
-		for _, has := range []bool{true, false} {
+		for _, c := range []struct {
+			has  bool
+			by   model.Attribution // who set and locked the other's
+			want string
+		}{{true, serviceAttr, "enrichment/fanart, locked by enrichment/fanart"}, {true, userAttr, "user, locked by user"}, {false, userAttr, "user, locked by user"}} {
 			st, lib := entityFixture(t)
 			putTrack(t, st, lib.ID, xTrack("Alpha", "One", "1"))
 			putTrack(t, st, lib.ID, xTrack("Alfa", "Two", "2"))
 			alpha, alfa := entityPID(t, st, "artist", "Alpha"), entityPID(t, st, "artist", "Alfa")
 			var err error
-			if has {
-				_, err = st.SetEntityArt(ctx, model.ArtArtist, alpha, role, tinyPNG(t), "", fanart, model.LockOn.By(nil), false)
+			if c.has {
+				_, err = st.SetEntityArt(ctx, model.ArtArtist, alpha, role, tinyPNG(t), "", fanart, model.LockOn.By(nil), model.ForceNone)
 			} else {
 				_, err = st.SetArtLock(ctx, model.ArtArtist, alpha, role, true, fanart)
 			}
 			if err == nil {
-				_, err = st.SetEntityArt(ctx, model.ArtArtist, alfa, role, testPNG(t, 7, 7).Data, "", userAttr, model.LockOn.By(nil), false)
+				_, err = st.SetEntityArt(ctx, model.ArtArtist, alfa, role, testPNG(t, 7, 7).Data, "", c.by, model.LockOn.By(nil), model.ForceNone)
 			}
 			if err == nil {
 				_, err = st.MergeEntity(ctx, model.MergeArtist, alpha, alfa)
@@ -316,11 +321,10 @@ func TestAPictureKeepsItsOwnLocksHolder(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := map[bool]string{true: "enrichment/fanart, locked by enrichment/fanart", false: "user, locked by user"}[has]
 			if !slices.ContainsFunc(roles, func(r model.ArtRoleInfo) bool {
-				return r.Role == role && nameOf(r.Source, r.Provider)+", locked by "+nameOf(r.LockSource, r.LockProvider) == want
+				return r.Role == role && nameOf(r.Source, r.Provider)+", locked by "+nameOf(r.LockSource, r.LockProvider) == c.want
 			}) {
-				t.Errorf("%s, with a picture of its own %v: the roles are %+v, want %s", role, has, roles, want)
+				t.Errorf("%s, with a picture of its own %v, the other by %s: the roles are %+v, want %s", role, c.has, c.by.Source, roles, c.want)
 			}
 		}
 	}

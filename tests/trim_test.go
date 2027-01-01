@@ -416,7 +416,7 @@ func TestATrackMadeABookLosesItsTrim(t *testing.T) {
 	s := newSong(t, ctx)
 	trim(t, ctx, s.lib, s.pid, 2000, 20000)
 	for _, kind := range []model.Kind{model.KindBook, model.KindTrack} {
-		if _, err := s.lib.SetItemKind(ctx, []model.PID{s.pid}, kind, waxbin.KindOptions{Force: true}); err != nil {
+		if _, err := s.lib.SetItemKind(ctx, []model.PID{s.pid}, kind, waxbin.KindOptions{Force: model.ForceAll}); err != nil {
 			t.Fatal(err)
 		}
 		plays(t, ctx, s.lib, s.pid, "made a "+string(kind), false, 0, 0, songMS)
@@ -671,7 +671,7 @@ func TestLyricsFollowTheTrimsClock(t *testing.T) {
 
 	trim(t, ctx, s.lib, s.pid, 2000, 20000)
 	typed := []model.SyncedLine{{TimeMS: 0, Text: "One"}, {TimeMS: 4000, Text: "Two"}}
-	if err := s.lib.SetLyrics(ctx, s.pid, &model.Lyrics{Synced: typed}, model.LockOn.By(nil), false); err != nil {
+	if err := s.lib.SetLyrics(ctx, s.pid, &model.Lyrics{Synced: typed}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if got := syncedLines(t, ctx, s.lib, s.pid); !reflect.DeepEqual(got, typed) {
@@ -764,14 +764,14 @@ func TestATrimAsksForLyricsAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lib.SetLyrics(ctx, pid, ly, model.LockWrite{}, false); err != nil {
+	if err := lib.SetLyrics(ctx, pid, ly, model.LockWrite{}, model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	enrichLib(t, ctx, lib)
 	expect("sent again by the host", []int{26, 18, 10, 26}, 3000, "of the video")
 
 	// Words a host fetched and left unlocked have no lookup behind them, and are not asked for again.
-	if err := lib.SetLyrics(ctx, pid, &model.Lyrics{Source: model.SourceEnrichment, Provider: "host", Unsynced: "the host's"}, model.LockWrite{}, false); err != nil {
+	if err := lib.SetLyrics(ctx, pid, &model.Lyrics{Source: model.SourceEnrichment, Provider: "host", Unsynced: "the host's"}, model.LockWrite{}, model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	rawExec(t, db, "DELETE FROM entity_enrichment WHERE entity_type = 'lyrics'")
@@ -956,7 +956,7 @@ func TestLockedLyricsAreNotLookedUp(t *testing.T) {
 	})
 	scanLib(t, ctx, lib)
 	pid := itemPIDByTitle(t, ctx, lib, "Song")
-	if err := lib.SetLyrics(ctx, pid, nil, model.LockOn.By(nil), false); err != nil {
+	if err := lib.SetLyrics(ctx, pid, nil, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	seq, _ := lib.LatestChangeSeq(ctx)
@@ -964,7 +964,7 @@ func TestLockedLyricsAreNotLookedUp(t *testing.T) {
 	if got := changesSince(t, ctx, lib, seq); len(got) != 0 || len(*asked) != 0 {
 		t.Errorf("a pass asked %d times and logged %v, want neither", len(*asked), got)
 	}
-	if err := lib.SetLyrics(ctx, pid, &model.Lyrics{Source: model.SourceEnrichment, Provider: "words", Unsynced: "right"}, model.LockOn.By(nil), true); err != nil {
+	if err := lib.SetLyrics(ctx, pid, &model.Lyrics{Source: model.SourceEnrichment, Provider: "words", Unsynced: "right"}, model.LockOn.By(nil), model.ForceAll); err != nil {
 		t.Fatal(err)
 	}
 	trim(t, ctx, lib, pid, 2000, 20000)

@@ -101,7 +101,7 @@ func TestASongRestoredAfterARenameKeepsIt(t *testing.T) {
 				t.Errorf("ALBUM = %q, want the file as it was", got)
 			}
 
-			if err := lib.EditFields(ctx, pid, map[string]string{"album": "Uno", "artist": "Alpha"}, waxbin.EditOptions{WriteBack: true, Lock: model.LockUnchanged, Force: true}); err != nil {
+			if err := lib.EditFields(ctx, pid, map[string]string{"album": "Uno", "artist": "Alpha"}, waxbin.EditOptions{WriteBack: true, Lock: model.LockUnchanged, Force: model.ForceAll}); err != nil {
 				t.Fatalf("write back: %v", err)
 			}
 			if got := owedFields(t, ctx, db, pid); got != "credit.producer" {

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/colespringer/waxbin/internal/pathx"
@@ -27,9 +28,20 @@ type KindOptions struct {
 	// .m4b name, a narrator, an audiobook genre, an audiobook library). Without it the kind
 	// lock alone keeps the change.
 	WriteBack bool
-	// Force changes an item whose kind is locked, which is otherwise refused with
-	// CodeLocked.
-	Force bool
+	// Force changes an item whose kind is locked, by anybody or by a service alone, which is
+	// otherwise refused with CodeLocked.
+	Force model.Force
+	// LockBy is whose the lock on the new kind is, nil for a person's. A service that is to change the
+	// kind again with model.ForceServices names itself.
+	LockBy *model.Attribution
+}
+
+// holder is whose lock a change pins the kind with.
+func (o KindOptions) holder() model.Attribution {
+	if o.LockBy == nil {
+		return model.Attribution{Source: model.SourceUser}
+	}
+	return o.LockBy.OrUser()
 }
 
 // KindReport is what SetItemKind did. Converted lists the items that changed kind in place
@@ -85,14 +97,14 @@ const (
 // An episode, a cue track, a file another item shares, a book file whose cue sheet would
 // carve it into cue tracks once read as a track, a part not on disk and, without Force, an
 // item whose kind is locked are refused before anything changes, each with one of the
-// ReasonKind reasons. A file that fails partway fails the job, and the report returned
+// ReasonKind reasons. Options outside the vocabulary are CodeInvalid with none, as for any edit. A file that fails partway fails the job, and the report returned
 // with the error says what changed before it.
 func (l *Library) SetItemKind(ctx context.Context, pids []model.PID, kind model.Kind, opts KindOptions) (*KindReport, error) {
 	const op = "waxbin.SetItemKind"
 	if l.ReadOnly() {
 		return nil, waxerr.New(waxerr.CodeUnsupported, op, "changing an item's kind requires a read-write library")
 	}
-	if _, _, err := l.kindTargets(ctx, op, pids, kind, opts.Force); err != nil {
+	if _, _, err := l.kindTargets(ctx, op, pids, kind, opts); err != nil {
 		return nil, err
 	}
 	var rep *KindReport
@@ -109,7 +121,7 @@ func (l *Library) SetItemKind(ctx context.Context, pids []model.PID, kind model.
 // The request is checked before the job starts, so a refused one starts none.
 func (l *Library) StartSetItemKind(ctx context.Context, pids []model.PID, kind model.Kind, opts KindOptions) (model.PID, error) {
 	const op = "waxbin.StartSetItemKind"
-	if _, _, err := l.kindTargets(ctx, op, pids, kind, opts.Force); err != nil {
+	if _, _, err := l.kindTargets(ctx, op, pids, kind, opts); err != nil {
 		return "", err
 	}
 	pids = slices.Clone(pids)
@@ -169,10 +181,16 @@ func kindSpec(pids []model.PID) jobs.Spec {
 // simply read again, reading a file as the kind it has being a pin and nothing more. The
 // job table is never pruned, which this relies on: a prune would have to keep set-kind rows
 // that ended early, and their lineage.
-func (l *Library) kindTargets(ctx context.Context, op string, pids []model.PID, kind model.Kind, force bool) ([]model.KindTarget, map[model.PID]model.PID, error) {
+func (l *Library) kindTargets(ctx context.Context, op string, pids []model.PID, kind model.Kind, opts KindOptions) ([]model.KindTarget, map[model.PID]model.PID, error) {
 	if kind != model.KindTrack && kind != model.KindBook {
 		return nil, nil, waxerr.New(waxerr.CodeInvalid, op, "an item's kind can only be changed to track or book, not "+string(kind)).
 			WithReason(ReasonKindBadTarget)
+	}
+	if !opts.Force.Valid() {
+		return nil, nil, waxerr.New(waxerr.CodeInvalid, op, "unknown force: "+string(opts.Force))
+	}
+	if by := opts.holder(); !by.Valid() {
+		return nil, nil, waxerr.New(waxerr.CodeInvalid, op, "no lock can be held by source "+strconv.Quote(string(by.Source))+", provider "+strconv.Quote(by.Provider))
 	}
 	var uniq []model.PID
 	for _, p := range pids {
@@ -245,8 +263,8 @@ func (l *Library) kindTargets(ctx context.Context, op string, pids []model.PID, 
 		if parts == 0 {
 			return nil, nil, waxerr.New(waxerr.CodeConflict, op, fmt.Sprintf("item %s has no file to read", t.ItemPID)).WithReason(ReasonKindNoFile)
 		}
-		if t.KindLocked && !force {
-			return nil, nil, waxerr.New(waxerr.CodeLocked, op, fmt.Sprintf("item %s is locked as a %s (use force to override)", t.ItemPID, t.Kind)).
+		if t.KindLocked && !opts.Force.Passes(t.LockedBy.Source) {
+			return nil, nil, waxerr.New(waxerr.CodeLocked, op, opts.Force.Refusal(fmt.Sprintf("the kind of item %s, a %s,", t.ItemPID, t.Kind), t.LockedBy)).
 				WithReason(ReasonKindLocked)
 		}
 	}
@@ -387,6 +405,7 @@ func onDisk(path string) (bool, error) {
 // into, and each item minted with the item its file came from.
 type kindRun struct {
 	job       model.PID
+	by        model.Attribution // whose the lock on the kind is
 	read      []model.PID
 	reads     int
 	converted []model.PID
@@ -428,12 +447,12 @@ type kindFile struct {
 // the reads end, since an absorbed pid is gone either way.
 func (l *Library) setKindWork(ctx context.Context, op string, pids []model.PID, kind model.Kind, opts KindOptions, h *jobs.Handle) (rep *KindReport, err error) {
 	rep = &KindReport{}
-	targets, retried, err := l.kindTargets(ctx, op, pids, kind, opts.Force)
+	targets, retried, err := l.kindTargets(ctx, op, pids, kind, opts)
 	if err != nil {
 		h.SetResult(l.jsonResult(rep))
 		return rep, err
 	}
-	run := &kindRun{job: h.JobPID(), folded: map[model.PID]model.PID{}, created: map[model.PID]model.PID{}}
+	run := &kindRun{job: h.JobPID(), by: opts.holder(), folded: map[model.PID]model.PID{}, created: map[model.PID]model.PID{}}
 	defer func() {
 		ferr := l.finishKind(context.WithoutCancel(ctx), op, targets, retried, kind, run, rep, err == nil && opts.WriteBack)
 		if err == nil {
@@ -481,7 +500,7 @@ func (l *Library) setKindWork(ctx context.Context, op string, pids []model.PID, 
 	done, since, last, checked := 0, 0, time.Now(), 0
 	for _, t := range targets {
 		if t.Kind == kind {
-			if err := l.store.LockKinds(ctx, []model.PID{t.ItemPID}); err != nil {
+			if err := l.store.LockKinds(ctx, []model.PID{t.ItemPID}, run.by); err != nil {
 				return rep, err
 			}
 		} else {
@@ -540,7 +559,7 @@ func (l *Library) readAsKind(ctx context.Context, byID map[int64]*model.Library,
 	if lib == nil {
 		return waxerr.New(waxerr.CodeInternal, "waxbin.SetItemKind", "no library holds "+f.DisplayPath)
 	}
-	res, _, err := l.scanner.ScanFileWith(ctx, lib, string(f.Path), scan.FileOptions{Kind: kind, Pin: true, Job: run.job})
+	res, _, err := l.scanner.ScanFileWith(ctx, lib, string(f.Path), scan.FileOptions{Kind: kind, Pin: true, PinBy: run.by, Job: run.job})
 	if err != nil {
 		return err
 	}
@@ -597,7 +616,7 @@ func (l *Library) finishKind(ctx context.Context, op string, targets []model.Kin
 			keep = append(keep, p)
 		}
 	}
-	if err := l.store.LockKinds(ctx, keep); err != nil {
+	if err := l.store.LockKinds(ctx, keep, run.by); err != nil {
 		errs = append(errs, err)
 	}
 	*rep = *run.report(targets, retried)

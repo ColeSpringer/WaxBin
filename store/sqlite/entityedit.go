@@ -60,7 +60,7 @@ func entityColumnForField(field string) string {
 //
 // A field that does not apply to the entity type is CodeInvalid; a genre (or any other
 // non-curatable entity type) is CodeUnsupported. A locked field is refused with
-// CodeLocked unless force is set. On-disk tag write-back of these values fans out
+// CodeLocked unless force passes the lock. On-disk tag write-back of these values fans out
 // across the entity's member files and is sequenced separately; this edit is
 // DB-only.
 //
@@ -111,7 +111,7 @@ func entityColumnForField(field string) string {
 // deletes, and a merge carries curation rows but no column values, so the combination is
 // refused with CodeConflict naming the survivor rather than reported as a success that
 // wrote half of what it was asked for.
-func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, edits map[string]string, attr model.Attribution, lock model.LockWrite, force bool) (*model.EntityEditReport, error) {
+func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, edits map[string]string, attr model.Attribution, lock model.LockWrite, force model.Force) (*model.EntityEditReport, error) {
 	const op = "store.EditEntityFields"
 	table, ok := entityTableFor(entityType)
 	if !ok {
@@ -125,6 +125,9 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		return nil, err
 	}
 	if err := checkLockWrite(lock, op); err != nil {
+		return nil, err
+	}
+	if err := checkForce(force, op); err != nil {
 		return nil, err
 	}
 	// Validate every field name and value up front so a bad edit is rejected before any
@@ -193,15 +196,13 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
-		if !force {
-			for _, f := range fields {
-				locked, err := entityFieldLockedTx(ctx, tx, string(entityType), entityID, f)
-				if err != nil {
-					return err
-				}
-				if locked {
-					return waxerr.New(waxerr.CodeLocked, op, "entity field is locked (use force to override): "+f)
-				}
+		for _, f := range fields {
+			standing, err := entityFieldLockTx(ctx, tx, string(entityType), entityID, f)
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if err := standing.refusal(force, op, "entity field "+f); err != nil {
+				return err
 			}
 		}
 		// A guess sent back with the rest of a form says nothing of it.

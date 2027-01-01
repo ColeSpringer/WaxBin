@@ -337,7 +337,7 @@ func TestAnUnchangedYearKeepsADateLock(t *testing.T) {
 		if err := lib.Lock(ctx, pid, waxbin.LockOptions{}, "date"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := lib.EditManyFields(ctx, []model.PID{pid}, map[string]string{"year": "2019"}, waxbin.EditOptions{Force: true}); err != nil {
+		if _, err := lib.EditManyFields(ctx, []model.PID{pid}, map[string]string{"year": "2019"}, waxbin.EditOptions{Force: model.ForceAll}); err != nil {
 			t.Fatal(err)
 		}
 		tagFile(t, ctx, path, [][]string{{"DATE", "2019-05-01"}})
@@ -685,7 +685,7 @@ func TestADateHeldOverALockedYear(t *testing.T) {
 				if err := lib.Lock(ctx, pid, waxbin.LockOptions{}, "date"); err != nil {
 					t.Fatal(err)
 				}
-			} else if _, err := lib.EditManyFields(ctx, []model.PID{pid}, map[string]string{"date": want}, waxbin.EditOptions{Force: true}); err != nil {
+			} else if _, err := lib.EditManyFields(ctx, []model.PID{pid}, map[string]string{"date": want}, waxbin.EditOptions{Force: model.ForceAll}); err != nil {
 				t.Fatal(err)
 			}
 			tagFile(t, ctx, path, [][]string{{"DATE", "2019-07-04"}})

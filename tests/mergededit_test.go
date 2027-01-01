@@ -54,7 +54,7 @@ func TestEditsAfterAnArtistMergeKeepTheAlbum(t *testing.T) {
 			rename := func(to string) {
 				t.Helper()
 				if _, err := lib.RenameEntity(ctx, model.MergeAlbum, start.AlbumPID, map[string]string{"album": to},
-					waxbin.RenameOptions{Lock: model.LockOn, Force: true}); err != nil {
+					waxbin.RenameOptions{Lock: model.LockOn, Force: model.ForceAll}); err != nil {
 					t.Fatalf("rename the album: %v", err)
 				}
 			}
@@ -83,7 +83,7 @@ func TestEditsAfterAnArtistMergeKeepTheAlbum(t *testing.T) {
 				rename("Newer Title")
 				check("after the second rename")
 			}
-			opts := waxbin.EditOptions{Lock: model.LockOn, Force: true, WriteBack: true}
+			opts := waxbin.EditOptions{Lock: model.LockOn, Force: model.ForceAll, WriteBack: true}
 			if c.batch {
 				res, err := lib.EditManyFields(ctx, pids, map[string]string{"artist": c.sent}, opts)
 				if err != nil || len(res.WriteBackErrors) != 0 {

@@ -270,13 +270,13 @@ func settlePending(kind, idExpr string) string {
 // a recompute from the base tables (a missing rollup row counts as drift via the
 // COALESCE(...,-1) sentinel, which never equals a real non-negative count). The condition
 // is parenthesized whole, so a caller can AND another onto it.
-const artistRollupDriftQ = `
+var artistRollupDriftQ = `
 SELECT COUNT(*) FROM artist a
 LEFT JOIN artist_rollup ar ON ar.artist_id = a.id
 WHERE (COALESCE(ar.track_count, -1) <>
         (SELECT COUNT(DISTINCT t.item_id) FROM track t ` + liveMembers + ` WHERE t.artist_id = a.id)
    OR COALESCE(ar.release_group_count, -1) <>
-        (SELECT COUNT(*) FROM release_group rg WHERE rg.primary_artist_id = a.id)
+        ` + artistGroupCount + `
    OR COALESCE(ar.total_duration_ms, -1) <>
         (SELECT COALESCE(SUM(` + itemEffectiveDurationExpr + `), 0) FROM track t ` + liveMembers + `
            LEFT JOIN item_file pf ON pf.item_id = t.item_id AND pf.role = 'primary'

@@ -173,7 +173,7 @@ func TestATakeBackUndoesWhatAHostSaidOfTheImport(t *testing.T) {
 			r := putTrack(t, st, lib.ID, song)
 			standing := scalarText(t, st, "SELECT pid FROM album WHERE title = 'Standing'")
 			if _, err := st.EditItemsFields(ctx, []model.ItemFieldEdit{{ItemPID: r.ItemPID, Album: model.AlbumTarget{On: model.PID(standing)}}},
-				model.Attribution{Source: model.SourceUser}, model.LockWrite{}, true, false); err != nil {
+				model.Attribution{Source: model.SourceUser}, model.LockWrite{}, model.ForceAll, false); err != nil {
 				t.Fatal(err)
 			}
 			detach(t, st, r.FilePID, reason)

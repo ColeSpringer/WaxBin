@@ -994,7 +994,7 @@ func TestAuthorFacetFansOutOverEveryAuthor(t *testing.T) {
 	// A credit edit moves the bucket: Mort re-credited to Gaiman leaves Pratchett one
 	// book and gives Gaiman two.
 	if _, _, err := st.SetItemCredits(ctx, mort.ItemPID, model.RoleAuthor, []string{"Neil Gaiman"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("re-credit Mort: %v", err)
 	}
 	if got := buckets(read.GroupAuthor); got["Neil Gaiman"] != 2 || got["Terry Pratchett"] != 1 {

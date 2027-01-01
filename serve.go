@@ -1038,7 +1038,7 @@ func (l *Library) proxyHandlers() map[string]proxy.Handler {
 			for i, s := range p.ItemPIDs {
 				items[i] = model.PID(s)
 			}
-			pid, err := l.StartSetItemKind(ctx, items, model.Kind(p.Kind), KindOptions{WriteBack: p.WriteBack, Force: p.Force})
+			pid, err := l.StartSetItemKind(ctx, items, model.Kind(p.Kind), KindOptions{WriteBack: p.WriteBack, Force: p.Force, LockBy: p.LockBy.Attribution()})
 			if err != nil {
 				return nil, err
 			}

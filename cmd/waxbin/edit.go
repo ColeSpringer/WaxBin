@@ -20,7 +20,7 @@ func newEditCmd(g *globals) *cobra.Command {
 		writeBack bool
 		noLock    bool
 		keepLock  bool
-		force     bool
+		force     model.Force
 		// Batch selection + safety.
 		qf         queryFlags
 		rulePath   string
@@ -56,8 +56,9 @@ func newEditCmd(g *globals) *cobra.Command {
 			"folder; with --write-back the album's ids come off their files, which without it put them back at a later scan. An album title that is neither the track's nor the " +
 			"album's takes a track off too, unless the edit gives it to every track the album has left and one of them went by the album's. The album has to be in the track's library.\n\n" +
 			"An edit of the album title renames the album in place, with its star, cover and MusicBrainz id, " +
-			"when it names every track on it, those put there with --on-album too. Otherwise the tracks it names leave the album " +
-			"to the rest. So it is with an album artist, an artist where no album artist is stated, and compilation, unless a " +
+			"when it names every track on it, those put there with --on-album or merged in too. Otherwise the tracks it names leave the album " +
+			"to the rest, so a merged album retitled one track at a time ends as two; the album goes along with a track given the names " +
+			"that the part merged into it has already. So it is with an album artist, an artist where no album artist is stated, and compilation, unless a " +
 			"MusicBrainz id in their files ties the tracks to the album. --album selects by each track's own album title, so `--album One --set album=Uno` misses a track put " +
 			"on One that kept another title: name the pids, or rename the album itself with `waxbin entity rename album`.\n\n" +
 			"Track fields: title, title_sort, artist, album_artist, album, album_sort, composer, composer_sort, " +
@@ -141,7 +142,7 @@ func newEditCmd(g *globals) *cobra.Command {
 	f.BoolVar(&noLock, "no-lock", false, "unlock the edited fields (they default to locked)")
 	f.BoolVar(&keepLock, "keep-lock", false, keepLockUsage("the edited fields"))
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")
-	f.BoolVar(&force, "force", false, "override a locked field, or the locked credit that fills it")
+	forceVar(cmd, &force, "override a locked field, or the locked credit that fills it")
 	f.StringVar(&onAlbum, "on-album", "", "put the tracks on the album with this pid and hold them there")
 	f.BoolVar(&offAlbum, "off-album", false, "take the tracks off the album they were put on, or an id ties them to")
 	cmd.MarkFlagsMutuallyExclusive("on-album", "off-album")

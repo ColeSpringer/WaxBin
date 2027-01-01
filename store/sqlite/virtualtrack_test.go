@@ -78,7 +78,7 @@ func TestVirtualTrackForcePreservesLockedTitle(t *testing.T) {
 	}
 	pid := vtItems(t, st)[0].PID // Track 1
 
-	if err := st.EditItemFields(ctx, pid, map[string]string{"title": "Curated VT"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemFields(ctx, pid, map[string]string{"title": "Curated VT"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit vtrack: %v", err)
 	}
 
@@ -383,7 +383,7 @@ func TestForcedRescanClearsVirtualTrackProvenance(t *testing.T) {
 		t.Fatalf("put vtracks: %v", err)
 	}
 	pid := vtItems(t, st)[0].PID
-	if err := st.EditItemField(ctx, pid, "genre", "Jazz", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "genre", "Jazz", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 
@@ -426,7 +426,7 @@ func TestForcedRescanRederivesEveryFieldOfARipTrack(t *testing.T) {
 	items := vtItems(t, st)
 	edited, sibling := items[0].PID, items[1].PID
 	fields := map[string]string{"composer": "Someone", "comment": "Noted", "bpm": "120", "isrc": "USRC17607839"}
-	if err := st.EditItemFields(ctx, edited, fields, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemFields(ctx, edited, fields, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	seq, err := st.LatestChangeSeq(ctx)

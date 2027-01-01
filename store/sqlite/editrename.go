@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -17,10 +18,12 @@ import (
 // detects "every member of an entity moves at once to one new key" and rewrites the
 // entity chain in place, so the entity keeps its id, pid, curation, art, play state,
 // and enrichment marker instead of ghosting while a fresh row takes its members. On a
-// key collision (the rename lands on a key another row already owns) the old entity
-// auto-merges into the incumbent through mergeEntityTx: incumbent survives with its
-// pid, locked-wins curation, survivor-wins art, star fold, loser OpDelete. Every
-// condition failure falls back to today's split-and-ghost behavior. The pre-pass
+// key collision (the rename lands on a key another row already owns) an album, and any
+// entity whose own rename it is, auto-merges into the incumbent through mergeEntityTx:
+// incumbent survives with its pid, locked-wins curation, survivor-wins art, star fold,
+// loser OpDelete. An artist or a release group that an item or credit edit takes there is
+// left as it is, without items, and has them back when the edit is undone (keepsArtistTx).
+// Every condition failure falls back to today's split-and-ghost behavior. The pre-pass
 // runs in chain order, artist stage, then release-group stage, then per-album
 // groups; the first two are planned at batch level because one artist or release
 // group can back several of the batch's albums. It writes entity rows only, never
@@ -32,7 +35,7 @@ import (
 // all-references-move checks; the series above the book gets its own stage after it.
 // A series carries no art, curation, or play state, so its rename preserves the pid
 // and the deltas hanging off it and nothing else, and a taken series key merges into
-// the incumbent the way the artist and release-group stages do.
+// the incumbent.
 //
 // Durability: the rename is DB-only. It survives an unforced rescan (the entity block
 // is gated on content change) and a forced rescan when the edited fields are locked
@@ -41,9 +44,8 @@ import (
 //
 // Identifiers: an enrichment-filled album.mbid or release_group.mbid column survives the
 // rename untouched, which is right for the typo-fix premise. An artist is the exception
-// when an item or credit edit moves it (mergeByItems): enrichment matched its id on the
-// name the items left, so the id goes unless a hand set it, and a merge onto an artist that
-// stands carries none of the loser's identity (renameArtistTx, mergeEntityTx). A genuine
+// when an item or credit edit renames it in place (mergeByItems): enrichment matched its id
+// on the name the items left, so the id goes unless a hand set it (renameArtistTx). A genuine
 // re-identification clears the entity mbid through `waxbin entity`, which is a different
 // gesture with a different reach: it takes back the enrichment marker as well and re-keys
 // the chain to the heuristic form a scan computes, so the members follow the row instead
@@ -694,7 +696,8 @@ func renameArtistsForCreditsTx(ctx context.Context, tx *sql.Tx, entries []credit
 // groups (a multi-disc set is one album row per folder, all under one group), and a
 // per-group walk would have the first album fork the group off to a fresh pid before
 // the second could show the whole set is moving. A release group is rewritten in
-// place (or auto-merged into the incumbent on a key collision) only when every album
+// place (or auto-merged into the incumbent on a key collision, where the edit is the
+// group's own rename) only when every album
 // under it that holds a track is a batch group whose every member moves at once to one
 // uniform new RG key; a fully covered group whose key does not move (a case-only fold,
 // or an mbid-keyed group) still gets its display title refreshed when every member
@@ -829,9 +832,44 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 			continue
 		}
 		incPID, err := keyHolderTx(ctx, tx, model.MergeReleaseGroup, newKey, rgID)
+		if err == nil && incPID != "" && basis == mergeByItems {
+			// The group that has the key joins this one where it has no track, no person marked it and no edit
+			// took its albums, or where this one goes home.
+			var way bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM release_group h WHERE h.pid = ?1 AND h.match_key = ?2 AND (h.edited <> 'left' AND NOT "+
+				groupHasTracks("h.id")+" AND NOT "+marked(model.MergeReleaseGroup, "h")+" OR "+goesHome(model.MergeReleaseGroup)+"))",
+				string(incPID), newKey, rgID).Scan(&way); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if !way {
+				// Left without an album it may go home by another name.
+				key, err := standInTx(ctx, tx, model.MergeReleaseGroup, rgID, "match_key")
+				if err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+				if way = key != ""; way {
+					newKey, titleEdited = key, true
+					if err := tx.QueryRowContext(ctx, "SELECT pid, title FROM release_group WHERE match_key = ?", key).Scan(&incPID, &newTitle); err != nil {
+						return waxerr.Wrap(waxerr.CodeIO, op, err)
+					}
+				}
+			}
+			if way {
+				if _, err := mergeEntityTx(ctx, tx, model.MergeReleaseGroup, "release_group", model.PID(pid), incPID, mergeByEntity); err != nil {
+					return err
+				}
+				incPID = ""
+			}
+		}
 		switch {
 		case err != nil:
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		case incPID != "" && basis == mergeByItems:
+			// Taken, or folded into another group: the albums move under that one by one
+			// (renameAlbumChainTx), and this one stays for an edit that gives them its names back.
+			if err := appendChange(ctx, tx, "release_group", model.PID(pid), model.OpUpdate); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 		case incPID != "":
 			// Taken, or folded into another group: auto-merge into the incumbent, which
 			// repoints every album.
@@ -858,6 +896,13 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 			if err := renameFoldsTx(ctx, tx, model.MergeReleaseGroup, curKey, newKey, model.PID(pid), basis == mergeAsAlias, foldSpelling{name: curTitle}); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
+			_, err := tx.ExecContext(ctx, "DELETE FROM release_group_left WHERE release_group_id = ? AND key = ?", rgID, newKey)
+			if err == nil && basis == mergeByItems {
+				_, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO release_group_left(release_group_id, key) VALUES (?, ?)", rgID, curKey)
+			}
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 			if err := refreshEntitySortKeyTx(ctx, tx, model.MergeReleaseGroup, rgID); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -878,7 +923,8 @@ func renameReleaseGroupsForEditsTx(ctx context.Context, tx *sql.Tx, groups map[i
 }
 
 // renameArtistsForEditsTx is the artist stage of the pre-pass. An old artist entity
-// renames in place (or auto-merges into an incumbent) only when every reference to it
+// renames in place, is left as it is for another who has the name (keepsArtistTx), or by a
+// rename of its own auto-merges into that one, only when every reference to it
 // moves at once to one uniform target primary name: the pairs come from the artist
 // edits (via artist_id), from anchor moves (via album_artist_id where the overlaid
 // anchor primary differs from the entity's spelling), from book author edits (via
@@ -911,10 +957,15 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 	// One uniform target name per old artist; a conflicting pair blocks the artist.
 	targets := map[int64]string{}
 	blocked := map[int64]bool{}
-	addPair := func(id int64, n string) {
-		if id == 0 {
-			return
+	given := map[string]map[int64]bool{} // the artists the batch gives a name, by its key
+	giveName := func(id int64, n string) {
+		key := identity.NameKey(n)
+		if given[key] == nil {
+			given[key] = map[int64]bool{}
 		}
+		given[key][id] = true
+	}
+	aim := func(id int64, n string) {
 		if cur, ok := targets[id]; ok {
 			if cur != n {
 				blocked[id] = true
@@ -923,7 +974,14 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 		}
 		targets[id] = n
 	}
+	addPair := func(id int64, n string) {
+		if id != 0 {
+			giveName(id, n)
+			aim(id, n)
+		}
+	}
 	for _, m := range members {
+		performer := false // the track's artist is given a name
 		// An artist sent back as it stands moves nobody, though it may spell the row's name
 		// better (takesDisplay). It still says who the track is credited to, which the
 		// coverage below reads.
@@ -934,6 +992,7 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 			}
 			if takesDisplay(r.name, m.creditPrimary, slices.Contains(m.changed, "artist"), basis) {
 				addPair(m.curArtistID, m.creditPrimary)
+				performer = true
 			}
 		}
 		// An anchor pair fires only when the edit actually moved the anchor, never
@@ -944,9 +1003,23 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 		// coverage checks.
 		// Nor does one fire for the compilation flag, which says whose album a track is on and
 		// nothing about the artist it was filed under.
-		if m.curAlbumArtistID != 0 && m.anchorPrimary != m.preAnchorPrimary && !m.various {
-			addPair(m.curAlbumArtistID, m.anchorPrimary)
+		if m.curAlbumArtistID == 0 || m.anchorPrimary == m.preAnchorPrimary || m.various {
+			continue
 		}
+		// A track given one name for its artist and for another's album is the artist's to rename, and
+		// the album artist stays as they are. Given both back, it says by its artist who the row was.
+		if performer && m.curArtistID != m.curAlbumArtistID && identity.NameKey(m.anchorPrimary) == identity.NameKey(m.creditPrimary) {
+			aim(m.curAlbumArtistID, m.anchorPrimary)
+			continue
+		}
+		if performer && m.curArtistID == m.curAlbumArtistID && m.anchorPrimary != m.creditPrimary {
+			if home, err := leftNameTx(ctx, tx, m.curArtistID, m.creditPrimary); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			} else if home {
+				continue
+			}
+		}
+		addPair(m.curAlbumArtistID, m.anchorPrimary)
 	}
 	for _, m := range books {
 		// An author left as they stand is not renamed by an edit of the one beside them.
@@ -1015,9 +1088,10 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 		if blocked[id] || identity.NameKey(n) == "" {
 			continue
 		}
+		delete(cache, id) // an artist renamed ahead of this one may have taken it in
 		r, err := artistOf(id)
 		if errors.Is(err, sql.ErrNoRows) {
-			continue // merged already into one renamed to the name they had
+			continue
 		}
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -1028,6 +1102,31 @@ func renameArtistsForEditsTx(ctx context.Context, tx *sql.Tx, members []*renameM
 		}
 		if !ok {
 			continue
+		}
+		if key := identity.NameKey(n); basis == mergeByItems && key != r.matchKey {
+			several := false
+			for other := range given[key] {
+				o, err := artistOf(other)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+				several = several || other != id && o.matchKey != key
+			}
+			keeps, err := keepsArtistTx(ctx, tx, id, key, r.pid, several)
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if keeps {
+				if n, err = standInTx(ctx, tx, model.MergeArtist, id, "name"); err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+				if n == "" {
+					if err := appendChange(ctx, tx, "artist", model.PID(r.pid), model.OpUpdate); err != nil {
+						return waxerr.Wrap(waxerr.CodeIO, op, err)
+					}
+					continue
+				}
+			}
 		}
 		parked, err := parkCreditsTx(ctx, tx, id, behind)
 		if err != nil {
@@ -1116,6 +1215,15 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 	unstated := func(itemID int64) bool {
 		return len(sc.albumNames[itemID]) == 0 && slices.Contains(trackRefs, itemID)
 	}
+	// Nor does such a song say anything of an artist who goes home by it: the album artist it names
+	// then is who it named before both took one name.
+	home := false
+	if moves && !sc.whole {
+		if home, err = leftNameTx(ctx, tx, id, n); err != nil {
+			return false, nil, err
+		}
+	}
+	another := func(itemID int64) bool { return home && slices.Contains(trackRefs, itemID) }
 	// Every anchor reference is a participant whose overlaid anchor primary is n
 	// (an unedited album_artist naming the old spelling blocks here). A compilation's track that
 	// states no album artist spells the name nowhere, so a rename of the artist has nothing to
@@ -1126,7 +1234,7 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 		return false, nil, err
 	}
 	for _, itemID := range anchorRefs {
-		if t := sc.anchorTarget[itemID]; t != n && !(t == identity.VariousArtists && unstated(itemID)) {
+		if t := sc.anchorTarget[itemID]; t != n && !(t == identity.VariousArtists && unstated(itemID)) && !another(itemID) {
 			return false, nil, nil
 		}
 	}
@@ -1165,7 +1273,7 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 		case model.RoleArtist:
 			covered = slices.Contains(sc.editArtistNames[c.itemID], n)
 		case model.RoleAlbumArtist:
-			covered = slices.Contains(sc.albumNames[c.itemID], n) || unstated(c.itemID)
+			covered = slices.Contains(sc.albumNames[c.itemID], n) || unstated(c.itemID) || another(c.itemID)
 		case model.RoleAuthor:
 			covered = slices.Contains(sc.bookAuthorNames[c.itemID], n) || sc.creditTarget[itemRoleKey(c)] == n
 		default:
@@ -1234,13 +1342,154 @@ func contributorRefsTx(ctx context.Context, tx *sql.Tx, artistID int64) ([]contr
 	return out, rows.Err()
 }
 
+// leftNameTx reports whether an edit of its items has taken an artist from name before.
+func leftNameTx(ctx context.Context, tx *sql.Tx, id int64, name string) (left bool, err error) {
+	err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM artist_left WHERE artist_id = ? AND key = ?)", id, identity.NameKey(name)).Scan(&left)
+	return left, err
+}
+
+// keepsArtistTx reports whether an item or credit edit that gives every item by an artist to the name of
+// newKey leaves the artist as it is, without them, for the items to be credited back to. It renames the
+// artist in place where the name is one of its own (a fold), or nobody's and given to no other artist
+// by the batch (several), or its holder gives way (givesWayTx).
+func keepsArtistTx(ctx context.Context, tx *sql.Tx, id int64, newKey, pid string, several bool) (bool, error) {
+	var own bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM entity_fold WHERE entity_type = 'artist' AND key = ? AND entity_pid = ?)",
+		newKey, pid).Scan(&own); err != nil || own || several {
+		return !own && several, err
+	}
+	holder, err := keyHolderTx(ctx, tx, model.MergeArtist, newKey, id)
+	if err != nil || holder == "" {
+		return false, err
+	}
+	way, _, err := givesWayTx(ctx, tx, id, newKey, holder, mergeByItems)
+	return !way, err
+}
+
+// givesWayTx reports whether the artist holding the name that all of an artist's items are given joins that
+// artist, who has the name from then on, and how the holder is spelled. One who has it by credits for
+// work behind tracks alone does, where the artist renamed has items of their own: a song's lyricist is
+// no reason for its singer to lose their pid. An edit of the items (mergeByItems) leaves one of those
+// standing who has a star, an id, a picture or a value of their own. It takes in one with no credit at all
+// that no person marked, as a retag or an edit undone leaves it, and the artist who left the name by an
+// edit (goesHome). One whose own items an edit took stays for them to come back to.
+func givesWayTx(ctx context.Context, tx *sql.Tx, id int64, newKey string, holder model.PID, basis mergeBasis) (way bool, spelled string, err error) {
+	const credited = "EXISTS (SELECT 1 FROM item_contributor hc WHERE hc.artist_id = h.id)"
+	rule := credited + " AND " + itemsBy("?3")
+	if basis == mergeByItems {
+		rule = "h.edited <> 'left' AND (" + rule + " AND " + bareArtist("h") + " OR NOT " + credited + " AND NOT " + marked(model.MergeArtist, "h") + ")"
+	}
+	rule = "NOT " + itemsBy("h.id") + " AND " + rule
+	if basis == mergeByItems {
+		rule += " OR " + goesHome(model.MergeArtist)
+	}
+	err = tx.QueryRowContext(ctx, "SELECT h.name FROM artist h WHERE h.pid = ?1 AND h.match_key = ?2 AND ("+rule+")", string(holder), newKey, id).Scan(&spelled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "", nil
+	}
+	return err == nil, spelled, err
+}
+
+// leftNames is the table of the names that edits took an entity of type et from, l, and its column for that.
+func leftNames(et model.MergeEntity) (table, id string) {
+	return string(et) + "_left l", "l." + string(et) + "_id"
+}
+
+// goesHome is true where the artist or release group ?3 left the key ?2 by an edit of its items and h, who
+// has it now, is to join it there: one made for the first of them to come back, and where a person marked
+// ?3 any that nobody marked.
+func goesHome(et model.MergeEntity) string {
+	table, id := leftNames(et)
+	return "(EXISTS (SELECT 1 FROM " + table + " JOIN " + string(et) + " a ON a.id = " + id + " WHERE a.id = ?3 AND l.key = ?2 AND (l.stand_in = h.id OR " +
+		marked(et, "a") + ")) AND NOT " + marked(et, "h") + ")"
+}
+
+// standInTx finds what an artist or a release group that an edit leaves without items goes home to: a name
+// it left by an earlier one, which has been given back to some of its items since, where nobody marked who
+// was made for it then. It is named as column has it, "" for none.
+func standInTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int64, column string) (name string, err error) {
+	table, of := leftNames(et)
+	has := itemsBy("h.id")
+	if et == model.MergeReleaseGroup {
+		has = groupHasTracks("h.id")
+	}
+	err = tx.QueryRowContext(ctx, "SELECT h."+column+" FROM "+table+" JOIN "+string(et)+" h ON h.id = l.stand_in AND h.match_key = l.key WHERE "+of+" = ? AND "+has+
+		" AND NOT "+marked(et, "h")+" ORDER BY h.id DESC LIMIT 1", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return name, err
+}
+
+// heldItems is, for each of the items of a batch, an artist that it credits or the release group it is in.
+type heldItems map[model.MergeEntity][][2]int64
+
+// heldItemsTx reads what the items of an edit are of, ahead of it.
+func heldItemsTx(ctx context.Context, tx *sql.Tx, items []int64) (heldItems, error) {
+	out := heldItems{}
+	for et, q := range map[model.MergeEntity]string{
+		model.MergeArtist:       "SELECT DISTINCT item_id, artist_id FROM item_contributor WHERE item_id IN " + inArray,
+		model.MergeReleaseGroup: "SELECT t.item_id, al.release_group_id FROM track t JOIN album al ON al.id = t.album_id WHERE al.release_group_id IS NOT NULL AND t.item_id IN " + inArray,
+	} {
+		if err := chunkSlice(items, idBatchSize, func(chunk []int64) error {
+			return queryEach(ctx, tx, q, []any{idArray(chunk)}, func(scan func(...any) error) error {
+				var p [2]int64
+				err := scan(&p[0], &p[1])
+				out[et] = append(out[et], p)
+				return err
+			})
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// markEditedTx records what an item or credit edit did to the artists and release groups its items were of
+// (was) and are of now: those it made, which of them stand in for one that left the name before, and
+// those it took every item from.
+func markEditedTx(ctx context.Context, tx *sql.Tx, was heldItems, affected *affectedRollups) error {
+	for et, now := range map[model.MergeEntity]string{
+		model.MergeArtist:       "item_contributor ic ON ic.item_id = p.value ->> 0 JOIN artist h ON h.id = ic.artist_id",
+		model.MergeReleaseGroup: "track t ON t.item_id = p.value ->> 0 JOIN album al ON al.id = t.album_id JOIN release_group h ON h.id = al.release_group_id",
+	} {
+		table, has := string(et), itemsBy(string(et)+".id")
+		if et == model.MergeReleaseGroup {
+			has = groupHasTracks("release_group.id")
+		}
+		pairs, err := json.Marshal(was[et])
+		if err != nil {
+			return err
+		}
+		if made := affected.fresh[table]; len(made) > 0 {
+			if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET edited = 'made' WHERE id IN "+inArray, idArray(made)); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE "+table+"_left AS l SET stand_in = h.id FROM json_each(?) p JOIN "+now+
+				" WHERE l."+table+"_id = p.value ->> 1 AND l.key = h.match_key AND h.id <> p.value ->> 1 AND h.id IN "+inArray, string(pairs), idArray(made)); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET edited = 'left' WHERE edited = '' AND id IN (SELECT value ->> 1 FROM json_each(?)) AND NOT "+has, string(pairs)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// bareArtist is true of an artist row with no MusicBrainz id, play state, curated value or picture.
+func bareArtist(alias string) string {
+	of := " WHERE entity_type = 'artist' AND entity_id = " + alias + ".id)"
+	return "(COALESCE(" + alias + ".mbid, '') = '' AND NOT EXISTS (SELECT 1 FROM entity_play_state" + of +
+		" AND NOT EXISTS (SELECT 1 FROM entity_curation" + of + " AND NOT EXISTS (SELECT 1 FROM art_map" + of + ")"
+}
+
 // renameArtistTx rewrites one covered artist onto its target name: a same-key respelling
-// refreshes the display, a free key renames in place, and a taken key auto-merges into the
+// refreshes the display, a free key renames in place, and a taken key whose holder gives way
+// does too and takes the holder in (givesWayTx). By any other the artist auto-merges into the
 // incumbent, which keeps its own spelling (consistent with resolveArtist's on-hit behavior)
-// unless a tag for work behind a track is all it has it from (spellCrewTx). An incumbent who
-// is only that, while the artist renamed has items of their own, is merged into the artist
-// instead: a song's lyricist is no reason for its singer to lose their pid. A respelling
-// keeps everything. A rename of the entity itself keeps its id and the old spelling as an
+// unless a tag for work behind a track is all it has it from (spellCrewTx). An item or credit
+// edit never comes to that (keepsArtistTx). A respelling keeps everything. A rename of the entity itself keeps its id and the old spelling as an
 // alias on either branch, preserving identity being the point. An item or credit edit
 // (mergeByItems) said who those items are credited to instead, so the artist keeps no alias
 // of the name they left and is parted from who it was under it, until they are credited back
@@ -1262,13 +1511,14 @@ func renameArtistTx(ctx context.Context, tx *sql.Tx, id int64, curName, curKey, 
 	if err != nil {
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	var behind model.PID // who holds the name by credits for work behind tracks alone
+	var behind model.PID // who holds the name and gives way
 	var spelled string
 	if incPID != "" {
-		err := tx.QueryRowContext(ctx, "SELECT h.pid, h.name FROM artist h WHERE h.pid = ?1 AND h.match_key = ?2 AND "+onlyCrew("h.id")+" AND "+itemsBy("?3"),
-			string(incPID), newKey, id).Scan(&behind, &spelled)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		way := false
+		if way, spelled, err = givesWayTx(ctx, tx, id, newKey, incPID, basis); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		} else if way {
+			behind = incPID
 		}
 	}
 	if incPID != "" && behind == "" {

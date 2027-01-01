@@ -15,8 +15,8 @@ import (
 
 // lockKindTx pins an item's kind for a put whose caller forced it against the rule, and
 // reports whether that changed the row.
-func lockKindTx(ctx context.Context, tx *sql.Tx, itemID, now int64) (bool, error) {
-	return itemFieldKey(itemID, model.KindLockField).lockTx(ctx, tx, model.SourceUser, model.Attribution{Source: model.SourceUser}, now)
+func lockKindTx(ctx context.Context, tx *sql.Tx, itemID int64, by model.Attribution, now int64) (bool, error) {
+	return itemFieldKey(itemID, model.KindLockField).lockTx(ctx, tx, model.SourceUser, by.OrUser(), now)
 }
 
 // windowedTx reports whether an item is a window of a file, a cue track.
@@ -27,10 +27,14 @@ func windowedTx(ctx context.Context, tx *sql.Tx, itemID int64) (bool, error) {
 	return windowed, err
 }
 
-// LockKinds pins the kind of each item pids names (source user), emitting an update for
+// LockKinds pins the kind of each item pids names as by's, emitting an update for
 // an item whose lock changed. A cue track is passed over, its kind following its rip.
-func (s *Store) LockKinds(ctx context.Context, pids []model.PID) error {
+func (s *Store) LockKinds(ctx context.Context, pids []model.PID, by model.Attribution) error {
 	const op = "store.LockKinds"
+	by, err := checkLockHolder(by, op)
+	if err != nil {
+		return err
+	}
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
 		now := nowNS()
 		for _, pid := range pids {
@@ -48,7 +52,7 @@ func (s *Store) LockKinds(ctx context.Context, pids []model.PID) error {
 			if windowed {
 				continue
 			}
-			changed, err := lockKindTx(ctx, tx, itemID, now)
+			changed, err := lockKindTx(ctx, tx, itemID, by, now)
 			if err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -71,9 +75,9 @@ func (s *Store) KindTargets(ctx context.Context, pids []model.PID) ([]model.Kind
 	for _, pid := range pids {
 		t := model.KindTarget{ItemPID: pid}
 		var id int64
-		err := s.rdb().QueryRowContext(ctx, `SELECT pi.id, pi.kind,
-			EXISTS(SELECT 1 FROM field_provenance fp WHERE fp.item_id = pi.id AND fp.field = 'kind' AND fp.locked = 1)
-			FROM playable_item pi WHERE pi.pid = ?`, string(pid)).Scan(&id, &t.Kind, &t.KindLocked)
+		err := s.rdb().QueryRowContext(ctx, `SELECT pi.id, pi.kind, fp.item_id IS NOT NULL, COALESCE(fp.lock_source, ''), COALESCE(fp.lock_provider, '')
+			FROM playable_item pi LEFT JOIN field_provenance fp ON fp.item_id = pi.id AND fp.field = 'kind' AND fp.locked = 1
+			WHERE pi.pid = ?`, string(pid)).Scan(&id, &t.Kind, &t.KindLocked, &t.LockedBy.Source, &t.LockedBy.Provider)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, waxerr.New(waxerr.CodeNotFound, op, "no such item: "+string(pid))
 		}

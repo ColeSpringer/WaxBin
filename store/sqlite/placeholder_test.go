@@ -121,19 +121,19 @@ func TestRealCoversOutrankAPlaceholderAtEveryRung(t *testing.T) {
 	rg := model.PID(scalarStr(t, st, "SELECT pid FROM release_group LIMIT 1"))
 	group := testPNG(t, 43, 30)
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, rg, model.ArtRoleFront, group.Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	fromGroup := wantFront{group.Hash, model.ArtReleaseGroup, false}
 	check("under a group cover", fromGroup, fromGroup, fromGroup)
 
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, rg, model.ArtRoleFront, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	artist := model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = 'X'"))
 	if _, err := st.SetEntityArt(ctx, model.ArtArtist, artist, model.ArtRoleFront, testPNG(t, 44, 30).Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	check("over an artist picture", wantFront{thumb.Hash, model.ArtTrack, true},
@@ -204,7 +204,7 @@ func TestAThumbnailRescanLeavesAChosenCover(t *testing.T) {
 			ctx := context.Background()
 			thumb, chosen := testPNG(t, 40, 30), testPNG(t, 41, 30)
 			item := mustScan(t, st, thumbPut(lib.ID, "one", thumb, true)).ItemPID
-			if _, err := st.SetItemArt(ctx, item, model.ArtRoleFront, chosen.Data, "", attr, model.LockOff.By(nil), false); err != nil {
+			if _, err := st.SetItemArt(ctx, item, model.ArtRoleFront, chosen.Data, "", attr, model.LockOff.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			mustScan(t, st, thumbPut(lib.ID, "one", thumb, false))
@@ -354,7 +354,7 @@ func TestThePlaceholderMarkIsReadInTheTrackSlotOnly(t *testing.T) {
 	mustScan(t, st, thumbPut(lib.ID, "two", testPNG(t, 41, 30), false))
 	album := albumPID(t, st)
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, album, model.ArtRoleFront, thumb.Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	checkFront(t, st, "own row", model.ArtAlbum, album, wantFront{thumb.Hash, model.ArtAlbum, false})
@@ -542,7 +542,7 @@ func TestUnmarkingAHandSetCoverKeepsTheAlbumsFetchedOne(t *testing.T) {
 	ctx := context.Background()
 	one := mustScan(t, st, thumbPut(lib.ID, "one", nil, false)).ItemPID
 	pic := testPNG(t, 40, 30)
-	if _, err := st.SetItemArt(ctx, one, model.ArtRoleFront, pic.Data, pic.Format, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.SetItemArt(ctx, one, model.ArtRoleFront, pic.Data, pic.Format, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.SetArtPlaceholder(ctx, pic.Hash, true); err != nil {
@@ -590,7 +590,7 @@ func TestHandSettingAPlaceholderReopensTheAlbumsFront(t *testing.T) {
 	if due() {
 		t.Fatal("the album's front is due while a real member cover answers it")
 	}
-	if _, err := st.SetItemArt(ctx, one, model.ArtRoleFront, thumb.Data, thumb.Format, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.SetItemArt(ctx, one, model.ArtRoleFront, thumb.Data, thumb.Format, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if !due() {

@@ -463,8 +463,9 @@ func TestEntityStateMergeKeepsClearedRating(t *testing.T) {
 }
 
 // TestEntityStateOrphanLockstep is the invariant the polymorphic-no-FK design rests on:
-// a starred album entity whose tracks are all deleted is swept by GCOrphans, and its
-// entity_play_state row goes with it, leaving derived data consistent.
+// an album entity once starred whose tracks are all deleted is swept by GCOrphans, and its
+// entity_play_state row goes with it, leaving derived data consistent. One starred still is kept
+// (TestTheSweepLeavesWhatAPersonMarked).
 func TestEntityStateOrphanLockstep(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
@@ -472,8 +473,10 @@ func TestEntityStateOrphanLockstep(t *testing.T) {
 	r := putTrack(t, st, lib.ID, trackSpec{path: "/lib/a/1.flac", essence: "e1", content: "c1", title: "One", artist: "X", album: "Al"})
 	album := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE title = ?", "Al"))
 
-	if _, err := st.SetEntityStar(ctx, "", model.MergeAlbum, album, true, nil); err != nil {
-		t.Fatal(err)
+	for _, on := range []bool{true, false} {
+		if _, err := st.SetEntityStar(ctx, "", model.MergeAlbum, album, on, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_play_state"); n != 1 {
 		t.Fatalf("entity_play_state rows = %d, want 1", n)
@@ -497,7 +500,7 @@ func TestEntityStateOrphanLockstep(t *testing.T) {
 		t.Fatalf("album rows after sweep = %d, want 0", n)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_play_state"); n != 0 {
-		t.Errorf("entity_play_state rows after orphan sweep = %d, want 0 (the star went with the album)", n)
+		t.Errorf("entity_play_state rows after orphan sweep = %d, want 0 (it went with the album)", n)
 	}
 	if rep, err := st.VerifyDerived(ctx); err != nil || !rep.Consistent() {
 		t.Fatalf("derived inconsistent after orphan sweep: %+v (err %v)", rep, err)

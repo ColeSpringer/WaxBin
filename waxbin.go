@@ -2118,7 +2118,8 @@ type VacuumReport struct {
 }
 
 // GCOrphans deletes childless artist/release_group/album/genre/series rows that have
-// stayed orphaned past the grace window, recording the rest for a later sweep. It is
+// stayed orphaned past the grace window, recording the rest for a later sweep. An artist,
+// release group or album a person starred, rated, locked or gave a value or picture is kept. It is
 // manual-only (invoked by Vacuum and db verify --fix), never the watch loop.
 func (l *Library) GCOrphans(ctx context.Context) (*model.OrphanGCReport, error) {
 	return l.store.GCOrphans(ctx, OrphanGraceWindow.Nanoseconds())
@@ -2234,7 +2235,8 @@ func (l *Library) YearInReview(ctx context.Context, userPID model.PID, year, top
 // marker are unioned when it lacks one, an album's label, barcode, catalog number, medium
 // and country come along where the survivor has none or the loser's was set by hand and the
 // survivor's was not, less what enrichment found by an id the survivor does not come to hold,
-// rollups are recomputed, and the loser is deleted. The survivor keeps
+// rollups are recomputed, and the loser is deleted. A value or a picture that a person locked on
+// the loser takes the place of the survivor's, lock and all, unless a person locked that one too. The survivor keeps
 // its PID, and the loser's key folds into it, as does the MusicBrainz id of an album or a
 // release group, so a file still spelled the loser's way, or naming that id, resolves to the
 // survivor (MergeReport.Folds, EntityFolds), and an album filed under either artist's
@@ -2336,10 +2338,12 @@ type EditOptions struct {
 	Lock model.LockChange
 	// LockBy is whose lock a LockOn sets, nil for the edit's own.
 	LockBy *model.Attribution
-	// Force overrides a lock for this one edit. Without it, editing a locked field
-	// returns CodeLocked. It skips the lock check and nothing else: the lock itself
-	// still follows Lock.
-	Force bool
+	// Force passes a lock for this one edit: every one (model.ForceAll), or one anybody but a
+	// person holds (model.ForceServices), so that what a person locked stays. Without it, editing a
+	// locked field returns CodeLocked, with model.ReasonUserLock where a person holds the lock. It
+	// skips the lock check and nothing else: the lock itself still follows Lock. SkipLocked skips
+	// what it does not pass.
+	Force model.Force
 	// Source is where the values came from; empty records a user edit. A hand edit is
 	// a user edit, so the CLI sets neither this nor Provider. A bulk cleanup of
 	// spellings (canonical casing, a fixed title) records model.SourceNormalize, so a
@@ -2516,16 +2520,25 @@ func (l *Library) EditManyFields(ctx context.Context, itemPIDs []model.PID, edit
 // then mirrors each item's own map into its tags, best-effort, as EditManyFields does;
 // see there for the error contract.
 //
-// An artist the batch moves whole, every item by them, is renamed in place and keeps their
-// pid and star, or is merged into the artist that holds the new name, which takes the star
-// while the pid goes. Credits for work behind tracks do not count for either: one naming the
+// An artist the batch moves whole, every item by them, to a name nobody has is renamed in place
+// and keeps their pid and star. One whom a retag or a removal left with no item, and no person marked,
+// counts as nobody. Where another artist has the name, or the batch gives it to
+// several, the items are by whoever has it, or by a new artist, and each artist left stays as they
+// are with no item: EntityPage does not list them, and the items credited back are theirs again. A track
+// that gives one name to its artist and to another's album renames its artist, and the album artist is left. A
+// release group whose albums are given the title of another is left the same way. GCOrphans sweeps
+// one in time unless a person starred, rated, locked or gave it something; RenameEntity and
+// Merge are the ways to make the two one.
+//
+// Credits for work behind tracks hold no rename back: one naming the
 // artist on an item the batch leaves alone goes on naming whom it did, and somebody who holds
-// the new name by such credits alone joins the artist. The edit says who the items are credited to, so the artist leaves
+// the new name by such credits alone, with nothing of their own, joins the artist. The edit says who the items are credited to, so an artist renamed leaves
 // behind the id enrichment matched on the name the items left, with what came with it, and
-// keeps no alias of that name; an id a hand set stays on an artist renamed in place. A name
+// keeps no alias of that name; an id a hand set stays. A name
 // merged into the artist before is parted from it too, and a file read later under it is by an
 // artist of that name. Credited back to the name they left, the items make the artist who it
-// was there, with the id it had in place of one given it since, and its merged names. Crediting
+// was there, with the id it had in place of one given it since, and its merged names, and whoever
+// has that name in between joins them, unless a person starred, rated, locked or gave that one something. Crediting
 // them to one of its merged names is no credit to anybody else, and the artist takes the name
 // and keeps the rest. RenameEntity renames the artist itself instead, and keeps its identity.
 func (l *Library) EditItemsFields(ctx context.Context, edits []model.ItemFieldEdit, opts EditOptions) (*BatchEditResult, error) {
@@ -5515,7 +5528,7 @@ type AcquisitionEditOptions struct {
 	Lock model.LockChange
 	// LockBy is whose lock a LockOn sets, nil for a person's.
 	LockBy    *model.Attribution
-	Force     bool
+	Force     model.Force // which locks the write passes, as on EditOptions
 	WriteBack bool
 }
 

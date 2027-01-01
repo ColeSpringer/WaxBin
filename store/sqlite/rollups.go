@@ -305,6 +305,20 @@ func maintainRollupsTx(ctx context.Context, tx *sql.Tx, aff *affectedRollups, no
 			return err
 		}
 	}
+	// A group that got its first track or lost its last counts otherwise for its artist, whom a merge of
+	// its album into another group's names nowhere else.
+	if err := chunkSlice(ids(aff.rgs), idBatchSize, func(chunk []int64) error {
+		artists, err := queryInt64sTx(ctx, tx, "SELECT DISTINCT primary_artist_id FROM release_group WHERE primary_artist_id IS NOT NULL AND id IN "+inArray, idArray(chunk))
+		for _, id := range artists {
+			aff.artists[id] = true
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	if err := settleReturnedTx(ctx, tx, aff); err != nil {
+		return err
+	}
 	for _, k := range rollupKinds {
 		set := ids(k.of(aff))
 		var err error
@@ -314,6 +328,36 @@ func maintainRollupsTx(ctx context.Context, tx *sql.Tx, aff *affectedRollups, no
 			err = k.recompute(ctx, tx, set, now)
 		}
 		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// settleReturnedTx drops what was recorded of the entities in aff while they had no item, where they have
+// one now: that an edit took theirs (artist.edited), and when a sweep first saw them without, so that
+// the next loss starts the grace anew.
+func settleReturnedTx(ctx context.Context, tx *sql.Tx, aff *affectedRollups) error {
+	var any bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM orphan_candidate) OR EXISTS(SELECT 1 FROM artist WHERE edited = 'left')
+		OR EXISTS(SELECT 1 FROM release_group WHERE edited = 'left')`).Scan(&any); err != nil || !any {
+		return err
+	}
+	for _, k := range orphanKinds {
+		touched := map[string]map[int64]bool{"album": aff.albums, "release_group": aff.rgs, "artist": aff.artists, "genre": aff.genres}[k.entityType]
+		if err := chunkSlice(ids(touched), idBatchSize, func(chunk []int64) error {
+			_, err := tx.ExecContext(ctx, "DELETE FROM orphan_candidate WHERE entity_type = ? AND entity_id IN "+inArray+
+				" AND NOT EXISTS (SELECT 1 FROM "+k.table+" e WHERE e.id = entity_id AND "+k.orphanWhere+")", k.entityType, idArray(chunk))
+			if err != nil || k.entityType != "artist" && k.entityType != "release_group" {
+				return err
+			}
+			has := itemsBy("artist.id")
+			if k.entityType == "release_group" {
+				has = groupHasTracks("release_group.id")
+			}
+			_, err = tx.ExecContext(ctx, "UPDATE "+k.table+" SET edited = '' WHERE edited = 'left' AND id IN "+inArray+" AND "+has, idArray(chunk))
+			return err
+		}); err != nil {
 			return err
 		}
 	}
@@ -576,10 +620,13 @@ func chunkSlice[T any](s []T, size int, fn func([]T) error) error {
 // reached through pi, which a trashed item does not join. The duration left a trashed
 // member out before the count did, because trash deletes its file row, so it was only an
 // accident that kept it out; a missing member keeps its file row and counts in both.
-const artistRollupSelect = `
+// A release group counts for its artist while a track is under it, as EntityPage lists it.
+var artistGroupCount = "(SELECT COUNT(*) FROM release_group rg WHERE rg.primary_artist_id = a.id AND " + groupHasTracks("rg.id") + ")"
+
+var artistRollupSelect = `
 INSERT INTO artist_rollup(artist_id, release_group_count, track_count, total_duration_ms, updated_at)
 SELECT a.id,
-       (SELECT COUNT(*) FROM release_group rg WHERE rg.primary_artist_id = a.id),
+       ` + artistGroupCount + `,
        COUNT(DISTINCT pi.id),
        COALESCE(SUM(` + itemEffectiveDurationExpr + `), 0),
        ?

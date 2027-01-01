@@ -66,7 +66,7 @@ func newLyricsSetCmd(g *globals) *cobra.Command {
 		clear    bool
 		noLock   bool
 		keepLock bool
-		force    bool
+		force    model.Force
 		source   string
 		provider string
 		times    bool
@@ -139,7 +139,7 @@ func newLyricsSetCmd(g *globals) *cobra.Command {
 	f.BoolVar(&noLock, "no-lock", false, "unlock the lyrics field (it defaults to locked)")
 	f.BoolVar(&keepLock, "keep-lock", false, keepLockUsage("the lyrics field"))
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")
-	f.BoolVar(&force, "force", false, "override a locked lyrics field")
+	forceVar(cmd, &force, "override a locked lyrics field")
 	f.StringVar(&source, "source", "", "where the lyrics came from: "+lyricsSourceList+" (default user)")
 	f.StringVar(&provider, "provider", "", "service that supplied the lyrics, with --source enrichment")
 	// Lyrics provenance rides on the words themselves, and a clear has no words, so

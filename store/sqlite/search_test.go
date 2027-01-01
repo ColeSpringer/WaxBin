@@ -1207,7 +1207,7 @@ func TestSearchRowCarriesCredits(t *testing.T) {
 		names []string
 	}{{model.RoleProducer, []string{"Pharrell Williams"}}, {model.RoleLyricist, []string{"Quavo"}}} {
 		if _, _, err := st.SetItemCredits(ctx, res.ItemPID, c.role, c.names,
-			model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
+			model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 			t.Fatalf("set %s credit: %v", c.role, err)
 		}
 	}
@@ -1277,7 +1277,7 @@ func TestComposerEditRebuildsTheSearchRow(t *testing.T) {
 	res := putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1",
 		title: "The Ecstasy of Gold", artist: "Orchestra", album: "Al", composer: "Nobody"})
 	if err := st.EditItemField(ctx, res.ItemPID, "composer", "Ennio Morricone",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit composer: %v", err)
 	}
 	found, err := st.Search(ctx, "morricone", read.SearchOptions{})
@@ -1302,11 +1302,11 @@ func TestComposerEditOverACreditLeavesItUnsearchable(t *testing.T) {
 	res := putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1",
 		title: "Main Theme", artist: "Orchestra", album: "Al"})
 	if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleComposer, []string{"Hans Zimmer"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set composer credit: %v", err)
 	}
 	if err := st.EditItemField(ctx, res.ItemPID, "composer", "John Williams",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit composer: %v", err)
 	}
 	for q, want := range map[string]int{"zimmer": 0, "williams": 1} {
@@ -1388,7 +1388,7 @@ func TestBookSearchRowCredits(t *testing.T) {
 	res := putBook(t, st, lib.ID, bookSpec{path: "/lib/b/1.m4b", essence: "b1", content: "c1",
 		title: "Gone Girl", author: "Gillian Flynn", narrators: []string{"Julia Whelan"}})
 	if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleTranslator, []string{"Edith Grossman"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set translator: %v", err)
 	}
 	credits := searchRowCol(t, st, res.ItemPID, "credits")

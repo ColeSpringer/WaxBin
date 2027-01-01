@@ -18,8 +18,12 @@ CREATE TABLE artist (
   sort_key  TEXT    NOT NULL,            -- WaxBin-generated, BINARY-sortable
   name_key  TEXT    NOT NULL DEFAULT '', -- the name alone folded (model.SortKey), what a lookup by name compares
   match_key TEXT    NOT NULL UNIQUE,     -- normalized dedup key
-  mbid      TEXT                         -- not unique, not indexed; see above
+  mbid      TEXT,                        -- not unique, not indexed; see above
+  -- 'made' on one an item or credit edit made, for a name no file had, and 'left' on one of a file's
+  -- that such an edit took every item from, until it has some again.
+  edited    TEXT    NOT NULL DEFAULT '' CHECK (edited IN ('', 'made', 'left'))
 );
+CREATE INDEX artist_edited_left ON artist(id) WHERE edited = 'left';
 CREATE INDEX artist_sort ON artist(sort_key);
 CREATE INDEX artist_name_key ON artist(name_key);
 -- Search finds an artist by its match key with the spaces dropped, so "jayz" is Jay-Z.
@@ -43,7 +47,8 @@ CREATE UNIQUE INDEX artist_alias_unique ON artist_alias(artist_id, name);
 -- Who an artist was under a name an edit credited all its items away from, which renames the
 -- row: the MusicBrainz id it had, that id's entity_curation row (a JSON object of its columns,
 -- '' for none), the names folded into it (a JSON object, name by key) and the spellings kept on
--- it (a JSON array). Its items credited back to that name make it that artist again.
+-- it (a JSON array). Its items credited back to that name make it that artist again. stand_in is the
+-- artist made for the name when the first of them was.
 CREATE TABLE artist_left (
   artist_id INTEGER NOT NULL REFERENCES artist(id) ON DELETE CASCADE,
   key       TEXT    NOT NULL,
@@ -51,8 +56,10 @@ CREATE TABLE artist_left (
   curation  TEXT    NOT NULL,
   folds     TEXT    NOT NULL,
   spellings TEXT    NOT NULL,
+  stand_in  INTEGER REFERENCES artist(id) ON DELETE SET NULL,
   PRIMARY KEY (artist_id, key)
 );
+CREATE INDEX artist_left_stand_in ON artist_left(stand_in);
 
 -- Directed artist relations (member_of | aka | similar), filled by enrichment.
 CREATE TABLE artist_relation (
@@ -77,10 +84,21 @@ CREATE TABLE release_group (
   mbid              TEXT,
   type              TEXT,                 -- album|ep|single|compilation|audiobook
   original_date     TEXT,                 -- when the work first came out: a year, a month or a day
-  match_key         TEXT    NOT NULL UNIQUE
+  match_key         TEXT    NOT NULL UNIQUE,
+  edited            TEXT    NOT NULL DEFAULT '' CHECK (edited IN ('', 'made', 'left'))  -- as artist.edited
 );
+CREATE INDEX release_group_edited_left ON release_group(id) WHERE edited = 'left';
 CREATE INDEX release_group_sort   ON release_group(sort_key);
 CREATE INDEX release_group_artist ON release_group(primary_artist_id);
+-- The keys an edit of all its albums has taken a release group from, each with the group made for it since,
+-- as artist_left has them.
+CREATE TABLE release_group_left (
+  release_group_id INTEGER NOT NULL REFERENCES release_group(id) ON DELETE CASCADE,
+  key              TEXT    NOT NULL,
+  stand_in         INTEGER REFERENCES release_group(id) ON DELETE SET NULL,
+  PRIMARY KEY (release_group_id, key)
+) WITHOUT ROWID;
+CREATE INDEX release_group_left_stand_in ON release_group_left(stand_in);
 -- The mbid column is the secondary identity index: resolveReleaseGroup consults it when
 -- an mbid: match_key misses, and the enrichment setter probes it before claiming an id.
 -- Both were full table scans without this. Not unique, because uniqueness would only turn
@@ -128,6 +146,8 @@ CREATE INDEX album_rg   ON album(release_group_id);
 CREATE INDEX album_sort ON album(sort_key);
 CREATE INDEX album_title_key ON album(title_key);
 CREATE INDEX album_title_joined_key ON album(title_joined_key);
+-- The title and folder of a name-keyed album, the part of its key after the artist.
+CREATE INDEX album_place ON album(substr(match_key, instr(match_key, char(31))));
 CREATE INDEX album_credit_item ON album(credit_item_id);
 -- See release_group_mbid: same role, same reason for staying non-unique and for the
 -- predicate stopping at IS NOT NULL.

@@ -35,7 +35,7 @@ import (
 //
 // A change to a key's values is owed to the item's files (model.DiagTagWriteOwed) until a
 // write-back lands it, except under a key a tag write would land on another field.
-func (s *Store) SetItemTags(ctx context.Context, itemPID model.PID, edits []model.TagEdit, attr model.Attribution, lock model.LockWrite, force bool) ([]model.StoredTag, error) {
+func (s *Store) SetItemTags(ctx context.Context, itemPID model.PID, edits []model.TagEdit, attr model.Attribution, lock model.LockWrite, force model.Force) ([]model.StoredTag, error) {
 	const op = "store.SetItemTags"
 	if len(edits) == 0 {
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "no tags to set")
@@ -87,6 +87,9 @@ func (s *Store) SetItemTags(ctx context.Context, itemPID model.PID, edits []mode
 	if err := checkLockWrite(lock, op); err != nil {
 		return nil, err
 	}
+	if err := checkForce(force, op); err != nil {
+		return nil, err
+	}
 
 	err = s.writeTx(ctx, func(tx *sql.Tx) error {
 		itemID, kind, err := itemIDKindByPIDTx(ctx, tx, itemPID, op)
@@ -104,15 +107,12 @@ func (s *Store) SetItemTags(ctx context.Context, itemPID model.PID, edits []mode
 						"tag key "+w.key+" is the "+f+" field on a book; set it through the scalar edit API")
 				}
 			}
-			if force {
-				continue
-			}
-			locked, err := fieldLockedTx(ctx, tx, itemID, field)
+			standing, err := fieldLockTx(ctx, tx, itemID, field)
 			if err != nil {
-				return err
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
-			if locked {
-				return waxerr.New(waxerr.CodeLocked, op, "tag "+w.key+" is locked (use force to override)")
+			if err := standing.refusal(force, op, "tag "+w.key); err != nil {
+				return err
 			}
 		}
 		now := nowNS()

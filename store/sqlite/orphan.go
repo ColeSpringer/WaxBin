@@ -19,8 +19,17 @@ type orphanKind struct {
 	table      string
 	// orphanWhere is a predicate on the aliased table (alias `e`) selecting childless
 	// rows. It mirrors the read-side NOT EXISTS filters so GC and the displayed counts
-	// agree on what "backs content".
+	// agree on what "backs content". One a person marked is no orphan (marked).
 	orphanWhere string
+}
+
+// marked is true of an entity that holds a star or a rating, a value or a lock a person gave it, another
+// locked value, or a picture a person set: what a sweep or a merge nobody asked for would lose for good.
+func marked(entityType model.MergeEntity, alias string) string {
+	of := " WHERE entity_type = '" + string(entityType) + "' AND entity_id = " + alias + ".id AND "
+	return `(EXISTS (SELECT 1 FROM entity_play_state` + of + `(starred_at IS NOT NULL OR rating IS NOT NULL))
+			OR EXISTS (SELECT 1 FROM entity_curation` + of + `(source = 'user' OR locked = 1))
+			OR EXISTS (SELECT 1 FROM art_map` + of + `source = 'user'))`
 }
 
 // orphanKinds is the children-first sweep order. Album precedes release_group
@@ -29,11 +38,14 @@ type orphanKind struct {
 var orphanKinds = []orphanKind{
 	{
 		entityType: "album", table: "album",
-		orphanWhere: "NOT EXISTS (SELECT 1 FROM track t WHERE t.album_id = e.id)",
+		orphanWhere: "NOT EXISTS (SELECT 1 FROM track t WHERE t.album_id = e.id) AND NOT " + marked(model.MergeAlbum, "e"),
 	},
 	{
 		entityType: "release_group", table: "release_group",
-		orphanWhere: "NOT EXISTS (SELECT 1 FROM album al JOIN track t ON t.album_id = al.id WHERE al.release_group_id = e.id)",
+		// An album kept for its marks keeps the group it is in, which it has no other way back to.
+		orphanWhere: `NOT EXISTS (SELECT 1 FROM album al WHERE al.release_group_id = e.id
+				AND (EXISTS (SELECT 1 FROM track t WHERE t.album_id = al.id) OR ` + marked(model.MergeAlbum, "al") + `))
+			AND NOT ` + marked(model.MergeReleaseGroup, "e"),
 	},
 	{
 		entityType: "artist", table: "artist",
@@ -42,7 +54,8 @@ var orphanKinds = []orphanKind{
 		orphanWhere: `NOT EXISTS (SELECT 1 FROM track t WHERE t.artist_id = e.id OR t.album_artist_id = e.id)
 			AND NOT EXISTS (SELECT 1 FROM book b WHERE b.author_id = e.id)
 			AND NOT EXISTS (SELECT 1 FROM item_contributor ic WHERE ic.artist_id = e.id)
-			AND NOT EXISTS (SELECT 1 FROM release_group rg WHERE rg.primary_artist_id = e.id)`,
+			AND NOT EXISTS (SELECT 1 FROM release_group rg WHERE rg.primary_artist_id = e.id)
+			AND NOT ` + marked(model.MergeArtist, "e"),
 	},
 	{
 		entityType: "genre", table: "genre",
@@ -56,7 +69,9 @@ var orphanKinds = []orphanKind{
 
 // GCOrphans deletes childless entities (artist/release_group/album/genre/series) that
 // have stayed orphaned past graceNS, and records the rest as candidates so a later
-// run can sweep them once the grace window elapses. It is manual-only (invoked by db
+// run can sweep them once the grace window elapses. An artist, release group or album that
+// a person starred, rated, locked or gave a value or picture is no candidate: an edit of its
+// songs leaves it without them, and it has them back once the edit is undone. It is manual-only (invoked by db
 // vacuum / db verify --fix), never the watch loop, so a transient reconciliation blip
 // cannot immediately destroy enrichment or operator merges. A graceNS of 0 sweeps a
 // childless entity on the first run (used by tests and callers that opt out of the
@@ -269,8 +284,7 @@ func deleteOrphanEntity(ctx context.Context, tx *sql.Tx, k orphanKind, o orphanR
 		return err
 	}
 	// entity_play_state is polymorphic with no FK, so it is cleaned here like the rows
-	// above. A childless artist/release_group/album/genre a user had starred loses that
-	// star with the entity. series is in orphanKinds but sits outside MergeEntity.Starrable,
+	// above. A childless genre a user had starred loses that star with the entity. series is in orphanKinds but sits outside MergeEntity.Starrable,
 	// so nothing ever writes it a row and this delete is a harmless no-op for it.
 	if _, err := tx.ExecContext(ctx,
 		"DELETE FROM entity_play_state WHERE entity_type = ? AND entity_id = ?", k.entityType, o.id); err != nil {

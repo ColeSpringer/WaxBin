@@ -309,14 +309,24 @@ func entityPageStmt(kind read.EntityKind, afterCursor bool, limit int) string {
 	if afterCursor {
 		where = append(where, "(e.sort_key, e.pid) > (?, ?)")
 	}
-	if kind == read.EntityArtist {
+	switch kind {
+	case read.EntityArtist:
 		where = append(where, itemsBy("e.id"))
+	case read.EntityReleaseGroup:
+		where = append(where, groupHasTracks("e.id"))
+	case read.EntityAlbum:
+		where = append(where, "EXISTS (SELECT 1 FROM track et WHERE et.album_id = e.id)")
 	}
 	stmt := "SELECT e.pid, e.sort_key FROM " + entityTable(kind) + " e"
 	if len(where) > 0 {
 		stmt += " WHERE " + strings.Join(where, " AND ")
 	}
 	return stmt + " ORDER BY e.sort_key, e.pid LIMIT " + strconv.Itoa(limit+1)
+}
+
+// groupHasTracks is true of a release group some track is under, whether or not it is in the trash.
+func groupHasTracks(group string) string {
+	return "EXISTS (SELECT 1 FROM album ga JOIN track gt ON gt.album_id = ga.id WHERE ga.release_group_id = " + group + ")"
 }
 
 // artistMembersSub pairs every item with each artist it files under on any artist

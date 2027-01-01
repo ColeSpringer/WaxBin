@@ -27,47 +27,47 @@ func TestEditTitleSortMatrix(t *testing.T) {
 			t.Fatalf("%s: title_sort/sort_key = (%q, %q), want (%q, %q)", step, sp, k, spelling, key)
 		}
 	}
-	if err := st.EditItemField(ctx, pid, "title_sort", "Zz Original", user, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "title_sort", "Zz Original", user, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit title_sort: %v", err)
 	}
 	want("explicit spelling", "Zz Original", model.SortKey("Zz Original"))
-	if err := st.EditItemField(ctx, pid, "title_sort", "X", user, model.LockOf(false).By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if err := st.EditItemField(ctx, pid, "title_sort", "X", user, model.LockOf(false).By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("edit locked title_sort = %v, want CodeLocked", err)
 	}
-	if err := st.EditItemField(ctx, pid, "title", "Renamed", user, model.LockOf(false).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "title", "Renamed", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("title edit over a locked spelling: %v", err)
 	}
 	want("title edit over a locked spelling", "Zz Original", model.SortKey("Zz Original"))
 	if err := st.UnlockFields(ctx, pid, "title_sort"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.EditItemField(ctx, pid, "title", "Third", user, model.LockOf(false).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "title", "Third", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("unlocked title edit: %v", err)
 	}
 	want("unlocked title edit", "", model.SortKey("Third"))
 	if err := st.EditItemFields(ctx, pid, map[string]string{"title": "Fourth", "title_sort": "Fourth, The"},
-		user, model.LockOf(false).By(nil), false); err != nil {
+		user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("combined edit: %v", err)
 	}
 	want("combined edit", "Fourth, The", model.SortKey("Fourth, The"))
-	if err := st.EditItemField(ctx, pid, "title", "Fourth", user, model.LockOf(false).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "title", "Fourth", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("title set to itself: %v", err)
 	}
 	want("title set to itself", "Fourth, The", model.SortKey("Fourth, The"))
-	if err := st.EditItemField(ctx, pid, "title_sort", "", user, model.LockOf(false).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "title_sort", "", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
 	want("cleared spelling", "", model.SortKey("Fourth"))
 
 	bst, blib := entityFixture(t)
 	b := putBook(t, bst, blib.ID, bookSpec{path: "/lib/b.m4b", essence: "eb", content: "cb", title: "Hobbit", author: "Tolkien"})
-	if err := bst.EditItemField(ctx, b.ItemPID, "title_sort", "Hobbit, The", user, model.LockOf(false).By(nil), false); err != nil {
+	if err := bst.EditItemField(ctx, b.ItemPID, "title_sort", "Hobbit, The", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("book title_sort: %v", err)
 	}
 	if sp, k := itemSortCols(t, bst, b.ItemPID); sp != "Hobbit, The" || k != model.SortKey("Hobbit, The") {
 		t.Errorf("book title_sort/sort_key = (%q, %q), want the spelling", sp, k)
 	}
-	if err := bst.EditItemField(ctx, b.ItemPID, "title", "The Hobbit", user, model.LockOf(false).By(nil), false); err != nil {
+	if err := bst.EditItemField(ctx, b.ItemPID, "title", "The Hobbit", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("book title: %v", err)
 	}
 	if sp, _ := itemSortCols(t, bst, b.ItemPID); sp != "" {
@@ -87,7 +87,7 @@ func TestEditAlbumSortMatrix(t *testing.T) {
 	albumSort := func() string {
 		return scalarStr(t, st, "SELECT album_sort FROM track t JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?", string(pid))
 	}
-	if err := st.EditItemField(ctx, pid, "album_sort", "Uno", user, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "album_sort", "Uno", user, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit album_sort: %v", err)
 	}
 	if got := albumSort(); got != "Uno" {
@@ -96,7 +96,7 @@ func TestEditAlbumSortMatrix(t *testing.T) {
 	if sp, k := entitySpellingOf(t, st, "album", "One"); sp != "Uno" || k != model.SortKey("Uno") {
 		t.Errorf("album spelling/key = %q/%q, want the member's", sp, k)
 	}
-	if err := st.EditItemField(ctx, pid, "album", "Two", user, model.LockOf(false).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "album", "Two", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("album edit over a locked spelling: %v", err)
 	}
 	if got := albumSort(); got != "Uno" {
@@ -105,7 +105,7 @@ func TestEditAlbumSortMatrix(t *testing.T) {
 	if err := st.UnlockFields(ctx, pid, "album_sort"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.EditItemField(ctx, pid, "album", "Three", user, model.LockOf(false).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "album", "Three", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("unlocked album edit: %v", err)
 	}
 	if got := albumSort(); got != "" {
@@ -132,7 +132,7 @@ func TestScanKeepsLockedTitleSpellings(t *testing.T) {
 	st, lib := entityFixture(t)
 	tr := putTrack(t, st, lib.ID, trackSpec{path: "/lib/a.flac", essence: "e1", content: "c1", title: "Song", artist: "A", album: "Al"})
 	if err := st.EditItemFields(ctx, tr.ItemPID, map[string]string{"title_sort": "Curated", "album_sort": "Curated Album"},
-		user, model.LockOf(true).By(nil), false); err != nil {
+		user, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	rescan(st, lib, "c2", "Disk Spelling")
@@ -145,7 +145,7 @@ func TestScanKeepsLockedTitleSpellings(t *testing.T) {
 
 	st2, lib2 := entityFixture(t)
 	tr2 := putTrack(t, st2, lib2.ID, trackSpec{path: "/lib/a.flac", essence: "e1", content: "c1", title: "Song", artist: "A", album: "Al"})
-	if err := st2.EditItemField(ctx, tr2.ItemPID, "title", "Curated Title", user, model.LockOf(true).By(nil), false); err != nil {
+	if err := st2.EditItemField(ctx, tr2.ItemPID, "title", "Curated Title", user, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	rescan(st2, lib2, "c2", "Disk Spelling")
@@ -198,7 +198,7 @@ func TestARescanRederivesAnUnlockedTitleSpelling(t *testing.T) {
 	ctx := context.Background()
 	tr := putTrack(t, st, lib.ID, trackSpec{path: "/lib/a.flac", essence: "e1", content: "c1", title: "Song", artist: "A", album: "Al"})
 	if err := st.EditItemField(ctx, tr.ItemPID, "title_sort", "Edited", model.Attribution{Source: model.SourceUser},
-		model.LockOf(false).By(nil), false); err != nil {
+		model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	putTrack(t, st, lib.ID, trackSpec{path: "/lib/a.flac", essence: "e1", content: "c2", title: "Song", titleSort: "Disk",

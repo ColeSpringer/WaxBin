@@ -70,7 +70,7 @@ func TestFindAlbumsByReleaseID(t *testing.T) {
 	keyed := putTrack(t, st, lib.ID, heldTrack("keyed", "Queen", "Jazz", onRelease(askRelease)))
 	matched := putTrack(t, st, lib.ID, heldTrack("matched", "Queen", "Innuendo"))
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPIDByItem(t, st, matched.ItemPID), map[string]string{"mbid": askOther},
-		userAttr, model.LockOn.By(nil), false); err != nil {
+		userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	byID := func(id string) read.AlbumRef { return read.AlbumRef{ReleaseID: id} }
@@ -104,7 +104,7 @@ func TestFindAlbumsByReleaseGroupID(t *testing.T) {
 			string(albumPIDByItem(t, st, item))))
 	}
 	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group(matched.ItemPID), map[string]string{"mbid": askGroup2},
-		userAttr, model.LockOn.By(nil), false); err != nil {
+		userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	of := func(id string) read.AlbumRef { return read.AlbumRef{ReleaseGroupID: id} }

@@ -53,7 +53,7 @@ func TestReleaseYearFollowsTheItemsYear(t *testing.T) {
 
 	for pid, year := range map[model.PID]string{dated: "2001", book: "2016"} {
 		if err := st.EditItemFields(ctx, pid, map[string]string{"year": year}, model.Attribution{Source: model.SourceUser},
-			model.LockUnchanged.By(nil), false); err != nil {
+			model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("edit year: %v", err)
 		}
 	}
@@ -98,7 +98,7 @@ func TestReleaseYearFollowsTheItemsYear(t *testing.T) {
 
 	albumPID := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE title = 'Al'"))
 	if _, err := st.RenameEntity(ctx, model.MergeAlbum, albumPID, map[string]string{"album": "Renamed"},
-		model.Attribution{}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("rename album: %v", err)
 	}
 	if got := releaseYearOf(t, st, dated); got != 2001 {

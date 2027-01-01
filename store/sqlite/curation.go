@@ -29,9 +29,12 @@ import (
 // fetched the words itself is not reported as having typed them. A caller that read the
 // lyrics, edited the text, and passes the same struct back is therefore stamping the
 // origin it read; clear Source to record a hand edit.
-func (s *Store) SetItemLyrics(ctx context.Context, itemPID model.PID, ly *model.Lyrics, lock model.LockWrite, force bool) error {
+func (s *Store) SetItemLyrics(ctx context.Context, itemPID model.PID, ly *model.Lyrics, lock model.LockWrite, force model.Force) error {
 	const op = "store.SetItemLyrics"
 	if err := checkLockWrite(lock, op); err != nil {
+		return err
+	}
+	if err := checkForce(force, op); err != nil {
 		return err
 	}
 	// Up front, before the write transaction, so a caller error never takes the write
@@ -50,14 +53,12 @@ func (s *Store) SetItemLyrics(ctx context.Context, itemPID model.PID, ly *model.
 		if !curatableFieldForKind(kind, "lyrics") {
 			return waxerr.New(waxerr.CodeInvalid, op, "lyrics are not editable on a "+kind+" item")
 		}
-		if !force {
-			locked, err := fieldLockedTx(ctx, tx, itemID, "lyrics")
-			if err != nil {
-				return err
-			}
-			if locked {
-				return waxerr.New(waxerr.CodeLocked, op, "lyrics are locked (use force to override)")
-			}
+		standing, err := fieldLockTx(ctx, tx, itemID, "lyrics")
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if err := standing.refusal(force, op, "field lyrics"); err != nil {
+			return err
 		}
 		// The curation write is authoritative (preserveLock=false). An unnamed origin
 		// defaults to a user edit; a named one is kept, and putLyricsTx refuses an
@@ -115,9 +116,12 @@ func (s *Store) SetItemLyrics(ctx context.Context, itemPID model.PID, ly *model.
 // longer covers. Legacy shape, single-file books only: a list whose
 // StartMS/EndMS are all zero with any File* offset set is read as file-relative
 // offsets, which mean the same thing there.
-func (s *Store) SetItemChapters(ctx context.Context, itemPID model.PID, chapters []model.Chapter, lock model.LockWrite, force bool) error {
+func (s *Store) SetItemChapters(ctx context.Context, itemPID model.PID, chapters []model.Chapter, lock model.LockWrite, force model.Force) error {
 	const op = "store.SetItemChapters"
 	if err := checkLockWrite(lock, op); err != nil {
+		return err
+	}
+	if err := checkForce(force, op); err != nil {
 		return err
 	}
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
@@ -128,14 +132,12 @@ func (s *Store) SetItemChapters(ctx context.Context, itemPID model.PID, chapters
 		if !curatableFieldForKind(kind, "chapters") {
 			return waxerr.New(waxerr.CodeInvalid, op, "chapters are not editable on a "+kind+" item")
 		}
-		if !force {
-			locked, err := fieldLockedTx(ctx, tx, itemID, "chapters")
-			if err != nil {
-				return err
-			}
-			if locked {
-				return waxerr.New(waxerr.CodeLocked, op, "chapters are locked (use force to override)")
-			}
+		standing, err := fieldLockTx(ctx, tx, itemID, "chapters")
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if err := standing.refusal(force, op, "field chapters"); err != nil {
+			return err
 		}
 		parts, err := bookPartsQ(ctx, tx, itemID)
 		if err != nil {
@@ -326,7 +328,7 @@ func splitBookChapters(ctx context.Context, tx *sql.Tx, itemID int64, parts []bo
 //
 // format is the caller's own name for the picture, used only when the bytes cannot name
 // themselves (see probeArtImage). It is ignored on a clear.
-func (s *Store) SetItemArt(ctx context.Context, itemPID model.PID, role model.ArtRole, raw []byte, format string, attr model.Attribution, lock model.LockWrite, force bool) ([]byte, error) {
+func (s *Store) SetItemArt(ctx context.Context, itemPID model.PID, role model.ArtRole, raw []byte, format string, attr model.Attribution, lock model.LockWrite, force model.Force) ([]byte, error) {
 	const op = "store.SetItemArt"
 	if role == "" {
 		role = model.ArtRoleFront
@@ -335,6 +337,9 @@ func (s *Store) SetItemArt(ctx context.Context, itemPID model.PID, role model.Ar
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "unknown art role: "+string(role))
 	}
 	if err := checkLockWrite(lock, op); err != nil {
+		return nil, err
+	}
+	if err := checkForce(force, op); err != nil {
 		return nil, err
 	}
 	// Up front, not left to the inner write: a clear carries no image for the art_map
@@ -362,14 +367,12 @@ func (s *Store) SetItemArt(ctx context.Context, itemPID model.PID, role model.Ar
 		if !curatableFieldForKind(kind, lockField) {
 			return waxerr.New(waxerr.CodeInvalid, op, "art is not editable on a "+kind+" item")
 		}
-		if !force {
-			locked, err := artRoleLockedTx(ctx, tx, model.ArtTrack, itemID, role)
-			if err != nil {
-				return waxerr.Wrap(waxerr.CodeIO, op, err)
-			}
-			if locked {
-				return waxerr.New(waxerr.CodeLocked, op, artLockedMessage(model.ArtTrack, itemPID, role))
-			}
+		standing, err := artLockTx(ctx, tx, model.ArtTrack, itemID, artRoleLockField(role))
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if err := standing.held().refusal(force, op, artSlotName(model.ArtTrack, itemPID, role)); err != nil {
+			return err
 		}
 		// The track's album borrows its front, so it is watched across the write and
 		// named if what it draws moved.
@@ -471,7 +474,7 @@ func memberFrontClearedTx(ctx context.Context, tx *sql.Tx, itemID int64) error {
 //
 // format carries the same meaning it does on SetItemArt: the caller's own name for a
 // picture the bytes cannot name, ignored on a clear.
-func (s *Store) SetEntityArt(ctx context.Context, entityType model.ArtEntity, entityPID model.PID, role model.ArtRole, raw []byte, format string, attr model.Attribution, lock model.LockWrite, force bool) ([]byte, error) {
+func (s *Store) SetEntityArt(ctx context.Context, entityType model.ArtEntity, entityPID model.PID, role model.ArtRole, raw []byte, format string, attr model.Attribution, lock model.LockWrite, force model.Force) ([]byte, error) {
 	const op = "store.SetEntityArt"
 	if !entityType.Valid() {
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "unknown art entity type: "+string(entityType))
@@ -483,6 +486,9 @@ func (s *Store) SetEntityArt(ctx context.Context, entityType model.ArtEntity, en
 		return nil, waxerr.New(waxerr.CodeInvalid, op, "unknown art role: "+string(role))
 	}
 	if err := checkLockWrite(lock, op); err != nil {
+		return nil, err
+	}
+	if err := checkForce(force, op); err != nil {
 		return nil, err
 	}
 	// See SetItemArt: the clear path has no image to carry the check.
@@ -505,14 +511,12 @@ func (s *Store) SetEntityArt(ctx context.Context, entityType model.ArtEntity, en
 		if err != nil {
 			return err
 		}
-		if !force {
-			locked, err := artRoleLockedTx(ctx, tx, entityType, entityID, role)
-			if err != nil {
-				return waxerr.Wrap(waxerr.CodeIO, op, err)
-			}
-			if locked {
-				return waxerr.New(waxerr.CodeLocked, op, artLockedMessage(entityType, entityPID, role))
-			}
+		standing, err := artLockTx(ctx, tx, entityType, entityID, artRoleLockField(role))
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if err := standing.held().refusal(force, op, artSlotName(entityType, entityPID, role)); err != nil {
+			return err
 		}
 		// The two covers a write-back embeds: a track's own, and an album's in its members.
 		var owe func() error
@@ -1097,16 +1101,15 @@ func artFillBlockedTx(ctx context.Context, q queryer, entityType model.ArtEntity
 	return artRoleLockedTx(ctx, q, entityType, entityID, role)
 }
 
-// artLockedMessage is the refusal a locked art slot gets from both set paths. It names the
-// slot, a non-front role included because its lock is its own: releasing that lock is the
-// fix when the slot was cleared and locked, and force alone would overwrite under a lock
-// the user may still want.
-func artLockedMessage(entityType model.ArtEntity, pid model.PID, role model.ArtRole) string {
-	msg := "art is locked (use force to override): " + string(entityType) + " " + string(pid)
+// artSlotName names an art slot in the refusal its lock gets from both set paths, a non-front role
+// included because its lock is its own: releasing that lock is the fix when the slot was cleared and
+// locked, and force alone would overwrite under a lock the user may still want.
+func artSlotName(entityType model.ArtEntity, pid model.PID, role model.ArtRole) string {
+	name := "the art of " + string(entityType) + " " + string(pid)
 	if artRoleLockField(role) != "art" {
-		msg += ", role " + string(role)
+		name += " in role " + string(role)
 	}
-	return msg
+	return name
 }
 
 // setArtLockTx records one art curation lock in whichever table governs the entity

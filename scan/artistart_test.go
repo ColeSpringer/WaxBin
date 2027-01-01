@@ -610,7 +610,7 @@ func (a *artistTree) credit(t *testing.T, folder, to string) {
 	}
 	for _, f := range st {
 		if err := a.st.EditItemFields(context.Background(), f.ItemPID, map[string]string{"artist": to, "album_artist": to},
-			model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), true); err != nil {
+			model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceAll); err != nil {
 			t.Fatalf("credit %s to %s: %v", folder, to, err)
 		}
 	}
@@ -618,10 +618,11 @@ func (a *artistTree) credit(t *testing.T, folder, to string) {
 
 // TestSongsCreditedToAnotherLeaveThePictureBehind: an artist whose songs are all credited to
 // somebody else, one the catalog has or a new name, takes no picture along: the folder is
-// not that artist's. Credited back, the next scan takes it again.
+// not that artist's. One left without a song, since somebody else has the name, gives it up with the
+// next scan. Credited back, the next scan takes it again.
 func TestSongsCreditedToAnotherLeaveThePictureBehind(t *testing.T) {
 	t.Parallel()
-	for _, to := range []string{"Queen", "Morris Day"} {
+	for to, left := range map[string]int{"Queen": 2, "Morris Day": 0} {
 		t.Run(to, func(t *testing.T) {
 			t.Parallel()
 			a := newArtistTree(t)
@@ -632,7 +633,7 @@ func TestSongsCreditedToAnotherLeaveThePictureBehind(t *testing.T) {
 			a.scan(t, "", 2)
 			a.credit(t, "Prince/1999", to)
 			a.want(t, to, map[model.ArtRole]int{})
-			a.scan(t, "", 0)
+			a.scan(t, "", left)
 			a.want(t, to, map[model.ArtRole]int{})
 			a.credit(t, "Prince/1999", "Prince")
 			a.scan(t, "", 2)
@@ -650,7 +651,7 @@ func TestANameCarriedFromAnotherArtistNamesNoFolder(t *testing.T) {
 	a.picture(t, "Prince/folder.jpg", 20)
 	a.scan(t, "", 1)
 	if _, err := a.st.RenameEntity(context.Background(), model.MergeArtist, a.artist(t, "Prince").PID, map[string]string{"name": "The Artist"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	a.scan(t, "", 0)
@@ -751,7 +752,7 @@ func TestAPictureAPersonChoseStands(t *testing.T) {
 			raw, _ = os.ReadFile(f)
 		}
 		if _, err := a.st.SetEntityArt(ctx, model.ArtArtist, a.artist(t, name).PID, role, raw, "", model.Attribution{Source: model.SourceUser},
-			model.LockOf(lock).By(nil), true); err != nil {
+			model.LockOf(lock).By(nil), model.ForceAll); err != nil {
 			t.Fatalf("set %s's %s: %v", name, role, err)
 		}
 	}

@@ -15,7 +15,7 @@ func newKindCmd(g *globals) *cobra.Command {
 	var (
 		to        string
 		writeBack bool
-		force     bool
+		force     model.Force
 		qf        queryFlags
 		rulePath  string
 		user      string
@@ -85,7 +85,7 @@ func newKindCmd(g *globals) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&to, "to", "", "the kind to change the items to: book or track")
 	f.BoolVar(&writeBack, "write-back", false, "also write the kind into the named items' files")
-	f.BoolVar(&force, "force", false, "change items whose kind is locked")
+	forceVar(cmd, &force, "change items whose kind is locked")
 	f.StringVar(&qf.title, "title", "", "select items whose title matches (substring)")
 	f.StringVar(&qf.artist, "artist", "", "select items whose artist matches (substring)")
 	f.StringVar(&qf.album, "album", "", "select items whose album matches (substring)")

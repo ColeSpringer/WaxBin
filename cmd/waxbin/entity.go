@@ -117,7 +117,7 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 		sets      []string
 		noLock    bool
 		keepLock  bool
-		force     bool
+		force     model.Force
 		writeBack bool
 	)
 	cmd := &cobra.Command{
@@ -244,7 +244,7 @@ func newEntityEditCmd(g *globals) *cobra.Command {
 	f.BoolVar(&noLock, "no-lock", false, "unlock the edited fields (they default to locked)")
 	f.BoolVar(&keepLock, "keep-lock", false, keepLockUsage("the edited fields"))
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")
-	f.BoolVar(&force, "force", false, "override a locked entity field")
+	forceVar(cmd, &force, "override a locked entity field")
 	f.BoolVar(&writeBack, "write-back", false, "also fan the values across the entity's member files' on-disk tags")
 	return cmd
 }
@@ -347,7 +347,7 @@ func newEntityRenameCmd(g *globals) *cobra.Command {
 		sets      []string
 		noLock    bool
 		keepLock  bool
-		force     bool
+		force     model.Force
 		writeBack bool
 	)
 	cmd := &cobra.Command{
@@ -433,7 +433,7 @@ func newEntityRenameCmd(g *globals) *cobra.Command {
 		"unlock the renamed fields and credits on every member (they default to locked)")
 	f.BoolVar(&keepLock, "keep-lock", false, keepLockUsage("the renamed fields and credits"))
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")
-	f.BoolVar(&force, "force", false, "override a locked keying field or credit on a member")
+	forceVar(cmd, &force, "override a locked keying field or credit on a member")
 	f.BoolVar(&writeBack, "write-back", false, "also write the new values into every member file's tags")
 	// No --dry-run. Every interesting answer this command has (whether the entity moves,
 	// merges, or is refused for an uncovered reference) is decided inside the write

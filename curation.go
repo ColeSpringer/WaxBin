@@ -27,7 +27,7 @@ import (
 // sends those back. lock is the
 // instruction for the "lyrics" field's lock and whose it is (model.LockOn.By), and its
 // zero value leaves whatever is stored alone.
-func (l *Library) SetLyrics(ctx context.Context, itemPID model.PID, ly *model.Lyrics, lock model.LockWrite, force bool) error {
+func (l *Library) SetLyrics(ctx context.Context, itemPID model.PID, ly *model.Lyrics, lock model.LockWrite, force model.Force) error {
 	return l.store.SetItemLyrics(ctx, itemPID, ly, lock, force)
 }
 
@@ -39,7 +39,7 @@ func (l *Library) SetLyrics(ctx context.Context, itemPID model.PID, ly *model.Ly
 // audio, or a last chapter ending past the book) moves resume positions and bookmarks
 // with their audio. lock is the instruction for the "chapters" field's lock and whose it
 // is, as on SetLyrics.
-func (l *Library) SetChapters(ctx context.Context, itemPID model.PID, chapters []model.Chapter, lock model.LockWrite, force bool) error {
+func (l *Library) SetChapters(ctx context.Context, itemPID model.PID, chapters []model.Chapter, lock model.LockWrite, force model.Force) error {
 	return l.store.SetItemChapters(ctx, itemPID, chapters, lock, force)
 }
 
@@ -84,9 +84,9 @@ type ArtEditOptions struct {
 	Lock model.LockChange
 	// LockBy is whose lock a LockOn sets, nil for the edit's own.
 	LockBy *model.Attribution
-	// Force overrides a locked front cover for this one write. It skips the lock check
-	// and nothing else: the lock itself still follows Lock.
-	Force bool
+	// Force passes the lock on the slot for this one write, every one or a service's alone. It
+	// skips the lock check and nothing else: the lock itself still follows Lock.
+	Force model.Force
 	// Source is where the image came from (tag|sidecar|user|enrichment|feed|generated).
 	// Empty records a user set, which is what a person at a keyboard is.
 	Source model.ProvenanceSource
@@ -311,8 +311,8 @@ type TagEditOptions struct {
 	Lock model.LockChange
 	// LockBy is whose lock a LockOn sets, nil for the edit's own.
 	LockBy *model.Attribution
-	// Force overrides a locked custom tag.
-	Force bool
+	// Force passes the lock on a custom tag, every one or a service's alone.
+	Force model.Force
 	// Source is where the values came from; empty records a user edit, and a bulk
 	// cleanup records model.SourceNormalize (see EditOptions.Source).
 	Source model.ProvenanceSource

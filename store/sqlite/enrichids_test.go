@@ -305,7 +305,7 @@ func TestAMatchedIDIsOwedAgainWhereAFileLacksIt(t *testing.T) {
 	put("l", "Fearless", "Meddle", "c-l2")
 	put("a", "Dogs", "Meddle", "c-a2")
 	if err := st.EditItemFields(ctx, w.ItemPID, map[string]string{"album": "Meddle"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.MergeEntity(ctx, model.MergeAlbum, albumPID("Meddle"), albumPID("Animals")); err != nil {

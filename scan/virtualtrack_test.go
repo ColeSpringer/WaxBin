@@ -385,7 +385,7 @@ func TestScanKeptRipKeepsAnEditedTrackNumber(t *testing.T) {
 	writeCue(t, cuePath, threeTrackRip("00:00:10"))
 	scanAll(t, sc, lib, false)
 	two := itemsByTrack(t, st)[1]
-	if err := st.EditItemField(ctx, two.PID, "track_no", "7", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, two.PID, "track_no", "7", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit track_no: %v", err)
 	}
 
@@ -461,7 +461,7 @@ func TestScanKeptRipKeepsEachTracksAlbum(t *testing.T) {
 	writeCue(t, cuePath, threeTrackRip("00:00:10"))
 	scanAll(t, sc, lib, false)
 	one := itemsByTrack(t, st)[0]
-	if err := st.EditItemField(ctx, one.PID, "album", "Edited Album", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, one.PID, "album", "Edited Album", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit album: %v", err)
 	}
 
@@ -490,7 +490,7 @@ func TestScanKeptRipKeepsEachTracksSpellings(t *testing.T) {
 	scanAll(t, sc, lib, false)
 	two := itemsByTrack(t, st)[1]
 	for _, e := range [][2]string{{"title", "東京"}, {"title_sort", "Tokyo"}, {"album_sort", "Album, The"}} {
-		if err := st.EditItemField(ctx, two.PID, e[0], e[1], model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		if err := st.EditItemField(ctx, two.PID, e[0], e[1], model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 			t.Fatalf("edit %s: %v", e[0], err)
 		}
 	}

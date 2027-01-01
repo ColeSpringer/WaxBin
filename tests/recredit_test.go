@@ -44,8 +44,8 @@ func someBandMB(t *testing.T) *httptest.Server {
 // channel that uploaded it, an artist that stands, or to a name no artist holds. Either way
 // the artist the download is credited to carries none of Some Band's identity, and a pass
 // after the revert, which finds nobody under the new name, leaves it so. Credited to Some Band
-// again, a renamed artist is that band with its match, and a band that was left to nobody is
-// matched by the next pass.
+// again, it is by that band with its match, which an artist renamed takes back and a band left
+// without a song had all along.
 func TestAReviewRevertLeavesTheMatchBehind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -53,7 +53,7 @@ func TestAReviewRevertLeavesTheMatchBehind(t *testing.T) {
 		name, to string
 		back     []string // Some Band's id once it is credited again, and after a pass
 	}{
-		{"onto the standing channel artist", "The Channel", []string{"", "sb-mbid"}},
+		{"onto the standing channel artist", "The Channel", []string{"sb-mbid"}},
 		{"onto a free name", "My Upload", []string{"sb-mbid"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -103,14 +103,12 @@ func TestAReviewRevertLeavesTheMatchBehind(t *testing.T) {
 					info.Name, info.MBID, info.Aliases, c.to)
 			}
 
-			if err := lib.EditFields(ctx, item, map[string]string{"artist": "Some Band"}, waxbin.EditOptions{Lock: model.LockOn, Force: true, WriteBack: true}); err != nil {
+			if err := lib.EditFields(ctx, item, map[string]string{"artist": "Some Band"}, waxbin.EditOptions{Lock: model.LockOn, Force: model.ForceAll, WriteBack: true}); err != nil {
 				t.Fatalf("credit the band again: %v", err)
 			}
-			if c.to == "My Upload" {
-				rows, err := lib.EntityCuration(ctx, model.MergeArtist, artistPIDByName(t, ctx, db, "Some Band"))
-				if err != nil || len(rows) != 1 || rows[0].Provider != "musicbrainz" {
-					t.Errorf("Some Band's id is told of by %+v (err %v), want the match that gave it", rows, err)
-				}
+			rows, err := lib.EntityCuration(ctx, model.MergeArtist, artistPIDByName(t, ctx, db, "Some Band"))
+			if err != nil || len(rows) != 1 || rows[0].Provider != "musicbrainz" {
+				t.Errorf("Some Band's id is told of by %+v (err %v), want the match that gave it", rows, err)
 			}
 			for _, want := range c.back {
 				if got := artistIDs(t, ctx, db, "Some Band")["Some Band"]; got != want {

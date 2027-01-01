@@ -148,7 +148,7 @@ func TestSetItemKindWritesTheMediaType(t *testing.T) {
 	}
 
 	// The change locked them as books, so changing them back takes force.
-	if _, err := lib.SetItemKind(ctx, pids, model.KindTrack, waxbin.KindOptions{WriteBack: true, Force: true}); err != nil {
+	if _, err := lib.SetItemKind(ctx, pids, model.KindTrack, waxbin.KindOptions{WriteBack: true, Force: model.ForceAll}); err != nil {
 		t.Fatalf("set kind back: %v", err)
 	}
 	for _, path := range []string{mp3, m4a} {
@@ -166,8 +166,44 @@ func TestSetItemKindWritesTheMediaType(t *testing.T) {
 	}
 }
 
+// TestAServiceChangesAKindAndBack: a service changes the kind of an item it locked itself, with a force for
+// services and the lock as its own, and back again. Left to the default the lock is a person's.
+func TestAServiceChangesAKindAndBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib, pid, _, _ := librivoxTrack(t, ctx)
+	service := model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}
+	if err := lib.Lock(ctx, pid, waxbin.LockOptions{By: service}, model.KindLockField); err != nil {
+		t.Fatal(err)
+	}
+	holder := func() string {
+		t.Helper()
+		row := kindRow(t, ctx, lib, pid)
+		if row == nil || !row.Locked {
+			t.Fatalf("kind row = %+v, want it locked", row)
+		}
+		return string(row.LockSource) + "/" + row.LockProvider
+	}
+	for _, c := range []struct {
+		kind model.Kind
+		by   *model.Attribution
+		want string
+	}{{model.KindBook, &service, "enrichment/musicbrainz"}, {model.KindTrack, &service, "enrichment/musicbrainz"}, {model.KindTrack, nil, "user/"}} {
+		if _, err := lib.SetItemKind(ctx, []model.PID{pid}, c.kind, waxbin.KindOptions{Force: model.ForceServices, LockBy: c.by}); err != nil {
+			t.Fatalf("to a %s by %v: %v", c.kind, c.by, err)
+		}
+		if got := holder(); got != c.want {
+			t.Errorf("made a %s by %v: the kind is locked by %s, want %s", c.kind, c.by, got, c.want)
+		}
+	}
+	if _, err := lib.SetItemKind(ctx, []model.PID{pid}, model.KindBook, waxbin.KindOptions{Force: model.ForceAll, LockBy: &model.Attribution{Source: "nobody"}}); !waxerr.Is(err, waxerr.CodeInvalid) {
+		t.Errorf("a lock by nobody known: %v, want it refused", err)
+	}
+}
+
 // TestSetItemKindHonoursAKindLock: an item whose kind is locked is refused without Force
-// and left as it was; with Force it converts and the lock pins the new kind.
+// and left as it was; with Force it converts and the lock pins the new kind. A Force for
+// services' locks passes one a service holds and no person's.
 func TestSetItemKindHonoursAKindLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -179,10 +215,16 @@ func TestSetItemKindHonoursAKindLock(t *testing.T) {
 		waxerr.ReasonOf(err) != waxbin.ReasonKindLocked {
 		t.Fatalf("set kind over a lock = %v (reason %q), want CodeLocked for the kind lock", err, waxerr.ReasonOf(err))
 	}
+	if _, err := lib.SetItemKind(ctx, []model.PID{pid}, model.KindBook, waxbin.KindOptions{Force: model.ForceServices}); waxerr.ReasonOf(err) != waxbin.ReasonKindLocked || !strings.Contains(err.Error(), "does not pass it") {
+		t.Fatalf("set kind over a person's lock with a force for services = %v, want it refused", err)
+	}
 	if v, _ := lib.Get(ctx, pid); v.Kind != model.KindTrack {
 		t.Fatalf("kind after the refusal = %s, want the track left alone", v.Kind)
 	}
-	if _, err := lib.SetItemKind(ctx, []model.PID{pid}, model.KindBook, waxbin.KindOptions{Force: true}); err != nil {
+	if err := lib.Lock(ctx, pid, waxbin.LockOptions{By: model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}}, model.KindLockField); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.SetItemKind(ctx, []model.PID{pid}, model.KindBook, waxbin.KindOptions{Force: model.ForceServices}); err != nil {
 		t.Fatalf("forced set kind: %v", err)
 	}
 	if v, _ := lib.Get(ctx, pid); v.Kind != model.KindBook {
@@ -381,7 +423,7 @@ func TestSetItemKindLocksTheKindTheRuleGives(t *testing.T) {
 	scanLib(t, ctx, lib)
 	pid := itemPIDByTitle(t, ctx, lib, "Persuasion")
 	for _, kind := range []model.Kind{model.KindTrack, model.KindBook} {
-		if _, err := lib.SetItemKind(ctx, []model.PID{pid}, kind, waxbin.KindOptions{Force: true}); err != nil {
+		if _, err := lib.SetItemKind(ctx, []model.PID{pid}, kind, waxbin.KindOptions{Force: model.ForceAll}); err != nil {
 			t.Fatalf("set kind %s: %v", kind, err)
 		}
 		if v, _ := lib.Get(ctx, pid); v.Kind != kind {
@@ -761,7 +803,7 @@ func TestSetItemKindChecksTheSheetOnDisk(t *testing.T) {
 	writeFile(t, cue, []byte("FILE \"emma.mp3\" MP3\n"+
 		"  TRACK 01 AUDIO\n    TITLE \"Volume One\"\n    INDEX 01 00:00:00\n"+
 		"  TRACK 02 AUDIO\n    TITLE \"Volume Two\"\n    INDEX 01 00:00:20\n"))
-	if _, err := lib.SetItemKind(ctx, []model.PID{book}, model.KindTrack, waxbin.KindOptions{Force: true}); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, err := lib.SetItemKind(ctx, []model.PID{book}, model.KindTrack, waxbin.KindOptions{Force: model.ForceAll}); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("set kind beside a new sheet = %v, want CodeInvalid", err)
 	}
 	if st, err := lib.Playback().State(ctx, "", book); err != nil || st.PositionMS != 300 {
@@ -777,7 +819,7 @@ func TestSetItemKindChecksTheSheetOnDisk(t *testing.T) {
 	if err := os.Remove(cue); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lib.SetItemKind(ctx, []model.PID{book}, model.KindTrack, waxbin.KindOptions{Force: true}); err != nil {
+	if _, err := lib.SetItemKind(ctx, []model.PID{book}, model.KindTrack, waxbin.KindOptions{Force: model.ForceAll}); err != nil {
 		t.Fatalf("set kind with the sheet gone: %v", err)
 	}
 	if v, err := lib.Get(ctx, book); err != nil || v.Kind != model.KindTrack {
@@ -968,7 +1010,7 @@ func TestSetItemKindCarriesAnOfflineCopy(t *testing.T) {
 		t.Errorf("copy on the book = %s at %d, want part 2's alternate", role, pos)
 	}
 
-	if _, err := lib.SetItemKind(ctx, []model.PID{pids[0]}, model.KindTrack, waxbin.KindOptions{Force: true}); err != nil {
+	if _, err := lib.SetItemKind(ctx, []model.PID{pids[0]}, model.KindTrack, waxbin.KindOptions{Force: model.ForceAll}); err != nil {
 		t.Fatalf("split: %v", err)
 	}
 	two := itemPIDByTitle(t, ctx, lib, "Chapter 02")
@@ -1083,7 +1125,7 @@ func TestSetItemKindSplitsBesideAOneTrackSheet(t *testing.T) {
 	t.Cleanup(func() { _ = lib.Close() })
 	scanLib(t, ctx, lib)
 	book := itemPIDByTitle(t, ctx, lib, "Emma")
-	if _, err := lib.SetItemKind(ctx, []model.PID{book}, model.KindTrack, waxbin.KindOptions{Force: true}); err != nil {
+	if _, err := lib.SetItemKind(ctx, []model.PID{book}, model.KindTrack, waxbin.KindOptions{Force: model.ForceAll}); err != nil {
 		t.Fatalf("set kind beside a one-track sheet: %v", err)
 	}
 	if v, err := lib.Get(ctx, book); err != nil || v.Kind != model.KindTrack {

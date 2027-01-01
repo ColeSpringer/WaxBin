@@ -77,10 +77,12 @@ type PutScannedTrackInput struct {
 	// preserved and searchable. A key the user has locked ("tag.<KEY>") is kept over the
 	// scanned value when PreserveLocks is set.
 	CustomTags map[string][]string
-	// LockKind pins the item's kind (KindLockField, source user): the caller forced a
+	// LockKind pins the item's kind (KindLockField) as LockKindBy's, a person's where that names
+	// nobody: the caller forced a
 	// kind the library and the file's tags would not give it. A file that joins an item
 	// as a copy locks nothing.
-	LockKind bool
+	LockKind   bool
+	LockKindBy Attribution
 	// KindForced says the caller forced the put's kind, so an item whose kind a lock pins
 	// may still change kind in place. An unforced put over such a lock (one set after the
 	// scan read the item) is refused with CodeConflict, for the next scan to read again.
@@ -194,8 +196,9 @@ type PutScannedBookInput struct {
 	// which Item and Book carry the book's values for; the put settles the file's owed tag
 	// writes against it. Nil for a file read by its own tags.
 	Stated *StatedBook
-	// LockKind and KindForced are PutScannedTrackInput's.
+	// LockKind, LockKindBy and KindForced are PutScannedTrackInput's.
 	LockKind   bool
+	LockKindBy Attribution
 	KindForced bool
 	// DiscUnstated and PlaceUnstated say the file states no disc, or no place on its disc
 	// (no track number and no number in its title or name), so a part the catalog already
@@ -337,11 +340,12 @@ type ScanItemResult struct {
 }
 
 // KindTarget is what a kind change reads of an item: its kind, whether a kind lock pins
-// it, and its files with their edges.
+// it and whose, and its files with their edges.
 type KindTarget struct {
 	ItemPID    PID
 	Kind       Kind
 	KindLocked bool
+	LockedBy   Attribution
 	Files      []KindTargetFile
 }
 

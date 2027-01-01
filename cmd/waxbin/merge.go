@@ -16,7 +16,8 @@ func newMergeCmd(g *globals) *cobra.Command {
 		Long: "Collapses one or more loser entities onto the survivor, re-pointing their " +
 			"tracks, albums, books, genre links, and contributor credits (so play state and " +
 			"provenance ride along), unioning MBID/enrichment state, recomputing rollups, " +
-			"and deleting the losers. The survivor keeps its public id, and each loser's key " +
+			"and deleting the losers. A value or picture you locked on a loser replaces the survivor's, unless you locked that one as well. " +
+			"The survivor keeps its public id, and each loser's key " +
 			"folds into it, so a file still spelled the loser's way resolves to the survivor " +
 			"when it is read again (`entity folds` lists the keys with the spelling each was " +
 			"read from, `entity unfold` forgets one, and `entity unfold --re-resolve` also " +

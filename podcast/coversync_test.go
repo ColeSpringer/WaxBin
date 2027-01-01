@@ -229,7 +229,7 @@ func TestSyncSkipsFetchWhileCoverLocked(t *testing.T) {
 
 	// A user cover, locked. Nothing about the feed changes from here on.
 	user := testPNGBytes(t, 8, 8)
-	if _, err := f.store.SetEntityArt(ctx, model.ArtPodcast, pid, model.ArtRoleFront, user, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true); err != nil {
+	if _, err := f.store.SetEntityArt(ctx, model.ArtPodcast, pid, model.ArtRoleFront, user, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("set user cover: %v", err)
 	}
 	locked := f.coverHash(t, pid)
@@ -276,7 +276,7 @@ func TestSyncRefillsClearedCover(t *testing.T) {
 	}
 
 	// Cleared without a lock, so nothing but the compare decides what happens next.
-	if _, err := f.store.SetEntityArt(ctx, model.ArtPodcast, pid, model.ArtRoleFront, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), true); err != nil {
+	if _, err := f.store.SetEntityArt(ctx, model.ArtPodcast, pid, model.ArtRoleFront, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("clear cover: %v", err)
 	}
 	if f.coverHash(t, pid) != "" {
@@ -343,7 +343,7 @@ func TestReAddSkipsFetchWhileCoverLocked(t *testing.T) {
 	}
 
 	user := testPNGBytes(t, 8, 8)
-	if _, err := f.store.SetEntityArt(ctx, model.ArtPodcast, pid, model.ArtRoleFront, user, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true); err != nil {
+	if _, err := f.store.SetEntityArt(ctx, model.ArtPodcast, pid, model.ArtRoleFront, user, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("set user cover: %v", err)
 	}
 	locked := f.coverHash(t, pid)
@@ -369,7 +369,7 @@ func TestReAddUnderANewGUIDSkipsFetchWhileCoverLocked(t *testing.T) {
 	f := newCoverFixture(t)
 	pid := f.subscribe(t)
 	user := testPNGBytes(t, 8, 8)
-	if _, err := f.store.SetEntityArt(ctx, model.ArtPodcast, pid, model.ArtRoleFront, user, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true); err != nil {
+	if _, err := f.store.SetEntityArt(ctx, model.ArtPodcast, pid, model.ArtRoleFront, user, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("set user cover: %v", err)
 	}
 
@@ -505,7 +505,7 @@ func TestSyncBoundsAnOversizedChannelImage(t *testing.T) {
 func (f *coverFixture) userCover(t *testing.T, pid model.PID, lock bool) string {
 	t.Helper()
 	if _, err := f.store.SetEntityArt(context.Background(), model.ArtPodcast, pid, model.ArtRoleFront, testPNGBytes(t, 8, 8), "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(lock).By(nil), true); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(lock).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("set a cover: %v", err)
 	}
 	return f.coverHash(t, pid)
@@ -515,7 +515,7 @@ func (f *coverFixture) userCover(t *testing.T, pid model.PID, lock bool) string 
 func (f *coverFixture) clearCover(t *testing.T, pid model.PID) {
 	t.Helper()
 	if _, err := f.store.SetEntityArt(context.Background(), model.ArtPodcast, pid, model.ArtRoleFront, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), true); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("clear the cover: %v", err)
 	}
 }
@@ -774,7 +774,7 @@ func TestTheFeedsOwnPictureSetByHandIsFetchedOnce(t *testing.T) {
 			f.publish("/art/1.png", etag)
 			pid := f.subscribe(t)
 			fromFeed := f.coverHash(t, pid)
-			if _, err := f.store.SetEntityArt(ctx, model.ArtPodcast, pid, model.ArtRoleFront, f.body, "", model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), true); err != nil {
+			if _, err := f.store.SetEntityArt(ctx, model.ArtPodcast, pid, model.ArtRoleFront, f.body, "", model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceAll); err != nil {
 				t.Fatal(err)
 			}
 			f.sync(t, pid, "the first sync", 2)

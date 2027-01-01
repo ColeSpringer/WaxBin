@@ -110,7 +110,7 @@ func TestLyricsPrintWhatLyricsSetReads(t *testing.T) {
 	db, root, p := playlistCLIFixture(t)
 	lib := openCLILib(t, ctx, db, root, false)
 	sent := []model.SyncedLine{{TimeMS: 0, Text: "first"}, {TimeMS: 61500, Text: "two\nlines"}, {TimeMS: 3723004, Text: "past an hour"}}
-	if err := lib.SetLyrics(ctx, p["One"], &model.Lyrics{Synced: sent}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := lib.SetLyrics(ctx, p["One"], &model.Lyrics{Synced: sent}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if err := lib.Close(); err != nil {
@@ -133,7 +133,7 @@ func TestLyricsPrintWhatLyricsSetReads(t *testing.T) {
 	// as a line the next set reads as timed, not as text to keep whole.
 	lib = openCLILib(t, ctx, db, root, false)
 	far := []model.SyncedLine{{TimeMS: 126000000000, Text: "past the ceiling"}}
-	if err := lib.SetLyrics(ctx, p["One"], &model.Lyrics{Synced: far}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := lib.SetLyrics(ctx, p["One"], &model.Lyrics{Synced: far}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if err := lib.Close(); err != nil {

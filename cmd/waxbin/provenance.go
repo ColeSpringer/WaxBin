@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/colespringer/waxbin"
@@ -180,6 +181,32 @@ func (h *lockHolder) options(op string) (waxbin.LockOptions, error) {
 func keepLockUsage(what string) string {
 	return "leave the stored lock on " + what + " as it is, neither locking nor unlocking" +
 		" (a locked one still needs --force to write through)"
+}
+
+// forceVar binds --force to the locks a curation write passes. Alone it passes every one, as
+// --force=all does, and --force=services those a service holds, so that what a person locked stays.
+func forceVar(cmd *cobra.Command, force *model.Force, usage string) {
+	cmd.Flags().Var((*forceFlag)(force), "force", usage+" (--force=services, with the equals sign, leaves what a person locked)")
+	cmd.Flags().Lookup("force").NoOptDefVal = string(model.ForceAll)
+}
+
+type forceFlag model.Force
+
+func (f *forceFlag) String() string { return string(*f) }
+func (f *forceFlag) Type() string   { return "locks" }
+
+func (f *forceFlag) Set(s string) error {
+	switch force := model.Force(s); {
+	case s == "true":
+		*f = forceFlag(model.ForceAll)
+	case s == "false":
+		*f = ""
+	case s != "" && force.Valid():
+		*f = forceFlag(force)
+	default:
+		return errors.New("want all or services")
+	}
+	return nil
 }
 
 // lockChange maps the two lock flags onto the store's three-state instruction. Neither

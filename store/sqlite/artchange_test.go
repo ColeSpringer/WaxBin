@@ -96,11 +96,11 @@ func TestAnAlbumIsNamedWhenTheCoverItBorrowsMoves(t *testing.T) {
 	names("the borrowed cover goes and the album falls to the next track's", true)
 
 	user := model.Attribution{Source: model.SourceUser}
-	if _, err := st.SetItemArt(ctx, one, model.ArtRoleFront, first.Data, "", user, model.LockOf(false).By(nil), false); err != nil {
+	if _, err := st.SetItemArt(ctx, one, model.ArtRoleFront, first.Data, "", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	names("a cover is set on the first track by hand", true)
-	if _, err := st.SetEntityArt(ctx, model.ArtTrack, one, model.ArtRoleFront, nil, "", user, model.LockOf(false).By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtTrack, one, model.ArtRoleFront, nil, "", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	names("it is cleared through the entity surface", true)
@@ -117,7 +117,7 @@ func TestAnAlbumIsNamedWhenTheCoverItBorrowsMoves(t *testing.T) {
 	names("the track it borrowed from moves to another album", true)
 
 	// An album holding a cover of its own draws that, whatever its tracks do.
-	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, pidWhere(t, st, "album", "title", "Al"), model.ArtRoleFront, first.Data, "", user, model.LockOf(false).By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, pidWhere(t, st, "album", "title", "Al"), model.ArtRoleFront, first.Data, "", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	log.since()
@@ -147,7 +147,7 @@ func TestCardsThatInheritACoverAreNamedWithIt(t *testing.T) {
 		if img != nil {
 			data = img.Data
 		}
-		if _, err := st.SetEntityArt(ctx, typ, p, model.ArtRoleFront, data, "", user, model.LockOf(false).By(nil), false); err != nil {
+		if _, err := st.SetEntityArt(ctx, typ, p, model.ArtRoleFront, data, "", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 			t.Fatalf("set %s: %v", typ, err)
 		}
 	}

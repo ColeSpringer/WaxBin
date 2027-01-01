@@ -448,9 +448,10 @@ func TestMergeArtInheritsPerRole(t *testing.T) {
 // TestMergeCarriesRoleArtLocks: an art.<role> lock travels the way the plain "art"
 // lock does, on the row move alone rather than through the locked-wins union the other
 // curation fields take. A role the survivor does not curate inherits the loser's lock
-// beside the image repointArtMap moved into the same empty slot; a role the survivor
-// does curate keeps its own answer, where the union would have promoted it to locked
-// over a picture the loser never protected.
+// beside the image repointArtMap moved into the same empty slot. A role both fill keeps
+// the survivor's answer, where the union would have promoted it to locked over a picture the
+// loser never protected, unless a person locked the loser's picture and not the survivor's:
+// then that one is in its place, lock and all.
 func TestMergeCarriesRoleArtLocks(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
@@ -460,30 +461,32 @@ func TestMergeCarriesRoleArtLocks(t *testing.T) {
 	survivor, loser := entityPID(t, st, "artist", "The Beatles"), entityPID(t, st, "artist", "Beatles")
 	sID, lID := artistID(t, st, "The Beatles"), artistID(t, st, "Beatles")
 
-	// The survivor fills disc and curates it unlocked; the loser fills back and disc
-	// and locks both roles.
+	// The survivor fills disc and curates it unlocked, and booklet; the loser fills back, disc
+	// and booklet. A person locked the first two of those and a service the last.
 	seedArtRole(t, st, "hashSurvDisc", "artist", sID, "disc")
 	seedRoleLock(t, st, "artist", sID, "art.disc", false)
 	seedArtRole(t, st, "hashLoseBack", "artist", lID, "back")
 	seedArtRole(t, st, "hashLoseDisc", "artist", lID, "disc")
 	seedRoleLock(t, st, "artist", lID, "art.back", true)
 	seedRoleLock(t, st, "artist", lID, "art.disc", true)
+	seedArtRole(t, st, "hashSurvBooklet", "artist", sID, "booklet")
+	seedArtRole(t, st, "hashLoseBooklet", "artist", lID, "booklet")
+	if _, err := st.SetArtLock(ctx, model.ArtArtist, loser, model.ArtRoleBooklet, true, serviceAttr); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := st.MergeEntity(ctx, model.MergeArtist, survivor, loser); err != nil {
 		t.Fatalf("merge: %v", err)
 	}
-	if got := artHashes(t, st, "artist", sID); len(got) != 2 || got[0] != "hashLoseBack" || got[1] != "hashSurvDisc" {
-		t.Errorf("survivor art = %v, want the inherited back plus its own disc", got)
+	if got := artHashes(t, st, "artist", sID); !slices.Equal(got, []string{"hashLoseBack", "hashLoseDisc", "hashSurvBooklet"}) {
+		t.Errorf("survivor art = %v, want the back and the disc a person locked, and its own booklet", got)
 	}
 	// The back lock came across into the slot the back image landed in.
 	if !roleLocked(t, st, "artist", sID, "art.back") {
 		t.Error("the loser's art.back lock did not reach the survivor")
 	}
-	// The disc lock did not, because the survivor curates that role itself. Without
-	// the art.% exclusion the union would have promoted this row to locked, pinning
-	// the survivor's own disc image under a lock the loser put on a different one.
-	if roleLocked(t, st, "artist", sID, "art.disc") {
-		t.Error("the loser's art.disc lock was unioned onto the survivor's own disc curation")
+	if !roleLocked(t, st, "artist", sID, "art.disc") {
+		t.Error("the person's art.disc lock did not come with the picture it is on")
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_curation WHERE entity_type='artist' AND entity_id=?", lID); n != 0 {
 		t.Errorf("%d curation rows outlived the loser, want 0", n)
@@ -1009,7 +1012,7 @@ func TestAMergeKeepsASpellingTheLoserKept(t *testing.T) {
 		t.Fatalf("merge Alpha: %v", err)
 	}
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, beta, map[string]string{"mbid": ""},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear Beta's id: %v", err)
 	}
 	if got := artistAliasNames(t, st, betaID); !slices.Equal(got, []string{"Alfa", "Alpha"}) {
@@ -1021,7 +1024,8 @@ func TestAMergeKeepsASpellingTheLoserKept(t *testing.T) {
 // TestAnAlbumMergeCarriesTheValuesItsRowsDescribe: the row saying who set a label moves with
 // the merge, so the label it names has to come too, onto an album that has none or one its
 // files gave. The survivor's own files never held it, so they owe it as the edit's own
-// members did. A value the survivor's owner set or locked away stays.
+// members did. A value the survivor's owner set or locked away stays, but for one a person set
+// without a lock where a person locked the loser's.
 func TestAnAlbumMergeCarriesTheValuesItsRowsDescribe(t *testing.T) {
 	t.Parallel()
 	type side struct {
@@ -1060,8 +1064,10 @@ func TestAnAlbumMergeCarriesTheValuesItsRowsDescribe(t *testing.T) {
 			label: "Harvest", source: "enrichment", owed: true, due: true},
 		{name: "a hand-set label onto an enriched one", survivor: side{found: "Capitol"}, loser: side{set: v("Harvest"), attr: userAttr, lock: model.LockOn},
 			label: "Harvest", source: "user", locked: true, owed: true},
-		{name: "two hand-set labels", survivor: side{set: v("Harvest"), attr: userAttr}, loser: side{set: v("Capitol"), attr: userAttr, lock: model.LockOn},
-			label: "Harvest", source: "user", locked: true, owed: true},
+		{name: "two hand-set labels", survivor: side{set: v("Harvest"), attr: userAttr}, loser: side{set: v("Capitol"), attr: userAttr},
+			label: "Harvest", source: "user", owed: true},
+		{name: "a hand-locked label onto a hand-set one", survivor: side{set: v("Harvest"), attr: userAttr}, loser: side{set: v("Capitol"), attr: userAttr, lock: model.LockOn},
+			label: "Capitol", source: "user", locked: true, owed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -1076,7 +1082,7 @@ func TestAnAlbumMergeCarriesTheValuesItsRowsDescribe(t *testing.T) {
 					findLabel(t, st, album, s.found)
 				}
 				if s.set != nil {
-					if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"label": *s.set}, s.attr, s.lock.By(nil), false); err != nil {
+					if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"label": *s.set}, s.attr, s.lock.By(nil), model.ForceNone); err != nil {
 						t.Fatalf("set the label: %v", err)
 					}
 				}
@@ -1141,7 +1147,7 @@ func TestAnAlbumMergeCarriesEveryEditionValue(t *testing.T) {
 		albums, files = append(albums, albumPIDByItem(t, st, res.ItemPID)), append(files, res.FilePID)
 	}
 	set := map[string]string{"barcode": "0123456789012", "catalog_number": "SHVL 815", "country": "GB", "media": "CD", "sort": "Animals, The"}
-	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albums[1], set, userAttr, model.LockOn.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albums[1], set, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.wdb().ExecContext(ctx, `INSERT INTO entity_enrichment(entity_type, entity_id, provider, matched, mbid, enriched_at)

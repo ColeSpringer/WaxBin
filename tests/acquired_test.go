@@ -546,7 +546,7 @@ func TestAcquisitionWriteBackRefusesAnEpisode(t *testing.T) {
 	}
 
 	err = lib.SetAcquisition(ctx, res.EpisodePID, model.AcquisitionInput{SourceType: model.SourceManual},
-		waxbin.AcquisitionEditOptions{Force: true, WriteBack: true})
+		waxbin.AcquisitionEditOptions{Force: model.ForceAll, WriteBack: true})
 	var wbErr *waxbin.WriteBackError
 	if !errors.As(err, &wbErr) {
 		t.Fatalf("episode write-back = %v, want a *WriteBackError", err)

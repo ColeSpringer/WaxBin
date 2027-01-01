@@ -153,7 +153,7 @@ func TestAnAlbumWithAReadOnlyCopyHoldsItsID(t *testing.T) {
 
 	set := func() error {
 		_, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": idsAlbum},
-			waxbin.EntityEditOptions{Lock: model.LockOn, WriteBack: true, Force: true})
+			waxbin.EntityEditOptions{Lock: model.LockOn, WriteBack: true, Force: model.ForceAll})
 		return err
 	}
 	err := set()
@@ -231,7 +231,7 @@ func TestACorrectedIDWrittenBackKeepsAnIDKeyedAlbum(t *testing.T) {
 			pid = group
 		}
 		clear := opts
-		clear.Force = true
+		clear.Force = model.ForceAll
 		if _, err := lib.EditEntity(ctx, et, pid, map[string]string{"mbid": ""}, clear); err != nil {
 			t.Fatalf("clear the %s id: %v", et, err)
 		}
@@ -283,7 +283,7 @@ func TestARecordingIDWrittenBackKeepsTheItem(t *testing.T) {
 	if err := lib.SetItemArt(ctx, pid, model.ArtRoleFront, coverPNG(t), waxbin.ArtEditOptions{Lock: model.LockOff}); err != nil {
 		t.Fatal(err)
 	}
-	if err := lib.SetLyrics(ctx, pid, &model.Lyrics{Unsynced: "la la"}, model.LockOn.By(nil), false); err != nil {
+	if err := lib.SetLyrics(ctx, pid, &model.Lyrics{Unsynced: "la la"}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := lib.Playback().SetStar(ctx, "", pid, true, nil); err != nil {
@@ -306,7 +306,7 @@ func TestARecordingIDWrittenBackKeepsTheItem(t *testing.T) {
 	if got := stray("one", r1, 101); got == pid {
 		t.Error("a file naming the id the item gave up landed on it")
 	}
-	if err := lib.EditFields(ctx, pid, map[string]string{"mbid": ""}, waxbin.EditOptions{Lock: model.LockOn, WriteBack: true, Force: true}); err != nil {
+	if err := lib.EditFields(ctx, pid, map[string]string{"mbid": ""}, waxbin.EditOptions{Lock: model.LockOn, WriteBack: true, Force: model.ForceAll}); err != nil {
 		t.Fatalf("clear the id: %v", err)
 	}
 	if fm, err := meta.NewReader().Read(ctx, song); err != nil || fm.Tags.MBID != "" {

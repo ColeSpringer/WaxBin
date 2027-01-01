@@ -51,9 +51,9 @@ func TestALockSaysWhoSetIt(t *testing.T) {
 			edit := func(v string, attr model.Attribution, lock model.LockWrite) func() error {
 				return func() error {
 					if on == "item" {
-						return st.EditItemField(ctx, res.ItemPID, "comment", v, attr, lock, true)
+						return st.EditItemField(ctx, res.ItemPID, "comment", v, attr, lock, model.ForceAll)
 					}
-					_, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"label": v}, attr, lock, true)
+					_, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"label": v}, attr, lock, model.ForceAll)
 					return err
 				}
 			}
@@ -125,10 +125,10 @@ func TestALockNamesSomebodyItCan(t *testing.T) {
 		{Source: model.SourceEnrichment}, {Source: model.SourceUser, Provider: "musicbrainz"}, {Source: "nobody"},
 		{Source: model.SourceEnrichment, Provider: "musicbrainz", SourceURL: "https://example.org"},
 	} {
-		_, editErr := st.EditEntityFields(ctx, model.MergeArtist, artist, map[string]string{"sort": "A"}, userAttr, model.LockOn.By(&by), false)
+		_, editErr := st.EditEntityFields(ctx, model.MergeArtist, artist, map[string]string{"sort": "A"}, userAttr, model.LockOn.By(&by), model.ForceNone)
 		_, artErr := st.SetArtLock(ctx, model.ArtArtist, artist, model.ArtRoleFront, true, by)
 		for what, err := range map[string]error{
-			"an edit":        st.EditItemField(ctx, res.ItemPID, "title", "T", userAttr, model.LockOn.By(&by), false),
+			"an edit":        st.EditItemField(ctx, res.ItemPID, "title", "T", userAttr, model.LockOn.By(&by), model.ForceNone),
 			"a lock":         st.LockFields(ctx, res.ItemPID, by, "title"),
 			"an entity edit": editErr,
 			"an entity lock": st.LockEntityFields(ctx, model.MergeArtist, artist, by, "sort"),
@@ -195,9 +195,9 @@ func TestALockMovesWithItsRecord(t *testing.T) {
 	edit := func(f, name string, attr model.Attribution, lock model.LockChange) step {
 		return func(st *Store, item model.PID) error {
 			if f == field {
-				return st.EditItemField(ctx, item, field, name, attr, lock.By(nil), true)
+				return st.EditItemField(ctx, item, field, name, attr, lock.By(nil), model.ForceAll)
 			}
-			_, _, err := st.SetItemCredits(ctx, item, model.RoleArtist, []string{name}, attr, lock.By(nil), true, false)
+			_, _, err := st.SetItemCredits(ctx, item, model.RoleArtist, []string{name}, attr, lock.By(nil), model.ForceAll, false)
 			return err
 		}
 	}
@@ -306,10 +306,10 @@ func TestAPicturesLockSaysWhoSetIt(t *testing.T) {
 		}
 		want("locked by another", model.ArtRoleFront, "tag, locked by enrichment/musicbrainz")
 		caa := model.Attribution{Source: model.SourceEnrichment, Provider: "coverartarchive", SourceURL: "https://example.org/front"}
-		_, err = st.SetEntityArt(ctx, e.et, e.pid, model.ArtRoleFront, tinyPNG(t), "", caa, model.LockOn.By(nil), true)
+		_, err = st.SetEntityArt(ctx, e.et, e.pid, model.ArtRoleFront, tinyPNG(t), "", caa, model.LockOn.By(nil), model.ForceAll)
 		must(err)
 		want("a fetched cover", model.ArtRoleFront, "enrichment/coverartarchive, locked by enrichment/coverartarchive")
-		_, err = st.SetEntityArt(ctx, e.et, e.pid, model.ArtRoleBack, tinyPNG(t), "", caa, model.LockUnchanged.By(nil), true)
+		_, err = st.SetEntityArt(ctx, e.et, e.pid, model.ArtRoleBack, tinyPNG(t), "", caa, model.LockUnchanged.By(nil), model.ForceAll)
 		must(err)
 		want("a back cover under the whole lock", model.ArtRoleBack, "enrichment/coverartarchive, locked by enrichment/coverartarchive")
 		_, err = st.SetArtLock(ctx, e.et, e.pid, model.ArtRoleBack, true, model.Attribution{})
@@ -324,7 +324,7 @@ func TestAPicturesLockSaysWhoSetIt(t *testing.T) {
 	if got := fieldRow(t, st, item, "art"); got != " by enrichment/coverartarchive, locked by user" {
 		t.Errorf("the item's art is %q", got)
 	}
-	must(st.SetItemLyrics(ctx, item, &model.Lyrics{Unsynced: "la", Source: model.SourceEnrichment, Provider: "lrclib"}, model.LockOn.By(nil), false))
+	must(st.SetItemLyrics(ctx, item, &model.Lyrics{Unsynced: "la", Source: model.SourceEnrichment, Provider: "lrclib"}, model.LockOn.By(nil), model.ForceNone))
 	if got := fieldRow(t, st, item, "lyrics"); got != " by enrichment/lrclib, locked by enrichment/lrclib" {
 		t.Errorf("the lyrics are %q", got)
 	}
@@ -332,13 +332,13 @@ func TestAPicturesLockSaysWhoSetIt(t *testing.T) {
 	if got := fieldRow(t, st, item, "lyrics"); got != " by enrichment/lrclib, locked by user" {
 		t.Errorf("the lyrics, locked by hand, are %q", got)
 	}
-	must(st.SetAcquisition(ctx, item, model.AcquisitionInput{SourceType: model.SourceManual}, model.LockOn.By(&serviceAttr), false))
+	must(st.SetAcquisition(ctx, item, model.AcquisitionInput{SourceType: model.SourceManual}, model.LockOn.By(&serviceAttr), model.ForceNone))
 	if got := fieldRow(t, st, item, "acquisition"); got != " by user, locked by enrichment/musicbrainz" {
 		t.Errorf("the acquisition is %q", got)
 	}
 	// A clear repeated is done already, and its lock is still the last one asked for.
 	for _, by := range []*model.Attribution{&serviceAttr, nil} {
-		must(st.ClearAcquisition(ctx, item, model.LockOn.By(by), by != nil))
+		must(st.ClearAcquisition(ctx, item, model.LockOn.By(by), model.ForceOf(by != nil)))
 	}
 	if got := fieldRow(t, st, item, "acquisition"); got != " by user, locked by user" {
 		t.Errorf("the acquisition cleared twice is %q", got)
@@ -430,11 +430,144 @@ func TestALockedEntityFieldKeepsItsValue(t *testing.T) {
 	if got := scalarStr(t, st, "SELECT COALESCE((SELECT mbid FROM artist WHERE name = 'Alpha'), '') || '|' || (SELECT type FROM release_group)"); got != "|album" {
 		t.Errorf("the id and the type = %q, want none and album", got)
 	}
-	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"type": "ep"}, userAttr, model.LockUnchanged.By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"type": "ep"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Errorf("an unforced edit: err = %v, want locked", err)
 	}
 	if got := scalarStr(t, st, "SELECT sort_key FROM artist WHERE name = 'Alpha'"); got != model.SortKey("Alpha") {
 		t.Errorf("sort key = %q, want the name's", got)
 	}
 	assertVerifyClean(t, st)
+}
+
+// TestAPersonsLockedCoverSurvivesAMerge: an album's cover is one a person set and locked, and another
+// album of the release has one a service fetched or locked. Merged, the album left shows the person's,
+// locked by them, whichever side it was on, unless a person locked the other as well.
+func TestAPersonsLockedCoverSurvivesAMerge(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, c := range []struct {
+		name     string
+		survivor model.Attribution
+		lock     model.LockChange
+		want     string // whose cover is shown
+	}{
+		{"over a fetched one", serviceAttr, model.LockUnchanged, "loser"},
+		{"over one a service locked", serviceAttr, model.LockOn, "loser"},
+		{"over one a person left unlocked", userAttr, model.LockUnchanged, "loser"},
+		{"not over one a person locked", userAttr, model.LockOn, "survivor"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st, lib := entityFixture(t)
+			cover := func(n string, size int, attr model.Attribution, lock model.LockWrite) (model.PID, string) {
+				album := albumPIDByItem(t, st, putTrack(t, st, lib.ID, xTrack("Alfa", "One "+n, n)).ItemPID)
+				if _, err := st.SetEntityArt(ctx, model.ArtAlbum, album, model.ArtRoleFront, testPNG(t, size, size).Data, "", attr, lock, model.ForceNone); err != nil {
+					t.Fatal(err)
+				}
+				return album, scalarStr(t, st, "SELECT source_hash FROM art_map WHERE entity_type = 'album' AND entity_id = (SELECT id FROM album WHERE pid = ?)", string(album))
+			}
+			survivor, its := cover("1", 8, c.survivor, c.lock.By(&c.survivor))
+			loser, persons := cover("2", 9, userAttr, model.LockOn.By(nil))
+			if _, err := st.MergeEntity(ctx, model.MergeAlbum, survivor, loser); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"loser": persons, "survivor": its}[c.want]
+			if got := scalarStr(t, st, "SELECT GROUP_CONCAT(source_hash) FROM art_map WHERE entity_type = 'album'"); got != want {
+				t.Errorf("the cover is %s, want the %s's, %s", got, c.want, want)
+			}
+			if got := scalarStr(t, st, "SELECT lock_source FROM entity_curation WHERE entity_type = 'album' AND field = 'art'"); got != string(model.SourceUser) {
+				t.Errorf("the cover is locked by %q, want a person", got)
+			}
+			assertVerifyClean(t, st)
+		})
+	}
+}
+
+// TestSongsJoiningAnAlbumLeaveItsCover: an edit gives the songs of an album the names of another. That one
+// keeps its cover and its values, though a person locked those of the album the songs were on, and no
+// value of its own comes under that lock.
+func TestSongsJoiningAnAlbumLeaveItsCover(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	var albums, items []model.PID
+	for i, title := range []string{"One", "Two"} {
+		s := xTrack("Alfa", title, "1")
+		s.path = "/lib/shared/" + title + ".flac"
+		items = append(items, putTrack(t, st, lib.ID, s).ItemPID)
+		albums = append(albums, albumPIDByItem(t, st, items[i]))
+		attr, lock := serviceAttr, model.LockUnchanged
+		if title == "Two" {
+			attr, lock = userAttr, model.LockOn
+		}
+		if _, err := st.SetEntityArt(ctx, model.ArtAlbum, albums[i], model.ArtRoleFront, testPNG(t, 8+i, 8).Data, "", attr, lock.By(nil), model.ForceNone); err != nil {
+			t.Fatal(err)
+		}
+		editEntity(t, st, model.MergeAlbum, albums[i], "label", "Label "+title, attr, lock.By(nil))
+		editEntity(t, st, model.MergeAlbum, albums[i], "country", map[string]string{"Two": "GB"}[title], attr, model.LockOn.By(nil))
+	}
+	const q = `SELECT COALESCE((SELECT source_hash FROM art_map WHERE entity_type = 'album' AND entity_id = al.id), '-') || ' ' || COALESCE(al.label, '-') || ' ' || COALESCE(al.country, '-') ||
+		COALESCE((SELECT GROUP_CONCAT(', ' || field || ' locked ' || locked || ' by ' || COALESCE(lock_source, '-'), '') FROM (SELECT * FROM entity_curation WHERE entity_type = 'album' AND entity_id = al.id ORDER BY field)), '') FROM album al WHERE al.pid = ?`
+	was := scalarStr(t, st, q, string(albums[0]))
+	if err := st.EditItemField(ctx, items[1], "album", "One", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
+		t.Fatal(err)
+	}
+	if got := albumPIDByItem(t, st, items[1]); got != albums[0] {
+		t.Fatalf("the song is on %s, want %s", got, albums[0])
+	}
+	if got := scalarStr(t, st, q, string(albums[0])); got != was {
+		t.Errorf("the album has %q, want %q as it was", got, was)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestAClearedAcquisitionStaysAPersonsToUnlock: a person cleared an item's acquisition, which locks it. A
+// service clearing it again changes nothing, and the lock is still the person's unless the force passes it.
+func TestAClearedAcquisitionStaysAPersonsToUnlock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	item := putTrack(t, st, lib.ID, xTrack("Alfa", "One", "1")).ItemPID
+	if err := st.ClearAcquisition(ctx, item, model.LockOn.By(nil), model.ForceNone); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		force model.Force
+		want  string
+	}{{model.ForceNone, "user"}, {model.ForceServices, "user"}, {model.ForceAll, "enrichment/musicbrainz"}} {
+		if err := st.ClearAcquisition(ctx, item, model.LockOn.By(&serviceAttr), c.force); err != nil {
+			t.Errorf("force %q: %v, want a clear that is done already", c.force, err)
+		}
+		if got := fieldRow(t, st, item, "acquisition"); got != " by user, locked by "+c.want {
+			t.Errorf("force %q: the acquisition is %q, want it locked by %s", c.force, got, c.want)
+		}
+	}
+}
+
+// TestALockGoesWithItsPicture: two artists with a front are merged, and a service locked the one that goes.
+// The picture that stays is not under that lock. A lock on no picture keeps the slot of the artist left.
+func TestALockGoesWithItsPicture(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, both := range []bool{true, false} {
+		st, lib := entityFixture(t)
+		putTrack(t, st, lib.ID, xTrack("Alpha", "One", "1"))
+		putTrack(t, st, lib.ID, xTrack("Alfa", "Two", "2"))
+		survivor, loser := entityPID(t, st, "artist", "Alpha"), entityPID(t, st, "artist", "Alfa")
+		_, err := st.SetEntityArt(ctx, model.ArtArtist, survivor, model.ArtRoleFront, tinyPNG(t), "", serviceAttr, model.LockUnchanged.By(nil), model.ForceNone)
+		if err == nil && both {
+			_, err = st.SetEntityArt(ctx, model.ArtArtist, loser, model.ArtRoleFront, testPNG(t, 9, 9).Data, "", serviceAttr, model.LockOn.By(nil), model.ForceNone)
+		} else if err == nil {
+			_, err = st.SetArtLock(ctx, model.ArtArtist, loser, model.ArtRoleFront, true, serviceAttr)
+		}
+		if err == nil {
+			_, err = st.MergeEntity(ctx, model.MergeArtist, survivor, loser)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := roleLocked(t, st, "artist", artistID(t, st, "Alpha"), "art"); got == both {
+			t.Errorf("a picture on both sides %v: the front left is locked %v", both, got)
+		}
+	}
 }

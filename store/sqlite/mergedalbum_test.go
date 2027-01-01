@@ -58,7 +58,7 @@ func newMergedAlbum(t *testing.T, ids string, place func(s *trackSpec)) *mergedA
 	if ids == "both matched" {
 		for i, id := range []string{own, own, bonus} {
 			if i != 1 {
-				if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, albumPIDByItem(t, m.st, m.pids[i]), map[string]string{"mbid": id}, match, model.LockUnchanged.By(nil), false); err != nil {
+				if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, albumPIDByItem(t, m.st, m.pids[i]), map[string]string{"mbid": id}, match, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -72,7 +72,7 @@ func newMergedAlbum(t *testing.T, ids string, place func(s *trackSpec)) *mergedA
 		t.Fatal(err)
 	}
 	if ids == "an id on the album" {
-		if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": own}, match, model.LockUnchanged.By(nil), false); err != nil {
+		if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": own}, match, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -133,28 +133,28 @@ func TestAMergedAlbumFollowsARename(t *testing.T) {
 		retagged func(s *trackSpec)
 	}{
 		{"the artist edited on every song", func(m *mergedAlbum) error {
-			_, err := m.st.EditManyFields(ctx, m.pids, map[string]string{"artist": "Alpha"}, userAttr, model.LockUnchanged.By(nil), false, false)
+			_, err := m.st.EditManyFields(ctx, m.pids, map[string]string{"artist": "Alpha"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false)
 			return err
 		}, artist},
 		{"the artist renamed", func(m *mergedAlbum) error {
-			_, err := m.st.RenameEntity(ctx, model.MergeArtist, entityPID(t, m.st, "artist", "Alfa"), map[string]string{"name": "Alpha"}, userAttr, model.LockUnchanged.By(nil), false)
+			_, err := m.st.RenameEntity(ctx, model.MergeArtist, entityPID(t, m.st, "artist", "Alfa"), map[string]string{"name": "Alpha"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone)
 			return err
 		}, artist},
 		{"the artist renamed and locked", func(m *mergedAlbum) error {
-			_, err := m.st.RenameEntity(ctx, model.MergeArtist, entityPID(t, m.st, "artist", "Alfa"), map[string]string{"name": "Alpha"}, userAttr, model.LockOn.By(nil), false)
+			_, err := m.st.RenameEntity(ctx, model.MergeArtist, entityPID(t, m.st, "artist", "Alfa"), map[string]string{"name": "Alpha"}, userAttr, model.LockOn.By(nil), model.ForceNone)
 			return err
 		}, artist},
 		{"the title edited on every song", func(m *mergedAlbum) error {
-			_, err := m.st.EditManyFields(ctx, m.pids, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), false, false)
+			_, err := m.st.EditManyFields(ctx, m.pids, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false)
 			return err
 		}, title},
 		{"the album renamed", func(m *mergedAlbum) error {
-			_, err := m.st.RenameEntity(ctx, model.MergeAlbum, m.album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), false)
+			_, err := m.st.RenameEntity(ctx, model.MergeAlbum, m.album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone)
 			return err
 		}, title},
 		{"the group renamed", func(m *mergedAlbum) error {
 			group := scalarStr(t, m.st, "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(m.album))
-			_, err := m.st.RenameEntity(ctx, model.MergeReleaseGroup, model.PID(group), map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), false)
+			_, err := m.st.RenameEntity(ctx, model.MergeReleaseGroup, model.PID(group), map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone)
 			return err
 		}, title},
 	} {
@@ -269,7 +269,7 @@ func TestAMergedSongStaysUnderItsTitle(t *testing.T) {
 					m.trash(t, 2)
 				}
 				if how != "retagged" {
-					if err := m.st.EditItemFields(ctx, m.pids[2], c.edits, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+					if err := m.st.EditItemFields(ctx, m.pids[2], c.edits, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -318,7 +318,7 @@ func TestAMergedSongGoesToTheAlbumThatHasItsNames(t *testing.T) {
 				organizeMove(t, m.st, bonus.path, "/lib/Sorted/3.flac")
 				bonus.path = "/lib/Sorted/3.flac"
 			} else {
-				if err := m.st.EditItemFields(context.Background(), m.pids[2], map[string]string{"artist": "Beta"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+				if err := m.st.EditItemFields(context.Background(), m.pids[2], map[string]string{"artist": "Beta"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 					t.Fatal(err)
 				}
 				bonus.artist = "Beta"
@@ -370,6 +370,166 @@ func TestAMergedAlbumsOwnSongsLeaveItOneByOne(t *testing.T) {
 	}
 }
 
+// TestASongLeavesAMergedAlbum: an album is its own song in one folder and two in another, by a merge or by
+// an organize of part of it. Its own song leaves it for another title, album artist or artist, one of the
+// others for another title (TestAMergedSongStaysUnderItsTitle), and the album keeps its pid, title, star
+// and release group with the rest. Given its old names back, the song is on it again. The files say the
+// same when they are read.
+func TestASongLeavesAMergedAlbum(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	halves := func(t *testing.T, how string) *mergedAlbum {
+		t.Helper()
+		m := &mergedAlbum{}
+		m.st, m.lib = entityFixture(t)
+		for i, folder := range []string{"a", "b", "b"} {
+			s := xTrack("Alfa", "One", strconv.Itoa(i+1))
+			s.path = "/lib/" + folder + "/" + s.title + ".flac"
+			if how == "organized" {
+				s.path = "/lib/a/" + s.title + ".flac"
+			}
+			m.specs = append(m.specs, s)
+			m.pids = append(m.pids, putTrack(t, m.st, m.lib.ID, s).ItemPID)
+		}
+		m.album = albumPIDByItem(t, m.st, m.pids[0])
+		if how == "organized" {
+			for i := range m.specs[1:] {
+				s := &m.specs[i+1]
+				to := "/lib/b/" + s.title + ".flac"
+				organizeMove(t, m.st, s.path, to)
+				s.path = to
+			}
+		} else if _, err := m.st.MergeEntity(ctx, model.MergeAlbum, m.album, albumPIDByItem(t, m.st, m.pids[1])); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.st.SetEntityStar(ctx, "", model.MergeAlbum, m.album, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	const line = `SELECT al.title || ' in ' || rg.pid || ' starred ' || (SELECT COUNT(*) FROM entity_play_state es WHERE es.entity_type = 'album' AND es.entity_id = al.id AND es.starred_at IS NOT NULL)
+		FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?`
+	for _, c := range []struct {
+		field, value string
+		set          func(s *trackSpec, v string)
+	}{
+		{"album", "Uno", func(s *trackSpec, v string) { s.album = v }},
+		{"album_artist", "Gamma", func(s *trackSpec, v string) { s.albumArt = v }},
+		{"artist", "Gamma", func(s *trackSpec, v string) { s.artist = v }},
+	} {
+		for _, how := range []string{"merged", "organized"} {
+			for song := range 3 {
+				for _, off := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s, song %d given the %s %s, off %v", how, song+1, c.field, c.value, off), func(t *testing.T) {
+						t.Parallel()
+						m := halves(t, how)
+						was := scalarStr(t, m.st, line, string(m.album))
+						edit := func(value string) {
+							t.Helper()
+							if _, err := m.st.EditItemsFields(ctx, []model.ItemFieldEdit{{ItemPID: m.pids[song], Fields: map[string]string{c.field: value}, Album: model.AlbumTarget{Off: off}}},
+								userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
+								t.Fatal(err)
+							}
+							c.set(&m.specs[song], value)
+						}
+						check := func(step string, left bool) {
+							t.Helper()
+							for _, when := range []string{"edited", "read again"} {
+								for i, pid := range m.pids {
+									if on := albumPIDByItem(t, m.st, pid) == m.album; on == (left && i == song) {
+										t.Errorf("%s, %s: song %d is on the album: %v", step, when, i+1, on)
+									}
+								}
+								if got := scalarStr(t, m.st, line, string(m.album)); got != was {
+									t.Errorf("%s, %s: the album is %q, want %q", step, when, got, was)
+								}
+								assertVerifyClean(t, m.st)
+								for i := range m.specs {
+									m.specs[i].content += "x"
+									putTrack(t, m.st, m.lib.ID, m.specs[i])
+								}
+							}
+						}
+						before := map[string]string{"album": "One", "artist": "Alfa"}[c.field]
+						edit(c.value)
+						check("the song given another "+c.field, song == 0 || c.field == "album")
+						edit(before)
+						check("the song given its "+c.field+" back", false)
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestASongLeavesAMergedAlbumForOneThatStands: the folder the only own song of a merged album is in holds
+// another album, which the song is given the title of. It goes there, and both albums stay as they are.
+func TestASongLeavesAMergedAlbumForOneThatStands(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Alfa", "One", "2"), xTrack("Alfa", "Uno", "3")}
+	specs[0].path, specs[1].path, specs[2].path = "/lib/a/1.flac", "/lib/b/2.flac", "/lib/a/3.flac"
+	var pids, on []model.PID
+	for _, s := range specs {
+		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+		on = append(on, albumPIDByItem(t, st, pids[len(pids)-1]))
+	}
+	if _, err := st.MergeEntity(ctx, model.MergeAlbum, on[0], on[1]); err != nil {
+		t.Fatal(err)
+	}
+	for _, album := range []model.PID{on[0], on[2]} {
+		if _, err := st.SetEntityStar(ctx, "", model.MergeAlbum, album, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.EditItemField(ctx, pids[0], "album", "Uno", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
+		t.Fatal(err)
+	}
+	specs[0].album = "Uno"
+	for _, when := range []string{"edited", "read again"} {
+		for i, want := range []model.PID{on[2], on[0], on[2]} {
+			if got := albumPIDByItem(t, st, pids[i]); got != want {
+				t.Errorf("%s: song %d is on %s, want %s", when, i+1, got, want)
+			}
+			specs[i].content += "x"
+			putTrack(t, st, lib.ID, specs[i])
+		}
+		if got := scalarStr(t, st, `SELECT GROUP_CONCAT(title, ', ') FROM (SELECT al.title FROM album al JOIN entity_play_state es ON es.entity_type = 'album' AND es.entity_id = al.id
+			WHERE es.starred_at IS NOT NULL ORDER BY al.title)`); got != "One, Uno" {
+			t.Errorf("%s: the starred albums are %q, want One and Uno", when, got)
+		}
+		assertVerifyClean(t, st)
+	}
+}
+
+// TestAMergedAlbumGoesByTheNamesOfItsOtherHalf: the own song of an album is given the names the songs
+// merged into it go by. They are one album still.
+func TestAMergedAlbumGoesByTheNamesOfItsOtherHalf(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, lib := entityFixture(t)
+	specs := []trackSpec{xTrack("Alfa", "One", "1"), xTrack("Beta", "One Bonus", "2"), xTrack("Beta", "One Bonus", "3")}
+	var pids []model.PID
+	for _, s := range specs {
+		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+	}
+	album := albumPIDByItem(t, st, pids[0])
+	if _, err := st.MergeEntity(ctx, model.MergeAlbum, album, albumPIDByItem(t, st, pids[1])); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EditItemFields(ctx, pids[0], map[string]string{"album": "One Bonus", "artist": "Beta"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
+		t.Fatal(err)
+	}
+	specs[0].album, specs[0].artist = "One Bonus", "Beta"
+	wantOneAlbum(t, st, album, pids, 1, 1)
+	for i := range specs {
+		specs[i].content += "x"
+		putTrack(t, st, lib.ID, specs[i])
+	}
+	wantOneAlbum(t, st, album, pids, 1, 1)
+}
+
 // TestAnAlbumRenamedOutOfItsGroupKeepsItsArtist: an album renamed away from another of its release
 // group gets a group of its own by the same artist, whatever release id a merge gave it.
 func TestAnAlbumRenamedOutOfItsGroupKeepsItsArtist(t *testing.T) {
@@ -382,7 +542,7 @@ func TestAnAlbumRenamedOutOfItsGroupKeepsItsArtist(t *testing.T) {
 	other := xTrack("Alfa", "One", "9")
 	other.path = "/lib/elsewhere/9.flac"
 	putTrack(t, m.st, m.lib.ID, other)
-	if _, err := m.st.RenameEntity(context.Background(), model.MergeAlbum, m.album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := m.st.RenameEntity(context.Background(), model.MergeAlbum, m.album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if got := scalarStr(t, m.st, `SELECT rg.title || ' by ' || COALESCE(a.name, 'nobody') FROM album al JOIN release_group rg ON rg.id = al.release_group_id
@@ -460,7 +620,7 @@ func TestASongComesBackFromTheTrashToItsAlbum(t *testing.T) {
 			want := m.specs[c.song].album
 			if c.renamed {
 				want = "Uno"
-				if _, err := m.st.RenameEntity(ctx, model.MergeAlbum, m.album, map[string]string{"album": want}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+				if _, err := m.st.RenameEntity(ctx, model.MergeAlbum, m.album, map[string]string{"album": want}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -468,7 +628,7 @@ func TestASongComesBackFromTheTrashToItsAlbum(t *testing.T) {
 				t.Errorf("albums = %d while the song is in the trash, want one", n)
 			}
 			if err := m.st.EditItemFields(ctx, m.pids[c.song], map[string]string{"genre": "Filled"},
-				model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
+				model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			m.specs[c.song].genre = "Rock"
@@ -538,7 +698,7 @@ func TestAnIdentifiedAlbumOfMergedSongsAlone(t *testing.T) {
 	m.trash(t, 0)
 	m.trash(t, 1)
 	key := scalarStr(t, m.st, "SELECT match_key FROM album WHERE pid = ?", string(m.album))
-	if _, err := m.st.RenameEntity(ctx, model.MergeAlbum, m.album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := m.st.RenameEntity(ctx, model.MergeAlbum, m.album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if got := scalarStr(t, m.st, "SELECT title || ' ' || match_key FROM album WHERE pid = ?", string(m.album)); got != "Uno "+key {
@@ -565,10 +725,10 @@ func TestTwoReleasesOfOneTitleStayTwo(t *testing.T) {
 		return albumPIDByItem(t, st, putTrack(t, st, lib.ID, s).ItemPID)
 	}
 	one, two := song("One", "1", x), song("Two", "2", "")
-	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, two, map[string]string{"mbid": y}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, two, map[string]string{"mbid": y}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.RenameEntity(ctx, model.MergeAlbum, one, map[string]string{"album": "Two"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeAlbum, one, map[string]string{"album": "Two"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album WHERE title = 'Two'"); n != 2 {
@@ -591,7 +751,7 @@ func TestAMergedSongStaysOnTheReleaseItsFileNames(t *testing.T) {
 	pid := putTrack(t, st, lib.ID, song).ItemPID
 	putTrack(t, st, lib.ID, other)
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPIDByItem(t, st, pid), map[string]string{"mbid": release},
-		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	song.mbRelease, song.content = release, song.content+"b"
@@ -647,12 +807,12 @@ func TestAnAlbumOfAReleaseGroupAloneMerges(t *testing.T) {
 				}
 			}
 			together("merged")
-			if err := st.EditItemField(ctx, pids[2], "artist", "Beta", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if err := st.EditItemField(ctx, pids[2], "artist", "Beta", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			specs[2].artist = "Beta"
 			together("a merged song by another artist")
-			if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			for i := range specs {
@@ -686,7 +846,7 @@ func TestARenameTakesASongItsReleaseGroupHolds(t *testing.T) {
 	album := albumPIDByItem(t, st, pids[0])
 	rg := model.PID(scalarStr(t, st, "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(album)))
 	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rg, map[string]string{"mbid": group},
-		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	specs[1].album = "One Bonus"
@@ -704,7 +864,7 @@ func TestARenameTakesASongItsReleaseGroupHolds(t *testing.T) {
 		}
 	}
 	read("retagged")
-	if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	specs[0].album, specs[1].album = "Uno", "Uno"
@@ -763,15 +923,15 @@ func TestAMergedSongsTitleIsNotTheAlbums(t *testing.T) {
 }
 
 // TestAMergedAlbumFollowsItsOwnArtist: an album has a song by another artist merged into it. Its
-// artist is renamed, or its own songs are credited to another in one edit, one by one or on
-// disk. It is the album it was, with the merged song on it, and that one's artist can be renamed
-// as well.
+// artist is renamed, or its own songs are credited to another on disk. It is the album it was, with
+// the merged song on it, and that one's artist can be renamed as well. An edit of its own songs, in
+// one or one by one, takes them off it, unless the ids in their files hold them there.
 func TestAMergedAlbumFollowsItsOwnArtist(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	artist := func(t *testing.T, m *mergedAlbum, from, to string, lock model.LockChange) {
 		t.Helper()
-		if _, err := m.st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, m.st, "SELECT pid FROM artist WHERE name = ?", from)), map[string]string{"name": to}, userAttr, lock.By(nil), false); err != nil {
+		if _, err := m.st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, m.st, "SELECT pid FROM artist WHERE name = ?", from)), map[string]string{"name": to}, userAttr, lock.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -793,12 +953,12 @@ func TestAMergedAlbumFollowsItsOwnArtist(t *testing.T) {
 					artist(t, m, "Alfa", "Alpha", lock)
 				case "one edit":
 					edits := []model.ItemFieldEdit{{ItemPID: m.pids[0], Fields: map[string]string{"artist": "Alpha"}}, {ItemPID: m.pids[1], Fields: map[string]string{"artist": "Alpha"}}}
-					if _, err := m.st.EditItemsFields(ctx, edits, userAttr, lock.By(nil), false, false); err != nil {
+					if _, err := m.st.EditItemsFields(ctx, edits, userAttr, lock.By(nil), model.ForceNone, false); err != nil {
 						t.Fatal(err)
 					}
 				case "one by one":
 					for _, pid := range m.pids[:2] {
-						if err := m.st.EditItemField(ctx, pid, "artist", "Alpha", userAttr, lock.By(nil), false); err != nil {
+						if err := m.st.EditItemField(ctx, pid, "artist", "Alpha", userAttr, lock.By(nil), model.ForceNone); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -808,11 +968,28 @@ func TestAMergedAlbumFollowsItsOwnArtist(t *testing.T) {
 						s.artist = "Alpha"
 					}
 				}
-				m.want(t, how, own)
+				on := m.pids
+				tied := strings.HasPrefix(ids, "ids in") || ids == "both matched" || ids == "groups in all"
+				if strings.HasPrefix(how, "one") && !tied {
+					on = m.pids[2:]
+					for _, when := range []string{"edited", "read again"} {
+						a, b, c := albumPIDByItem(t, m.st, m.pids[0]), albumPIDByItem(t, m.st, m.pids[1]), albumPIDByItem(t, m.st, m.pids[2])
+						if a != b || a == m.album || c != m.album {
+							t.Errorf("%s: the songs are on %s, %s and %s, want the first two off %s together", when, a, b, c, m.album)
+						}
+						for i := range m.specs {
+							own(&m.specs[i])
+							m.specs[i].content += "b"
+							putTrack(t, m.st, m.lib.ID, m.specs[i])
+						}
+					}
+				} else {
+					m.want(t, how, own)
+				}
 				artist(t, m, "Beta", "Gamma", lock)
-				for i, pid := range m.pids {
+				for i, pid := range on {
 					if got := albumPIDByItem(t, m.st, pid); got != m.album {
-						t.Errorf("the merged song's artist renamed: song %d is on %s, want %s", i+1, got, m.album)
+						t.Errorf("the merged song's artist renamed: song %d of %d is on %s, want %s", i+1, len(on), got, m.album)
 					}
 				}
 				if got := scalarStr(t, m.st, "SELECT title FROM album WHERE pid = ?", string(m.album)); got != "One" {
@@ -922,7 +1099,7 @@ func TestRenamesLeaveSongsOnTheirAlbums(t *testing.T) {
 				}
 				last := on()[len(pids)-1]
 				if c.clear {
-					if _, err := st.EditEntityFields(ctx, model.MergeAlbum, last, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+					if _, err := st.EditEntityFields(ctx, model.MergeAlbum, last, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 						t.Fatal(err)
 					}
 					for i := range specs {
@@ -935,7 +1112,7 @@ func TestRenamesLeaveSongsOnTheirAlbums(t *testing.T) {
 				if kind == model.MergeArtist {
 					pid, fields = model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = 'Alfa'")), map[string]string{"name": "Alpha"}
 				}
-				if _, err := st.RenameEntity(ctx, kind, pid, fields, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+				if _, err := st.RenameEntity(ctx, kind, pid, fields, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 					t.Fatal(err)
 				}
 				for i := range specs {
@@ -994,7 +1171,7 @@ func TestAnArtistRenamedOnAnAlbumOfMergedSongsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	trashFile(t, st, model.PID(scalarStr(t, st, "SELECT pid FROM file WHERE display_path = ?", own.path)))
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = 'Beta'")), map[string]string{"name": "Gamma"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = 'Beta'")), map[string]string{"name": "Gamma"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	merged.artist = "Gamma"
@@ -1031,7 +1208,7 @@ func TestAClearGoesByTheAlbumsOwnSongs(t *testing.T) {
 			if et == model.MergeReleaseGroup {
 				pid = model.PID(group)
 			}
-			if _, err := st.EditEntityFields(ctx, et, pid, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if _, err := st.EditEntityFields(ctx, et, pid, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			writeReleaseIDs(t, st, model.PID(scalarStr(t, st, "SELECT pid FROM file WHERE display_path = ?", own.path)), model.ReleaseIDs{})
@@ -1074,7 +1251,7 @@ func TestASongItsGroupHoldsStaysInItsFolder(t *testing.T) {
 	put := func(i int) model.PID { return putTrack(t, st, lib.ID, specs[i]).ItemPID }
 	pids = append(pids, put(0))
 	album := albumPIDByItem(t, st, pids[0])
-	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, model.PID(scalarStr(t, st, "SELECT pid FROM release_group")), map[string]string{"mbid": group}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, model.PID(scalarStr(t, st, "SELECT pid FROM release_group")), map[string]string{"mbid": group}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	specs[1].mbReleaseGroup = group
@@ -1112,7 +1289,7 @@ func TestAnUnchangedEditMovesNoGroup(t *testing.T) {
 	}
 	album := albumPIDByItem(t, st, pids[0])
 	trashFile(t, st, model.PID(scalarStr(t, st, "SELECT pid FROM file WHERE display_path = ?", specs[0].path)))
-	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	writeReleaseIDs(t, st, model.PID(scalarStr(t, st, "SELECT pid FROM file WHERE display_path = ?", specs[1].path)), model.ReleaseIDs{})
@@ -1124,7 +1301,7 @@ func TestAnUnchangedEditMovesNoGroup(t *testing.T) {
 		t.Errorf("albums keyed by other names than their group's = %d, want none", n)
 	}
 	edits := []model.ItemFieldEdit{{ItemPID: pids[1], Fields: map[string]string{"artist": "Beta", "album": "One"}}}
-	if _, err := st.EditItemsFields(ctx, edits, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+	if _, err := st.EditItemsFields(ctx, edits, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := scalarStr(t, st, groups); got != before {
@@ -1209,7 +1386,7 @@ func TestAMergedSongLeavingAloneTakesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	trashFile(t, st, model.PID(scalarStr(t, st, "SELECT pid FROM file WHERE display_path = ?", specs[0].path)))
-	if err := st.EditItemField(ctx, pids[1], "album", "Solo", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pids[1], "album", "Solo", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if got := scalarStr(t, st, "SELECT title FROM album WHERE pid = ?", string(album)); got != "One" {
@@ -1248,7 +1425,7 @@ func TestAClearKeepsAnAlbumInItsGroup(t *testing.T) {
 	}
 	const groupOf = "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?"
 	group := scalarStr(t, st, groupOf, string(album))
-	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	for i := range specs[1:] {
@@ -1303,7 +1480,7 @@ func TestRenamingOneArtistOfAReleaseMovesNoGroup(t *testing.T) {
 			if scalarStr(t, st, groupOf, string(pids[2])) != group || albumPIDByItem(t, st, pids[0]) != albumPIDByItem(t, st, pids[1]) {
 				t.Fatal("the editions are of two groups, or the release is two albums; the test's premise is gone")
 			}
-			if _, err := st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = ?", renamed)), map[string]string{"name": renamed + " Two"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if _, err := st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = ?", renamed)), map[string]string{"name": renamed + " Two"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			for i := range specs {
@@ -1347,7 +1524,7 @@ func TestGivingMergedSongsTheAlbumsTitleRetitlesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	edits := []model.ItemFieldEdit{{ItemPID: pids[0], Fields: map[string]string{"album": "One"}}, {ItemPID: pids[2], Fields: map[string]string{"album": "One"}}}
-	if _, err := st.EditItemsFields(ctx, edits, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+	if _, err := st.EditItemsFields(ctx, edits, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
 	specs[2].album = "One"
@@ -1377,11 +1554,11 @@ func TestAnArtistRenamedWhereOneSongNamesAnother(t *testing.T) {
 		pids = append(pids, putTrack(t, st, lib.ID, specs[i]).ItemPID)
 	}
 	album := albumPIDByItem(t, st, pids[0])
-	if err := st.EditItemField(ctx, pids[0], "album_artist", "Beta", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pids[0], "album_artist", "Beta", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	specs[0].albumArt = "Beta"
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = 'Alfa'")), map[string]string{"name": "Alpha"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = 'Alfa'")), map[string]string{"name": "Alpha"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	for i := range specs {
@@ -1444,9 +1621,9 @@ func TestASongFoundByItsGroupFollowsAFolderRenamedByHand(t *testing.T) {
 
 // TestSongsFoundByAGroupFollowItsNewKey: songs whose files named a release group of their own
 // were merged into an album, and its release group was then matched, which put that group's id
-// in every file. The album's own song is given another title, or the album is renamed, so the
-// album and its group go on under that. The merged songs, which a scan finds by the group their
-// files name and by nothing else, are on it still.
+// in every file. The album is renamed, or all its songs are given an album artist, so the album
+// and its group go on under that. The merged songs, which a scan finds by the group their files
+// name and by nothing else, are on it still. Its own song given another title leaves it to them.
 func TestSongsFoundByAGroupFollowItsNewKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1470,7 +1647,7 @@ func TestSongsFoundByAGroupFollowItsNewKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			rg := model.PID(scalarStr(t, st, "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(album)))
-			if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rg, map[string]string{"mbid": group}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rg, map[string]string{"mbid": group}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			for i := range specs {
@@ -1479,7 +1656,7 @@ func TestSongsFoundByAGroupFollowItsNewKey(t *testing.T) {
 			}
 			switch how {
 			case "renamed":
-				if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+				if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 					t.Fatal(err)
 				}
 				specs[0].album, specs[1].album, specs[2].album = "Uno", "Uno", "Uno"
@@ -1488,20 +1665,22 @@ func TestSongsFoundByAGroupFollowItsNewKey(t *testing.T) {
 				for _, pid := range pids {
 					edits = append(edits, model.ItemFieldEdit{ItemPID: pid, Fields: map[string]string{"album_artist": "Gamma"}})
 				}
-				if _, err := st.EditItemsFields(ctx, edits, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+				if _, err := st.EditItemsFields(ctx, edits, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 					t.Fatal(err)
 				}
 				specs[0].albumArt, specs[1].albumArt, specs[2].albumArt = "Gamma", "Gamma", "Gamma"
 			default:
-				if err := st.EditItemField(ctx, pids[0], "album", "Uno", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+				if err := st.EditItemField(ctx, pids[0], "album", "Uno", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 					t.Fatal(err)
 				}
-				specs[0].album = "Uno"
+				// Its file owes the strip of the group's id, which a write-back pays.
+				specs[0].album, specs[0].mbReleaseGroup = "Uno", ""
+				writeReleaseIDs(t, st, memberFile(t, st, pids[0]), model.ReleaseIDs{})
 			}
 			for _, when := range []string{how, "read again"} {
 				for i, pid := range pids {
-					if got := albumPIDByItem(t, st, pid); got != album {
-						t.Errorf("%s: song %d is on %s, want %s", when, i+1, got, album)
+					if got, leaves := albumPIDByItem(t, st, pid), i == 0 && how == "its own song retitled"; (got == album) == leaves {
+						t.Errorf("%s: song %d is on %s, off %s: want %v", when, i+1, got, album, leaves)
 					}
 					specs[i].content += "b"
 					putTrack(t, st, lib.ID, specs[i])
@@ -1539,7 +1718,7 @@ func TestARenameOntoAFoldedNameLeavesTheFold(t *testing.T) {
 	if _, err := st.MergeEntity(ctx, model.MergeAlbum, album, albumPIDByItem(t, st, pids[2])); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = 'Beta'")), map[string]string{"name": "The X"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = 'Beta'")), map[string]string{"name": "The X"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	specs[1].artist, specs[3].artist = "The X", "The X"
@@ -1577,7 +1756,7 @@ func TestAFolderRenamedByHandKeepsTheAlbumsTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 	rg := model.PID(scalarStr(t, st, "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(album)))
-	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rg, map[string]string{"mbid": group}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rg, map[string]string{"mbid": group}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	for i := range specs {
@@ -1627,7 +1806,7 @@ func TestAnAlbumFoundByItsGroupRenamedOntoAnother(t *testing.T) {
 		t.Fatal("the songs are one album; the test's premise is gone")
 	}
 	for _, album := range []model.PID{beside, own} {
-		if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "One"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+		if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "One"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1662,7 +1841,7 @@ func TestAnAlbumWhoseOwnSongWasOrganizedAwayIsRenamed(t *testing.T) {
 	}
 	organizeMove(t, st, specs[0].path, "/lib/sorted/1.flac")
 	specs[0].path = "/lib/sorted/1.flac"
-	if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	for _, when := range []string{"renamed", "read again"} {
@@ -1700,7 +1879,7 @@ func TestARenameTakesASongOfAnotherArtistItsGroupHolds(t *testing.T) {
 			album := albumPIDByItem(t, st, pids[0])
 			rg := model.PID(scalarStr(t, st, "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(album)))
 			if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rg, map[string]string{"mbid": group},
-				model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
+				model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			specs[1].artist = "Beta"
@@ -1722,7 +1901,7 @@ func TestARenameTakesASongOfAnotherArtistItsGroupHolds(t *testing.T) {
 			if kind == model.MergeArtist {
 				pid, fields = model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE name = 'Alfa'")), map[string]string{"name": "Alpha"}
 			}
-			if _, err := st.RenameEntity(ctx, kind, pid, fields, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if _, err := st.RenameEntity(ctx, kind, pid, fields, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			if kind == model.MergeAlbum {
@@ -1846,7 +2025,7 @@ func TestAMergedSongGivenAnothersReleaseGoesThere(t *testing.T) {
 	pid := putTrack(t, m.st, m.lib.ID, other).ItemPID
 	kay := albumPIDByItem(t, m.st, pid)
 	if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, kay, map[string]string{"mbid": x},
-		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	other.mbRelease, other.content = x, other.content+"x"
@@ -1875,11 +2054,11 @@ func TestAClearedAlbumOfMergedSongsAloneTakesTheirTitle(t *testing.T) {
 	ctx := context.Background()
 	m := newMergedAlbum(t, "ids in its files", func(*trackSpec) {})
 	for _, pid := range m.pids[:2] {
-		if err := m.st.EditItemField(ctx, pid, "album", "Solo", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+		if err := m.st.EditItemField(ctx, pid, "album", "Solo", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	for _, when := range []string{"cleared", "read again"} {
@@ -1967,7 +2146,7 @@ func TestAnAlbumLeftByItsTitleTakesItsOwnSongs(t *testing.T) {
 	if _, err := st.MergeEntity(ctx, model.MergeAlbum, album, albumPIDByItem(t, st, pids[2])); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.EditItemField(ctx, pids[0], "album", "Solo", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pids[0], "album", "Solo", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	for _, when := range []string{"left", "read again"} {
@@ -1996,7 +2175,7 @@ func TestASongFoundByItsGroupStillTitlesItsAlbum(t *testing.T) {
 	}
 	album := albumPIDByItem(t, st, pids[0])
 	rg := model.PID(scalarStr(t, st, "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(album)))
-	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rg, map[string]string{"mbid": group}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rg, map[string]string{"mbid": group}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	read := func(i int, change func(s *trackSpec)) {
@@ -2118,7 +2297,7 @@ func TestAMergedSongsReleaseLeadsToItsAlbum(t *testing.T) {
 	ctx := context.Background()
 	const x, y = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f04"
 	m := newMergedAlbum(t, "no ids", func(*trackSpec) {})
-	if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": x}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": x}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	read := func(i int, change func(s *trackSpec)) {
@@ -2186,7 +2365,7 @@ func TestAMergedAlbumGivenAnotherIDByHandFollowsItsFiles(t *testing.T) {
 		t.Run(fmt.Sprint(order), func(t *testing.T) {
 			t.Parallel()
 			m := newMergedAlbum(t, "ids in its files", func(*trackSpec) {})
-			if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": byHand}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": byHand}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			for _, id := range []string{byHand, x} {
@@ -2222,7 +2401,7 @@ func TestAReleaseASongWasTakenOffLeadsNowhere(t *testing.T) {
 		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
 	}
 	album := albumPIDByItem(t, st, pids[0])
-	if err := st.EditItemFields(ctx, pids[3], map[string]string{"album": "Bonus"}, userAttr, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemFields(ctx, pids[3], map[string]string{"album": "Bonus"}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.MergeEntity(ctx, model.MergeAlbum, album, albumPIDByItem(t, st, pids[3])); err != nil {
@@ -2353,7 +2532,7 @@ func TestAMergedAlbumCorrectedByHandTakesARelease(t *testing.T) {
 		t.Run(fmt.Sprint(order), func(t *testing.T) {
 			t.Parallel()
 			m := newMergedAlbum(t, "ids in its files", func(*trackSpec) {})
-			if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": x}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": x}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			for _, id := range []string{x, y, y} {
@@ -2389,7 +2568,7 @@ func TestAnAlbumRetitledBesideItsSiblingIsItsSongs(t *testing.T) {
 	}
 	group := model.PID(scalarStr(t, st, "SELECT pid FROM release_group"))
 	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": g},
-		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	read := func(change func(*trackSpec), songs ...int) {
@@ -2439,7 +2618,7 @@ func TestAnIDNoFileNamesLeadsNowhere(t *testing.T) {
 				t.Parallel()
 				m := newMergedAlbum(t, "no ids", func(*trackSpec) {})
 				if tc.was != "" {
-					if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": tc.was}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+					if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": tc.was}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -2497,7 +2676,7 @@ func testAMergeNamesTheFoldOfItsGroup(t *testing.T, named bool) {
 	}
 	group := model.PID(scalarStr(t, st, "SELECT pid FROM release_group WHERE title = 'One'"))
 	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": g},
-		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	read := func(songs ...int) {
@@ -2625,7 +2804,7 @@ func TestAWrittenFileNamesItsOldReleaseNoMore(t *testing.T) {
 	t.Parallel()
 	const x, y = "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03", "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f04"
 	m := newMergedAlbum(t, "no ids", func(*trackSpec) {})
-	if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": x}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := m.st.EditEntityFields(context.Background(), model.MergeAlbum, m.album, map[string]string{"mbid": x}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	for _, step := range []struct {
@@ -2659,7 +2838,7 @@ func TestAClearedIDIsNotFoldedBack(t *testing.T) {
 	m := newMergedAlbum(t, "no ids", func(*trackSpec) {})
 	edit := func(id string) {
 		t.Helper()
-		if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": id}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+		if _, err := m.st.EditEntityFields(ctx, model.MergeAlbum, m.album, map[string]string{"mbid": id}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2685,7 +2864,7 @@ func TestAClearedIDIsNotFoldedBack(t *testing.T) {
 	assertVerifyClean(t, m.st)
 }
 
-// TestATitleNoSongHasLeadsNowhere: an album spans two folders and is given another title twice, and
+// TestATitleNoSongHasLeadsNowhere: an album spans two folders and all of it is given another title twice, and
 // then one song of the second folder gets the first of those back. No other song has it, so that
 // one goes to an album of its own, whichever folder it is in.
 func TestATitleNoSongHasLeadsNowhere(t *testing.T) {
@@ -2703,23 +2882,21 @@ func TestATitleNoSongHasLeadsNowhere(t *testing.T) {
 				pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
 			}
 			album := albumPIDByItem(t, st, pids[0])
-			if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			for _, pid := range pids {
 				writeReleaseIDs(t, st, memberFile(t, st, pid), model.ReleaseIDs{})
 			}
 			for _, title := range []string{"Two", "Three"} {
-				for _, pid := range pids {
-					if err := st.EditItemFields(ctx, pid, map[string]string{"album": title}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
-						t.Fatal(err)
-					}
+				if _, err := st.EditManyFields(ctx, pids, map[string]string{"album": title}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if got := scalarStr(t, st, "SELECT GROUP_CONCAT(DISTINCT al.title) FROM track t JOIN album al ON al.id = t.album_id"); got != "Three" {
 				t.Fatalf("the songs are on %q, want Three", got)
 			}
-			if err := st.EditItemFields(ctx, pids[song], map[string]string{"album": "Two"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if err := st.EditItemFields(ctx, pids[song], map[string]string{"album": "Two"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			if got := scalarStr(t, st, "SELECT al.title FROM track t JOIN album al ON al.id = t.album_id JOIN playable_item pi ON pi.id = t.item_id WHERE pi.pid = ?", string(pids[song])); got != "Two" {
@@ -2742,12 +2919,12 @@ func TestARenameIntoAnAlbumFoldsTheIDsItBrings(t *testing.T) {
 	one.path, two.path = "/lib/A/1.flac", "/lib/A/2.flac"
 	pids := []model.PID{putTrack(t, st, lib.ID, one).ItemPID, putTrack(t, st, lib.ID, two).ItemPID}
 	from := albumPIDByItem(t, st, pids[1])
-	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, from, map[string]string{"mbid": x}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, from, map[string]string{"mbid": x}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	two.mbRelease, two.content = x, "tagged"
 	putTrack(t, st, lib.ID, two)
-	if _, err := st.RenameEntity(ctx, model.MergeAlbum, from, map[string]string{"album": "One"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeAlbum, from, map[string]string{"album": "One"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	album := albumPIDByItem(t, st, pids[0])
@@ -2788,7 +2965,7 @@ func testAnAlbumTakesItsGroupsFolderFromAFold(t *testing.T, locked bool) {
 	}
 	group := model.PID(scalarStr(t, st, "SELECT pid FROM release_group WHERE title = 'Old'"))
 	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": g},
-		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	specs[1].mbReleaseGroup, specs[1].content = g, "matched"
@@ -2798,7 +2975,7 @@ func testAnAlbumTakesItsGroupsFolderFromAFold(t *testing.T, locked bool) {
 		t.Fatal(err)
 	}
 	if locked {
-		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, one, map[string]string{"mbid": "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03"}, userAttr, model.LockOn.By(nil), false); err != nil {
+		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, one, map[string]string{"mbid": "6ff27a5f-5c0c-4b5f-9a5e-0f8d9f3f2f03"}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2837,7 +3014,7 @@ func TestARestoredSongKeepsTheReleaseItComesBackWith(t *testing.T) {
 	}
 	album := albumPIDByItem(t, st, pids[0])
 	trashFile(t, st, memberFile(t, st, pids[1]))
-	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": y}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": y}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	specs[0].mbRelease, specs[0].content = y, "written"
@@ -2946,7 +3123,7 @@ func TestASongThatLeavesTakesItsFoldAlong(t *testing.T) {
 		t.Fatalf("the retagged song is on %s with %d folds of its names, want %s and one", got, folds(), one)
 	}
 	group := model.PID(scalarStr(t, st, "SELECT rg.pid FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(other)))
-	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": g}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": g}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	writeReleaseIDs(t, st, memberFile(t, st, pids[1]), model.ReleaseIDs{Group: g})

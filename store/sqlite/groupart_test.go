@@ -256,7 +256,7 @@ func TestGroupArtMarkerClearsOnAFrontClear(t *testing.T) {
 	setRGArt(t, st, pid("FrontCleared"), model.ArtRoleFront, "front")
 	mark()
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, pid("FrontCleared"), model.ArtRoleFront, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear front: %v", err)
 	}
 	if n := count(`SELECT COUNT(*) FROM entity_enrichment WHERE entity_type='group_art' AND entity_id=?`, id("FrontCleared")); n != 1 ||
@@ -267,7 +267,7 @@ func TestGroupArtMarkerClearsOnAFrontClear(t *testing.T) {
 	setRGArt(t, st, pid("FrontCleared"), model.ArtRoleFront, "front-again")
 	mark()
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, pid("FrontCleared"), model.ArtRoleFront, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear and lock front: %v", err)
 	}
 	if n := markers(); n != 2 {

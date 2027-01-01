@@ -74,7 +74,7 @@ func TestRekindTrackToBookKeepsTheItem(t *testing.T) {
 	if _, _, err := setTag(ctx, st, pid, "MOOD", []string{"calm"}, model.Attribution{}, model.LockOn, false); err != nil {
 		t.Fatalf("custom tag: %v", err)
 	}
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, tinyPNG(t), "png", model.Attribution{}, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, tinyPNG(t), "png", model.Attribution{}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("art: %v", err)
 	}
 	for field, value := range map[string]string{"album": "Edited Album", "mbid": "4e2b1b2a-0000-4000-8000-000000000001", "title": "Edited"} {
@@ -87,7 +87,7 @@ func TestRekindTrackToBookKeepsTheItem(t *testing.T) {
 	}
 	// What only a track holds: lyrics, a book-owned key as a custom tag, an owed album, and
 	// an enrichment marker for the track's fields.
-	if err := st.SetItemLyrics(ctx, pid, &model.Lyrics{Unsynced: "la la"}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.SetItemLyrics(ctx, pid, &model.Lyrics{Unsynced: "la la"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("lyrics: %v", err)
 	}
 	if _, _, err := setTag(ctx, st, pid, "ASIN", []string{"B000TEST"}, model.Attribution{}, model.LockOn, false); err != nil {

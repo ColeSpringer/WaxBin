@@ -120,10 +120,10 @@ func TestAnAlbumsCreditFollowsItsTracks(t *testing.T) {
 		}
 	}
 	moved("an edit", func() {
-		if err := st.EditItemField(ctx, puts[1].ItemPID, "album_artist", "Queen feat. Paul", userAttr, model.LockOn.By(nil), false); err != nil {
+		if err := st.EditItemField(ctx, puts[1].ItemPID, "album_artist", "Queen feat. Paul", userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.EditItemField(ctx, puts[0].ItemPID, "album_artist", "Queen feat. Paul", userAttr, model.LockOn.By(nil), false); err != nil {
+		if err := st.EditItemField(ctx, puts[0].ItemPID, "album_artist", "Queen feat. Paul", userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -327,7 +327,7 @@ func TestAnAlbumsNewArtistIsAnnounced(t *testing.T) {
 	one := putTrack(t, st, lib.ID, trackSpec{path: "/lib/s/1.flac", essence: "s", content: "s", title: "S", artist: "Simon & Garfunkel", albumArt: "Simon & Garfunkel", album: "Bookends"})
 	bookends := string(entityPIDByName(t, st, "album", "title", "Bookends"))
 	seq := latestSeq(t, st)
-	if _, _, err := st.SetItemCredits(ctx, one.ItemPID, model.RoleAlbumArtist, []string{"Simon", "Garfunkel"}, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, one.ItemPID, model.RoleAlbumArtist, []string{"Simon", "Garfunkel"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
 	info, err := st.EntityByPID(ctx, read.EntityAlbum, model.PID(bookends))
@@ -368,7 +368,7 @@ func TestACreditPartedUnderItsTextIsAnnounced(t *testing.T) {
 			album := string(entityPIDByName(t, st, "album", "title", "Hits"))
 			seq := latestSeq(t, st)
 			if how == "by hand" {
-				if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleAlbumArtist, names, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+				if _, _, err := st.SetItemCredits(ctx, res.ItemPID, model.RoleAlbumArtist, names, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 					t.Fatal(err)
 				}
 			} else {

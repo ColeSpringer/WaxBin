@@ -252,7 +252,7 @@ func (c *Client) Ping(ctx context.Context) error {
 // EditFields proxies a catalog field edit. A committed edit whose write-back
 // partially failed returns a non-nil result with the failed files; the transport
 // error stays nil, matching the local semantics where the catalog edit stands.
-func (c *Client) EditFields(ctx context.Context, itemPID model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force bool, album model.AlbumTarget) (*EditFieldsResult, error) {
+func (c *Client) EditFields(ctx context.Context, itemPID model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force, album model.AlbumTarget) (*EditFieldsResult, error) {
 	var res EditFieldsResult
 	err := c.call(ctx, MethodEditFields, EditFieldsParams{
 		ItemPID: string(itemPID), Edits: edits, WriteBack: writeBack,
@@ -268,7 +268,7 @@ func (c *Client) EditFields(ctx context.Context, itemPID model.PID, edits map[st
 // EditManyFields proxies a multi-item catalog field edit. The catalog batch is
 // atomic; per-item write-back failures come back in the result rather than as a
 // transport error, matching the local semantics.
-func (c *Client) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force, skipLocked bool, album model.AlbumTarget) (*EditManyFieldsResult, error) {
+func (c *Client) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force, skipLocked bool, album model.AlbumTarget) (*EditManyFieldsResult, error) {
 	pids := make([]string, len(itemPIDs))
 	for i, p := range itemPIDs {
 		pids[i] = string(p)
@@ -288,7 +288,7 @@ func (c *Client) EditManyFields(ctx context.Context, itemPIDs []model.PID, edits
 // EditBatch proxies a per-item-map batch edit: each entry carries its own field
 // map, applied atomically as one catalog batch. Per-item write-back failures come
 // back in the result rather than as a transport error, matching EditManyFields.
-func (c *Client) EditBatch(ctx context.Context, items []ItemFieldsEdit, writeBack bool, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (*EditManyFieldsResult, error) {
+func (c *Client) EditBatch(ctx context.Context, items []ItemFieldsEdit, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force, skipLocked bool) (*EditManyFieldsResult, error) {
 	var res EditManyFieldsResult
 	err := c.call(ctx, MethodEditBatch, EditBatchParams{
 		Items: items, WriteBack: writeBack,
@@ -305,7 +305,7 @@ func (c *Client) EditBatch(ctx context.Context, items []ItemFieldsEdit, writeBac
 // whether skipLocked skipped a locked credit instead of setting it, and, for a committed
 // edit whose music write-back partially failed, the failed files (the transport error
 // stays nil, matching edit_fields).
-func (c *Client) SetCredits(ctx context.Context, itemPID model.PID, role string, names []string, writeBack bool, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (*SetCreditsResult, error) {
+func (c *Client) SetCredits(ctx context.Context, itemPID model.PID, role string, names []string, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force, skipLocked bool) (*SetCreditsResult, error) {
 	var res SetCreditsResult
 	err := c.call(ctx, MethodSetCredits, SetCreditsParams{
 		ItemPID: string(itemPID), Role: role, Names: names, WriteBack: writeBack,
@@ -322,7 +322,7 @@ func (c *Client) SetCredits(ctx context.Context, itemPID model.PID, role string,
 // pair and names, applied atomically as one catalog batch. The result names the edited
 // and skipped entries by that same pair, and per-item write-back failures come back in
 // it rather than as a transport error, matching EditBatch.
-func (c *Client) SetCreditsBatch(ctx context.Context, items []ItemCreditsEdit, writeBack bool, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (*SetCreditsBatchResult, error) {
+func (c *Client) SetCreditsBatch(ctx context.Context, items []ItemCreditsEdit, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force, skipLocked bool) (*SetCreditsBatchResult, error) {
 	var res SetCreditsBatchResult
 	err := c.call(ctx, MethodSetCreditsBatch, SetCreditsBatchParams{
 		Items: items, WriteBack: writeBack,
@@ -336,7 +336,7 @@ func (c *Client) SetCreditsBatch(ctx context.Context, items []ItemCreditsEdit, w
 }
 
 // SetLyrics proxies a lyrics edit.
-func (c *Client) SetLyrics(ctx context.Context, itemPID model.PID, ly *model.Lyrics, lock model.LockWrite, force bool) error {
+func (c *Client) SetLyrics(ctx context.Context, itemPID model.PID, ly *model.Lyrics, lock model.LockWrite, force model.Force) error {
 	return c.call(ctx, MethodSetLyrics, SetLyricsParams{
 		ItemPID: string(itemPID), Lyrics: ly, Lock: string(lock.Change), LockBy: lockHolder(lock.By), Force: force,
 	}, nil)
@@ -348,7 +348,7 @@ func (c *Client) SetTrim(ctx context.Context, itemPID model.PID, startMS, endMS 
 }
 
 // SetChapters proxies a chapters edit.
-func (c *Client) SetChapters(ctx context.Context, itemPID model.PID, chapters []model.Chapter, lock model.LockWrite, force bool) error {
+func (c *Client) SetChapters(ctx context.Context, itemPID model.PID, chapters []model.Chapter, lock model.LockWrite, force model.Force) error {
 	return c.call(ctx, MethodSetChapters, SetChaptersParams{
 		ItemPID: string(itemPID), Chapters: chapters, Lock: string(lock.Change), LockBy: lockHolder(lock.By), Force: force,
 	}, nil)
@@ -358,7 +358,7 @@ func (c *Client) SetChapters(ctx context.Context, itemPID model.PID, chapters []
 // caller's own name for a picture the bytes cannot name (see SetItemArtParams). A
 // committed edit whose on-disk embed partially failed returns the failed files in the
 // result; the transport error stays nil, matching edit_fields.
-func (c *Client) SetItemArt(ctx context.Context, itemPID model.PID, role model.ArtRole, data []byte, format string, attr model.Attribution, lock model.LockWrite, force, writeBack bool) (*SetItemArtResult, error) {
+func (c *Client) SetItemArt(ctx context.Context, itemPID model.PID, role model.ArtRole, data []byte, format string, attr model.Attribution, lock model.LockWrite, force model.Force, writeBack bool) (*SetItemArtResult, error) {
 	var res SetItemArtResult
 	err := c.call(ctx, MethodSetItemArt, SetItemArtParams{
 		ItemPID: string(itemPID), Role: string(role), Data: data,
@@ -374,7 +374,7 @@ func (c *Client) SetItemArt(ctx context.Context, itemPID model.PID, role model.A
 // SetEntityArt proxies a durable entity artwork edit for one role, with the same format
 // hint SetItemArt takes. An album cover fan-out whose embed partially failed returns the
 // failed files in the result (transport error stays nil).
-func (c *Client) SetEntityArt(ctx context.Context, entityType model.ArtEntity, entityPID model.PID, role model.ArtRole, data []byte, format string, attr model.Attribution, lock model.LockWrite, force, writeBack bool) (*SetEntityArtResult, error) {
+func (c *Client) SetEntityArt(ctx context.Context, entityType model.ArtEntity, entityPID model.PID, role model.ArtRole, data []byte, format string, attr model.Attribution, lock model.LockWrite, force model.Force, writeBack bool) (*SetEntityArtResult, error) {
 	var res SetEntityArtResult
 	err := c.call(ctx, MethodSetEntityArt, SetEntityArtParams{
 		EntityType: string(entityType), EntityPID: string(entityPID), Role: string(role), Data: data,
@@ -423,7 +423,7 @@ func (c *Client) SetArtPlaceholder(ctx context.Context, hash string, on bool) (b
 // SetTags proxies an edit of several custom tags, returning each key as stored and the
 // file rewrites made. A committed edit whose file write-back partially failed returns the
 // failed files in the result; the transport error stays nil, matching edit_fields.
-func (c *Client) SetTags(ctx context.Context, itemPID model.PID, edits []model.TagEdit, attr model.Attribution, lock model.LockWrite, force, writeBack bool) (*SetTagsResult, error) {
+func (c *Client) SetTags(ctx context.Context, itemPID model.PID, edits []model.TagEdit, attr model.Attribution, lock model.LockWrite, force model.Force, writeBack bool) (*SetTagsResult, error) {
 	wire := make([]TagEdit, len(edits))
 	for i, e := range edits {
 		wire[i] = TagEdit{Key: e.Key, Values: e.Values}
@@ -443,7 +443,7 @@ func (c *Client) SetTags(ctx context.Context, itemPID model.PID, edits []model.T
 // EditEntity proxies a curation edit to one shared entity (artist/release_group/
 // album). A committed edit whose member-file fan-out partially failed returns the failed
 // files in the result; the transport error stays nil, matching edit_fields.
-func (c *Client) EditEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force bool) (*EditEntityResult, error) {
+func (c *Client) EditEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID, edits map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force) (*EditEntityResult, error) {
 	var res EditEntityResult
 	err := c.call(ctx, MethodEditEntity, EditEntityParams{
 		EntityType: string(entityType), EntityPID: string(entityPID), Edits: edits,
@@ -461,7 +461,7 @@ func (c *Client) EditEntity(ctx context.Context, entityType model.MergeEntity, e
 // failed returns the failed files in the result; the transport error stays nil, matching
 // edit_fields.
 func (c *Client) RenameEntity(ctx context.Context, entityType model.MergeEntity, entityPID model.PID,
-	fields map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force bool) (*RenameEntityResult, error) {
+	fields map[string]string, writeBack bool, attr model.Attribution, lock model.LockWrite, force model.Force) (*RenameEntityResult, error) {
 	var res RenameEntityResult
 	err := c.call(ctx, MethodRenameEntity, RenameEntityParams{
 		EntityType: string(entityType), EntityPID: string(entityPID), Fields: fields,
@@ -489,7 +489,7 @@ func (c *Client) Detach(ctx context.Context, itemPID model.PID, writeBack bool) 
 // SetAcquisition proxies an authoritative replace of an item's origin provenance. Every
 // field travels, so a correction can empty the url, id, provider or options the standing
 // row holds; a zero acquiredAt keeps the stamp the row already carries.
-func (c *Client) SetAcquisition(ctx context.Context, itemPID model.PID, in model.AcquisitionInput, lock model.LockWrite, force, writeBack bool) (*AcquisitionResult, error) {
+func (c *Client) SetAcquisition(ctx context.Context, itemPID model.PID, in model.AcquisitionInput, lock model.LockWrite, force model.Force, writeBack bool) (*AcquisitionResult, error) {
 	var res AcquisitionResult
 	err := c.call(ctx, MethodSetAcquisition, SetAcquisitionParams{
 		ItemPID: string(itemPID), SourceType: string(in.SourceType), SourceURL: in.SourceURL,
@@ -506,7 +506,7 @@ func (c *Client) SetAcquisition(ctx context.Context, itemPID model.PID, in model
 // ClearAcquisition proxies removing an item's origin provenance. An unchanged lock
 // instruction locks the field on the server, which is what keeps the clear across a scan
 // of a file still carrying the tags; pass model.LockOff to opt out.
-func (c *Client) ClearAcquisition(ctx context.Context, itemPID model.PID, lock model.LockWrite, force, writeBack bool) (*AcquisitionResult, error) {
+func (c *Client) ClearAcquisition(ctx context.Context, itemPID model.PID, lock model.LockWrite, force model.Force, writeBack bool) (*AcquisitionResult, error) {
 	var res AcquisitionResult
 	err := c.call(ctx, MethodClearAcquisition, ClearAcquisitionParams{
 		ItemPID: string(itemPID), Lock: string(lock.Change), LockBy: lockHolder(lock.By), Force: force, WriteBack: writeBack,

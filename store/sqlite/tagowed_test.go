@@ -67,11 +67,11 @@ func TestEditOwesNoFileAWriteCannotReach(t *testing.T) {
 	}
 	user := model.Attribution{Source: model.SourceUser}
 	for _, pid := range []model.PID{track, ripTrack} {
-		if err := st.EditItemFields(ctx, pid, map[string]string{"title": "Edited", "genre": "Jazz"}, user, model.LockUnchanged.By(nil), false); err != nil {
+		if err := st.EditItemFields(ctx, pid, map[string]string{"title": "Edited", "genre": "Jazz"}, user, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("edit %s: %v", pid, err)
 		}
 	}
-	if err := st.EditItemField(ctx, eps[0].PID, "title", "Edited", user, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, eps[0].PID, "title", "Edited", user, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit episode: %v", err)
 	}
 	if got := owedFields(t, st, track); !got["title"] || !got["genre"] || len(got) != 2 {
@@ -100,19 +100,19 @@ func TestEditOwesWhatItChanged(t *testing.T) {
 	pid := res.ItemPID
 	user := model.Attribution{Source: model.SourceUser}
 	if err := st.EditItemFields(ctx, pid, map[string]string{"title": "Song", "album": "Album", "genre": "Jazz"},
-		user, model.LockOn.By(nil), false); err != nil {
+		user, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	if got := owedFields(t, st, pid); !got["genre"] || len(got) != 1 {
 		t.Fatalf("owed after the edit = %v, want genre alone", got)
 	}
-	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleArtist, []string{"Artist"}, user, model.LockUnchanged.By(nil), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleArtist, []string{"Artist"}, user, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set the credited artist: %v", err)
 	}
 	if got := owedFields(t, st, pid); got[model.CreditField(model.RoleArtist)] {
 		t.Fatalf("owed after crediting the same artist = %v, want no artist row", got)
 	}
-	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleProducer, []string{"Producer"}, user, model.LockUnchanged.By(nil), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleProducer, []string{"Producer"}, user, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set a producer: %v", err)
 	}
 	if got := owedFields(t, st, pid); !got[model.CreditField(model.RoleProducer)] {
@@ -142,10 +142,10 @@ func TestOwedEntityRowsLeaveWithTheItem(t *testing.T) {
 		t.Fatalf("get one: %v", err)
 	}
 	user := model.Attribution{Source: model.SourceUser}
-	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"label": "Harvest"}, user, model.LockOn.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"label": "Harvest"}, user, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit label: %v", err)
 	}
-	if _, err := st.EditEntityFields(ctx, model.MergeArtist, v.ArtistPID, map[string]string{"sort": "Artist, The"}, user, model.LockOn.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeArtist, v.ArtistPID, map[string]string{"sort": "Artist, The"}, user, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit artist sort: %v", err)
 	}
 	for _, pid := range []model.PID{r1.ItemPID, r2.ItemPID} {
@@ -176,7 +176,7 @@ func TestRipConversionDropsOwedRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("put whole-file track: %v", err)
 	}
-	if err := st.EditItemField(ctx, r.ItemPID, "genre", "Jazz", model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, r.ItemPID, "genre", "Jazz", model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 	if n := owedRowCount(t, st); n != 1 {
@@ -218,7 +218,7 @@ func TestOwedEntityRowsFollowACarriedAlbum(t *testing.T) {
 		if err != nil {
 			t.Fatalf("get: %v", err)
 		}
-		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"label": "Harvest"}, user, model.LockOn.By(nil), false); err != nil {
+		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"label": "Harvest"}, user, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("edit label: %v", err)
 		}
 		if intoCurated {
@@ -230,7 +230,7 @@ func TestOwedEntityRowsFollowACarriedAlbum(t *testing.T) {
 			if err != nil || v2.AlbumPID == v.AlbumPID {
 				t.Fatalf("two's album = %q (err %v), want a second album", v2.AlbumPID, err)
 			}
-			if _, err := st.EditEntityFields(ctx, model.MergeAlbum, v2.AlbumPID, map[string]string{"catalog_number": "SHVL 804"}, user, model.LockOn.By(nil), false); err != nil {
+			if _, err := st.EditEntityFields(ctx, model.MergeAlbum, v2.AlbumPID, map[string]string{"catalog_number": "SHVL 804"}, user, model.LockOn.By(nil), model.ForceNone); err != nil {
 				t.Fatalf("curate the destination: %v", err)
 			}
 		}
@@ -246,7 +246,7 @@ func TestOwedEntityRowsFollowACarriedAlbum(t *testing.T) {
 
 // setTag sets one custom tag through SetItemTags.
 func setTag(ctx context.Context, st *sqlite.Store, pid model.PID, key string, values []string, attr model.Attribution, lock model.LockChange, force bool) (string, int, error) {
-	res, err := st.SetItemTags(ctx, pid, []model.TagEdit{{Key: key, Values: values}}, attr, lock.By(nil), force)
+	res, err := st.SetItemTags(ctx, pid, []model.TagEdit{{Key: key, Values: values}}, attr, lock.By(nil), model.ForceOf(force))
 	if err != nil {
 		return "", 0, err
 	}
@@ -287,7 +287,7 @@ func TestOwedRowsCarryTheirSetter(t *testing.T) {
 		{"title", "Song (Live)", model.Attribution{Source: model.SourceNormalize}},
 		{"year", "1999", model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}},
 	} {
-		if err := st.EditItemField(ctx, pid, e.field, e.value, e.attr, model.LockUnchanged.By(nil), false); err != nil {
+		if err := st.EditItemField(ctx, pid, e.field, e.value, e.attr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("edit %s: %v", e.field, err)
 		}
 	}
@@ -310,7 +310,7 @@ func TestOwedRowsCarryTheirSetter(t *testing.T) {
 		}
 	}
 	if err := st.EditItemField(ctx, pid, "genre", "Blues",
-		model.Attribution{Source: model.SourceEnrichment, Provider: "discogs"}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "discogs"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit genre again: %v", err)
 	}
 	if d := owedRows(t, st, pid)["genre"]; d.Source != model.SourceEnrichment || d.Provider != "discogs" {
@@ -336,26 +336,26 @@ func TestEveryOwedWriteNamesItsSetter(t *testing.T) {
 	}
 	album := views[0].AlbumPID
 	mb := model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}
-	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Composer"}, mb, model.LockUnchanged.By(nil), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"Composer"}, mb, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("credits: %v", err)
 	}
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"label": "Label"},
-		model.Attribution{Source: model.SourceNormalize}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceNormalize}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("album label: %v", err)
 	}
 	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, testimage.TexturedPNG(t, 8, 8, 0), "",
-		model.Attribution{Source: model.SourceGenerated}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceGenerated}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("art: %v", err)
 	}
 	if _, _, err := setTag(ctx, st, pid, "MOOD", []string{"calm"},
 		model.Attribution{Source: model.SourceEnrichment, Provider: "lastfm"}, model.LockUnchanged, false); err != nil {
 		t.Fatalf("tag: %v", err)
 	}
-	if err := st.SetAcquisition(ctx, pid, model.AcquisitionInput{SourceType: model.SourceManual}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.SetAcquisition(ctx, pid, model.AcquisitionInput{SourceType: model.SourceManual}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("acquisition: %v", err)
 	}
 	if err := st.EditItemField(ctx, pid, "album_sort", "Album, The",
-		model.Attribution{Source: model.SourceEnrichment, Provider: "discogs"}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "discogs"}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("album_sort: %v", err)
 	}
 	if err := st.SettleTagWriteOwed(ctx, res.FilePID, []string{"album_sort"}); err != nil {
@@ -397,10 +397,10 @@ func TestDiagnosticsFilterBySource(t *testing.T) {
 		t.Fatalf("put track: %v", err)
 	}
 	pid := res.ItemPID
-	if err := st.EditItemField(ctx, pid, "genre", "Jazz", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "genre", "Jazz", model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("user edit: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "title", "Song (Live)", model.Attribution{Source: model.SourceNormalize}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "title", "Song (Live)", model.Attribution{Source: model.SourceNormalize}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("normalize edit: %v", err)
 	}
 	if err := st.PutFileDiagnostics(ctx, res.FilePID, model.OriginScan, []model.FileDiagnostic{

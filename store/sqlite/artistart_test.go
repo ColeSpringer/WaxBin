@@ -35,7 +35,7 @@ func artistArtFixture(t *testing.T, names ...string) (*sqlite.Store, func(string
 func setArtistArt(t *testing.T, st *sqlite.Store, pid model.PID, role model.ArtRole, data string) {
 	t.Helper()
 	if _, err := st.SetEntityArt(context.Background(), model.ArtArtist, pid, role,
-		[]byte(data), "png", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		[]byte(data), "png", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set %s art: %v", role, err)
 	}
 }
@@ -149,7 +149,7 @@ func TestArtistArtSkipsAnIDLockedEmpty(t *testing.T) {
 	user := model.Attribution{Source: model.SourceUser}
 	for name, mbid := range map[string]string{"Cleared": "", "Pinned": "c6c6c6c6-c6c6-c6c6-c6c6-c6c6c6c6c6c6"} {
 		if _, err := st.EditEntityFields(ctx, model.MergeArtist, pid(name), map[string]string{"mbid": mbid},
-			user, model.LockOn.By(nil), false); err != nil {
+			user, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("lock %s's id: %v", name, err)
 		}
 	}
@@ -246,7 +246,7 @@ func TestArtistArtMarkersDropOnNewEvidence(t *testing.T) {
 	setArtistArt(t, st, pid("Cleared"), model.ArtRoleFront, "front")
 	mark("Cleared")
 	if _, err := st.SetEntityArt(ctx, model.ArtArtist, pid("Cleared"), model.ArtRoleFront, nil, "",
-		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear front: %v", err)
 	}
 	if n := count(`SELECT COUNT(*) FROM entity_enrichment WHERE entity_type='artist_art' AND entity_id=?`, id("Cleared")); n != 1 ||
@@ -371,7 +371,7 @@ func TestAClearDropsOnlyItsOwnHalf(t *testing.T) {
 	user := model.Attribution{Source: model.SourceUser}
 	clear := func(role model.ArtRole) {
 		t.Helper()
-		if _, err := st.SetEntityArt(ctx, model.ArtArtist, pid("Cleared"), role, nil, "", user, model.LockUnchanged.By(nil), false); err != nil {
+		if _, err := st.SetEntityArt(ctx, model.ArtArtist, pid("Cleared"), role, nil, "", user, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("clear %s: %v", role, err)
 		}
 	}

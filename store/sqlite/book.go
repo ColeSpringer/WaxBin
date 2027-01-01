@@ -485,7 +485,7 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 		}
 		kindLocked := false
 		if in.LockKind {
-			if kindLocked, err = lockKindTx(ctx, tx, itemID, now); err != nil {
+			if kindLocked, err = lockKindTx(ctx, tx, itemID, in.LockKindBy, now); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}

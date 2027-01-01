@@ -473,7 +473,7 @@ func TestARetagIsRecordedWhateverBecomesOfTheMove(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{"album_artist": "Gamma"}, model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+			if err := st.EditItemFields(ctx, res.ItemPID, map[string]string{"album_artist": "Gamma"}, model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			plan := &Plan{TagWrite: true, Actions: []Action{{FilePID: res.FilePID, ItemPID: res.ItemPID, Src: src, SrcBytes: []byte(src), Dst: dst, RelDst: filepath.Join("Gamma", "Song.mp3"), Root: root,

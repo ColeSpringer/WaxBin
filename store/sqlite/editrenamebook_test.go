@@ -23,7 +23,7 @@ func TestEditBookAuthorRenamesArtistInPlace(t *testing.T) {
 
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, artPID,
 		map[string]string{"mbid": "77777777-7777-7777-7777-777777777777"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed curation: %v", err)
 	}
 	if _, err := st.SetEntityStar(ctx, "", model.MergeArtist, artPID, true, nil); err != nil {
@@ -32,7 +32,7 @@ func TestEditBookAuthorRenamesArtistInPlace(t *testing.T) {
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if err := st.EditItemField(ctx, pid, "author", "Janet Author",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit author: %v", err)
 	}
 
@@ -103,7 +103,7 @@ func TestBookAuthorRenameBlockedByOutsideBook(t *testing.T) {
 	janePID := entityPID(t, st, "artist", "Jane Author")
 
 	if err := st.EditItemField(ctx, pid1, "author", "Janet Author",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit author: %v", err)
 	}
 
@@ -136,7 +136,7 @@ func TestBookAuthorRenameBlockedByNarratorRef(t *testing.T) {
 	janePID := entityPID(t, st, "artist", "Jane Author")
 
 	if err := st.EditItemField(ctx, pid, "author", "Janet Author",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit author: %v", err)
 	}
 
@@ -168,7 +168,7 @@ func TestBookAuthorRenameBlockedByIncomingNarrator(t *testing.T) {
 
 	if err := st.EditItemFields(ctx, pid,
 		map[string]string{"author": "Real Writer", "narrator": "Jane Author"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit author and narrator: %v", err)
 	}
 
@@ -201,7 +201,7 @@ func TestBookAuthorClearSplits(t *testing.T) {
 	janePID := entityPID(t, st, "artist", "Jane Author")
 
 	if err := st.EditItemField(ctx, pid, "author", "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear author: %v", err)
 	}
 
@@ -219,11 +219,10 @@ func TestBookAuthorClearSplits(t *testing.T) {
 	assertVerifyClean(t, st)
 }
 
-// TestBookAuthorRenameOntoExistingArtistMerges: an author referenced only by books,
-// renamed onto a name another artist already owns, takes the taken-key branch. The
-// incumbent survives with its pid and inherits the loser's references and attachments,
-// so the fix lands in place instead of leaving a drained author behind.
-func TestBookAuthorRenameOntoExistingArtistMerges(t *testing.T) {
+// TestBookAuthorEditedOntoExistingArtistIsKept: the books of an author are credited to another
+// author who stands. They are that one's, and the author they left keeps their row with all a
+// person gave it, for the edit to be undone.
+func TestBookAuthorEditedOntoExistingArtistIsKept(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	ctx := context.Background()
@@ -241,72 +240,41 @@ func TestBookAuthorRenameOntoExistingArtistMerges(t *testing.T) {
 	loserPID := entityPID(t, st, "artist", "Jane Authr")
 	loserID := entityIDByCol(t, st, "artist", "name", "Jane Authr")
 
-	// The survivor curates sort unlocked and the loser locked, so the merge's locked-wins
-	// fold is visible on the row that comes out; a star on the loser has to fold too.
-	if _, err := st.EditEntityFields(ctx, model.MergeArtist, survivorPID,
-		map[string]string{"sort": "Author, Jane"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
-		t.Fatalf("seed survivor curation: %v", err)
-	}
-	if _, err := st.EditEntityFields(ctx, model.MergeArtist, loserPID,
-		map[string]string{"sort": "Authr, Jane"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
-		t.Fatalf("seed loser curation: %v", err)
+	for pid, sort := range map[model.PID]string{survivorPID: "Author, Jane", loserPID: "Authr, Jane"} {
+		if _, err := st.EditEntityFields(ctx, model.MergeArtist, pid, map[string]string{"sort": sort}, userAttr, model.LockOf(pid == loserPID).By(nil), model.ForceNone); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := st.SetEntityStar(ctx, "", model.MergeArtist, loserPID, true, nil); err != nil {
 		t.Fatalf("seed loser star: %v", err)
 	}
-
-	seq0, _ := st.LatestChangeSeq(ctx)
-	if err := st.EditItemField(ctx, pid1, "author", "Jane Author",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
-		t.Fatalf("edit author: %v", err)
+	author := func(name string) {
+		t.Helper()
+		if err := st.EditItemField(ctx, pid1, "author", name, userAttr, model.LockOf(true).By(nil), model.ForceAll); err != nil {
+			t.Fatalf("edit author: %v", err)
+		}
 	}
-
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM artist WHERE id=?", loserID); n != 0 {
-		t.Fatalf("loser artist rows = %d, want it merged away", n)
+	check := func(when string, books [2]int) {
+		t.Helper()
+		for i, a := range []struct {
+			pid  model.PID
+			id   int64
+			want string
+		}{{survivorPID, survivorID, "Jane Author, sorted Author, Jane, starred 0"}, {loserPID, loserID, "Jane Authr, sorted Authr, Jane, starred 1"}} {
+			if got := scalarStr(t, st, `SELECT a.name || ', sorted ' || (SELECT value FROM entity_curation WHERE entity_type = 'artist' AND entity_id = a.id AND field = 'sort') ||
+				', starred ' || (SELECT COUNT(*) FROM entity_play_state WHERE entity_type = 'artist' AND entity_id = a.id AND starred_at IS NOT NULL) FROM artist a WHERE a.pid = ?`, string(a.pid)); got != a.want {
+				t.Errorf("%s: %q, want %q", when, got, a.want)
+			}
+			if n := scalarInt(t, st, "SELECT COUNT(*) FROM book b JOIN item_contributor ic ON ic.item_id = b.item_id AND ic.role = 'author' AND ic.artist_id = b.author_id WHERE b.author_id = ?", a.id); n != books[i] {
+				t.Errorf("%s: %d books by %s, want %d", when, n, a.pid, books[i])
+			}
+		}
+		assertVerifyClean(t, st)
 	}
-	if p := entityPID(t, st, "artist", "Jane Author"); p != survivorPID {
-		t.Fatalf("surviving artist pid = %s, want the incumbent %s", p, survivorPID)
-	}
-	if k := scalarStr(t, st, "SELECT match_key FROM artist WHERE id=?", survivorID); k != identity.MatchKey("Jane Author") {
-		t.Fatalf("survivor match_key = %q, want %q", k, identity.MatchKey("Jane Author"))
-	}
-	if n := changeCount(t, st, seq0, "artist", model.OpDelete); n != 1 {
-		t.Errorf("artist delete deltas = %d, want the loser's 1", n)
-	}
-
-	// Both books now hang off the incumbent, through the book row and the credit alike.
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM book WHERE author_id=?", survivorID); n != 2 {
-		t.Errorf("books on the survivor = %d, want both", n)
-	}
-	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM item_contributor WHERE artist_id=? AND role='author'", survivorID); n != 2 {
-		t.Errorf("author credit rows on the survivor = %d, want both", n)
-	}
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM item_contributor WHERE artist_id=?", loserID); n != 0 {
-		t.Errorf("credit rows left on the loser = %d, want 0", n)
-	}
-	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM artist_alias WHERE artist_id=? AND name='Jane Authr' AND is_primary=0", survivorID); n != 0 {
-		t.Errorf("alias rows = %d, want none: an edit of the items keeps no alias of the name they left", n)
-	}
-	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM entity_play_state WHERE entity_type='artist' AND entity_id=? AND starred_at IS NOT NULL", survivorID); n != 1 {
-		t.Errorf("star rows on the survivor = %d, want the loser's folded in", n)
-	}
-
-	rows, err := st.EntityCuration(ctx, model.MergeArtist, survivorPID)
-	if err != nil {
-		t.Fatalf("entity curation: %v", err)
-	}
-	if len(rows) != 1 || rows[0].Field != "sort" {
-		t.Fatalf("curation rows = %+v, want one sort row", rows)
-	}
-	if rows[0].Value != "Author, Jane" || !rows[0].Locked {
-		t.Errorf("curation row = %+v, want the survivor's value with the loser's lock", rows[0])
-	}
-	assertVerifyClean(t, st)
+	author("Jane Author")
+	check("edited", [2]int{2, 0})
+	author("Jane Authr")
+	check("undone", [2]int{1, 1})
 }
 
 // TestEditBookSeriesRenamesInPlace: when every book on a series moves at once, the
@@ -321,7 +289,7 @@ func TestEditBookSeriesRenamesInPlace(t *testing.T) {
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if err := st.EditItemField(ctx, pid, "series", "New Saga",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit series: %v", err)
 	}
 
@@ -372,7 +340,7 @@ func TestSeriesRenameSplitsOnPartialCoverage(t *testing.T) {
 	seriesPID := scalarStr(t, st, "SELECT pid FROM series")
 
 	if err := st.EditItemField(ctx, pid1, "series", "New Saga",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit series: %v", err)
 	}
 
@@ -428,7 +396,7 @@ func TestSeriesRenameSkipsWhenBatchReintroducesName(t *testing.T) {
 		{ItemPID: pids[0], Fields: map[string]string{"series": "Dune Chronicles"}},
 		{ItemPID: pids[1], Fields: map[string]string{"series": "Dune Chronicles"}},
 		{ItemPID: pids[2], Fields: map[string]string{"series": "Dune"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("batch edit: %v", err)
 	}
 
@@ -476,7 +444,7 @@ func TestSeriesRenameTakenKeyMerges(t *testing.T) {
 	betaID := entityIDByCol(t, st, "series", "name", "Beta Saga")
 
 	if err := st.EditItemField(ctx, pid1, "series", "Beta Saga",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit series: %v", err)
 	}
 

@@ -74,7 +74,7 @@ func TestLyricsProvenanceRoundTrip(t *testing.T) {
 	// user: a curation edit that names no origin is recorded as a hand edit, and the
 	// provider that came with the words it replaces goes with them.
 	if err := st.SetItemLyrics(ctx, fetched, &model.Lyrics{Unsynced: "my words"},
-		model.LockOf(true).By(nil), false); err != nil {
+		model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("SetItemLyrics: %v", err)
 	}
 	got, err = st.LyricsByItem(ctx, fetched)
@@ -86,7 +86,7 @@ func TestLyricsProvenanceRoundTrip(t *testing.T) {
 	// embedder that fetched the words record who fetched them.
 	if err := st.SetItemLyrics(ctx, fetched, &model.Lyrics{
 		Source: model.SourceEnrichment, Provider: "lrclib", Unsynced: "their words",
-	}, model.LockOf(true).By(nil), true); err != nil {
+	}, model.LockOf(true).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("SetItemLyrics stamped: %v", err)
 	}
 	got, err = st.LyricsByItem(ctx, fetched)

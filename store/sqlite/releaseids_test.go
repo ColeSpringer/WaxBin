@@ -66,7 +66,7 @@ func TestARipTrackGivenAnotherAlbumStaysOnIt(t *testing.T) {
 		t.Errorf("recorded %q, want the release", got)
 	}
 	album := albumPIDByItem(t, st, pids[0])
-	if err := st.EditItemField(ctx, pids[1], "album", "Bonus", userAttr, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pids[1], "album", "Bonus", userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	for _, when := range []string{"edited", "read again"} {
@@ -99,7 +99,7 @@ func TestAnIDInCapitalsNamesItsGroup(t *testing.T) {
 	}
 	was := group(0)
 	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, model.PID(was), map[string]string{"mbid": id},
-		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	for _, album := range []string{"One", "Uno"} {
@@ -207,7 +207,7 @@ func TestAMatchedAlbumIsItselfUnderAnyRelease(t *testing.T) {
 			}
 			album := albumPIDByItem(t, st, pids[0])
 			if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": x},
-				model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), false); err != nil {
+				model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			for _, id := range []string{x, to} {
@@ -307,7 +307,7 @@ func TestAnAlbumIsCalledWhatItsSongsLeftOnItState(t *testing.T) {
 				t.Fatalf("the release is %q, want the one album called Two", got)
 			}
 			if how == "edited" {
-				if err := st.EditItemFields(ctx, pids[0], map[string]string{"album": "Three"}, model.Attribution{}, model.LockUnchanged.By(nil), false); err != nil {
+				if err := st.EditItemFields(ctx, pids[0], map[string]string{"album": "Three"}, model.Attribution{}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -351,7 +351,7 @@ func TestAClearedAlbumGoesUnderTheGroupItsKeyNames(t *testing.T) {
 	if got := scalarStr(t, st, "SELECT al.title || ' in ' || rg.title FROM album al JOIN release_group rg ON rg.id = al.release_group_id WHERE al.pid = ?", string(album)); got != "One in Hits" {
 		t.Fatalf("the release is %q, want One in Hits", got)
 	}
-	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	for i := range specs {

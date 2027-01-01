@@ -210,7 +210,7 @@ func (m *albumMove) joinTx(ctx context.Context, tx *sql.Tx, al *rekeyAlbum, key 
 	if err != nil || dest == nil {
 		return err
 	}
-	return carryAlbumTx(ctx, tx, al, dest, false, m.affected)
+	return carryAlbumTx(ctx, tx, al, dest, false, false, m.affected)
 }
 
 // groupedTx is the ids a song's file names where that is a release group and no release, and
@@ -554,7 +554,7 @@ func groupFollowsTitleTx(ctx context.Context, tx *sql.Tx, log logger, al *rekeyA
 					return err
 				}
 			}
-			if err := foldDrainedReleaseGroupTx(ctx, tx, al, &to, false, false, affected); err != nil {
+			if err := foldDrainedReleaseGroupTx(ctx, tx, al, &to, false, false, false, affected); err != nil {
 				return err
 			}
 			_, err = foldGroupedTx(ctx, tx, model.PID(al.pid), true)

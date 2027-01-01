@@ -30,7 +30,7 @@ func TestEditBookSubtitleAndProvenance(t *testing.T) {
 	st, pid := bookEditFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "subtitle", "A Tale", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "subtitle", "A Tale", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit subtitle: %v", err)
 	}
 	var subtitle string
@@ -52,7 +52,7 @@ func TestEditBookAuthorReResolvesContributor(t *testing.T) {
 	st, pid := bookEditFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "author", "Mary Writer", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "author", "Mary Writer", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit author: %v", err)
 	}
 
@@ -102,7 +102,7 @@ func TestEditBookSeriesAndNarrator(t *testing.T) {
 
 	if err := st.EditItemFields(ctx, pid, map[string]string{
 		"series": "New Saga", "narrator": "Val Voice & Al Audio",
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 
@@ -132,7 +132,7 @@ func TestEditBookGenreAndTitle(t *testing.T) {
 
 	if err := st.EditItemFields(ctx, pid, map[string]string{
 		"title": "Renamed Book", "genre": "Mystery",
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	v, _ := st.ItemByPID(ctx, pid)
@@ -156,7 +156,7 @@ func TestEditBookRejectsTrackOnlyField(t *testing.T) {
 	t.Parallel()
 	st, pid := bookEditFixture(t)
 	// album is a track field, not valid on a book.
-	err := st.EditItemField(context.Background(), pid, "album", "X", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false)
+	err := st.EditItemField(context.Background(), pid, "album", "X", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone)
 	if !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("track field on a book: want CodeInvalid, got %v", err)
 	}
@@ -166,7 +166,7 @@ func TestEditTrackRejectsBookOnlyField(t *testing.T) {
 	t.Parallel()
 	st, pid := editFixture(t)
 	// author is a book field, not valid on a track.
-	err := st.EditItemField(context.Background(), pid, "author", "X", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false)
+	err := st.EditItemField(context.Background(), pid, "author", "X", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone)
 	if !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("book field on a track: want CodeInvalid, got %v", err)
 	}
@@ -212,7 +212,7 @@ func TestBookEditKeepsTheSpellingTheFileStated(t *testing.T) {
 
 	// The edit is locked so a rescan honouring locks has nothing of its own to
 	// re-derive: a reported change could then only be a display that moved.
-	if err := st.EditItemField(ctx, pid, "year", "1965", model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "year", "1965", model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit year: %v", err)
 	}
 	if a, n := bookColumn(t, st, pid, "author"), bookColumn(t, st, pid, "narrator"); a != "FRANK HERBERT" || n != "SCOTT BRICK" {
@@ -243,10 +243,10 @@ func TestBookLockedDisplaysSurviveARescan(t *testing.T) {
 		title: "Dune", author: "Frank Herbert", narrators: []string{"Scott Brick"}}
 	pid := putBook(t, st, lib.ID, spec).ItemPID
 	user := model.Attribution{Source: model.SourceUser}
-	if err := st.EditItemField(ctx, pid, "author", "FRANK HERBERT", user, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "author", "FRANK HERBERT", user, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit author: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "narrator", "SCOTT BRICK", user, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "narrator", "SCOTT BRICK", user, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit narrator: %v", err)
 	}
 	if got := bookCreditNames(t, st, pid); got != "Frank Herbert|Scott Brick" {
@@ -281,7 +281,7 @@ func TestBookAuthorEditSplitsLikeTheScannerAndKeepsRestatedCredits(t *testing.T)
 	}
 
 	for _, same := range []string{"Terry Pratchett, Neil Gaiman", "Terry Pratchett & Neil Gaiman"} {
-		if err := st.EditItemField(ctx, pid, "author", same, user, model.LockUnchanged.By(nil), false); err != nil {
+		if err := st.EditItemField(ctx, pid, "author", same, user, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("restate author as %q: %v", same, err)
 		}
 		if got := bookCreditNames(t, st, pid); got != "Terry Pratchett|Neil Gaiman" {
@@ -295,7 +295,7 @@ func TestBookAuthorEditSplitsLikeTheScannerAndKeepsRestatedCredits(t *testing.T)
 		t.Errorf("%d artist(s) named after a joined display", n)
 	}
 
-	if err := st.EditItemField(ctx, pid, "author", "Neil Gaiman & Terry Pratchett", user, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "author", "Neil Gaiman & Terry Pratchett", user, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("reorder authors: %v", err)
 	}
 	if got := bookCreditNames(t, st, pid); got != "Neil Gaiman|Terry Pratchett" {
@@ -310,7 +310,7 @@ func TestBookAuthorEditSplitsLikeTheScannerAndKeepsRestatedCredits(t *testing.T)
 	}
 
 	for _, f := range []string{"author", "narrator"} {
-		if err := st.EditItemField(ctx, pid, f, " / ", user, model.LockUnchanged.By(nil), false); err != nil {
+		if err := st.EditItemField(ctx, pid, f, " / ", user, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("clear %s: %v", f, err)
 		}
 		if got := bookColumn(t, st, pid, f); got != "" {
@@ -333,14 +333,14 @@ func TestBookAuthorEditSurvivesALaterCreditWrite(t *testing.T) {
 	pid := putBook(t, st, lib.ID, bookSpec{path: "/lib/mort.m4b", essence: "e1", content: "c1",
 		title: "Mort", author: "Terry Pratchett"}).ItemPID
 	id := scalarInt(t, st, "SELECT id FROM playable_item WHERE pid = ?", string(pid))
-	if err := st.EditItemField(ctx, pid, "author", "Terry Pratchett & Neil Gaiman", user, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "author", "Terry Pratchett & Neil Gaiman", user, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit author: %v", err)
 	}
 	if got := scalarStr(t, st, "SELECT value FROM field_provenance WHERE item_id = ? AND field = 'author'", id); got != "Terry Pratchett, Neil Gaiman" {
 		t.Fatalf("recorded author = %q, want the display the column holds", got)
 	}
 	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleAuthor, []string{"Terry Pratchett", "Neil Gaiman"},
-		user, model.LockUnchanged.By(nil), true, false); err != nil {
+		user, model.LockUnchanged.By(nil), model.ForceAll, false); err != nil {
 		t.Fatalf("re-credit the same people: %v", err)
 	}
 	if got := bookColumn(t, st, pid, "author"); got != "Terry Pratchett, Neil Gaiman" {
@@ -369,7 +369,7 @@ func TestBookCreditResavedSurvivesARescan(t *testing.T) {
 	pid := putBook(t, st, lib.ID, spec).ItemPID
 	id := scalarInt(t, st, "SELECT id FROM playable_item WHERE pid = ?", string(pid))
 	for role, names := range map[model.ContributorRole][]string{model.RoleAuthor: {"Frank Herbert"}, model.RoleNarrator: {"Scott Brick"}} {
-		if _, _, err := st.SetItemCredits(ctx, pid, role, names, user, model.LockUnchanged.By(nil), false, false); err != nil {
+		if _, _, err := st.SetItemCredits(ctx, pid, role, names, user, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 			t.Fatalf("re-save %s: %v", role, err)
 		}
 	}

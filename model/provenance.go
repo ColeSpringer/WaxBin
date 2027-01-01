@@ -196,6 +196,52 @@ func ParseLockChange(s string) (LockChange, bool) {
 	return c, c.Valid()
 }
 
+// Force says which locks a curation write passes. What it does to the lock on a field it writes is
+// LockWrite's to say.
+type Force string
+
+const (
+	ForceNone     Force = ""         // a lock refuses the write
+	ForceServices Force = "services" // passes a lock anyone but a person holds
+	ForceAll      Force = "all"      // passes every lock
+)
+
+// ForceOf turns a two-state answer into a Force, all or none.
+func ForceOf(force bool) Force {
+	if force {
+		return ForceAll
+	}
+	return ForceNone
+}
+
+// Valid reports whether f is a known force. The empty string is one.
+func (f Force) Valid() bool { return f == ForceNone || f == ForceServices || f == ForceAll }
+
+// Passes reports whether f passes a lock that holder holds.
+func (f Force) Passes(holder ProvenanceSource) bool {
+	return f == ForceAll || f == ForceServices && holder != SourceUser
+}
+
+// Refusal is the text of a refusal over the lock holder has on what, which f does not pass.
+func (f Force) Refusal(what string, holder Attribution) string {
+	by, hint := string(holder.Source), "use force to override"
+	if holder.Provider != "" {
+		by += "/" + holder.Provider
+	}
+	if holder.Source == SourceUser {
+		by = "a person"
+	}
+	if f == ForceServices {
+		hint = "a force for services does not pass it"
+	}
+	return what + " is locked by " + by + " (" + hint + ")"
+}
+
+// ReasonUserLock is the reason on an edit refused over a lock a person holds, which ForceServices does
+// not pass. An edit refused over a lock without it met a service's. A kind change says ReasonKindLocked
+// whoever holds the lock, and its text alone says who.
+const ReasonUserLock waxerr.Reason = "user_lock"
+
 // MetadataFields enumerates the SCALAR, one-value item fields that can be set by the
 // field-edit API (and, per kind, provenance-tracked). It is the whitelist behind
 // scalar edits and SetFieldProvenance, and works like the query field whitelist: a
@@ -274,8 +320,8 @@ var lockOnlyFields = map[string]bool{
 const KindLockField = "kind"
 
 // ReasonKindLocked is the reason on a refusal to change the kind of an item whose kind is
-// locked, whether a kind change checked the lock first or a scan's write met a lock set
-// after it read the item.
+// locked, whoever locked it, whether a kind change checked the lock first or a scan's write met a
+// lock set after it read the item.
 const ReasonKindLocked waxerr.Reason = "kind_locked"
 
 // IsMetadataField reports whether field is a scalar, one-value curatable/editable
@@ -390,13 +436,15 @@ type ItemFieldEdit struct {
 // cover. Organize files the track in a folder of its own artist's, named by the album's title and year,
 // so that the pictures in the two folders stay apart.
 //
-// The track counts as one of the album's when an edit takes others away. An edit that gives the album's
-// own songs another title, or another album artist where no MusicBrainz id ties them to it, renames
-// the album in place if it names every song on it, those put there too. One that leaves a song put
-// there out takes the songs it names off the album, and so does one that says Off of them alone. The
+// The track counts as one of the album's when an edit takes others away, and so does one that a merge or
+// an organize has there. An edit that gives the album's own songs another title, or another album artist
+// where no MusicBrainz id ties them to it, renames the album in place if it names every song on it. One
+// that leaves a song out takes the songs it names off the album, and so does one that says Off of them
+// alone, unless the new names are those a song merged into the album has: then the album goes along. The
 // album stays as it is with the rest, though none of them is its own: its year, label and other values
 // are then what their files state, or else what was found. An album left with no song at all keeps its
-// star, its cover and its ids until a vacuum sweeps it, and has them again once a song is put on it.
+// star, its cover and its ids, and has them again once a song is put on it. A vacuum sweeps it in time,
+// unless a person starred, rated or locked it, or gave it a value or a cover.
 //
 // Off takes the track off the album it is held on, or that a MusicBrainz id ties it to, and files
 // it by its names and folder, which may be on the same album where they are that album's own, or a

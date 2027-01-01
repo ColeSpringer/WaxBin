@@ -710,6 +710,20 @@ func TestDuplicateEntitiesByEffectiveMBID(t *testing.T) {
 		VALUES ('al-twin','Album','album',?)`, "mbid:"+relMBID); err != nil {
 		t.Fatal(err)
 	}
+	// A release group with no track is one an edit left, which the audit passes over.
+	if groups, err := st.DuplicateReleaseGroups(ctx); err != nil || len(groups) != 0 {
+		t.Errorf("DuplicateReleaseGroups with an empty twin = %+v (err %v), want none", groups, err)
+	}
+	for i := range 3 {
+		n := strconv.Itoa(i + 2)
+		putTrack(t, st, lib.ID, trackSpec{path: "/lib/Band/Album/0" + n + ".flac", essence: "e" + n, content: "c" + n, title: "Song " + n, artist: "Band", album: "Album"})
+	}
+	if _, err := st.wdb().ExecContext(ctx, `UPDATE album SET release_group_id = (SELECT id FROM release_group WHERE pid = 'rg-twin') WHERE pid = 'al-twin'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.wdb().ExecContext(ctx, `UPDATE track SET album_id = (SELECT id FROM album WHERE pid = 'al-twin') WHERE item_id = (SELECT id FROM playable_item WHERE title = 'Song 4')`); err != nil {
+		t.Fatal(err)
+	}
 
 	albums, err := st.DuplicateAlbums(ctx)
 	if err != nil {
@@ -721,7 +735,7 @@ func TestDuplicateEntitiesByEffectiveMBID(t *testing.T) {
 	if albums[0].EntityType != model.MergeAlbum {
 		t.Errorf("album set type = %q, want album", albums[0].EntityType)
 	}
-	// Survivor first: the row backing a track, not the childless twin.
+	// Survivor first: the row backing the more tracks, not the twin.
 	if albums[0].Members[0].PID == "al-twin" {
 		t.Errorf("survivor = %s, want the album holding the track", albums[0].Members[0].PID)
 	}

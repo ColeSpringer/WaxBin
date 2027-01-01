@@ -126,7 +126,7 @@ func TestAnArtistsWriteBackGoesOnPastASongOfNoMore(t *testing.T) {
 	}
 	edits := map[string]string{"mbid": "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3"}
 	band := artistNamed(t, lib.opts.DBPath, "Band")
-	rep, err := lib.store.EditEntityFields(ctx, model.MergeArtist, band, edits, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), false)
+	rep, err := lib.store.EditEntityFields(ctx, model.MergeArtist, band, edits, model.Attribution{Source: model.SourceUser}, model.LockUnchanged.By(nil), model.ForceNone)
 	if err != nil || len(rep.CreditedPIDs) != 3 {
 		t.Fatalf("report = %+v (err %v), want three songs credited", rep, err)
 	}

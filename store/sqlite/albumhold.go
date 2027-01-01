@@ -77,6 +77,40 @@ func holdsOthersTx(ctx context.Context, tx *sql.Tx, albumID int64, named []int64
 	return slices.ContainsFunc(songs, func(id int64) bool { return !slices.Contains(named, id) }), err
 }
 
+// leftToOthersTx reports whether an album stays with the songs on it that are none of named, the items
+// an edit names, when one it gives the names of now leaves. A song somebody put there keeps it whatever
+// the names. One that a merge or an organize has there does unless a song left goes by those names
+// itself, so that giving one half of a merged album the names of the other parts nothing.
+func leftToOthersTx(ctx context.Context, tx *sql.Tx, albumID int64, named []int64, now model.Track, place trackPlace) (bool, error) {
+	if holds, err := holdsOthersTx(ctx, tx, albumID, named); err != nil || holds {
+		return holds, err
+	}
+	// One song of each set of names answers for the rest.
+	songs, err := queryInt64sTx(ctx, tx, "SELECT MIN(t.item_id) FROM track t "+liveMembers+` WHERE t.album_id = ? AND t.item_id NOT IN `+inArray+`
+		GROUP BY t.album, t.artist, t.album_artist, t.compilation`, albumID, idArray(named))
+	if err != nil || len(songs) == 0 {
+		return false, err
+	}
+	to, err := namedChainKeys(ctx, tx, now, place)
+	if err != nil {
+		return false, err
+	}
+	for _, song := range songs {
+		tr, _, at, err := loadTrackForEditTx(ctx, tx, song)
+		if err != nil {
+			return false, err
+		}
+		its, err := namedChainKeys(ctx, tx, tr, at)
+		if err != nil {
+			return false, err
+		}
+		if _, same, err := oneKeyTx(ctx, tx, []string{to.group, its.group}); err != nil || same && to.group != "" {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 // checkAlbumTarget refuses a target that says two things.
 func checkAlbumTarget(t model.AlbumTarget, op string) error {
 	if t.On != "" && t.Off {

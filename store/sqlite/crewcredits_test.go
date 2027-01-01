@@ -39,7 +39,7 @@ func setCredit(t *testing.T, st *Store, pid model.PID, role model.ContributorRol
 	if source == model.SourceEnrichment {
 		by.Provider = "musicbrainz"
 	}
-	stored, _, err := st.SetItemCredits(context.Background(), pid, role, names, by, lock.By(nil), true, false)
+	stored, _, err := st.SetItemCredits(context.Background(), pid, role, names, by, lock.By(nil), model.ForceAll, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ func TestAPerformerKeepsTheirInstruments(t *testing.T) {
 	spec.credits = crew{model.RolePerformer: {"Ann (guitar)", "Bo", "Annie (lute, Guitar)"}}
 	res := putTrack(t, st, lib.ID, spec)
 	pid := func(name string) model.PID { return entityPID(t, st, "artist", name) }
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, pid("Ann"), map[string]string{"name": "Anna"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, pid("Ann"), map[string]string{"name": "Anna"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	wantCredits(t, st, res.ItemPID, "renamed", "album_artist: The Band", "artist: The Band",
@@ -351,7 +351,7 @@ func TestAPerformerKeepsTheirInstruments(t *testing.T) {
 	wantCredits(t, st, res.ItemPID, "read again", want...)
 
 	// A rename onto a name somebody beside them has makes one of the two.
-	if _, err := st.RenameEntity(ctx, model.MergeArtist, pid("Bo"), map[string]string{"name": "Anna"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeArtist, pid("Bo"), map[string]string{"name": "Anna"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	wantCredits(t, st, res.ItemPID, "renamed onto another", want[:3]...)
@@ -397,7 +397,7 @@ func TestAnEditSpellsAnArtistATagForTheWordsNamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rename := func(st *Store, from, to string) error {
-		_, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", from), map[string]string{"name": to}, userAttr, model.LockOn.By(nil), false)
+		_, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", from), map[string]string{"name": to}, userAttr, model.LockOn.By(nil), model.ForceNone)
 		return err
 	}
 	for _, c := range []struct {
@@ -405,15 +405,15 @@ func TestAnEditSpellsAnArtistATagForTheWordsNamed(t *testing.T) {
 		edit func(st *Store, song, book model.PID) error
 	}{
 		{"a credit", func(st *Store, song, _ model.PID) error {
-			_, _, err := st.SetItemCredits(ctx, song, model.RoleArtist, []string{"Björk"}, userAttr, model.LockUnchanged.By(nil), false, false)
+			_, _, err := st.SetItemCredits(ctx, song, model.RoleArtist, []string{"Björk"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false)
 			return err
 		}},
 		{"a book's author", func(st *Store, _, book model.PID) error {
-			_, _, err := st.SetItemCredits(ctx, book, model.RoleAuthor, []string{"Björk"}, userAttr, model.LockUnchanged.By(nil), false, false)
+			_, _, err := st.SetItemCredits(ctx, book, model.RoleAuthor, []string{"Björk"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false)
 			return err
 		}},
 		{"the fields of all their old artist has", func(st *Store, song, _ model.PID) error {
-			return st.EditItemFields(ctx, song, map[string]string{"artist": "Björk", "album_artist": "Björk"}, userAttr, model.LockUnchanged.By(nil), false)
+			return st.EditItemFields(ctx, song, map[string]string{"artist": "Björk", "album_artist": "Björk"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone)
 		}},
 		{"a rename", func(st *Store, _, _ model.PID) error { return rename(st, "Unknown Artist", "Björk") }},
 	} {
@@ -470,7 +470,7 @@ func TestATypoPutRightKeepsTheArtist(t *testing.T) {
 		{ItemPID: songs[1], Role: model.RoleArtist, Names: []string{"Bob Dylan"}}, {ItemPID: songs[1], Role: model.RoleAlbumArtist, Names: []string{"Bob Dylan"}},
 		{ItemPID: songs[1], Role: model.RolePerformer, Names: []string{"Somebody Else"}},
 		{ItemPID: songs[2], Role: model.RoleArtist, Names: []string{"Bob Dylan"}}, {ItemPID: songs[2], Role: model.RoleAlbumArtist, Names: []string{"Bob Dylan"}},
-	}, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+	}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := entityPID(t, st, "artist", "Bob Dylan"); got != was {
@@ -517,7 +517,7 @@ func TestAnArtistKeepsWhoTheyAreThroughARename(t *testing.T) {
 		for _, p := range songs {
 			edits = append(edits, model.ItemFieldEdit{ItemPID: p, Fields: map[string]string{"artist": name, "album_artist": name}})
 		}
-		if _, err := st.EditItemsFields(ctx, edits, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+		if _, err := st.EditItemsFields(ctx, edits, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 			t.Fatal(err)
 		}
 		wantConsistent(t, st)
@@ -564,7 +564,7 @@ func TestAnArtistKeepsWhoTheyAreThroughARename(t *testing.T) {
 	// The artist renamed keeps their row for the same reason, and the report says who joined them.
 	st, _, _, pid := fixture(t, crew{model.RoleLyricist: {"ye"}}, nil)
 	joins := entityPID(t, st, "artist", "ye")
-	rep, err := st.RenameEntity(ctx, model.MergeArtist, pid, map[string]string{"name": "Ye"}, userAttr, model.LockUnchanged.By(nil), false)
+	rep, err := st.RenameEntity(ctx, model.MergeArtist, pid, map[string]string{"name": "Ye"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -590,7 +590,7 @@ func TestASingerTakesTheNameAWriterGivesUp(t *testing.T) {
 	if _, err := st.SetItemCreditsBatch(context.Background(), []model.ItemCreditEdit{
 		{ItemPID: song, Role: model.RoleArtist, Names: []string{"Bob Dylan"}}, {ItemPID: song, Role: model.RoleAlbumArtist, Names: []string{"Bob Dylan"}},
 		{ItemPID: song, Role: model.RoleLyricist, Names: []string{"Jacques Levy"}},
-	}, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+	}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
 	wantCredits(t, st, song, "saved", "album_artist: Bob Dylan", "artist: Bob Dylan", "lyricist: Jacques Levy")
@@ -753,7 +753,7 @@ func TestARespellingReachesWhatElseCreditsTheArtist(t *testing.T) {
 	song(1, "Somebody", crew{model.RoleProducer: {"Jay Z"}})
 	own := song(2, "Jay-Z", nil)
 	find("scanned", "jayz", "Song 1", "Song 2")
-	if err := st.EditItemFields(ctx, own, map[string]string{"artist": "Jay.Z", "album_artist": "Jay.Z"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemFields(ctx, own, map[string]string{"artist": "Jay.Z", "album_artist": "Jay.Z"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := st.RebuildSearchIndex(ctx); err != nil || n != 0 {

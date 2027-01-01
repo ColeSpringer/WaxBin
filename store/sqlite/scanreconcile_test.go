@@ -37,11 +37,11 @@ func moveFixtureAt(t *testing.T, first, second string) (*Store, *model.Library, 
 	rgID := scalarInt(t, st, "SELECT id FROM release_group")
 
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albPID, map[string]string{"barcode": "1234567890128"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed curation: %v", err)
 	}
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, albPID, model.ArtRoleFront, testPNG(t, 64, 64).Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed art: %v", err)
 	}
 	if _, err := st.SetEntityStar(ctx, "", model.MergeAlbum, albPID, true, nil); err != nil {
@@ -140,7 +140,7 @@ func TestScanMoveIntoEstablishedAlbumMergesAttachments(t *testing.T) {
 	destPID := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE id=?", destID))
 	destCover := testPNG(t, 32, 32)
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, destPID, model.ArtRoleFront, destCover.Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed destination art: %v", err)
 	}
 
@@ -469,7 +469,7 @@ func TestScanAlbumArtistRetagIntoEstablishedAlbumKeepsGroupPID(t *testing.T) {
 	destPID := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE id=?", destID))
 	destCover := testPNG(t, 32, 32)
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, destPID, model.ArtRoleFront, destCover.Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed destination art: %v", err)
 	}
 	// Re-point the old group's primary artist onto a row no frame references, then

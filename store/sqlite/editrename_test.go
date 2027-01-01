@@ -76,12 +76,12 @@ func TestEditAlbumRenamesInPlace(t *testing.T) {
 	// star, and a matched RG enrichment marker (matched explicitly, since an
 	// unmatched one is cleared by design on a rename).
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albPID, map[string]string{"barcode": "1234567890128"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed curation: %v", err)
 	}
 	cover := testPNG(t, 64, 64)
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, albPID, model.ArtRoleFront, cover.Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed art: %v", err)
 	}
 	if _, err := st.SetEntityStar(ctx, "", model.MergeAlbum, albPID, true, nil); err != nil {
@@ -94,7 +94,7 @@ func TestEditAlbumRenamesInPlace(t *testing.T) {
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if _, err := st.EditManyFields(ctx, pids, map[string]string{"album": "Renamed"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 
@@ -181,7 +181,7 @@ func TestEditAlbumRenameRequeuesUnmatchedRG(t *testing.T) {
 		t.Fatalf("seed marker: %v", err)
 	}
 	if _, err := st.EditManyFields(ctx, pids, map[string]string{"album": "Renamed"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 	if id := scalarInt(t, st, "SELECT id FROM release_group"); id != rgID {
@@ -203,7 +203,7 @@ func TestEditAlbumPartialMemberSplits(t *testing.T) {
 	albumID := scalarInt(t, st, "SELECT id FROM album")
 
 	if err := st.EditItemField(ctx, pids[0], "album", "Renamed",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 2 {
@@ -229,7 +229,7 @@ func TestEditYearKeepsTheAlbumKey(t *testing.T) {
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if _, err := st.EditManyFields(ctx, pids, map[string]string{"year": "1999"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("edit year: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {
@@ -271,7 +271,7 @@ func TestEditAlbumCaseOnlyRefreshesDisplay(t *testing.T) {
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if _, err := st.EditManyFields(ctx, pids, map[string]string{"album": "ONE"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {
@@ -324,18 +324,18 @@ func TestEditAlbumCollisionMergesIntoIncumbent(t *testing.T) {
 	bPID := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE title='Two'"))
 	aPID := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE title='One'"))
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, bPID, map[string]string{"barcode": "1234567890128"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed incumbent curation: %v", err)
 	}
 	cover := testPNG(t, 64, 64)
 	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, bPID, model.ArtRoleFront, cover.Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed incumbent art: %v", err)
 	}
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if _, err := st.EditManyFields(ctx, []model.PID{pidA1, pidA2}, map[string]string{"album": "Two"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("rename onto incumbent: %v", err)
 	}
 
@@ -350,8 +350,9 @@ func TestEditAlbumCollisionMergesIntoIncumbent(t *testing.T) {
 			t.Errorf("member %s album = %d, want the incumbent %d", pid, id, bID)
 		}
 	}
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM release_group"); n != 1 {
-		t.Fatalf("rg rows = %d, want 1 (the loser's sole-backed rg merged away)", n)
+	if got := scalarStr(t, st, `SELECT GROUP_CONCAT(title || ' ' || (SELECT COUNT(*) FROM album al WHERE al.release_group_id = rg.id), ', ')
+		FROM (SELECT * FROM release_group ORDER BY title) rg`); got != "One 0, Two 1" {
+		t.Fatalf("release groups = %q, want the one the album left kept without it", got)
 	}
 	if n := scalarInt(t, st,
 		"SELECT COUNT(*) FROM entity_curation WHERE entity_type='album' AND entity_id=?", bID); n != 1 {
@@ -383,7 +384,7 @@ func TestEditItemsFieldsNonUniformAlbumCarries(t *testing.T) {
 	if _, err := st.EditItemsFields(ctx, []model.ItemFieldEdit{
 		{ItemPID: pids[0], Fields: map[string]string{"album": "Beta"}},
 		{ItemPID: pids[1], Fields: map[string]string{"album": "Gamma"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 2 {
@@ -420,7 +421,7 @@ func TestEditSkipLockedMemberBreaksAllMembers(t *testing.T) {
 		t.Fatalf("lock: %v", err)
 	}
 	res, err := st.EditManyFields(ctx, pids, map[string]string{"album": "Renamed"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, true)
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, true)
 	if err != nil {
 		t.Fatalf("edit: %v", err)
 	}
@@ -448,7 +449,7 @@ func TestEditRenameAlongsideGenre(t *testing.T) {
 	albumID := scalarInt(t, st, "SELECT id FROM album")
 
 	if _, err := st.EditManyFields(ctx, pids, map[string]string{"album": "Renamed", "genre": "Jazz"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {
@@ -511,7 +512,7 @@ func TestEditVirtualCueRipRenames(t *testing.T) {
 	albumID := scalarInt(t, st, "SELECT id FROM album")
 
 	if _, err := st.EditManyFields(ctx, pids, map[string]string{"album": "Rip Renamed"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("rename all: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {
@@ -525,7 +526,7 @@ func TestEditVirtualCueRipRenames(t *testing.T) {
 	}
 
 	if err := st.EditItemField(ctx, pids[0], "album", "Solo",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit one: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 2 {
@@ -559,7 +560,7 @@ func TestEditMBIDAlbumDisplayRefresh(t *testing.T) {
 	albumID := scalarInt(t, st, "SELECT id FROM album")
 
 	if _, err := st.EditManyFields(ctx, pids, map[string]string{"album": "Fresh Title"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {
@@ -601,7 +602,7 @@ func TestEditArtistWholeSetRenamesInPlace(t *testing.T) {
 
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, artPID,
 		map[string]string{"mbid": "66666666-6666-6666-6666-666666666666"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("seed curation: %v", err)
 	}
 	if _, err := st.SetEntityStar(ctx, "", model.MergeArtist, artPID, true, nil); err != nil {
@@ -614,7 +615,7 @@ func TestEditArtistWholeSetRenamesInPlace(t *testing.T) {
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if err := st.EditItemFields(ctx, pid, map[string]string{"artist": "Beta", "album_artist": "Beta"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 
@@ -683,7 +684,7 @@ func TestEditArtistEmptyAlbumArtistMovesWholeChain(t *testing.T) {
 	}
 
 	if err := st.EditItemField(ctx, pid, "artist", "Beta",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 
@@ -715,10 +716,10 @@ func TestEditArtistEmptyAlbumArtistMovesWholeChain(t *testing.T) {
 	assertVerifyClean(t, st)
 }
 
-// TestEditArtistCollisionMergesIntoIncumbent: a whole-set rename onto a name another
-// artist row already owns folds the old artist into the incumbent (stars fold, loser
-// OpDelete), instead of leaving a ghost.
-func TestEditArtistCollisionMergesIntoIncumbent(t *testing.T) {
+// TestEditArtistOntoATakenNameKeepsTheArtist: a whole-set edit onto a name another artist
+// row already owns credits the items to that one and leaves the old artist as it was, star and
+// all, with one delta that says it has lost them.
+func TestEditArtistOntoATakenNameKeepsTheArtist(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
 	ctx := context.Background()
@@ -740,28 +741,27 @@ func TestEditArtistCollisionMergesIntoIncumbent(t *testing.T) {
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if err := st.EditItemFields(ctx, pid1, map[string]string{"artist": "Beta", "album_artist": "Beta"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM artist"); n != 1 {
-		t.Fatalf("artist rows = %d, want 1 (merged into the incumbent)", n)
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM artist"); n != 2 {
+		t.Fatalf("artist rows = %d, want 2", n)
 	}
-	if pid := scalarStr(t, st, "SELECT pid FROM artist"); pid != string(betaPID) {
-		t.Fatalf("surviving artist pid = %s, want the incumbent %s", pid, betaPID)
+	if got := entityPID(t, st, "artist", "Alpha"); got != alphaPID {
+		t.Fatalf("Alpha = %s, want %s kept", got, alphaPID)
 	}
 	if id := scalarInt(t, st, `SELECT t.artist_id FROM track t
 		JOIN playable_item pi ON pi.id=t.item_id WHERE pi.pid=?`, string(pid1)); id != betaID {
-		t.Errorf("track artist = %d, want the incumbent %d", id, betaID)
+		t.Errorf("track artist = %d, want %s, %d", id, betaPID, betaID)
 	}
-	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM entity_play_state WHERE entity_type='artist' AND entity_id=? AND starred_at IS NOT NULL", betaID); n != 1 {
-		t.Errorf("folded star rows = %d, want 1", n)
+	if got := scalarStr(t, st, `SELECT GROUP_CONCAT(a.name) FROM entity_play_state es JOIN artist a ON a.id = es.entity_id
+		WHERE es.entity_type='artist' AND es.starred_at IS NOT NULL`); got != "Alpha" {
+		t.Errorf("starred artists = %q, want Alpha alone", got)
 	}
-	if n := scalarInt(t, st,
-		"SELECT COUNT(*) FROM change_log WHERE seq>? AND entity_type='artist' AND entity_pid=? AND op=?",
-		seq0, string(alphaPID), string(model.OpDelete)); n != 1 {
-		t.Errorf("loser OpDelete deltas = %d, want 1", n)
+	if got := scalarStr(t, st, "SELECT COALESCE(GROUP_CONCAT(op), '') FROM change_log WHERE seq>? AND entity_type='artist' AND entity_pid=?",
+		seq0, string(alphaPID)); got != string(model.OpUpdate) {
+		t.Errorf("Alpha's deltas = %q, want one update", got)
 	}
 	assertVerifyClean(t, st)
 }
@@ -781,7 +781,7 @@ func TestEditArtistRetainedAsFeatureSplits(t *testing.T) {
 	alphaPID := entityPID(t, st, "artist", "Alpha")
 
 	if err := st.EditItemField(ctx, pid, "artist", "Beta feat. Alpha",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 
@@ -823,7 +823,7 @@ func TestEditArtistOutsideReferenceBlocks(t *testing.T) {
 	alphaPID := entityPID(t, st, "artist", "Alpha")
 
 	if err := st.EditItemFields(ctx, pid1, map[string]string{"artist": "Beta", "album_artist": "Beta"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 
@@ -868,7 +868,7 @@ func TestEditBatchSecondaryCreditMovesWithItsField(t *testing.T) {
 	if _, err := st.EditItemsFields(ctx, []model.ItemFieldEdit{
 		{ItemPID: pid1, Fields: map[string]string{"artist": "Alpha; Guest2"}},
 		{ItemPID: pid2, Fields: map[string]string{"artist": "Guest2", "album_artist": "Guest2"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 
@@ -922,7 +922,7 @@ func TestEditAlbumRenameUnderMultiBackedRG(t *testing.T) {
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if err := st.EditItemField(ctx, pid1, "album", "Two",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 
@@ -987,7 +987,7 @@ func TestEditAlbumRenameMovesWholeMultiAlbumRG(t *testing.T) {
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if _, err := st.EditManyFields(ctx, pids, map[string]string{"album": "Renamed"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 
@@ -1040,7 +1040,7 @@ func TestEditRenameWithAReDatedMemberKeepsChainInPlace(t *testing.T) {
 	if _, err := st.EditItemsFields(ctx, []model.ItemFieldEdit{
 		{ItemPID: pids[0], Fields: map[string]string{"artist": "Beta", "album_artist": "Beta", "year": "1999"}},
 		{ItemPID: pids[1], Fields: map[string]string{"artist": "Beta", "album_artist": "Beta"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 
@@ -1101,7 +1101,7 @@ func TestEditConflictingAnchorsBlockArtistRename(t *testing.T) {
 		{ItemPID: p1, Fields: map[string]string{"artist": "Beta", "album_artist": "Beta"}},
 		{ItemPID: p2, Fields: map[string]string{"artist": "Beta", "album_artist": "Beta"}},
 		{ItemPID: p3, Fields: map[string]string{"artist": "Beta", "album_artist": "Gamma"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 
@@ -1147,7 +1147,7 @@ func TestEditRetitleKeepsMergedAnchorSpelling(t *testing.T) {
 	if _, err := st.EditItemsFields(ctx, []model.ItemFieldEdit{
 		{ItemPID: p0, Fields: map[string]string{"artist": "Unrelated1"}},
 		{ItemPID: pl1, Fields: map[string]string{"artist": "Unrelated2"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("orphan the survivor: %v", err)
 	}
 	survivorPID := entityPID(t, st, "artist", "The Beatles")
@@ -1160,7 +1160,7 @@ func TestEditRetitleKeepsMergedAnchorSpelling(t *testing.T) {
 	p1 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='K1'"))
 	p2 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='K2'"))
 	if _, err := st.EditManyFields(ctx, []model.PID{p1, p2}, map[string]string{"album": "Comp II"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("retitle: %v", err)
 	}
 
@@ -1197,7 +1197,7 @@ func TestEditArtistCaseOnlyRespellKeepsMarker(t *testing.T) {
 
 	seq0, _ := st.LatestChangeSeq(ctx)
 	if err := st.EditItemFields(ctx, pid, map[string]string{"artist": "ALPHA", "album_artist": "ALPHA"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 
@@ -1230,7 +1230,7 @@ func TestEditRenamesAGroupPastAMemberlessAlbum(t *testing.T) {
 	one := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'One'"))
 
 	if _, err := st.EditManyFields(ctx, []model.PID{one}, map[string]string{"album": "Renamed"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("retitle: %v", err)
 	}
 	if got := rgPIDOf(t, st, "Band", "Renamed"); got != group {
@@ -1278,9 +1278,8 @@ func artistStarred(t *testing.T, st *Store, id int64) bool {
 }
 
 // TestARecreditOntoAStandingArtistLeavesTheIdentityBehind: re-crediting every reference
-// of a matched artist to an artist that stands merges the two, and the survivor takes the
-// star and the kept spelling but not the id, hand-set as it was, the marker, the fetched
-// picture or an alias of the name the items left, whichever surface said it.
+// of a matched artist to an artist that stands leaves the one with all it has, and the other
+// takes nothing of it, whichever surface said it. Credited back, the item is by the artist again.
 func TestARecreditOntoAStandingArtistLeavesTheIdentityBehind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1293,18 +1292,18 @@ func TestARecreditOntoAStandingArtistLeavesTheIdentityBehind(t *testing.T) {
 	}{
 		{"item edit", false, func(t *testing.T, st *Store, item model.PID) {
 			if err := st.EditItemFields(ctx, item, map[string]string{"artist": "Beta", "album_artist": "Beta"},
-				user, model.LockOn.By(nil), false); err != nil {
+				user, model.LockOn.By(nil), model.ForceNone); err != nil {
 				t.Fatalf("edit: %v", err)
 			}
 		}},
 		{"credit batch", false, func(t *testing.T, st *Store, item model.PID) {
 			if _, err := st.SetItemCreditsBatch(ctx, []model.ItemCreditEdit{{ItemPID: item, Role: model.RoleArtist, Names: []string{"Beta"}}},
-				user, model.LockOn.By(nil), false, false); err != nil {
+				user, model.LockOn.By(nil), model.ForceNone, false); err != nil {
 				t.Fatalf("credit batch: %v", err)
 			}
 		}},
 		{"book author", true, func(t *testing.T, st *Store, item model.PID) {
-			if err := st.EditItemFields(ctx, item, map[string]string{"author": "Beta"}, user, model.LockOn.By(nil), false); err != nil {
+			if err := st.EditItemFields(ctx, item, map[string]string{"author": "Beta"}, user, model.LockOn.By(nil), model.ForceNone); err != nil {
 				t.Fatalf("edit author: %v", err)
 			}
 		}},
@@ -1324,33 +1323,51 @@ func TestARecreditOntoAStandingArtistLeavesTheIdentityBehind(t *testing.T) {
 				title: "S2", artist: "Beta", albumArt: "Beta", album: "Other", year: 2002})
 			alpha := identifiedArtist(t, st, "Alpha", alphaMBID)
 			if _, err := st.EditEntityFields(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE id = ?", alpha)),
-				map[string]string{"mbid": alphaMBID}, user, model.LockOn.By(nil), false); err != nil {
+				map[string]string{"mbid": alphaMBID}, user, model.LockOn.By(nil), model.ForceNone); err != nil {
 				t.Fatalf("set the id by hand: %v", err)
 			}
 			item := model.PID(scalarStr(t, st, "SELECT pi.pid FROM playable_item pi WHERE pi.title IN ('S1', 'The Book')"))
 			c.recredit(t, st, item)
 
-			if n := scalarInt(t, st, "SELECT COUNT(*) FROM artist WHERE id = ?", alpha); n != 0 {
-				t.Fatal("Alpha still stands; the re-credit did not merge it")
-			}
 			beta := entityIDByCol(t, st, "artist", "name", "Beta")
-			if mbid := scalarStr(t, st, "SELECT COALESCE(mbid, '') FROM artist WHERE id = ?", beta); mbid != "" {
-				t.Errorf("Beta's mbid = %q, want none", mbid)
+			for _, a := range []struct {
+				name     string
+				id       int64
+				mbid     string
+				pictures int
+				aliases  []string
+				starred  bool
+			}{{"Alpha", alpha, alphaMBID, 1, []string{"Alpha Band", "Alpha Kept", "Alpha, The"}, true}, {"Beta", beta, "", 0, nil, false}} {
+				if got := scalarStr(t, st, "SELECT name || ' ' || COALESCE(mbid, '') FROM artist WHERE id = ?", a.id); got != a.name+" "+a.mbid {
+					t.Errorf("%s is %q now, want the id %q", a.name, got, a.mbid)
+				}
+				rows := map[bool]int{true: 1}[a.mbid != ""]
+				if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_curation WHERE entity_type = 'artist' AND entity_id = ? AND field = 'mbid'", a.id); n != rows {
+					t.Errorf("%s's mbid curation rows = %d, want %d", a.name, n, rows)
+				}
+				if n := artRows(t, st, model.ArtArtist, a.id); n != a.pictures {
+					t.Errorf("%s's pictures = %d, want %d", a.name, n, a.pictures)
+				}
+				if got := artistAliasNames(t, st, a.id); !slices.Equal(got, a.aliases) {
+					t.Errorf("%s's aliases = %q, want %q", a.name, got, a.aliases)
+				}
+				if artistStarred(t, st, a.id) != a.starred {
+					t.Errorf("%s starred: %v, want %v", a.name, !a.starred, a.starred)
+				}
 			}
-			if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_curation WHERE entity_type = 'artist' AND entity_id = ? AND field = 'mbid'", beta); n != 0 {
-				t.Errorf("Beta's mbid curation rows = %d, want none", n)
+			credited := "SELECT COALESCE(t.artist_id, b.author_id) FROM playable_item pi LEFT JOIN track t ON t.item_id = pi.id LEFT JOIN book b ON b.item_id = pi.id WHERE pi.pid = ?"
+			if got := int64(scalarInt(t, st, credited, string(item))); got != beta {
+				t.Errorf("the item is by artist %d, want Beta, %d", got, beta)
 			}
-			if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_enrichment WHERE entity_type = 'artist' AND entity_id = ?", beta); n != 0 {
-				t.Errorf("Beta's identity markers = %d, want none", n)
+			back := map[string]string{"artist": "Alpha", "album_artist": ""}
+			if c.book {
+				back = map[string]string{"author": "Alpha"}
 			}
-			if n := artRows(t, st, model.ArtArtist, beta); n != 0 {
-				t.Errorf("Beta's pictures = %d, want none", n)
+			if err := st.EditItemFields(ctx, item, back, user, model.LockOn.By(nil), model.ForceAll); err != nil {
+				t.Fatal(err)
 			}
-			if got := artistAliasNames(t, st, beta); !slices.Equal(got, []string{"Alpha Kept"}) {
-				t.Errorf("Beta's aliases = %q, want only the kept spelling", got)
-			}
-			if !artistStarred(t, st, beta) {
-				t.Error("Beta did not take Alpha's star")
+			if got := int64(scalarInt(t, st, credited, string(item))); got != alpha {
+				t.Errorf("credited back, the item is by artist %d, want Alpha, %d", got, alpha)
 			}
 			assertVerifyClean(t, st)
 		})
@@ -1371,7 +1388,7 @@ func TestARecreditOntoAFreeNameGivesUpAMatchedID(t *testing.T) {
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE id = ?", alpha))
 	item := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'S1'"))
 	if err := st.EditItemFields(ctx, item, map[string]string{"artist": "Gamma", "album_artist": "Gamma"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	if got := scalarStr(t, st, "SELECT pid || '/' || name FROM artist WHERE id = ?", alpha); got != string(pid)+"/Gamma" {
@@ -1419,7 +1436,7 @@ func TestARecreditKeepsAnIDSetByHand(t *testing.T) {
 			putTrack(t, st, lib.ID, trackSpec{path: "/lib/Alpha/One/01.flac", essence: "e1", content: "c1",
 				title: "S1", artist: "Alpha", albumArt: "Alpha", album: "One", year: 2001})
 			alpha := entityPIDByCol(t, st, "artist", "name", "Alpha")
-			if _, err := st.EditEntityFields(ctx, model.MergeArtist, alpha, map[string]string{"mbid": id}, c.attr, c.lock.By(nil), false); err != nil {
+			if _, err := st.EditEntityFields(ctx, model.MergeArtist, alpha, map[string]string{"mbid": id}, c.attr, c.lock.By(nil), model.ForceNone); err != nil {
 				t.Fatalf("set the id: %v", err)
 			}
 			want := id
@@ -1431,7 +1448,7 @@ func TestARecreditKeepsAnIDSetByHand(t *testing.T) {
 			}
 			item := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'S1'"))
 			if err := st.EditItemFields(ctx, item, map[string]string{"artist": "Gamma", "album_artist": "Gamma"},
-				model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+				model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 				t.Fatalf("edit: %v", err)
 			}
 			mbid := scalarStr(t, st, "SELECT COALESCE(mbid, '') FROM artist WHERE pid = ?", string(alpha))
@@ -1466,7 +1483,7 @@ func TestRenameEntityCarriesTheArtistsIdentity(t *testing.T) {
 			title: "S2", artist: "Beta", albumArt: "Beta", album: "Other", year: 2002})
 		alpha := identifiedArtist(t, st, "Alpha", alphaMBID)
 		if _, err := st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE id = ?", alpha)),
-			map[string]string{"name": "Beta"}, user, model.LockOff.By(nil), false); err != nil {
+			map[string]string{"name": "Beta"}, user, model.LockOff.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("rename: %v", err)
 		}
 		beta := entityIDByCol(t, st, "artist", "name", "Beta")
@@ -1486,7 +1503,7 @@ func TestRenameEntityCarriesTheArtistsIdentity(t *testing.T) {
 			title: "S1", artist: "Alpha", albumArt: "Alpha", album: "One", year: 2001})
 		alpha := identifiedArtist(t, st, "Alpha", alphaMBID)
 		if _, err := st.RenameEntity(ctx, model.MergeArtist, model.PID(scalarStr(t, st, "SELECT pid FROM artist WHERE id = ?", alpha)),
-			map[string]string{"name": "Gamma"}, user, model.LockOff.By(nil), false); err != nil {
+			map[string]string{"name": "Gamma"}, user, model.LockOff.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("rename: %v", err)
 		}
 		if mbid := scalarStr(t, st, "SELECT COALESCE(mbid, '') FROM artist WHERE id = ?", alpha); mbid != alphaMBID {
@@ -1515,7 +1532,7 @@ func TestARecreditOntoAFreeNameTakesBackArtFetchedByName(t *testing.T) {
 	}
 	item := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title = 'S1'"))
 	if err := st.EditItemFields(ctx, item, map[string]string{"artist": "Gamma", "album_artist": "Gamma"},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	if got := scalarStr(t, st, "SELECT name FROM artist WHERE id = ?", id); got != "Gamma" {
@@ -1545,7 +1562,7 @@ func TestABatchRespellsAnArtistSomeTracksSpellSoAlready(t *testing.T) {
 	pids := []model.PID{putTrack(t, st, lib.ID, xTrack("Beyonce", "One", "1")).ItemPID,
 		putTrack(t, st, lib.ID, xTrack("Beyoncé", "One", "2")).ItemPID}
 	artist := entityPID(t, st, "artist", "Beyonce")
-	if _, err := st.EditManyFields(ctx, pids, map[string]string{"artist": "Beyoncé"}, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+	if _, err := st.EditManyFields(ctx, pids, map[string]string{"artist": "Beyoncé"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := scalarStr(t, st, "SELECT name FROM artist WHERE pid = ?", string(artist)); got != "Beyoncé" {
@@ -1568,20 +1585,20 @@ func TestAnAlbumWithADeletedTrackMovesWhole(t *testing.T) {
 		move          func(st *Store, album model.PID, items []model.PID) error
 	}{
 		{"a batch edit", "Band", "New", func(st *Store, _ model.PID, items []model.PID) error {
-			_, err := st.EditManyFields(ctx, items, map[string]string{"album": "New"}, userAttr, model.LockUnchanged.By(nil), false, false)
+			_, err := st.EditManyFields(ctx, items, map[string]string{"album": "New"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false)
 			return err
 		}},
 		{"an album rename", "Band", "New", func(st *Store, album model.PID, _ []model.PID) error {
-			_, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "New"}, userAttr, model.LockUnchanged.By(nil), false)
+			_, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "New"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone)
 			return err
 		}},
 		{"an artist rename", "The Band", "One", func(st *Store, _ model.PID, _ []model.PID) error {
 			_, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Band"), map[string]string{"name": "The Band"},
-				userAttr, model.LockUnchanged.By(nil), false)
+				userAttr, model.LockUnchanged.By(nil), model.ForceNone)
 			return err
 		}},
 		{"an edit of the deleted track's genre and artist", "Band", "One", func(st *Store, _ model.PID, items []model.PID) error {
-			return st.EditItemFields(ctx, items[1], map[string]string{"genre": "Rock", "artist": "Band", "album": "one"}, userAttr, model.LockUnchanged.By(nil), false)
+			return st.EditItemFields(ctx, items[1], map[string]string{"genre": "Rock", "artist": "Band", "album": "one"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone)
 		}},
 	} {
 		for _, all := range []bool{false, true} {
@@ -1626,7 +1643,7 @@ func TestADeletedTrackFollowsAnOrganizedAlbum(t *testing.T) {
 	if _, err := st.DetachFile(ctx, two.FilePID, model.ArchivePermanent, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "New"}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.RenameEntity(ctx, model.MergeAlbum, album, map[string]string{"album": "New"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 	wantOneAlbum(t, st, album, []model.PID{one.ItemPID, two.ItemPID}, 1, 1)
@@ -1650,7 +1667,7 @@ func TestABatchMayGiveASurvivorTheMergedName(t *testing.T) {
 	if _, err := st.MergeEntity(ctx, model.MergeArtist, jay, entityPID(t, st, "artist", "Shawn Carter")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.EditManyFields(ctx, pids, map[string]string{"artist": "Shawn Carter"}, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+	if _, err := st.EditManyFields(ctx, pids, map[string]string{"artist": "Shawn Carter"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
 	if n := countRows(t, st, "artist"); n != 1 || entityPID(t, st, "artist", "Shawn Carter") != jay {
@@ -1697,7 +1714,7 @@ func TestADeletedTrackHoldsNoAlbumBack(t *testing.T) {
 					s.album, s.content = "New", s.content+"b"
 					putTrack(t, st, lib.ID, s)
 				}
-			} else if _, err := st.EditManyFields(ctx, visible, map[string]string{"album": "New"}, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+			} else if _, err := st.EditManyFields(ctx, visible, map[string]string{"album": "New"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 				t.Fatal(err)
 			}
 			for i, pid := range visible {
@@ -1755,7 +1772,7 @@ func TestAnArtistRenamedAndUndoneIsTheSameArtist(t *testing.T) {
 				for _, pid := range pids {
 					entries = append(entries, model.ItemFieldEdit{ItemPID: pid, Fields: fields})
 				}
-				if _, err := st.EditItemsFields(ctx, entries, model.Attribution{Source: model.SourceUser}, model.LockWrite{}, false, false); err != nil {
+				if _, err := st.EditItemsFields(ctx, entries, model.Attribution{Source: model.SourceUser}, model.LockWrite{}, model.ForceNone, false); err != nil {
 					t.Fatalf("edit: %v", err)
 				}
 			}
@@ -1783,7 +1800,7 @@ func TestAnAlbumArtistClearedIsNobodyElse(t *testing.T) {
 	pid := putTrack(t, st, lib.ID, trackSpec{path: "/lib/a/01.flac", essence: "e1", content: "c1", title: "S1", artist: "Old", album: "Upload"}).ItemPID
 	edit := func(fields map[string]string) {
 		t.Helper()
-		if err := st.EditItemFields(ctx, pid, fields, model.Attribution{Source: model.SourceUser}, model.LockWrite{}, false); err != nil {
+		if err := st.EditItemFields(ctx, pid, fields, model.Attribution{Source: model.SourceUser}, model.LockWrite{}, model.ForceNone); err != nil {
 			t.Fatalf("edit: %v", err)
 		}
 	}

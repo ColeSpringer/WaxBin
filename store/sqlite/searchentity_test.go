@@ -80,7 +80,7 @@ func TestSearchBooksBringTheirPeople(t *testing.T) {
 	// A translator is found through the book and is a hit in no group, by part of the
 	// name or by all of it.
 	if _, _, err := st.SetItemCredits(context.Background(), omens.ItemPID, model.RoleTranslator, []string{"Edith Grossman"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set translator: %v", err)
 	}
 	for _, q := range []string{"grossman", "edith grossman"} {
@@ -340,13 +340,13 @@ func TestSearchTracksBringEveryCredit(t *testing.T) {
 	theme := putTrack(t, st, lib.ID, trackSpec{path: "/lib/2.flac", essence: "e2", content: "c2",
 		title: "Main Theme", artist: "Studio Orchestra", album: "Score"})
 	if _, _, err := st.SetItemCredits(ctx, theme.ItemPID, model.RoleComposer, []string{"Hans Zimmer"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("set composer credit: %v", err)
 	}
 	credit := func(item model.PID, role model.ContributorRole, name string) {
 		t.Helper()
 		if _, _, err := st.SetItemCredits(ctx, item, role, []string{name},
-			model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false, false); err != nil {
+			model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone, false); err != nil {
 			t.Fatalf("set %s credit: %v", role, err)
 		}
 	}
@@ -681,7 +681,7 @@ func TestJoinedTitleKeysFollowTheTitle(t *testing.T) {
 
 	albumPID := model.PID(scalarStr(t, st, "SELECT pid FROM album"))
 	if _, err := st.RenameEntity(ctx, model.MergeAlbum, albumPID, map[string]string{"album": "What's Going On"},
-		model.Attribution{}, model.LockUnchanged.By(nil), false); err != nil {
+		model.Attribution{}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("RenameEntity: %v", err)
 	}
 	feed.Feed.Title, feed.FetchedAtNS = "Dan Carlin's Hardcore History", 2

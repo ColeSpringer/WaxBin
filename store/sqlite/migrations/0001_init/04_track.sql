@@ -51,6 +51,9 @@ CREATE TABLE track (
   bpm          INTEGER,
   genre        TEXT    NOT NULL DEFAULT '',
   compilation  INTEGER NOT NULL DEFAULT 0,
+  -- 1 on a track flagged as a compilation that names no album artist and is filed under its own
+  -- performer. Nothing sets it yet.
+  own_compilation INTEGER NOT NULL DEFAULT 0,
   advisory     TEXT    NOT NULL DEFAULT '' CHECK (advisory IN ('', 'explicit', 'clean')),
   isrc         TEXT    NOT NULL DEFAULT '',
   mbid         TEXT,

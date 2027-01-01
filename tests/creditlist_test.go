@@ -174,7 +174,7 @@ func TestAnOwedCreditPaidThroughItsFieldWritesTheList(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := lib.EditFields(ctx, pid, map[string]string{"artist": v.Artist},
-		waxbin.EditOptions{Lock: model.LockUnchanged, Force: true, WriteBack: true}); err != nil {
+		waxbin.EditOptions{Lock: model.LockUnchanged, Force: model.ForceAll, WriteBack: true}); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	if got := fileTags(t, ctx, src).Artists; !slices.Equal(got, want) {

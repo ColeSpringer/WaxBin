@@ -8,8 +8,8 @@ import (
 )
 
 // TestAMergeKeepsEachValueWithItsRow: a side that locked or edited a value keeps it, the survivor's
-// first, and where neither did the survivor's value stands. Either way the row left says who gave
-// the value it is beside.
+// first but for one a person locked on the loser alone, and where neither did the survivor's value
+// stands. Either way the row left says who gave the value it is beside.
 func TestAMergeKeepsEachValueWithItsRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -32,7 +32,11 @@ func TestAMergeKeepsEachValueWithItsRow(t *testing.T) {
 		{"edited onto the files'", side{"x", ""}, side{"y", unlocked}, "y", "y by user"},
 		{"edited onto edited", side{"x", unlocked}, side{"y", unlocked}, "x", "x by user"},
 		{"locked onto edited", side{"x", unlocked}, side{"y", byService}, "x", "x by user, locked by enrichment/musicbrainz"},
-		{"a person's lock onto a service's", side{"x", byService}, side{"y", byUser}, "x", "x by enrichment/musicbrainz, locked by user"},
+		{"a person's lock onto a service's", side{"x", byService}, side{"y", byUser}, "y", "y by user, locked by user"},
+		{"a person's lock onto edited", side{"x", unlocked}, side{"y", byUser}, "y", "y by user, locked by user"},
+		{"a person's lock onto a person's", side{"x", byUser}, side{"y", byUser}, "x", "x by user, locked by user"},
+		{"a person's lock onto a service's without one", side{"", byService}, side{"y", byUser}, "y", "y by user, locked by user"},
+		{"a person's lock without one onto a service's", side{"x", byService}, side{"", byUser}, "x", "x by enrichment/musicbrainz, locked by user"},
 		{"a service's lock onto a person's", side{"x", byUser}, side{"y", byService}, "x", "x by user, locked by user"},
 		{"locked without one onto the files'", side{"x", ""}, side{"", byUser}, "x", "none"},
 		{"locked without one onto none", side{}, side{"", byUser}, "", " by user, locked by user"},
@@ -52,7 +56,7 @@ func TestAMergeKeepsEachValueWithItsRow(t *testing.T) {
 			if _, ok := f.values[c.loser.value]; !ok {
 				continue // a group always has a type
 			}
-			if _, ok := f.values[c.survivor.value]; !ok || f.field == "type" && c.survivor == (side{"", byUser}) {
+			if _, ok := f.values[c.survivor.value]; !ok || f.field == "type" && c.survivor.value == "" && c.survivor.how != "" {
 				continue
 			}
 			t.Run(c.name+", "+string(f.et)+" "+f.field, func(t *testing.T) {

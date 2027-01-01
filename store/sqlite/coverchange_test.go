@@ -128,7 +128,7 @@ func TestACoverlessScanKeepsWhatTheDiskNeverGave(t *testing.T) {
 			want := scanned.Hash
 			if tc.set != "" {
 				chosen := testPNG(t, 41, 41)
-				if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, chosen.Data, "", model.Attribution{Source: tc.set}, model.LockOf(false).By(nil), false); err != nil {
+				if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, chosen.Data, "", model.Attribution{Source: tc.set}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 					t.Fatalf("SetItemArt: %v", err)
 				}
 				want = chosen.Hash
@@ -875,7 +875,7 @@ func TestACoverTheDiskDidNotGiveOutlastsItsFiles(t *testing.T) {
 		{name: "set by a user", prepare: func(t *testing.T, st *Store, item model.PID) string {
 			chosen := testPNG(t, 42, 42)
 			if _, err := st.SetItemArt(context.Background(), item, model.ArtRoleFront, chosen.Data, "",
-				model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+				model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			return chosen.Hash
@@ -1067,7 +1067,7 @@ func TestACoverWrittenIntoAFileBecomesItsItems(t *testing.T) {
 	// A cover a user chose for the item is not the file's to replace.
 	chosen := testPNG(t, 42, 42)
 	if _, err := st.SetItemArt(ctx, mp3.ItemPID, model.ArtRoleFront, chosen.Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := st.UpdateFileStateIfUnchanged(ctx, model.FileStateUpdate{
@@ -1137,7 +1137,7 @@ func coverWrittenBackKeepsItsName(t *testing.T, attr model.Attribution) {
 	flac := mustScan(t, st, flacIn)
 	mp3 := mustScan(t, st, put("song.mp3", "mp3", 320000, old))
 	if _, err := st.SetItemArt(ctx, flac.ItemPID, model.ArtRoleFront, chosen.Data, "",
-		attr, model.LockOff.By(nil), false); err != nil {
+		attr, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("SetItemArt: %v", err)
 	}
 	owed := func(file model.PID) int {
@@ -1225,7 +1225,7 @@ func TestAWriteNeverReplacesACoverTheDiskDidNotGive(t *testing.T) {
 	in := put("song.mp3", "mp3", 320000, old)
 	mp3 := mustScan(t, st, in)
 	if _, err := st.SetItemArt(ctx, mp3.ItemPID, model.ArtRoleFront, chosen.Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("SetItemArt: %v", err)
 	}
 	if ok, err := st.UpdateFileStateIfUnchanged(ctx, model.FileStateUpdate{

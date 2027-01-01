@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -83,7 +84,6 @@ type seqRun struct {
 	lib     *waxbin.Library
 	songs   []string
 	pids    map[string]model.PID
-	merged  bool
 	copies  int
 }
 
@@ -335,6 +335,11 @@ func (r *seqRun) step(st seqStep, reread bool) string {
 		if d := r.guestsMoved(songs, ids, st.Songs); d != "" {
 			return "a song put on an album, which the step does not name," + d
 		}
+		if (st.Kind == "edit" || st.Kind == "credit") && slices.Contains([]string{"album", "artist", "album_artist"}, st.Field) {
+			if d := r.othersMoved(songs, ids, st.Songs); d != "" {
+				return "a song of the album one was edited on, which the step does not name," + d
+			}
+		}
 	}
 	trashed := r.trashed()
 	switch {
@@ -361,7 +366,7 @@ func (r *seqRun) step(st seqStep, reread bool) string {
 		if r.song(st.Songs[0]).held {
 			return st.Songs[0] + " was taken off its album and is held there"
 		}
-	case st.Kind == "edit" && st.Field == "album" && len(st.Songs) == 1 && !r.merged && !slices.ContainsFunc(songs, func(s seqSong) bool { return s.held && s.title == st.Songs[0] }):
+	case st.Kind == "edit" && st.Field == "album" && len(st.Songs) == 1 && !slices.ContainsFunc(songs, func(s seqSong) bool { return s.held && s.title == st.Songs[0] }):
 		if s := r.song(st.Songs[0]); s.albumTitle != st.Value {
 			return fmt.Sprintf("%s was given the album %q and is on %q", s.title, st.Value, s.albumTitle)
 		}
@@ -501,6 +506,40 @@ func (r *seqRun) guestsMoved(was []seqSong, ids map[string]string, named []strin
 	return b.String()
 }
 
+// othersMoved is guestsMoved for every song of the albums that an edit of the names of some takes those
+// off. An album one of its other songs already had the new names on goes by them with all it has.
+func (r *seqRun) othersMoved(was []seqSong, ids map[string]string, named []string) string {
+	r.t.Helper()
+	now, is := readSongs(r.t, r.db), r.albumIDs()
+	names := func(s seqSong) [2]string {
+		return [2]string{identity.TitleKey(s.album), identity.NameKey(cmp.Or(s.albumArtist, s.artist))}
+	}
+	edited, whole := map[string]bool{}, map[string]bool{}
+	for _, s := range was {
+		edited[s.albumPID] = edited[s.albumPID] || slices.Contains(named, s.title)
+	}
+	for i, s := range was {
+		for _, n := range now {
+			if s.path != "" && !slices.Contains(named, s.title) && slices.Contains(named, n.title) && names(n) == names(now[i]) {
+				whole[s.albumPID] = true
+			}
+		}
+	}
+	var b strings.Builder
+	for i, s := range was {
+		if s.path == "" || s.albumPID == "" || slices.Contains(named, s.title) || !edited[s.albumPID] || whole[s.albumPID] {
+			continue
+		}
+		// The song edited may have been the last to state the title, which is then that of the rest.
+		n := now[i]
+		retitled := n.albumTitle != s.albumTitle && !slices.ContainsFunc(now, func(o seqSong) bool { return o.albumPID == n.albumPID && o.album == n.albumTitle })
+		if n.albumPID != s.albumPID || retitled || is[n.albumPID] != ids[s.albumPID] {
+			fmt.Fprintf(&b, "\n  %s was on %s %s of id %q and is on %s %s of id %q", s.title, s.albumTitle, s.albumPID, ids[s.albumPID], n.albumTitle, n.albumPID, is[n.albumPID])
+		}
+	}
+	return b.String()
+}
+
 // wholeAlbumAlone reports whether a step gives every song of one album a release id made for it
 // (freshRelease).
 func wholeAlbumAlone(songs []seqSong, st seqStep) bool {
@@ -534,9 +573,9 @@ func (r *seqRun) do(st seqStep) error {
 	if r.lock {
 		lock = model.LockOn
 	}
-	edit := waxbin.EditOptions{WriteBack: true, Lock: lock, Force: true}
-	rename := waxbin.RenameOptions{WriteBack: true, Lock: lock, Force: true}
-	entity := waxbin.EntityEditOptions{WriteBack: true, Lock: lock, Force: true}
+	edit := waxbin.EditOptions{WriteBack: true, Lock: lock, Force: model.ForceAll}
+	rename := waxbin.RenameOptions{WriteBack: true, Lock: lock, Force: model.ForceAll}
+	entity := waxbin.EntityEditOptions{WriteBack: true, Lock: lock, Force: model.ForceAll}
 	names := func(s seqSong) map[string]string {
 		return map[string]string{"artist": s.artist, "album": s.album, "album_artist": s.albumArtist}
 	}
@@ -561,7 +600,7 @@ func (r *seqRun) do(st seqStep) error {
 		return r.lib.EditFields(r.ctx, r.pids[st.Songs[0]], names(r.song(st.Songs[0])), edit)
 	case "credit":
 		_, _, err := r.lib.SetCredits(r.ctx, r.pids[st.Songs[0]], model.ContributorRole(st.Field), st.Values,
-			waxbin.CreditEditOptions{WriteBack: true, Lock: lock, Force: true})
+			waxbin.CreditEditOptions{WriteBack: true, Lock: lock, Force: model.ForceAll})
 		return err
 	case "rename artist":
 		_, err := r.lib.RenameEntity(r.ctx, model.MergeArtist, r.artist(st.Field), map[string]string{"name": st.Value}, rename)
@@ -573,7 +612,6 @@ func (r *seqRun) do(st seqStep) error {
 		_, err := r.lib.Merge(r.ctx, model.MergeArtist, r.artist(st.Value), r.artist(st.Field))
 		return err
 	case "merge album":
-		r.merged = true
 		_, err := r.lib.Merge(r.ctx, model.MergeAlbum, model.PID(r.song(st.Songs[1]).albumPID), model.PID(r.song(st.Songs[0]).albumPID))
 		return err
 	case "album id":

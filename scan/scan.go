@@ -644,11 +644,12 @@ type scanCtx struct {
 	open               []string
 	adoptOnly, unadopt bool
 	albums             map[string]string
-	// album, position, pin, coverPending, placeholder, assign, withdraw, stagedName and job are FileOptions', for
+	// album, position, pin, pinBy, coverPending, placeholder, assign, withdraw, stagedName and job are FileOptions', for
 	// a single-file scan; job reaches the re-reads of the files its puts promote too.
 	album        string
 	position     *int
 	pin          bool
+	pinBy        model.Attribution
 	coverPending bool
 	placeholder  bool
 	assign       *Assignment
@@ -910,13 +911,15 @@ func (s *Scanner) ScanFileAs(ctx context.Context, lib *model.Library, path strin
 // place the name it was placed under no longer states.
 //
 // Pin and Job are a kind change's: Pin pins the kind of the item a forced read lands the
-// file on in the write that lands it, whatever the library's rule says, and Job names the
+// file on in the write that lands it, whatever the library's rule says, as PinBy's (a person's
+// where that names nobody), and Job names the
 // change, under which the store records what the read's writes fold away and make.
 type FileOptions struct {
 	Kind     model.Kind
 	Album    string
 	Position *int
 	Pin      bool
+	PinBy    model.Attribution
 	Job      model.PID
 	// ReResolve resolves the file's entities from its tags again (Request.ReResolve).
 	ReResolve bool
@@ -972,7 +975,7 @@ func (s *Scanner) ScanFileWith(ctx context.Context, lib *model.Library, path str
 	// A single-file scan has no preloaded index, so it always takes the full path.
 	// Preserve user-locked fields by default, like a full scan.
 	sc := &scanCtx{cache: artCacheAt(string(lib.Root)), preserveLocks: true, album: strings.TrimSpace(opts.Album), position: opts.Position,
-		pin: opts.Pin, job: opts.Job, reResolve: opts.ReResolve, coverPending: opts.CoverPending,
+		pin: opts.Pin, pinBy: opts.PinBy, job: opts.Job, reResolve: opts.ReResolve, coverPending: opts.CoverPending,
 		placeholder: opts.PlaceholderCover, assign: opts.Assign, withdraw: opts.Withdraw, stagedName: opts.StagedName, ids: &identities{}}
 	if err := s.scanAudioFile(ctx, lib, string(lib.Root), path, res, sc, opts.Kind); err != nil {
 		res.Errored++
@@ -1361,7 +1364,7 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 		bin.Diagnostics = diags
 		bin.PreserveLocks = sc.preserveLocks
 		bin.Derived = derived
-		bin.LockKind, bin.KindForced = lockKind, forceKind != ""
+		bin.LockKind, bin.LockKindBy, bin.KindForced = lockKind, sc.pinBy, forceKind != ""
 		bin.DeferRollups, bin.ReResolve, bin.Job = sc.rollups != nil, sc.reResolve, sc.job
 		out, err = s.cat.PutScannedBook(ctx, bin)
 	default:
@@ -1369,7 +1372,7 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 		in.Lyrics, in.CoverArt, in.NoCover, in.TagsUnread, in.AuxObservations = lyrics, cover, noCover, tagsUnread, aux
 		in.PlaceholderCover, in.SidecarCover = sc.placeholder, sidecar
 		in.PreferredItemPID, in.Diagnostics, in.PreserveLocks = adoptedPID(sc, fm), diags, sc.preserveLocks
-		in.Derived, in.LockKind, in.KindForced = derived, lockKind, forceKind != ""
+		in.Derived, in.LockKind, in.LockKindBy, in.KindForced = derived, lockKind, sc.pinBy, forceKind != ""
 		in.DeferRollups, in.ReResolve, in.Job, in.DropAssigned = sc.rollups != nil, sc.reResolve, sc.job, dropAssigned
 		in.Withdraw = sc.withdraw
 		out, err = s.cat.PutScannedTrack(ctx, in)

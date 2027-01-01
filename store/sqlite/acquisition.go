@@ -255,9 +255,12 @@ func putAcquisitionTx(ctx context.Context, tx *sql.Tx, itemID int64, itemPID mod
 // the curation surfaces use where the automatic writers skip in silence. lock is applied
 // after the write, and LockUnchanged is its zero value the way it is on every other
 // curation verb.
-func (s *Store) SetAcquisition(ctx context.Context, itemPID model.PID, in model.AcquisitionInput, lock model.LockWrite, force bool) error {
+func (s *Store) SetAcquisition(ctx context.Context, itemPID model.PID, in model.AcquisitionInput, lock model.LockWrite, force model.Force) error {
 	const op = "store.SetAcquisition"
 	if err := checkLockWrite(lock, op); err != nil {
+		return err
+	}
+	if err := checkForce(force, op); err != nil {
 		return err
 	}
 	if in.SourceType == model.SourceLocal {
@@ -275,14 +278,12 @@ func (s *Store) SetAcquisition(ctx context.Context, itemPID model.PID, in model.
 		if !curatableFieldForKind(kind, "acquisition") {
 			return waxerr.New(waxerr.CodeInvalid, op, "acquisition is not curatable on a "+kind+" item")
 		}
-		if !force {
-			locked, err := acquisitionLockedTx(ctx, tx, itemID)
-			if err != nil {
-				return err
-			}
-			if locked {
-				return waxerr.New(waxerr.CodeLocked, op, "acquisition is locked (use force to override)")
-			}
+		standing, err := fieldLockTx(ctx, tx, itemID, "acquisition")
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		if err := standing.refusal(force, op, "the acquisition"); err != nil {
+			return err
 		}
 		prior, err := acquisitionTagStateTx(ctx, tx, itemID)
 		if err != nil {
@@ -359,9 +360,12 @@ func acquisitionTagStateTx(ctx context.Context, tx *sql.Tx, itemID int64) (strin
 // LockOff is the explicit opt-out. SetItemTags' clear is the precedent for a clear owning
 // its own lock rule, and it points the other way: a locked-empty custom tag would block a
 // later re-set from the file, while a locked-empty acquisition is exactly the point.
-func (s *Store) ClearAcquisition(ctx context.Context, itemPID model.PID, lock model.LockWrite, force bool) error {
+func (s *Store) ClearAcquisition(ctx context.Context, itemPID model.PID, lock model.LockWrite, force model.Force) error {
 	const op = "store.ClearAcquisition"
 	if err := checkLockWrite(lock, op); err != nil {
+		return err
+	}
+	if err := checkForce(force, op); err != nil {
 		return err
 	}
 	if lock.Change == model.LockUnchanged {
@@ -375,10 +379,11 @@ func (s *Store) ClearAcquisition(ctx context.Context, itemPID model.PID, lock mo
 		if !curatableFieldForKind(kind, "acquisition") {
 			return waxerr.New(waxerr.CodeInvalid, op, "acquisition is not curatable on a "+kind+" item")
 		}
-		wasLocked, err := acquisitionLockedTx(ctx, tx, itemID)
+		standing, err := fieldLockTx(ctx, tx, itemID, "acquisition")
 		if err != nil {
-			return err
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
+		wasLocked := standing.locked
 		var hasRow bool
 		if err := tx.QueryRowContext(ctx,
 			"SELECT EXISTS(SELECT 1 FROM acquisition WHERE item_id = ?)", itemID).Scan(&hasRow); err != nil {
@@ -389,10 +394,10 @@ func (s *Store) ClearAcquisition(ctx context.Context, itemPID model.PID, lock mo
 		// verb idempotent, which the batch contract above promises and which the default
 		// lock would otherwise break: the first clear locks, and the second would meet its
 		// own predecessor's lock with CodeLocked. Whose lock it is may still move, as it does
-		// for a lock on a locked field (LockFields).
+		// for a lock on a locked field (LockFields), but off a person only by a force that passes it.
 		user := model.Attribution{Source: model.SourceUser}
 		if !hasRow && wasLocked == (lock.Change == model.LockOn) {
-			if !wasLocked {
+			if !wasLocked || standing.by.Source == model.SourceUser && !force.Passes(model.SourceUser) {
 				return nil
 			}
 			changed, err := itemFieldKey(itemID, "acquisition").lockTx(ctx, tx, model.SourceUser, lock.Holder(user), nowNS())
@@ -401,8 +406,8 @@ func (s *Store) ClearAcquisition(ctx context.Context, itemPID model.PID, lock mo
 			}
 			return appendChange(ctx, tx, "item", itemPID, model.OpUpdate)
 		}
-		if wasLocked && !force {
-			return waxerr.New(waxerr.CodeLocked, op, "acquisition is locked (use force to override)")
+		if err := standing.refusal(force, op, "the acquisition"); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM acquisition WHERE item_id = ?", itemID); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)

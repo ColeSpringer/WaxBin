@@ -49,10 +49,10 @@ func TestPlaylistArtResolvesOwnLevelOnly(t *testing.T) {
 		t.Fatalf("roles on a coverless playlist = %+v (err %v), want an empty list", roles, err)
 	}
 
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, front.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, front.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set playlist front: %v", err)
 	}
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set playlist back: %v", err)
 	}
 
@@ -84,7 +84,7 @@ func TestPlaylistArtResolvesOwnLevelOnly(t *testing.T) {
 
 	// Clearing the front leaves the back alone, the same per-role independence every
 	// other entity has.
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear playlist front: %v", err)
 	}
 	if _, err := st.ResolveArt(ctx, ref, model.ArtRoleFront, 0); !waxerr.Is(err, waxerr.CodeNotFound) {
@@ -99,7 +99,7 @@ func TestPlaylistArtResolvesOwnLevelOnly(t *testing.T) {
 	if _, err := st.ResolveArt(ctx, missing, model.ArtRoleFront, 0); !waxerr.Is(err, waxerr.CodeNotFound) {
 		t.Errorf("resolve on an unknown playlist = %v, want CodeNotFound", err)
 	}
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, "nosuch", model.ArtRoleFront, front.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); !waxerr.Is(err, waxerr.CodeNotFound) {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, "nosuch", model.ArtRoleFront, front.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeNotFound) {
 		t.Errorf("set art on an unknown playlist = %v, want CodeNotFound", err)
 	}
 }
@@ -126,7 +126,7 @@ func TestPlaylistArtHash(t *testing.T) {
 	pl := newPlaylist(t, st, "Mix")
 	set := func(role model.ArtRole, data []byte) {
 		t.Helper()
-		if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, role, data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, role, data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 			t.Fatalf("set %s: %v", role, err)
 		}
 	}
@@ -171,12 +171,12 @@ func TestPlaylistArtNotInheritedThroughReusedRowid(t *testing.T) {
 	ctx := context.Background()
 	front := testPNG(t, 42, 42)
 	first := newPlaylist(t, st, "Mix")
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, first, model.ArtRoleFront, front.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, first, model.ArtRoleFront, front.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set front: %v", err)
 	}
 	// A cleared-and-locked back slot: a lock row with no map row behind it, which the
 	// art_map sweep alone would leave standing.
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, first, model.ArtRoleBack, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, first, model.ArtRoleBack, nil, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear-and-lock back: %v", err)
 	}
 	firstID := scalarInt(t, st, "SELECT id FROM playlist WHERE pid = ?", string(first))
@@ -224,10 +224,10 @@ func TestPlaylistArtDeleteAndGC(t *testing.T) {
 	// The track's cover is an unrelated live source: GC must leave it alone.
 	putWithCover(t, st, lib.ID, "/lib/al/1.flac", "e1", trackCover)
 	pl := newPlaylist(t, st, "Mix")
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, front.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleFront, front.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set playlist front: %v", err)
 	}
-	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtPlaylist, pl, model.ArtRoleBack, back.Data, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set playlist back: %v", err)
 	}
 	// Resolve a thumbnail so the delete has a cached derivative to cascade.

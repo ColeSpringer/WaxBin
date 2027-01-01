@@ -242,17 +242,17 @@ func TestAnEditedNameMovesTheRule(t *testing.T) {
 		}
 		assertVerifyClean(t, st)
 	}
-	if err := st.EditItemField(ctx, pid, "composer", "Brian May; Roger Taylor", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer", "Brian May; Roger Taylor", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	want("an edit", "Roger Taylor", "a")
 	want("an edit", "Freddie Mercury", "")
-	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"John Deacon", "Brian May"}, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+	if _, _, err := st.SetItemCredits(ctx, pid, model.RoleComposer, []string{"John Deacon", "Brian May"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
 	want("a credit", "John Deacon", "a")
 	want("a credit", "Roger Taylor", "")
-	if err := st.EditItemField(ctx, pid, "composer", "", userAttr, model.LockUnchanged.By(nil), true); err != nil {
+	if err := st.EditItemField(ctx, pid, "composer", "", userAttr, model.LockUnchanged.By(nil), model.ForceAll); err != nil {
 		t.Fatal(err)
 	}
 	want("a clear", "Brian May", "")
@@ -326,7 +326,7 @@ func TestARuleFindsTheTextItsItemShows(t *testing.T) {
 	st, lib := namesFixture(t)
 	res := putTrack(t, st, lib.ID, trackSpec{path: "/lib/h/1.flac", essence: "eh", content: "ch", title: "h", artist: "Simon & Garfunkel", albumArt: "Simon & Garfunkel", album: "Al h"})
 	for _, role := range []model.ContributorRole{model.RoleArtist, model.RoleAlbumArtist} {
-		if _, _, err := st.SetItemCredits(ctx, res.ItemPID, role, []string{"Simon", "Garfunkel"}, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+		if _, _, err := st.SetItemCredits(ctx, res.ItemPID, role, []string{"Simon", "Garfunkel"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -399,11 +399,11 @@ func TestARuleFindsTextNoNameHolds(t *testing.T) {
 	long := put("long", func(s *trackSpec) { s.artist = "Alpha" })
 	crew := []string{"One", "Two", "Three", "Four", "Five", "Six", "Tyler, The Creator"}
 	for pid, names := range map[model.PID][]string{guest: {"Alpha", "Beta"}, long: crew} {
-		if _, _, err := st.SetItemCredits(ctx, pid, model.RoleArtist, names, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+		if _, _, err := st.SetItemCredits(ctx, pid, model.RoleArtist, names, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := st.EditItemField(ctx, guest, "artist", "Alpha, Beta feat. Gamma", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, guest, "artist", "Alpha, Beta feat. Gamma", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if got := ruled(t, st, ruleOn("artist", query.OpIs, "Beta")); got != "guest" {

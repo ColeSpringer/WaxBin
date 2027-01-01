@@ -108,7 +108,7 @@ func TestLyricsByTheWholeFile(t *testing.T) {
 	ctx := context.Background()
 	s := newSong(t, ctx)
 	whole := []model.SyncedLine{{TimeMS: 1000, Text: "talk"}, {TimeMS: 5000, Text: "one"}, {TimeMS: 24000, Text: "credits"}}
-	if err := s.lib.SetLyrics(ctx, s.pid, &model.Lyrics{Synced: whole}, model.LockWrite{}, false); err != nil {
+	if err := s.lib.SetLyrics(ctx, s.pid, &model.Lyrics{Synced: whole}, model.LockWrite{}, model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	trim(t, ctx, s.lib, s.pid, 4000, 20000)
@@ -116,7 +116,7 @@ func TestLyricsByTheWholeFile(t *testing.T) {
 	if err != nil || !ly.OfFile || !reflect.DeepEqual(ly.Synced, whole) {
 		t.Fatalf("lines of the file = %+v (err %v), want %+v", ly, err, whole)
 	}
-	if err := s.lib.SetLyrics(ctx, s.pid, ly, model.LockWrite{}, false); err != nil {
+	if err := s.lib.SetLyrics(ctx, s.pid, ly, model.LockWrite{}, model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := syncedLines(t, ctx, s.lib, s.pid), []model.SyncedLine{{TimeMS: 0, Text: "talk"}, {TimeMS: 1000, Text: "one"}}; !reflect.DeepEqual(got, want) {
@@ -129,7 +129,7 @@ func TestLyricsByTheWholeFile(t *testing.T) {
 
 	trim(t, ctx, s.lib, s.pid, 4000, 0)
 	byName := &model.Lyrics{Source: model.SourceEnrichment, Provider: "words", ByName: true, Synced: []model.SyncedLine{{TimeMS: 1000, Text: "one"}}}
-	if err := s.lib.SetLyrics(ctx, s.pid, byName, model.LockWrite{}, false); err != nil {
+	if err := s.lib.SetLyrics(ctx, s.pid, byName, model.LockWrite{}, model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	if ly, err := s.lib.FileLyrics(ctx, s.pid); err != nil || len(ly.Synced) != 1 || ly.Synced[0].TimeMS != 5000 || ly.ByName {
@@ -144,7 +144,7 @@ func TestLyricsATrimLeavesNoneOf(t *testing.T) {
 	s := newSong(t, ctx)
 	set := func(ly *model.Lyrics) {
 		t.Helper()
-		if err := s.lib.SetLyrics(ctx, s.pid, ly, model.LockWrite{}, false); err != nil {
+		if err := s.lib.SetLyrics(ctx, s.pid, ly, model.LockWrite{}, model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 	}

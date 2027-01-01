@@ -1346,7 +1346,7 @@ func TestApplyImportHoldsAPartWhoseBookIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lib.SetItemKind(ctx, []model.PID{book}, model.KindTrack, waxbin.KindOptions{Force: true}); err != nil {
+	if _, err := lib.SetItemKind(ctx, []model.PID{book}, model.KindTrack, waxbin.KindOptions{Force: model.ForceAll}); err != nil {
 		t.Fatal(err)
 	}
 	rep, err := lib.ApplyImport(ctx, unit.Plan)

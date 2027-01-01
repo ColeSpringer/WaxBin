@@ -99,7 +99,7 @@ func TestASongGoesToTheAlbumAnEditNames(t *testing.T) {
 			t.Run(by+", "+how, func(t *testing.T) {
 				t.Parallel()
 				m := newIdentified(t, ctx, by)
-				opts := waxbin.EditOptions{WriteBack: how == "written back", Lock: model.LockUnchanged, Force: true}
+				opts := waxbin.EditOptions{WriteBack: how == "written back", Lock: model.LockUnchanged, Force: model.ForceAll}
 				if how == "locked" {
 					opts.Lock = model.LockOn
 				}
@@ -275,7 +275,7 @@ func TestASongOrganizedAwayReturnsToItsRelease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	m := newIdentified(t, ctx, "tagged")
-	locked := waxbin.EditOptions{Lock: model.LockOn, Force: true}
+	locked := waxbin.EditOptions{Lock: model.LockOn, Force: model.ForceAll}
 	if err := m.lib.EditField(ctx, m.pids[0], "album", "Two", locked); err != nil {
 		t.Fatal(err)
 	}

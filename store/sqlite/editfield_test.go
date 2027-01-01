@@ -28,7 +28,7 @@ func TestEditPlainFieldAndProvenance(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "comment", "hello world", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "comment", "hello world", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit comment: %v", err)
 	}
 
@@ -60,7 +60,7 @@ func TestEditTitleRebuildsFTSAndSortKey(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "title", "Renamed Song", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "title", "Renamed Song", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit title: %v", err)
 	}
 
@@ -101,7 +101,7 @@ func TestEditArtistReResolvesEntitiesAndRollups(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "artist", "Beta", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "artist", "Beta", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit artist: %v", err)
 	}
 
@@ -158,7 +158,7 @@ func TestEditOrphansEntityKeepsVerifyClean(t *testing.T) {
 	_, err := st.EditItemsFields(ctx, []model.ItemFieldEdit{
 		{ItemPID: pid1, Fields: map[string]string{"artist": "Beta", "album_artist": "Beta"}},
 		{ItemPID: pid2, Fields: map[string]string{"artist": "Gamma", "album_artist": "Gamma"}},
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false, false)
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone, false)
 	if err != nil {
 		t.Fatalf("edit: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestEditGenreUpdatesLinksAndVerifyClean(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "genre", "Jazz; Blues", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "genre", "Jazz; Blues", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 
@@ -226,7 +226,7 @@ func TestEditYearKeepsTheAlbum(t *testing.T) {
 	albumID := scalarInt(t, st, "SELECT id FROM album")
 	key0 := scalarStr(t, st, "SELECT match_key FROM album")
 
-	if err := st.EditItemField(ctx, pid, "year", "1999", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "year", "1999", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit year: %v", err)
 	}
 	v, _ := st.ItemByPID(ctx, pid)
@@ -259,7 +259,7 @@ func TestEditMultipleFieldsOneDelta(t *testing.T) {
 	seq0, _ := st.LatestChangeSeq(ctx)
 	err := st.EditItemFields(ctx, pid, map[string]string{
 		"artist": "Gamma", "title": "New Title", "composer": "New Writer",
-	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false)
+	}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone)
 	if err != nil {
 		t.Fatalf("edit fields: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestEditTrimsValueEverywhere(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "artist", "  Spaced Artist  ", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "artist", "  Spaced Artist  ", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	// Denormalized column is trimmed.
@@ -316,7 +316,7 @@ func TestEditRespectsLock(t *testing.T) {
 		t.Fatalf("lock: %v", err)
 	}
 	// Without force, editing a locked field is refused with CodeLocked.
-	err := st.EditItemField(ctx, pid, "artist", "Delta", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false)
+	err := st.EditItemField(ctx, pid, "artist", "Delta", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone)
 	if !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("edit locked field: want CodeLocked, got %v", err)
 	}
@@ -325,7 +325,7 @@ func TestEditRespectsLock(t *testing.T) {
 		t.Fatalf("artist changed despite lock: %q", v.Artist)
 	}
 	// With force it goes through.
-	if err := st.EditItemField(ctx, pid, "artist", "Delta", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true); err != nil {
+	if err := st.EditItemField(ctx, pid, "artist", "Delta", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("forced edit: %v", err)
 	}
 	v, _ = st.ItemByPID(ctx, pid)
@@ -341,7 +341,7 @@ func TestEditLocksAgainstEnrichment(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "genre", "Jazz", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "genre", "Jazz", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 	// Enrichment (fill-when-empty, lock-respecting) must not overwrite the locked field.
@@ -357,18 +357,18 @@ func TestEditRejectsBadInput(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "not_a_field", "x", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if err := st.EditItemField(ctx, pid, "not_a_field", "x", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("unknown field: want CodeInvalid, got %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "year", "not-a-number", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if err := st.EditItemField(ctx, pid, "year", "not-a-number", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("bad year: want CodeInvalid, got %v", err)
 	}
 	for _, f := range []string{"year", "track_no", "disc_no"} {
-		if err := st.EditItemField(ctx, pid, f, "-5", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+		if err := st.EditItemField(ctx, pid, f, "-5", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeInvalid) {
 			t.Errorf("negative %s: want CodeInvalid, got %v", f, err)
 		}
 	}
-	if err := st.EditItemField(ctx, "01J0NONEXISTENT0000000000", "title", "x", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); !waxerr.Is(err, waxerr.CodeNotFound) {
+	if err := st.EditItemField(ctx, "01J0NONEXISTENT0000000000", "title", "x", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeNotFound) {
 		t.Errorf("unknown item: want CodeNotFound, got %v", err)
 	}
 }
@@ -453,7 +453,7 @@ func TestEditCarriesTheCallersAttribution(t *testing.T) {
 	ctx := context.Background()
 
 	if err := st.EditItemField(ctx, pid, "comment", "fetched",
-		model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}, model.LockOf(false).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "itunes"}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("stamped edit: %v", err)
 	}
 	var source, provider string
@@ -468,7 +468,7 @@ func TestEditCarriesTheCallersAttribution(t *testing.T) {
 
 	// And an edit that names no origin is still a user edit, which is what keeps every
 	// existing caller writing exactly what it always did.
-	if err := st.EditItemField(ctx, pid, "comment", "typed", model.Attribution{}, model.LockOf(false).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "comment", "typed", model.Attribution{}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("unstamped edit: %v", err)
 	}
 	if err := st.rdb().QueryRowContext(ctx,
@@ -495,7 +495,7 @@ func TestScalarEditRefusesWhatAScalarRowCannotHold(t *testing.T) {
 		{Source: model.SourceEnrichment},
 		{Source: model.SourceUser, SourceURL: "https://example/cover.png"},
 	} {
-		if err := st.EditItemField(ctx, pid, "comment", "x", attr, model.LockOf(true).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+		if err := st.EditItemField(ctx, pid, "comment", "x", attr, model.LockOf(true).By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeInvalid) {
 			t.Errorf("edit with %+v = %v, want CodeInvalid", attr, err)
 		}
 	}
@@ -512,10 +512,10 @@ func TestEditWithLockUnchangedLeavesTheLockStanding(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 
-	if err := st.EditItemField(ctx, pid, "comment", "first", model.Attribution{}, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "comment", "first", model.Attribution{}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("locking edit: %v", err)
 	}
-	if err := st.EditItemField(ctx, pid, "comment", "second", model.Attribution{}, model.LockUnchanged.By(nil), true); err != nil {
+	if err := st.EditItemField(ctx, pid, "comment", "second", model.Attribution{}, model.LockUnchanged.By(nil), model.ForceAll); err != nil {
 		t.Fatalf("forced edit leaving the lock alone: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT locked FROM field_provenance WHERE field='comment'"); n != 1 {
@@ -531,13 +531,13 @@ func TestEditWithLockUnchangedLeavesTheLockStanding(t *testing.T) {
 	}
 
 	// An unlocked field left unchanged stays unlocked, and a fresh row inserts unlocked.
-	if err := st.EditItemField(ctx, pid, "title", "T", model.Attribution{}, model.LockUnchanged.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid, "title", "T", model.Attribution{}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("fresh unchanged-lock edit: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT locked FROM field_provenance WHERE field='title'"); n != 0 {
 		t.Errorf("locked = %d on a fresh row, want 0", n)
 	}
-	if err := st.EditItemField(ctx, pid, "comment", "third", model.Attribution{}, model.LockOff.By(nil), true); err != nil {
+	if err := st.EditItemField(ctx, pid, "comment", "third", model.Attribution{}, model.LockOff.By(nil), model.ForceAll); err != nil {
 		t.Fatalf("unlocking edit: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT locked FROM field_provenance WHERE field='comment'"); n != 0 {
@@ -551,7 +551,7 @@ func TestEditRefusesAnUnknownLockInstruction(t *testing.T) {
 	t.Parallel()
 	st, pid := editFixture(t)
 	if err := st.EditItemField(context.Background(), pid, "comment", "x",
-		model.Attribution{}, model.LockChange("yes").By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+		model.Attribution{}, model.LockChange("yes").By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Errorf("unknown lock instruction = %v, want CodeInvalid", err)
 	}
 }
@@ -572,12 +572,12 @@ func TestEditKeepsMBIDKeyedAlbum(t *testing.T) {
 	}
 	album := albumPIDByItem(t, st, pids[0])
 	for _, edits := range []map[string]string{{"genre": "Jazz"}, {"year": "1999"}, {"artist": "Beta"}, {"album_artist": "Beta"}} {
-		if err := st.EditItemFields(ctx, pids[0], edits, userAttr, model.LockOn.By(nil), false); err != nil {
+		if err := st.EditItemFields(ctx, pids[0], edits, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("edit %v: %v", edits, err)
 		}
 		wantOneAlbum(t, st, album, pids, 1, 1)
 	}
-	if err := st.EditItemField(ctx, pids[1], "album", "Renamed", userAttr, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pids[1], "album", "Renamed", userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit album: %v", err)
 	}
 	if a, b := albumPIDByItem(t, st, pids[0]), albumPIDByItem(t, st, pids[1]); a != album || b == album {
@@ -614,7 +614,7 @@ func TestEditYearUnderMBIDReleaseGroup(t *testing.T) {
 
 	pid1 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T1'"))
 	if err := st.EditItemField(ctx, pid1, "year", "1999",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit year: %v", err)
 	}
 	// The member stays on its album, under the same RG.
@@ -663,7 +663,7 @@ func TestEditKeepsSplitCreditAnchor(t *testing.T) {
 
 	attr := model.Attribution{Source: model.SourceUser}
 	pid1 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='S1'"))
-	if err := st.EditItemField(ctx, pid1, "genre", "Jazz", attr, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid1, "genre", "Jazz", attr, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album WHERE title='One'"); n != 1 {
@@ -674,7 +674,7 @@ func TestEditKeepsSplitCreditAnchor(t *testing.T) {
 	}
 
 	pid2 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='S2'"))
-	if err := st.EditItemField(ctx, pid2, "genre", "Jazz", attr, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, pid2, "genre", "Jazz", attr, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album WHERE title='Two'"); n != 1 {
@@ -710,7 +710,7 @@ func TestEditKeepsCaseDriftedDerivedCredit(t *testing.T) {
 
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='Duet'"))
 	if err := st.EditItemField(ctx, pid, "genre", "Jazz",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 
@@ -747,7 +747,7 @@ func TestEditArtistSameValueKeepsRawAnchor(t *testing.T) {
 
 	pid := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='F1'"))
 	if err := st.EditItemField(ctx, pid, "artist", "A feat. B",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit artist: %v", err)
 	}
 
@@ -837,7 +837,7 @@ func TestEditRecordsNormalizeSource(t *testing.T) {
 	st, pid := editFixture(t)
 	ctx := context.Background()
 	if _, err := st.EditItemsFields(ctx, []model.ItemFieldEdit{{ItemPID: pid, Fields: map[string]string{"genre": "Hip Hop"}}},
-		model.Attribution{Source: model.SourceNormalize}, model.LockUnchanged.By(nil), false, false); err != nil {
+		model.Attribution{Source: model.SourceNormalize}, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatalf("normalize edit: %v", err)
 	}
 	prov, err := st.FieldProvenance(ctx, pid)
@@ -884,7 +884,7 @@ func TestEditTrackAndDiscTotals(t *testing.T) {
 	}
 
 	a := put("/lib/a.flac", "ea", 1, 1, 1, 1)
-	if err := st.EditItemField(ctx, a, "track_total", "12", user, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, a, "track_total", "12", user, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit track_total: %v", err)
 	}
 	if tt, _ := totals(a); tt != 12 {
@@ -894,7 +894,7 @@ func TestEditTrackAndDiscTotals(t *testing.T) {
 		t.Fatalf("track_total locked = %v (err %v), want locked", locked, err)
 	}
 	// A locked total survives a number edited past it.
-	if err := st.EditItemField(ctx, a, "track_no", "15", user, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, a, "track_no", "15", user, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit track_no: %v", err)
 	}
 	if tt, _ := totals(a); tt != 12 {
@@ -902,7 +902,7 @@ func TestEditTrackAndDiscTotals(t *testing.T) {
 	}
 
 	b := put("/lib/b.flac", "eb", 1, 1, 1, 1)
-	if err := st.EditItemFields(ctx, b, map[string]string{"track_no": "7", "disc_no": "2"}, user, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemFields(ctx, b, map[string]string{"track_no": "7", "disc_no": "2"}, user, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("renumber: %v", err)
 	}
 	if tt, dt := totals(b); tt != 0 || dt != 0 {
@@ -922,12 +922,12 @@ func TestEditTrackAndDiscTotals(t *testing.T) {
 		t.Fatalf("provenance = %+v, want the cleared totals recorded with the edit, unlocked", prov)
 	}
 	// Unlocked, so the total the renumbering cleared can be set next without force.
-	if err := st.EditItemField(ctx, b, "track_total", "12", user, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, b, "track_total", "12", user, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set the cleared total: %v", err)
 	}
 
 	c := put("/lib/c.flac", "ec", 1, 12, 1, 0)
-	if err := st.EditItemField(ctx, c, "track_no", "7", user, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, c, "track_no", "7", user, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("renumber within total: %v", err)
 	}
 	if tt, _ := totals(c); tt != 12 {
@@ -956,7 +956,7 @@ func TestAnArtistReSentUnchangedKeepsItsList(t *testing.T) {
 			}
 			album, seq0 := memberAlbumID(t, st, pids[0]), latestSeq(t, st)
 			if _, err := st.EditManyFields(ctx, pids[:c.sent], map[string]string{"artist": "Alpha, Beta", "album": "One"},
-				userAttr, model.LockOn.By(nil), false, false); err != nil {
+				userAttr, model.LockOn.By(nil), model.ForceNone, false); err != nil {
 				t.Fatalf("edit: %v", err)
 			}
 			for _, pid := range pids {
@@ -1002,14 +1002,14 @@ func TestAnUnchangedFieldKeepsTheCreditBesideIt(t *testing.T) {
 			ctx := context.Background()
 			pid := putTrack(t, st, lib.ID, trackSpec{path: "/lib/1.flac", essence: "e1", content: "c1", title: "Song",
 				artist: "Simon & Garfunkel", composer: "Lennon & McCartney", album: "One"}).ItemPID
-			if _, _, err := st.SetItemCredits(ctx, pid, c.role, c.names, userAttr, model.LockOn.By(nil), false, false); err != nil {
+			if _, _, err := st.SetItemCredits(ctx, pid, c.role, c.names, userAttr, model.LockOn.By(nil), model.ForceNone, false); err != nil {
 				t.Fatalf("credit: %v", err)
 			}
 			for _, step := range []struct {
 				lock model.LockChange
 				held int
 			}{{model.LockUnchanged, 1}, {model.LockOff, 0}} {
-				if err := st.EditItemField(ctx, pid, c.field, c.text, userAttr, step.lock.By(nil), true); err != nil {
+				if err := st.EditItemField(ctx, pid, c.field, c.text, userAttr, step.lock.By(nil), model.ForceAll); err != nil {
 					t.Fatalf("edit: %v", err)
 				}
 				credits, err := st.ItemCredits(ctx, pid)
@@ -1062,13 +1062,13 @@ func TestAMergedArtistsTrackKeepsItsAnchor(t *testing.T) {
 			t.Parallel()
 			st, _, pids, _ := fixture(t, artist, trackSpec{})
 			key, album := scalarStr(t, st, "SELECT match_key FROM album WHERE title = 'One'"), memberAlbumID(t, st, pids[0])
-			if err := st.EditItemField(context.Background(), pids[0], "album_artist", "", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if err := st.EditItemField(context.Background(), pids[0], "album_artist", "", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.EditItemField(context.Background(), pids[0], "genre", "Rock", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if err := st.EditItemField(context.Background(), pids[0], "genre", "Rock", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := st.EditManyFields(context.Background(), pids, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+			if _, err := st.EditManyFields(context.Background(), pids, map[string]string{"album": "Uno"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 				t.Fatal(err)
 			}
 			for _, pid := range pids {
@@ -1101,7 +1101,7 @@ func TestAMergedArtistsTrackKeepsItsAnchor(t *testing.T) {
 		const id = "12121212-1212-1212-1212-121212121212"
 		st, _, pids, _ := fixture(t, "The X", trackSpec{mbRelease: id})
 		album := model.PID(scalarStr(t, st, "SELECT pid FROM album WHERE title = 'One'"))
-		if _, err := st.EditEntityFields(context.Background(), model.MergeAlbum, album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+		if _, err := st.EditEntityFields(context.Background(), model.MergeAlbum, album, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 		want := identity.AlbumKey("", identity.ReleaseGroupKey("", identity.MatchKey("The X"), "One"), 0, "/lib/One")
@@ -1139,12 +1139,12 @@ func TestAnArtistEditAfterAnOrganizeKeepsTheAlbum(t *testing.T) {
 			album, other := memberAlbumID(t, st, first[0]), memberAlbumID(t, st, second)
 			edits := map[string]string{"artist": "Alpha feat. Guest"}
 			if all {
-				if _, err := st.EditManyFields(ctx, first, edits, userAttr, model.LockUnchanged.By(nil), false, false); err != nil {
+				if _, err := st.EditManyFields(ctx, first, edits, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 					t.Fatal(err)
 				}
 			} else {
 				for _, pid := range first {
-					if err := st.EditItemFields(ctx, pid, edits, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+					if err := st.EditItemFields(ctx, pid, edits, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -1177,7 +1177,7 @@ func TestRespellingAnAlbumArtistMovesTheGroupsArtist(t *testing.T) {
 	}
 	album := memberAlbumID(t, st, pids[0])
 	for i, want := range []string{"AC", "AC/DC"} {
-		if err := st.EditItemField(ctx, pids[i], "album_artist", "AC/DC", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+		if err := st.EditItemField(ctx, pids[i], "album_artist", "AC/DC", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 		if got := scalarStr(t, st, `SELECT a.name FROM track t JOIN artist a ON a.id = t.album_artist_id

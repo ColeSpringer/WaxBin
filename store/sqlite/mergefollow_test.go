@@ -128,9 +128,9 @@ func TestSongsThatJoinAnAlbumBringItNoID(t *testing.T) {
 				var err error
 				switch how {
 				case "retitled":
-					err = st.EditItemField(ctx, joins, "album", "Kay", userAttr, model.LockOn.By(nil), true)
+					err = st.EditItemField(ctx, joins, "album", "Kay", userAttr, model.LockOn.By(nil), model.ForceAll)
 				case "renamed":
-					_, err = st.RenameEntity(ctx, model.MergeAlbum, kai, map[string]string{"album": "Kay"}, userAttr, model.LockUnchanged.By(nil), true)
+					_, err = st.RenameEntity(ctx, model.MergeAlbum, kai, map[string]string{"album": "Kay"}, userAttr, model.LockUnchanged.By(nil), model.ForceAll)
 				case "retagged":
 					if lock == model.LockOn {
 						t.Skip("a locked id holds its song, whatever release the file comes to name")

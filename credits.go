@@ -21,8 +21,8 @@ type CreditEditOptions struct {
 	Lock model.LockChange
 	// LockBy is whose lock a LockOn sets, nil for the edit's own.
 	LockBy *model.Attribution
-	// Force overrides a locked credit role.
-	Force bool
+	// Force passes the lock on a credit role, every one or a service's alone.
+	Force model.Force
 	// SkipLocked reports a locked credit instead of failing on it: a batch skips that
 	// entry and applies the rest, and the single-item surface reports the skip in place
 	// of a CodeLocked error.

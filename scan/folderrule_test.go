@@ -227,7 +227,7 @@ func TestIdentifierBookKeepsAPartAfterATitleEdit(t *testing.T) {
 	}
 	scanAll(t, sc, lib, false)
 	book := oneBook(t, st, 3)
-	if err := st.EditItemField(ctx, book.PID, "title", "Tome Revised", model.Attribution{}, model.LockOn.By(nil), false); err != nil {
+	if err := st.EditItemField(ctx, book.PID, "title", "Tome Revised", model.Attribution{}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	writeUnder(t, root, "Author/Tome/02.mp3", testaudio.MP3Spec{Title: "Chapter Two", Artist: "Author", AlbumArtist: "Author",

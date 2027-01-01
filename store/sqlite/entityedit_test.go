@@ -44,7 +44,7 @@ func TestEditEntityAlbumIdentifiers(t *testing.T) {
 
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPID,
 		map[string]string{"barcode": "036000291452", "catalog_number": "CAT-1", "label": "Indie Co"},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit album: %v", err)
 	}
 
@@ -132,7 +132,7 @@ func TestEditEntitySortOverride(t *testing.T) {
 	artistPID := entityPIDByCol(t, st, "artist", "name", "Miles Davis")
 
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, artistPID,
-		map[string]string{"sort": "Davis, Miles"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		map[string]string{"sort": "Davis, Miles"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit sort: %v", err)
 	}
 	var sortKey string
@@ -154,7 +154,7 @@ func TestEditEntitySortOverride(t *testing.T) {
 
 	// Clearing the override regenerates the sort key from the display name.
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, artistPID,
-		map[string]string{"sort": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), true); err != nil {
+		map[string]string{"sort": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("clear sort: %v", err)
 	}
 	if err := st.rdb().QueryRowContext(ctx, "SELECT sort_key FROM artist WHERE pid=?", string(artistPID)).Scan(&sortKey); err != nil {
@@ -178,7 +178,7 @@ func TestEnrichRespectsReleaseGroupTypeLock(t *testing.T) {
 
 	// User curates the release-group type and locks it.
 	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rgPID,
-		map[string]string{"type": "ep"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		map[string]string{"type": "ep"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit type: %v", err)
 	}
 
@@ -198,7 +198,7 @@ func TestEnrichRespectsReleaseGroupTypeLock(t *testing.T) {
 
 	// An invalid type is rejected.
 	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rgPID,
-		map[string]string{"type": "bootleg"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), true); !waxerr.Is(err, waxerr.CodeInvalid) {
+		map[string]string{"type": "bootleg"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceAll); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("invalid type should be CodeInvalid, got %v", err)
 	}
 }
@@ -217,7 +217,7 @@ func TestEnrichRespectsArtistMBIDLock(t *testing.T) {
 	// User clears and locks the artist MBID (a locked-empty value the fill-when-empty
 	// enrich guard would otherwise refill).
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, artistPID,
-		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		map[string]string{"mbid": ""}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit mbid: %v", err)
 	}
 	if err := st.ApplyArtistEnrichment(ctx, model.ArtistEnrichment{
@@ -252,13 +252,13 @@ func TestEditEntityRejectsDuplicateMBID(t *testing.T) {
 
 	mbid := "22222222-2222-2222-2222-222222222222"
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, alpha,
-		map[string]string{"mbid": mbid}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		map[string]string{"mbid": mbid}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit alpha: %v", err)
 	}
 	// Setting the SAME mbid on another artist must be refused (enrichment relies on
 	// entity-mbid uniqueness).
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, beta,
-		map[string]string{"mbid": mbid}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); !waxerr.Is(err, waxerr.CodeConflict) {
+		map[string]string{"mbid": mbid}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeConflict) {
 		t.Fatalf("duplicate mbid should be CodeConflict, got %v", err)
 	}
 }
@@ -280,11 +280,11 @@ func TestMergeEntityCurationLockedWins(t *testing.T) {
 
 	// Survivor curates sort unlocked; loser curates the same field locked.
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, survivor,
-		map[string]string{"sort": "SSort"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+		map[string]string{"sort": "SSort"}, model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit survivor: %v", err)
 	}
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, loser,
-		map[string]string{"sort": "LSort"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		map[string]string{"sort": "LSort"}, model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit loser: %v", err)
 	}
 
@@ -299,12 +299,12 @@ func TestMergeEntityCurationLockedWins(t *testing.T) {
 	if len(rows) != 1 || rows[0].Field != "sort" {
 		t.Fatalf("expected one sort curation row after merge, got %+v", rows)
 	}
-	// Locked-wins: the survivor keeps its value but inherits the loser's lock.
-	if rows[0].Value != "SSort" {
-		t.Fatalf("survivor value should win on conflict: got %q", rows[0].Value)
+	// Locked-wins: the value a person locked replaces the unlocked one, lock and all.
+	if rows[0].Value != "LSort" {
+		t.Fatalf("the locked value should win on conflict: got %q", rows[0].Value)
 	}
 	if !rows[0].Locked {
-		t.Fatalf("survivor lock should be unioned from the loser (locked-wins)")
+		t.Fatalf("the value that won should have kept its lock")
 	}
 }
 
@@ -324,7 +324,7 @@ func TestEntityCurationCarriesAttributionAndLockChange(t *testing.T) {
 
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPID,
 		map[string]string{"barcode": "036000291452"},
-		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceEnrichment, Provider: "musicbrainz"}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("stamped entity edit: %v", err)
 	}
 	rows, err := st.EntityCuration(ctx, model.MergeAlbum, albumPID)
@@ -339,7 +339,7 @@ func TestEntityCurationCarriesAttributionAndLockChange(t *testing.T) {
 	// origin is a user edit whose provider goes with the source it belonged to.
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPID,
 		map[string]string{"barcode": "012345678905"},
-		model.Attribution{}, model.LockUnchanged.By(nil), true); err != nil {
+		model.Attribution{}, model.LockUnchanged.By(nil), model.ForceAll); err != nil {
 		t.Fatalf("unchanged-lock entity edit: %v", err)
 	}
 	rows, err = st.EntityCuration(ctx, model.MergeAlbum, albumPID)
@@ -355,7 +355,7 @@ func TestEntityCurationCarriesAttributionAndLockChange(t *testing.T) {
 
 	// A fresh row under LockUnchanged inserts unlocked.
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPID,
-		map[string]string{"label": "Indie Co"}, model.Attribution{}, model.LockUnchanged.By(nil), false); err != nil {
+		map[string]string{"label": "Indie Co"}, model.Attribution{}, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("fresh unchanged-lock entity edit: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT locked FROM entity_curation WHERE field='label'"); n != 0 {
@@ -369,7 +369,7 @@ func TestEntityCurationCarriesAttributionAndLockChange(t *testing.T) {
 func clearEntityMBID(t *testing.T, st *Store, et model.MergeEntity, pid model.PID) *model.EntityEditReport {
 	t.Helper()
 	rep, err := st.EditEntityFields(context.Background(), et, pid, map[string]string{"mbid": ""},
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false)
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone)
 	if err != nil {
 		t.Fatalf("clear %s mbid: %v", et, err)
 	}
@@ -434,7 +434,7 @@ func TestEntityEditClearAlbumMBIDRekeysHeuristic(t *testing.T) {
 	// item edit does not fork the other member off.
 	pid2 := model.PID(scalarStr(t, st, "SELECT pid FROM playable_item WHERE title='T2'"))
 	if err := st.EditItemField(ctx, pid2, "genre", "Jazz",
-		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit genre: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM album"); n != 1 {
@@ -528,7 +528,7 @@ func TestEntityEditClearAlbumMBIDRetagRescanReadopts(t *testing.T) {
 	albumID := entityIDByCol(t, st, "album", "match_key", "mbid:"+relMBID)
 
 	// Locked, the clear would hold the songs itself (lockedReleaseIDs).
-	if _, err := st.EditEntityFields(context.Background(), model.MergeAlbum, albumPID, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.EditEntityFields(context.Background(), model.MergeAlbum, albumPID, map[string]string{"mbid": ""}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 
@@ -758,7 +758,7 @@ func TestEntityEditClearRGMBIDTakesBackEnrichmentArt(t *testing.T) {
 		t.Helper()
 		if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, rgPID, model.ArtRoleBack,
 			[]byte("user-back"), "png", model.Attribution{Source: model.SourceUser},
-			model.LockOf(false).By(nil), false); err != nil {
+			model.LockOf(false).By(nil), model.ForceNone); err != nil {
 			t.Fatalf("seed user back: %v", err)
 		}
 		if err := st.ApplyReleaseGroupEnrichment(ctx, model.ReleaseGroupEnrichment{
@@ -821,7 +821,7 @@ func TestEnrichmentFetchingAUsersGroupCoverLeavesItTheirs(t *testing.T) {
 	st, rgPID, rgID := rgArtFixture(t, rgMBID)
 	chosen := testPNG(t, 30, 30)
 	if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, rgPID, model.ArtRoleFront, chosen.Data, "",
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set the user's cover: %v", err)
 	}
 	fetched := *chosen
@@ -857,7 +857,7 @@ func TestEntityEditMBIDCorrectionTakesBackEnrichmentArt(t *testing.T) {
 	t.Run("release group", func(t *testing.T) {
 		st, rgPID, rgID := rgArtFixture(t, rgMBID)
 		if _, err := st.SetEntityArt(ctx, model.ArtReleaseGroup, rgPID, model.ArtRoleBack,
-			[]byte("user-back"), "png", user, model.LockOf(false).By(nil), false); err != nil {
+			[]byte("user-back"), "png", user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 			t.Fatalf("seed user back: %v", err)
 		}
 		if err := st.ApplyReleaseGroupEnrichment(ctx, model.ReleaseGroupEnrichment{
@@ -872,7 +872,7 @@ func TestEntityEditMBIDCorrectionTakesBackEnrichmentArt(t *testing.T) {
 			t.Fatalf("lock booklet: %v", err)
 		}
 		if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rgPID,
-			map[string]string{"mbid": fixed}, user, model.LockOf(false).By(nil), false); err != nil {
+			map[string]string{"mbid": fixed}, user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 			t.Fatalf("correct mbid: %v", err)
 		}
 		for role, want := range map[string]int{"front": 0, "disc": 0, "back": 1, "booklet": 1} {
@@ -890,7 +890,7 @@ func TestEntityEditMBIDCorrectionTakesBackEnrichmentArt(t *testing.T) {
 		albumPID := entityPIDByCol(t, st, "album", "title", "One")
 		albumID := entityIDByCol(t, st, "album", "title", "One")
 		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPID,
-			map[string]string{"mbid": "55555555-5555-5555-5555-555555555555"}, user, model.LockOf(false).By(nil), false); err != nil {
+			map[string]string{"mbid": "55555555-5555-5555-5555-555555555555"}, user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 			t.Fatalf("set album mbid: %v", err)
 		}
 		if err := st.ApplyAlbumArtBackfill(ctx, model.AlbumArtBackfill{
@@ -901,7 +901,7 @@ func TestEntityEditMBIDCorrectionTakesBackEnrichmentArt(t *testing.T) {
 			t.Fatalf("album art backfill: %v", err)
 		}
 		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPID,
-			map[string]string{"mbid": "66666666-6666-6666-6666-666666666666"}, user, model.LockOf(false).By(nil), false); err != nil {
+			map[string]string{"mbid": "66666666-6666-6666-6666-666666666666"}, user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 			t.Fatalf("correct album mbid: %v", err)
 		}
 		for _, role := range []string{"front", "back"} {
@@ -933,7 +933,7 @@ func TestEntityEditMBIDCorrectionTakesBackEnrichmentArt(t *testing.T) {
 			t.Fatalf("backfill artist art: %v", err)
 		}
 		if _, err := st.EditEntityFields(ctx, model.MergeArtist, artistPID,
-			map[string]string{"mbid": "88888888-8888-8888-8888-888888888888"}, user, model.LockOf(false).By(nil), false); err != nil {
+			map[string]string{"mbid": "88888888-8888-8888-8888-888888888888"}, user, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 			t.Fatalf("correct artist mbid: %v", err)
 		}
 		for _, role := range []string{"front", "background"} {
@@ -1072,11 +1072,11 @@ func TestEntityEditSetMBIDStaysColumnOnly(t *testing.T) {
 	const relMBID = "55555555-5555-5555-5555-555555555555"
 	const rgMBID = "66666666-6666-6666-6666-666666666666"
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, albumPID,
-		map[string]string{"mbid": relMBID}, attr, model.LockOf(true).By(nil), false); err != nil {
+		map[string]string{"mbid": relMBID}, attr, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set album mbid: %v", err)
 	}
 	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, rgPID,
-		map[string]string{"mbid": rgMBID}, attr, model.LockOf(true).By(nil), false); err != nil {
+		map[string]string{"mbid": rgMBID}, attr, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set release-group mbid: %v", err)
 	}
 
@@ -1280,7 +1280,7 @@ func TestEntityEditClearMBIDWithSiblingFieldsRefusesOnlyOnMerge(t *testing.T) {
 	})
 	albumPID := entityPIDByCol(t, free, "album", "title", "One")
 	if _, err := free.EditEntityFields(ctx, model.MergeAlbum, albumPID,
-		map[string]string{"mbid": "", "label": "Indie Co"}, attr, model.LockOf(true).By(nil), false); err != nil {
+		map[string]string{"mbid": "", "label": "Indie Co"}, attr, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear plus label on a free key: %v", err)
 	}
 	wantKey := identity.AlbumKey("", identity.ReleaseGroupKey("", identity.MatchKey("Alpha"), "One"),
@@ -1309,7 +1309,7 @@ func TestEntityEditClearMBIDWithSiblingFieldsRefusesOnlyOnMerge(t *testing.T) {
 	})
 	identified := entityPIDByCol(t, taken, "album", "match_key", "mbid:"+relMBID)
 	_, err := taken.EditEntityFields(ctx, model.MergeAlbum, identified,
-		map[string]string{"mbid": "", "label": "Blue Note"}, attr, model.LockOf(true).By(nil), false)
+		map[string]string{"mbid": "", "label": "Blue Note"}, attr, model.LockOf(true).By(nil), model.ForceNone)
 	if !waxerr.Is(err, waxerr.CodeConflict) {
 		t.Fatalf("clear plus label on a taken key = %v, want CodeConflict", err)
 	}
@@ -1354,7 +1354,7 @@ func TestEntityEditReadsMembersOnlyForAFileEdit(t *testing.T) {
 		{model.MergeAlbum, album, map[string]string{"label": "Label"}, 1},
 	} {
 		rep, err := st.EditEntityFields(context.Background(), c.et, c.pid, c.edits,
-			model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false)
+			model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone)
 		if err != nil {
 			t.Fatalf("edit %v: %v", c.edits, err)
 		}
@@ -1378,7 +1378,7 @@ func TestEntityEditClearNamesTheIDsItTookBack(t *testing.T) {
 		want := []string{keyed}
 		if set != "" {
 			if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": set},
-				model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+				model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 				t.Fatalf("set by hand: %v", err)
 			}
 			want = []string{set, keyed}
@@ -1464,7 +1464,7 @@ func TestEntityEditClearRecordsWhatItsStripTakes(t *testing.T) {
 	want("first clear", keyed)
 
 	if _, err := st.EditEntityFields(context.Background(), model.MergeAlbum, album, map[string]string{"mbid": handSet},
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), true); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceAll); err != nil {
 		t.Fatalf("set by hand: %v", err)
 	}
 	got := owedStripsOf(t, st, model.OwedAlbumMBID)
@@ -1503,7 +1503,7 @@ func TestSettledStripKeepsAUserSetIDOwed(t *testing.T) {
 	}
 
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": handSet},
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), true); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceAll); err != nil {
 		t.Fatalf("set by hand: %v", err)
 	}
 	if err := st.SettleOwedStrips(ctx, second, []string{model.OwedAlbumMBID}); err != nil {
@@ -1616,7 +1616,7 @@ func TestAClearOwesItsStripWhereAFileNamesTheID(t *testing.T) {
 	setByHand := func(t *testing.T, st *Store, album model.PID, release string) {
 		t.Helper()
 		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": release},
-			user, model.LockOff.By(nil), true); err != nil {
+			user, model.LockOff.By(nil), model.ForceAll); err != nil {
 			t.Fatalf("set by hand: %v", err)
 		}
 	}
@@ -1719,7 +1719,7 @@ func TestAHandSetKeepingAnEnrichedIDOwesItWhereItIsNotWritten(t *testing.T) {
 	}
 	writeReleaseIDs(t, st, files[0], model.ReleaseIDs{Release: id})
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": id},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set the same id by hand: %v", err)
 	}
 	if d := owedRowDetail(t, st, files[0], model.OwedAlbumMBID); d != "" {
@@ -1746,7 +1746,7 @@ func TestASameIDSetAsEnrichmentKeepsWhereItReached(t *testing.T) {
 	reassert := func(t *testing.T, st *Store, album model.PID) {
 		t.Helper()
 		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": id},
-			enrichment, model.LockUnchanged.By(nil), true); err != nil {
+			enrichment, model.LockUnchanged.By(nil), model.ForceAll); err != nil {
 			t.Fatalf("set the same id as enrichment: %v", err)
 		}
 	}
@@ -1766,7 +1766,7 @@ func TestASameIDSetAsEnrichmentKeepsWhereItReached(t *testing.T) {
 		t.Parallel()
 		st, album, files := twoUntaggedMembers(t)
 		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"mbid": id},
-			model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+			model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("set by hand: %v", err)
 		}
 		if err := st.SettleTagWriteOwed(ctx, files[0], []string{model.OwedAlbumMBID}); err != nil {
@@ -1828,7 +1828,7 @@ func TestEntityEditSameIDKeepsArtAndMarkers(t *testing.T) {
 			t.Fatalf("fixture: %d art rows and %d markers, want some of each", rows, markers)
 		}
 		if _, err := st.EditEntityFields(ctx, et, pid, map[string]string{"mbid": strings.ToUpper(mbid)},
-			user, model.LockOn.By(nil), false); err != nil {
+			user, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("set the same id: %v", err)
 		}
 		if n := artRows(t, st, art, id); n != rows {
@@ -1913,7 +1913,7 @@ func TestEntityEditUnchangedBarcodeKeepsMarkers(t *testing.T) {
 		t.Fatalf("fixture: want the unmatched marker and art markers")
 	}
 	if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"barcode": barcode},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("edit barcode: %v", err)
 	}
 	if n := scalarInt(t, st, identity, id); n != 1 {
@@ -1929,7 +1929,7 @@ func TestEntityEditUnchangedBarcodeKeepsMarkers(t *testing.T) {
 func reclearEntityMBID(t *testing.T, st *Store, et model.MergeEntity, pid model.PID) *model.EntityEditReport {
 	t.Helper()
 	rep, err := st.EditEntityFields(context.Background(), et, pid, map[string]string{"mbid": ""},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), true)
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceAll)
 	if err != nil {
 		t.Fatalf("clear %s mbid again: %v", et, err)
 	}
@@ -2018,7 +2018,7 @@ func TestEntityEditUnchangedValueAnnouncesOnlyTheEntity(t *testing.T) {
 			t.Fatalf("seq: %v", err)
 		}
 		if _, err := st.EditEntityFields(ctx, model.MergeAlbum, album, map[string]string{"label": c.label},
-			model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+			model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 			t.Fatalf("edit label %q: %v", c.label, err)
 		}
 		if n := changeCountFor(t, st, seq, "album", string(album), model.OpUpdate); n != 1 {
@@ -2113,7 +2113,7 @@ func TestArtistIDClearTakesBackWhatWasMatchedOnIt(t *testing.T) {
 	ctx := context.Background()
 	st, alpha, id := matchedArtistFixture(t, "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1")
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, alpha, map[string]string{"mbid": ""},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM entity_enrichment WHERE entity_type = 'artist' AND entity_id = ?", id); n != 0 {
@@ -2140,7 +2140,7 @@ func TestArtistIDCorrectionAsksAgainUnderTheNewID(t *testing.T) {
 	const fixed = "a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2"
 	st, alpha, id := matchedArtistFixture(t, "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1")
 	if _, err := st.EditEntityFields(ctx, model.MergeArtist, alpha, map[string]string{"mbid": fixed},
-		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("correct: %v", err)
 	}
 	if got := artistAliasNames(t, st, id); !slices.Equal(got, []string{"Alfa"}) {
@@ -2193,7 +2193,7 @@ func TestReleaseGroupIDCorrectionAsksAgain(t *testing.T) {
 		t.Fatal("fixture: the matched group is still queued")
 	}
 	if _, err := st.EditEntityFields(ctx, model.MergeReleaseGroup, group, map[string]string{"mbid": fixed},
-		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), false); err != nil {
+		model.Attribution{Source: model.SourceUser}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("correct: %v", err)
 	}
 	if target := queued(); target == nil || target.MBID != fixed {

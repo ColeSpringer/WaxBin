@@ -62,7 +62,7 @@ func curatableFieldForKind(kind, field string) bool {
 // returns the names actually stored (trimmed, resolvable, de-duplicated by artist),
 // which is what the denorm column, provenance value, and any tag write-back reflect,
 // and whether skipLocked skipped the edit for a locked role instead of applying it.
-func (s *Store) SetItemCredits(ctx context.Context, itemPID model.PID, role model.ContributorRole, names []string, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) ([]string, bool, error) {
+func (s *Store) SetItemCredits(ctx context.Context, itemPID model.PID, role model.ContributorRole, names []string, attr model.Attribution, lock model.LockWrite, force model.Force, skipLocked bool) ([]string, bool, error) {
 	const op = "store.SetItemCredits"
 	res, err := s.setItemCreditsBatch(ctx, op,
 		[]model.ItemCreditEdit{{ItemPID: itemPID, Role: role, Names: names}}, attr, lock, force, skipLocked)
@@ -96,7 +96,7 @@ func (s *Store) SetItemCredits(ctx context.Context, itemPID model.PID, role mode
 // Entries are identified by the (item, role) pair: one item may take an author entry
 // and a narrator entry in the same batch, but naming the same pair twice is CodeInvalid.
 // A role that does not apply to an item's kind is CodeInvalid; a locked credit role is
-// CodeLocked unless force is set, or is skipped and reported when skipLocked is set.
+// CodeLocked unless force passes the lock, or is skipped and reported when skipLocked is set.
 //
 // The batch runs the entity rename pre-pass ahead of the rewrites, so an artist whose every
 // reference the batch moves is renamed in place (keeping its pid, hand curation, star, and
@@ -106,14 +106,14 @@ func (s *Store) SetItemCredits(ctx context.Context, itemPID model.PID, role mode
 // the items are credited to, not that the old name is another name of the new one, so the
 // artist keeps no alias of the old name and gives up an id nobody set by hand. An entry
 // naming several people renames onto the first of them and forks the rest, the same rule the
-// scalar edit path follows; when that first name's key is already taken the old entity
-// merges into the incumbent instead, the same taken-key rule a rename follows everywhere
-// (renameArtistTx), and leaves its identity behind (mergeEntityTx).
+// scalar edit path follows; when that first name's key is already taken the credits go to
+// whoever has it and the artist stays as they are without them, found again once the credits
+// are given back (keepsArtistTx).
 //
 // A rename on a role with no round-trippable tag (a book translator or editor) is
 // durable through the credit lock alone: no write-back can mirror it, so an unlocked
 // forced rescan re-derives those credits from the file and forks the old spelling back.
-func (s *Store) SetItemCreditsBatch(ctx context.Context, edits []model.ItemCreditEdit, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (model.CreditBatchResult, error) {
+func (s *Store) SetItemCreditsBatch(ctx context.Context, edits []model.ItemCreditEdit, attr model.Attribution, lock model.LockWrite, force model.Force, skipLocked bool) (model.CreditBatchResult, error) {
 	return s.setItemCreditsBatch(ctx, "store.SetItemCreditsBatch", edits, attr, lock, force, skipLocked)
 }
 
@@ -150,7 +150,7 @@ type itemRoleKey struct {
 
 // setItemCreditsBatch is the shared body behind both credit-edit surfaces, with op
 // naming the one the caller used so an error reads as coming from it.
-func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []model.ItemCreditEdit, attr model.Attribution, lock model.LockWrite, force, skipLocked bool) (model.CreditBatchResult, error) {
+func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []model.ItemCreditEdit, attr model.Attribution, lock model.LockWrite, force model.Force, skipLocked bool) (model.CreditBatchResult, error) {
 	var res model.CreditBatchResult
 	if len(edits) == 0 {
 		return res, waxerr.New(waxerr.CodeInvalid, op, "no credits to set")
@@ -160,6 +160,9 @@ func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []mode
 		return res, err
 	}
 	if err := checkLockWrite(lock, op); err != nil {
+		return res, err
+	}
+	if err := checkForce(force, op); err != nil {
 		return res, err
 	}
 	// Validate and clean every entry before the transaction opens, so a bad role or a
@@ -193,18 +196,16 @@ func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []mode
 			if !model.RoleValidForKind(t.role, model.Kind(kind)) {
 				return waxerr.New(waxerr.CodeInvalid, op, "role "+string(t.role)+" does not apply to a "+kind+" item")
 			}
-			if !force {
-				locked, err := fieldLockedTx(ctx, tx, itemID, model.CreditField(t.role))
-				if err != nil {
-					return err
+			standing, err := fieldLockTx(ctx, tx, itemID, model.CreditField(t.role))
+			if err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if err := standing.refusal(force, op, "credit role "+string(t.role)); err != nil {
+				if skipLocked {
+					res.Skipped = append(res.Skipped, model.ItemCreditEdit{ItemPID: t.pid, Role: t.role})
+					continue
 				}
-				if locked {
-					if skipLocked {
-						res.Skipped = append(res.Skipped, model.ItemCreditEdit{ItemPID: t.pid, Role: t.role})
-						continue
-					}
-					return waxerr.New(waxerr.CodeLocked, op, "credit role is locked (use force to override): "+string(t.role))
-				}
+				return err
 			}
 			t.itemID, t.kind = itemID, kind
 			entries = append(entries, t)
@@ -212,6 +213,14 @@ func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []mode
 
 		// Read ahead of the pre-pass, which renames an artist in place before any apply.
 		before, err := creditStatesTx(ctx, tx, entries)
+		if err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
+		items := make([]int64, len(entries))
+		for i, e := range entries {
+			items[i] = e.itemID
+		}
+		was, err := heldItemsTx(ctx, tx, items)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -240,7 +249,11 @@ func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []mode
 			}
 		}
 		if !affected.empty() {
-			if err := maintainRollupsTx(ctx, tx, affected, nowNS()); err != nil {
+			err := markEditedTx(ctx, tx, was, affected)
+			if err == nil {
+				err = maintainRollupsTx(ctx, tx, affected, nowNS())
+			}
+			if err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}

@@ -122,7 +122,7 @@ func TestWhatAReleaseSaidGoesWithItsID(t *testing.T) {
 	edit := func(lock model.LockChange, edits map[string]string) func(*testing.T, *Store, *model.Library, model.PID) {
 		return func(t *testing.T, st *Store, _ *model.Library, album model.PID) {
 			t.Helper()
-			if _, err := st.EditEntityFields(context.Background(), model.MergeAlbum, album, edits, userAttr, lock.By(nil), true); err != nil {
+			if _, err := st.EditEntityFields(context.Background(), model.MergeAlbum, album, edits, userAttr, lock.By(nil), model.ForceAll); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -349,7 +349,7 @@ func TestASongLeavesItsReleasesFactsBehind(t *testing.T) {
 	writeOwed(t, st)
 	put := func(title string) {
 		t.Helper()
-		if err := st.EditItemField(ctx, one.ItemPID, "album", title, userAttr, model.LockUnchanged.By(nil), true); err != nil {
+		if err := st.EditItemField(ctx, one.ItemPID, "album", title, userAttr, model.LockUnchanged.By(nil), model.ForceAll); err != nil {
 			t.Fatal(err)
 		}
 		assertVerifyClean(t, st)
@@ -384,7 +384,7 @@ func TestAPaidStripOwesNoValueNobodyGave(t *testing.T) {
 	if err := st.LockEntityFields(ctx, model.MergeAlbum, entityPIDByCol(t, st, "album", "title", "Elsewhere"), userAttr, "label"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.EditItemField(ctx, one.ItemPID, "album", "Elsewhere", userAttr, model.LockUnchanged.By(nil), true); err != nil {
+	if err := st.EditItemField(ctx, one.ItemPID, "album", "Elsewhere", userAttr, model.LockUnchanged.By(nil), model.ForceAll); err != nil {
 		t.Fatal(err)
 	}
 	if got := stripsOf(t, st, one.FilePID); got != moonStrips {
@@ -601,7 +601,7 @@ func TestARetagToAnotherReleaseTakesTheFetchedCover(t *testing.T) {
 			cover.Attribution = model.Attribution{Source: model.SourceEnrichment, Provider: "coverartarchive"}
 			if c.set {
 				for et, pid := range map[model.ArtEntity]model.PID{model.ArtAlbum: album, model.ArtReleaseGroup: group} {
-					if _, err := st.SetEntityArt(ctx, et, pid, model.ArtRoleFront, cover.Data, "", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+					if _, err := st.SetEntityArt(ctx, et, pid, model.ArtRoleFront, cover.Data, "", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -649,17 +649,17 @@ func TestABooksReleaseFactsGoWithItsID(t *testing.T) {
 		owed  string
 	}{
 		{"an edit", func(t *testing.T, st *Store, _ *model.Library, item model.PID, _ bookSpec) {
-			if err := st.EditItemField(ctx, item, "mbid", betaID, userAttr, model.LockOn.By(nil), false); err != nil {
+			if err := st.EditItemField(ctx, item, "mbid", betaID, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 		}, "||", "||", "asin isbn publisher"},
 		{"cleared", func(t *testing.T, st *Store, _ *model.Library, item model.PID, _ bookSpec) {
-			if err := st.EditItemField(ctx, item, "mbid", "", userAttr, model.LockOn.By(nil), false); err != nil {
+			if err := st.EditItemField(ctx, item, "mbid", "", userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 		}, "||", "||", "asin isbn publisher"},
 		{"a publisher given beside it", func(t *testing.T, st *Store, _ *model.Library, item model.PID, _ bookSpec) {
-			if err := st.EditItemFields(ctx, item, map[string]string{"mbid": betaID, "publisher": "HarperCollins"}, userAttr, model.LockOn.By(nil), false); err != nil {
+			if err := st.EditItemFields(ctx, item, map[string]string{"mbid": betaID, "publisher": "HarperCollins"}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 		}, "||HarperCollins", "||HarperCollins", "asin isbn"},
@@ -678,7 +678,7 @@ func TestABooksReleaseFactsGoWithItsID(t *testing.T) {
 			}
 		}, all, "", ""},
 		{"another field", func(t *testing.T, st *Store, _ *model.Library, item model.PID, _ bookSpec) {
-			if err := st.EditItemField(ctx, item, "narrator", "Andy Serkis", userAttr, model.LockOn.By(nil), false); err != nil {
+			if err := st.EditItemField(ctx, item, "narrator", "Andy Serkis", userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 		}, all, all, ""},
@@ -789,7 +789,7 @@ func TestABookRetaggedAfterAClearIsTheFilesOwn(t *testing.T) {
 			t.Parallel()
 			st, lib := entityFixture(t)
 			res, spec := foundHobbit(t, st, lib)
-			if err := st.EditItemField(ctx, res.ItemPID, "mbid", "", userAttr, model.LockUnchanged.By(nil), false); err != nil {
+			if err := st.EditItemField(ctx, res.ItemPID, "mbid", "", userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 				t.Fatal(err)
 			}
 			if got := bookHas(t, st); got != "||" {
@@ -816,7 +816,7 @@ func TestAPaidStripLeavesABooksOwnValueOwed(t *testing.T) {
 	st, lib := entityFixture(t)
 	res, _ := foundHobbit(t, st, lib)
 	for _, e := range [][2]string{{"mbid", betaID}, {"publisher", "Allen & Unwin"}} {
-		if err := st.EditItemField(ctx, res.ItemPID, e[0], e[1], userAttr, model.LockOn.By(nil), false); err != nil {
+		if err := st.EditItemField(ctx, res.ItemPID, e[0], e[1], userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -835,7 +835,7 @@ func TestABookGivenAnotherIDDuringItsLookupTakesNothing(t *testing.T) {
 	for _, matched := range []bool{true, false} {
 		st, lib := entityFixture(t)
 		res := putBook(t, st, lib.ID, bookSpec{path: "/lib/hobbit.m4b", essence: "hobbit", content: "0", title: "The Hobbit", author: "J.R.R. Tolkien", mbid: alphaID})
-		if err := st.EditItemField(ctx, res.ItemPID, "mbid", betaID, userAttr, model.LockOn.By(nil), false); err != nil {
+		if err := st.EditItemField(ctx, res.ItemPID, "mbid", betaID, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.ApplyBookEnrichment(ctx, model.BookEnrichment{BookItemID: int64(scalarInt(t, st, "SELECT item_id FROM book")), PID: res.ItemPID, Matched: matched, MBID: alphaID, ASIN: "B002V0QUOC"}); err != nil {

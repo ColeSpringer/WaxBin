@@ -185,7 +185,7 @@ func TestAnUnknownCoverIsSettledFromBesideTheFile(t *testing.T) {
 		if _, err := st.UpdateFileStateIfUnchanged(ctx, stripped(t, st, lib, path)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.SetItemArt(ctx, out.ItemPID, model.ArtRoleFront, nil, "", model.Attribution{}, model.LockOff.By(nil), false); err != nil {
+		if _, err := st.SetItemArt(ctx, out.ItemPID, model.ArtRoleFront, nil, "", model.Attribution{}, model.LockOff.By(nil), model.ForceNone); err != nil {
 			t.Fatal(err)
 		}
 		if !coverUnknown(t, st, lib, path) {
@@ -328,7 +328,7 @@ func TestACoverSettledOnAFileTheFolderRuleReadsAgainIsCountedOnce(t *testing.T) 
 	if _, err := st.UpdateFileStateIfUnchanged(ctx, stripped(t, st, lib, second)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.SetItemArt(ctx, out.ItemPID, model.ArtRoleFront, nil, "", model.Attribution{}, model.LockOff.By(nil), false); err != nil {
+	if _, err := st.SetItemArt(ctx, out.ItemPID, model.ArtRoleFront, nil, "", model.Attribution{}, model.LockOff.By(nil), model.ForceNone); err != nil {
 		t.Fatal(err)
 	}
 	writeUnder(t, root, "Author/Tome/01.mp3", testaudio.MP3Spec{Title: "Chapter 1", Artist: "Author", AlbumArtist: "Author",

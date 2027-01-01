@@ -305,14 +305,19 @@ func foldByNameTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, id int6
 // idHolderTx finds the entity that keeps a MusicBrainz id from self: one whose row holds it, or
 // an album or release group a file naming it leads to, by its key or a fold, while a file of
 // its songs names it. It is 0 for none. One whose files have all gone on to another id stops
-// answering to this one.
+// answering to this one. An artist nothing credits and a release group with no track, which an edit
+// leaves for its items to come back to, keep no id from one that has some.
 func idHolderTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, mbid string, self int64) (int64, error) {
 	table, ok := entityTableFor(et)
 	if !ok {
 		return 0, nil
 	}
+	holds := map[model.MergeEntity]string{
+		model.MergeArtist:       " AND (" + itemsBy("e.id") + " OR EXISTS (SELECT 1 FROM item_contributor hc WHERE hc.artist_id = e.id))",
+		model.MergeReleaseGroup: " AND " + groupHasTracks("e.id"),
+	}[et]
 	var id int64
-	err := tx.QueryRowContext(ctx, "SELECT id FROM "+table+" WHERE mbid = ? AND id <> ? ORDER BY id LIMIT 1", mbid, self).Scan(&id)
+	err := tx.QueryRowContext(ctx, "SELECT e.id FROM "+table+" e WHERE e.mbid = ? AND e.id <> ?"+holds+" ORDER BY e.id LIMIT 1", mbid, self).Scan(&id)
 	if err == nil || !errors.Is(err, sql.ErrNoRows) {
 		return id, err
 	}

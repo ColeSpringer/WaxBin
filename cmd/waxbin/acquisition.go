@@ -120,7 +120,8 @@ func newAcquisitionCmd(g *globals) *cobra.Command {
 // claim and a wrong row can be lowered rather than only written over.
 func newAcquisitionSetCmd(g *globals) *cobra.Command {
 	var sourceType, sourceURL, sourceID, provider, providerVersion, options, acquiredAt string
-	var noLock, keepLock, force, writeBack bool
+	var noLock, keepLock, writeBack bool
+	var force model.Force
 	cmd := &cobra.Command{
 		Use:   "set <pid>",
 		Short: "Record the right origin provenance on an item, replacing whatever stands",
@@ -198,14 +199,15 @@ func newAcquisitionSetCmd(g *globals) *cobra.Command {
 	f.BoolVar(&noLock, "no-lock", false, "clear the stored lock on the acquisition field")
 	f.BoolVar(&keepLock, "keep-lock", false, keepLockUsage("the acquisition field"))
 	cmd.MarkFlagsMutuallyExclusive("no-lock", "keep-lock")
-	f.BoolVar(&force, "force", false, "override a locked acquisition field")
+	forceVar(cmd, &force, "override a locked acquisition field")
 	f.BoolVar(&writeBack, "write-back", false, "also write the acquisition tags to the backing file(s) on disk")
 	_ = cmd.MarkFlagRequired("type")
 	return cmd
 }
 
 func newAcquisitionClearCmd(g *globals) *cobra.Command {
-	var noLock, force, writeBack bool
+	var noLock, writeBack bool
+	var force model.Force
 	cmd := &cobra.Command{
 		Use:   "clear <pid>",
 		Short: "Remove an item's origin provenance, returning it to the source it reads without one",
@@ -249,7 +251,7 @@ func newAcquisitionClearCmd(g *globals) *cobra.Command {
 	f := cmd.Flags()
 	f.BoolVar(&noLock, "no-lock", false,
 		"do not lock the acquisition field, so a later scan may re-derive it from the file's tags")
-	f.BoolVar(&force, "force", false, "override a locked acquisition field")
+	forceVar(cmd, &force, "override a locked acquisition field")
 	f.BoolVar(&writeBack, "write-back", false, "also strip the acquisition tags from the backing file(s) on disk")
 	return cmd
 }

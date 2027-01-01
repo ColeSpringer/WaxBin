@@ -256,13 +256,13 @@ func TestCatalogOnlyCoverOwesAWrite(t *testing.T) {
 	if got := owedOn(t, ctx, lib, one); len(got) != 0 {
 		t.Fatalf("owed once the file carries the cover = %v, want none", got)
 	}
-	if err := lib.SetItemArt(ctx, one, "", red, waxbin.ArtEditOptions{Lock: model.LockOn, Force: true}); err != nil {
+	if err := lib.SetItemArt(ctx, one, "", red, waxbin.ArtEditOptions{Lock: model.LockOn, Force: model.ForceAll}); err != nil {
 		t.Fatalf("set another locked cover: %v", err)
 	}
 	if got := owedOn(t, ctx, lib, one); !slices.Equal(got, []string{"art"}) {
 		t.Fatalf("owed = %v, want [art]", got)
 	}
-	if err := lib.SetItemArt(ctx, one, "", red, waxbin.ArtEditOptions{Lock: model.LockOn, Force: true, WriteBack: true}); err != nil {
+	if err := lib.SetItemArt(ctx, one, "", red, waxbin.ArtEditOptions{Lock: model.LockOn, Force: model.ForceAll, WriteBack: true}); err != nil {
 		t.Fatalf("set cover with write-back: %v", err)
 	}
 	if got := owedOn(t, ctx, lib, one); len(got) != 0 {
@@ -360,7 +360,7 @@ func TestOwedLockedValueSettlesOnlyOnATag(t *testing.T) {
 	pid := itemPIDByTitle(t, ctx, lib, "Song")
 	edit := func(value string, lock model.LockChange) {
 		t.Helper()
-		if err := lib.EditField(ctx, pid, "album", value, waxbin.EditOptions{Lock: lock, Force: true}); err != nil {
+		if err := lib.EditField(ctx, pid, "album", value, waxbin.EditOptions{Lock: lock, Force: model.ForceAll}); err != nil {
 			t.Fatalf("edit album %q: %v", value, err)
 		}
 	}
@@ -568,7 +568,7 @@ func TestOwedArtSettlesWhenTheFileCarriesAnOversizedCover(t *testing.T) {
 	}
 
 	// Another locked cover, and this time the file gets the catalog's own bytes.
-	if err := lib.SetItemArt(ctx, one, "", bigCoverPNG(t, 9), waxbin.ArtEditOptions{Lock: model.LockOn, Force: true}); err != nil {
+	if err := lib.SetItemArt(ctx, one, "", bigCoverPNG(t, 9), waxbin.ArtEditOptions{Lock: model.LockOn, Force: model.ForceAll}); err != nil {
 		t.Fatalf("set another locked cover: %v", err)
 	}
 	if got := owedOn(t, ctx, lib, one); !slices.Equal(got, []string{"art"}) {
@@ -623,7 +623,7 @@ func owesAny(t *testing.T, ctx context.Context, lib *waxbin.Library, pid model.P
 func clearAlbumID(t *testing.T, ctx context.Context, lib *waxbin.Library, album model.PID, writeBack bool) error {
 	t.Helper()
 	_, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""},
-		waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: true})
+		waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: model.ForceAll})
 	return err
 }
 
@@ -678,7 +678,7 @@ func TestSettingAnIDPaysAClearsStrip(t *testing.T) {
 		t.Fatalf("catalog-only clear: %v", err)
 	}
 	if _, err := lib.EditEntity(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"mbid": fixed},
-		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: true}); err != nil {
+		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: model.ForceAll}); err != nil {
 		t.Fatalf("set with write-back: %v", err)
 	}
 	for _, name := range []string{"One.mp3", "Two.mp3"} {
@@ -855,7 +855,7 @@ func TestReassertingOwedValuesPaysThem(t *testing.T) {
 	}
 	fetchedCover(t, ctx, lib, model.ArtAlbum, v.AlbumPID)
 	if _, err := lib.EditEntity(ctx, model.MergeAlbum, v.AlbumPID, edits,
-		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: true}); err != nil {
+		waxbin.EntityEditOptions{WriteBack: true, Lock: model.LockOn, Force: model.ForceAll}); err != nil {
 		t.Fatalf("the same edit with write-back: %v", err)
 	}
 	r := meta.NewReader()
@@ -918,7 +918,7 @@ func TestAClearReportsTheStripsItLeavesOwed(t *testing.T) {
 			t.Fatalf("get: %v", err)
 		}
 		rep, err := lib.EditEntity(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"mbid": ""},
-			waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: true})
+			waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: model.ForceAll})
 		var wbErr *waxbin.WriteBackError
 		if err != nil && !errors.As(err, &wbErr) {
 			t.Fatalf("clear: %v", err)
@@ -970,11 +970,11 @@ func TestARipsClearOwesNoStrip(t *testing.T) {
 	album := items[0].AlbumPID
 	for _, writeBack := range []bool{false, true} {
 		if _, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": "65656565-6565-6565-6565-656565656565"},
-			waxbin.EntityEditOptions{Lock: model.LockOn, Force: true}); err != nil {
+			waxbin.EntityEditOptions{Lock: model.LockOn, Force: model.ForceAll}); err != nil {
 			t.Fatalf("set the id: %v", err)
 		}
 		rep, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""},
-			waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: true})
+			waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: model.ForceAll})
 		var wbErr *waxbin.WriteBackError
 		if err != nil && !errors.As(err, &wbErr) {
 			t.Fatalf("clear (write-back %t): %v", writeBack, err)
@@ -1055,7 +1055,7 @@ func TestAClearOfAnIDNoFileNamesOwesNothing(t *testing.T) {
 	clear := func(t *testing.T, lib *waxbin.Library, album model.PID, writeBack bool, items ...model.PID) {
 		t.Helper()
 		rep, err := lib.EditEntity(ctx, model.MergeAlbum, album, map[string]string{"mbid": ""},
-			waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: true})
+			waxbin.EntityEditOptions{WriteBack: writeBack, Lock: model.LockOn, Force: model.ForceAll})
 		if err != nil {
 			t.Fatalf("clear (write-back %t): %v", writeBack, err)
 		}
@@ -1157,7 +1157,7 @@ func TestAnIDAHostSetsAsEnrichmentOwesItsStripOnceWritten(t *testing.T) {
 		}
 	}
 	rep, err := lib.EditEntity(ctx, model.MergeAlbum, v.AlbumPID, map[string]string{"mbid": ""},
-		waxbin.EntityEditOptions{Lock: model.LockOn, Force: true})
+		waxbin.EntityEditOptions{Lock: model.LockOn, Force: model.ForceAll})
 	if err != nil {
 		t.Fatalf("clear: %v", err)
 	}

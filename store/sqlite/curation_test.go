@@ -58,12 +58,12 @@ func TestSetArtFormatHint(t *testing.T) {
 	attr := model.Attribution{Source: model.SourceUser}
 
 	// Nobody can name it: refused, and the refusal is the caller's error.
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, unnameableImage(1), "", attr, model.LockUnchanged.By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, unnameableImage(1), "", attr, model.LockUnchanged.By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("unnamed unnameable set = %v, want CodeInvalid", err)
 	}
 
 	// The caller names it: stored under the name it gave.
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, unnameableImage(1), "jxl", attr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBack, unnameableImage(1), "jxl", attr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set with format hint: %v", err)
 	}
 	if got := roleFormat(t, st, model.ArtTrack, pid, model.ArtRoleBack); got != "jxl" {
@@ -71,7 +71,7 @@ func TestSetArtFormatHint(t *testing.T) {
 	}
 
 	// The bytes name themselves: the hint loses rather than relabelling the picture.
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleDisc, tinyPNG(t), "jxl", attr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleDisc, tinyPNG(t), "jxl", attr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set png with a wrong hint: %v", err)
 	}
 	if got := roleFormat(t, st, model.ArtTrack, pid, model.ArtRoleDisc); got != "png" {
@@ -81,7 +81,7 @@ func TestSetArtFormatHint(t *testing.T) {
 	// A real BMP needs no hint at all now that the decoder is registered, and it gets
 	// the dimensions a hint could never supply. This is the case the hint used to exist
 	// for, and the reason it is a rescue rather than the main path.
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBackground, bmpFixture(t, 9, 6), "", attr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleBackground, bmpFixture(t, 9, 6), "", attr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set bmp with no hint: %v", err)
 	}
 	if got := roleFormat(t, st, model.ArtTrack, pid, model.ArtRoleBackground); got != "bmp" {
@@ -90,10 +90,10 @@ func TestSetArtFormatHint(t *testing.T) {
 
 	// The entity path is the same code, and the one WaxDeck reported against.
 	al := albumPID(t, st)
-	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, al, model.ArtRoleFront, unnameableImage(2), "", attr, model.LockUnchanged.By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, al, model.ArtRoleFront, unnameableImage(2), "", attr, model.LockUnchanged.By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeInvalid) {
 		t.Fatalf("unnamed entity set = %v, want CodeInvalid", err)
 	}
-	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, al, model.ArtRoleFront, unnameableImage(2), "image/jxl", attr, model.LockUnchanged.By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, al, model.ArtRoleFront, unnameableImage(2), "image/jxl", attr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set entity art with format hint: %v", err)
 	}
 	if got := roleFormat(t, st, model.ArtAlbum, al, model.ArtRoleFront); got != "jxl" {
@@ -127,7 +127,7 @@ func TestSetItemLyricsAndLockSurvivesScan(t *testing.T) {
 	pid := itemPID(t, st)
 
 	ly := &model.Lyrics{Synced: []model.SyncedLine{{TimeMS: 0, Text: "hello"}, {TimeMS: 1000, Text: "world"}}}
-	if err := st.SetItemLyrics(ctx, pid, ly, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.SetItemLyrics(ctx, pid, ly, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set lyrics: %v", err)
 	}
 	got, err := st.LyricsByItem(ctx, pid)
@@ -183,7 +183,7 @@ func TestSetItemArtAndLockSurvivesScan(t *testing.T) {
 	pid := itemPID(t, st)
 
 	user := tinyPNG(t)
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, user, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); err != nil {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, user, "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set art: %v", err)
 	}
 	blob, err := st.ResolveArt(ctx, model.EntityRef{Type: model.ArtTrack, PID: pid}, model.ArtRoleFront, 0)
@@ -205,7 +205,7 @@ func TestSetItemArtAndLockSurvivesScan(t *testing.T) {
 	}
 
 	// Locked SetItemArt without force is refused.
-	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, tinyPNG(t), "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), false); !waxerr.Is(err, waxerr.CodeLocked) {
+	if _, err := st.SetItemArt(ctx, pid, model.ArtRoleFront, tinyPNG(t), "", model.Attribution{Source: model.SourceUser}, model.LockOf(true).By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeLocked) {
 		t.Fatalf("set locked art = %v, want CodeLocked", err)
 	}
 }
@@ -256,7 +256,7 @@ func TestSetEntityArtDurableAlbum(t *testing.T) {
 	}
 
 	img := tinyPNG(t)
-	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, model.PID(albumPID), model.ArtRoleFront, img, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), false); err != nil {
+	if _, err := st.SetEntityArt(ctx, model.ArtAlbum, model.PID(albumPID), model.ArtRoleFront, img, "", model.Attribution{Source: model.SourceUser}, model.LockOf(false).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set album art: %v", err)
 	}
 	blob, err := st.ResolveArt(ctx, model.EntityRef{Type: model.ArtAlbum, PID: model.PID(albumPID)}, model.ArtRoleFront, 0)
@@ -300,7 +300,7 @@ func TestSetItemChaptersSurvivesScan(t *testing.T) {
 		{Position: 0, Title: "User One", FileStartMS: 0},
 		{Position: 1, Title: "User Two", FileStartMS: 2500},
 	}
-	if err := st.SetItemChapters(ctx, pid, userCh, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.SetItemChapters(ctx, pid, userCh, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set chapters: %v", err)
 	}
 	chs, err := st.Chapters(ctx, pid)
@@ -357,7 +357,7 @@ func TestSetItemChaptersMultiFileRoundTrip(t *testing.T) {
 		{Title: "Three", StartMS: 3000}, // exactly the part-3 boundary
 		{Title: "Four", StartMS: 4500},
 	}
-	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set chapters: %v", err)
 	}
 	got, err := st.Chapters(ctx, pid)
@@ -399,7 +399,7 @@ func TestSetItemChaptersSpanningContiguous(t *testing.T) {
 		{Title: "Spanning", StartMS: 0, EndMS: 2500},
 		{Title: "Rest", StartMS: 2500},
 	}
-	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set chapters: %v", err)
 	}
 	got, _ := st.Chapters(ctx, pid)
@@ -424,7 +424,7 @@ func TestSetItemChaptersClampsGapAcrossBoundary(t *testing.T) {
 		{Title: "Clamped", StartMS: 500, EndMS: 1400},
 		{Title: "Later", StartMS: 2000},
 	}
-	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set chapters: %v", err)
 	}
 	got, _ := st.Chapters(ctx, pid)
@@ -436,7 +436,7 @@ func TestSetItemChaptersClampsGapAcrossBoundary(t *testing.T) {
 	}
 	// An in-part explicit end is preserved as given.
 	in2 := []model.Chapter{{Title: "InPart", StartMS: 200, EndMS: 700}}
-	if err := st.SetItemChapters(ctx, pid, in2, model.LockOf(true).By(nil), true); err != nil {
+	if err := st.SetItemChapters(ctx, pid, in2, model.LockOf(true).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("re-set: %v", err)
 	}
 	got2, _ := st.Chapters(ctx, pid)
@@ -457,7 +457,7 @@ func TestSetItemChaptersRejectsBadTimelines(t *testing.T) {
 		"negative":      {{Title: "A", StartMS: -5}},
 		"end<=start":    {{Title: "A", StartMS: 1000, EndMS: 1000}},
 	} {
-		if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), false); !waxerr.Is(err, waxerr.CodeInvalid) {
+		if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), model.ForceNone); !waxerr.Is(err, waxerr.CodeInvalid) {
 			t.Fatalf("%s = %v, want CodeInvalid", name, err)
 		}
 	}
@@ -479,12 +479,12 @@ func TestSetItemChaptersShrinkClearsUncoveredParts(t *testing.T) {
 		{Title: "Two", StartMS: 1500},
 		{Title: "Three", StartMS: 4000},
 	}
-	if err := st.SetItemChapters(ctx, pid, full, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.SetItemChapters(ctx, pid, full, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set full: %v", err)
 	}
 	// The re-set covers only part 1; parts 2 and 3 lose their user rows, and the
 	// book reads exactly the shrunken user list (no scanned fallback).
-	if err := st.SetItemChapters(ctx, pid, []model.Chapter{{Title: "Only", StartMS: 0}}, model.LockOf(true).By(nil), true); err != nil {
+	if err := st.SetItemChapters(ctx, pid, []model.Chapter{{Title: "Only", StartMS: 0}}, model.LockOf(true).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("shrink: %v", err)
 	}
 	got, _ := st.Chapters(ctx, pid)
@@ -502,7 +502,7 @@ func TestSetItemChaptersShrinkClearsUncoveredParts(t *testing.T) {
 	}
 
 	// A clear loops all parts and falls back to the scanned chapters.
-	if err := st.SetItemChapters(ctx, pid, nil, model.LockOf(true).By(nil), true); err != nil {
+	if err := st.SetItemChapters(ctx, pid, nil, model.LockOf(true).By(nil), model.ForceAll); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
 	got, _ = st.Chapters(ctx, pid)
@@ -518,7 +518,7 @@ func TestSetItemChaptersMultiFileSurvivesScan(t *testing.T) {
 	pid := threePartBook(t, st, lib.ID)
 
 	in := []model.Chapter{{Title: "Curated", StartMS: 0}, {Title: "Late", StartMS: 5000}}
-	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 	// A forced rescan of every part re-imports the scanned chapters; the user
@@ -558,7 +558,7 @@ func TestSetItemChaptersZeroDurationPartKeepsTimeline(t *testing.T) {
 	// they advanced must survive: a chapter placed past part 1's 500 ms extent
 	// still reads back where it was authored, backed by part 2.
 	in := []model.Chapter{{Title: "A", StartMS: 0}, {Title: "B", StartMS: 600}}
-	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 	got, _ := st.Chapters(ctx, pid)
@@ -617,7 +617,7 @@ func TestSetItemChaptersMapsAgainstDisplayedSource(t *testing.T) {
 	}
 
 	in := []model.Chapter{{Title: "A", StartMS: 0}, {Title: "B", StartMS: 600, EndMS: 950}}
-	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 	got, _ := st.Chapters(ctx, pid)
@@ -644,7 +644,7 @@ func TestSetItemChaptersMultiFileIgnoresStaleFileOffsets(t *testing.T) {
 	// multi-file book the legacy sniff must not fire: the input reads as a
 	// timeline chapter at 0 with an open end, and the stale offsets are ignored.
 	in := []model.Chapter{{Title: "Whole", FileStartMS: 0, FileEndMS: 700}}
-	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 	got, _ := st.Chapters(ctx, pid)
@@ -665,7 +665,7 @@ func TestSetItemChaptersBeyondTotalExtendsDuration(t *testing.T) {
 	// A start past the 6000 ms total attaches to the last part and extends the
 	// book's effective duration (the single-file precedent).
 	in := []model.Chapter{{Title: "One", StartMS: 0}, {Title: "Epilogue", StartMS: 7000}}
-	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), false); err != nil {
+	if err := st.SetItemChapters(ctx, pid, in, model.LockOf(true).By(nil), model.ForceNone); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 	got, _ := st.Chapters(ctx, pid)
