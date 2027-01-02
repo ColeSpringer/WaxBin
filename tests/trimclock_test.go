@@ -185,6 +185,18 @@ func TestATakeBackLeavesATrimFromBefore(t *testing.T) {
 	plays(t, ctx, lib, first.ItemPID, "the first restored", true, 2000, 20000, 18000)
 }
 
+// nextTick is the time once the clock has moved, and so is past every stamp the store has made. On
+// Windows the clock can stand still for 15.6ms, and the store counts on from it meanwhile.
+func nextTick() int64 {
+	was := time.Now().UnixNano()
+	for {
+		if now := time.Now().UnixNano(); now > was {
+			return now
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // TestAPlaceRecordedBeforeATrim: a phone that was offline sends where it stopped after the song was
 // trimmed, and again after the trim is taken off. Each place is of the clock the song had then.
 func TestAPlaceRecordedBeforeATrim(t *testing.T) {
@@ -202,12 +214,12 @@ func TestAPlaceRecordedBeforeATrim(t *testing.T) {
 	}
 	whole := time.Now().UnixNano()
 	trim(t, ctx, s.lib, s.pid, 4000, 0)
-	trimmed := time.Now().UnixNano()
+	trimmed := nextTick()
 	send("before the trim, sent after", 10000, whole, 6000)
 	send("since the trim", 10000, trimmed, 10000)
 	trim(t, ctx, s.lib, s.pid, 0, 0)
 	send("while trimmed, sent after", 10000, trimmed, 14000)
-	send("since it came off", 10000, time.Now().UnixNano(), 10000)
+	send("since it came off", 10000, nextTick(), 10000)
 }
 
 // TestATrashedTrackKeepsItsClock: the last place a player reports can come as the song is deleted,

@@ -155,10 +155,11 @@ func TestAReleaseMusicBrainzLacksIsAskedForAgainInAMonth(t *testing.T) {
 		t.Fatalf("the first pass looked up %d and found %d, want a miss", res.AlbumFactsEnriched, res.AlbumFactsMatched)
 	}
 	mb.known = map[string]string{relOneMBID: editionDoc}
-	if res := pass(time.Hour); res.AlbumFactsEnriched != 0 {
+	if res := pass(retryWindow); res.AlbumFactsEnriched != 0 {
 		t.Error("a pass inside the window asked again")
 	}
-	if res := pass(time.Nanosecond); res.AlbumFactsMatched != 1 || res.Retried == 0 {
+	backdateMisses(t, dbPath, retryAge)
+	if res := pass(retryWindow); res.AlbumFactsMatched != 1 || res.Retried == 0 {
 		t.Errorf("a pass past the window found %d releases and retried %d lookups, want the one", res.AlbumFactsMatched, res.Retried)
 	}
 	if got := scalarStr(t, roDB(t, dbPath), "SELECT label FROM album"); got != "Harvest; Columbia" {
