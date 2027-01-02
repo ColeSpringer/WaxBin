@@ -461,8 +461,27 @@ func (s *Store) EditEntityFields(ctx context.Context, entityType model.MergeEnti
 				}
 				rep.MovedAlbums = moved
 			}
-			if err := settleClearedTx(ctx, tx, entityType, songs); err != nil {
+			albums, err := settleClearedTx(ctx, tx, entityType, songs)
+			if err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			// Keyed by its names again, an album is judged with the others of its title and folder, and
+			// can be one with them.
+			judged := newAffectedRollups()
+			for _, id := range albums {
+				judged.albums[id] = true
+			}
+			if err := settleFiledTx(ctx, tx, s.log, judged, nowNS()); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if survivor == "" {
+				merges, err := entityMergesSinceTx(ctx, tx, head)
+				if err != nil {
+					return waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
+				if i := slices.IndexFunc(merges, func(m model.EntityMerge) bool { return m.Loser == entityPID }); i >= 0 {
+					survivor = merges[i].Survivor
+				}
 			}
 		}
 		// The sibling fields of a merging clear were written to a row that no longer

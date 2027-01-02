@@ -310,6 +310,10 @@ func (o *Organizer) planItem(ctx context.Context, root string, p Profile, it *mo
 	if err != nil {
 		return nil, err
 	}
+	// A song the artist of a best-of made with others is filed under that artist's name alone.
+	if of := opts.Names[it.AlbumArtistPID]; it.OwnCompilation && of != "" {
+		filed = of
+	}
 	v.AlbumArtist = spelled(opts.Names, it.AlbumArtistPID, filed)
 	if title := opts.Names[it.AlbumPID]; it.AlbumPID != "" && title != "" {
 		v.Album = title
@@ -332,14 +336,15 @@ func (o *Organizer) planItem(ctx context.Context, root string, p Profile, it *mo
 
 // albumFiledUnder is the album artist a track's folder is named by, whom the catalog files its
 // album under (identity.AlbumAnchor), so the songs of an album go to one folder whoever else
-// each of them credits. A compilation naming no album artist is the profile's to name.
+// each of them credits. A compilation naming no album artist is the profile's to name, but for
+// one artist's best-of.
 func (o *Organizer) albumFiledUnder(ctx context.Context, it *model.ItemView) (string, error) {
 	role, text := model.RoleAlbumArtist, it.AlbumArtist
 	if it.Kind != model.KindTrack {
 		return it.AlbumArtist, nil
 	}
 	unstated := identity.StatedAlbumArtist(text, nil) == ""
-	if unstated && it.Compilation {
+	if unstated && it.Compilation && !it.OwnCompilation {
 		return "", nil
 	}
 	var names []string
@@ -453,8 +458,8 @@ func untagged(it *model.ItemView, buckets map[string]bool) bool {
 
 // tagFields computes the lock-respecting metadata edits organize will write into a
 // track's file: the album artist (the profile's compilation folder for a compilation, as
-// its path names it) and the disc/track numbers with their totals. A locked field is
-// skipped so curated data survives.
+// its path names it, but for a best-of, which keeps its own or none) and the disc/track numbers
+// with their totals. A locked field is skipped so curated data survives.
 func (o *Organizer) tagFields(ctx context.Context, p Profile, it *model.ItemView) ([]TagField, error) {
 	// Load the item's locked fields once rather than one SELECT per candidate field.
 	locked, err := o.cat.LockedFields(ctx, it.PID)
@@ -476,8 +481,15 @@ func (o *Organizer) tagFields(ctx context.Context, p Profile, it *model.ItemView
 	}
 
 	albumArtist := it.AlbumArtist
-	if it.Compilation {
-		albumArtist = p.compilationArtist(it.AlbumArtist)
+	if best := it.OwnCompilation; it.Compilation && !best {
+		if identity.StatedAlbumArtist(albumArtist, nil) != "" {
+			if best, err = o.cat.StatedBestOf(ctx, it.PID); err != nil {
+				return nil, err
+			}
+		}
+		if !best {
+			albumArtist = p.compilationArtist(it)
+		}
 	}
 	add("album_artist", albumArtist)
 	if n := len(out); n > 0 && out[n-1].Field == "album_artist" {

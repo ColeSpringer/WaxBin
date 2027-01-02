@@ -62,6 +62,14 @@ type resolveIn struct {
 //
 // It reports whether a locked id kept the track where its file does not say it is.
 func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in resolveIn, affected *affectedRollups) (lockHeld bool, err error) {
+	if in.fileID != 0 {
+		// A file does not say it, nor does the track a caller read from one.
+		as, err := ownCompilationTx(ctx, tx, in.itemID, in.tr, in.place)
+		if err != nil {
+			return false, err
+		}
+		as.file(&in.tr)
+	}
 	itemID, tr, place, fileID, held := in.itemID, in.tr, in.place, in.fileID, in.held
 	// The album the track sat on before this resolve, read while the FK still
 	// points at it. upsertTrack never writes it, so this is exactly what the last
@@ -86,6 +94,11 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in reso
 	keys, err := albumChainKeys(ctx, tx, tr, place)
 	if err != nil {
 		return lockHeld, err
+	}
+	if keys.album == "" && ofVariousArtists(tr) {
+		// A song of no album is its artist's.
+		tr.OwnCompilation = true
+		keys.anchor = anchorCredit(tr)
 	}
 	// The release the file names, set aside for the one the album is locked to, or for none.
 	setAside := lockHeld && albumLock.locked && normMBID(in.tr.MBReleaseID) != "" && normMBID(in.tr.MBReleaseID) != tr.MBReleaseID
@@ -211,8 +224,8 @@ func resolveAndLinkEntities(ctx context.Context, tx *sql.Tx, log logger, in reso
 	// What the track is to give up waits for its file (giveUpIDsTx).
 	if _, err := tx.ExecContext(ctx, `UPDATE track SET artist_id=?1, album_artist_id=?2, album_id=?3, album_held=?4,
 			held_key = CASE WHEN ?4 THEN held_key ELSE '' END, held_own_id = CASE WHEN ids_off = 1 AND ?6 = 0 THEN held_own_id ELSE ?5 END,
-			ids_off = CASE WHEN ?6 = 0 THEN ids_off ELSE 0 END WHERE item_id=?7`,
-		nullInt64(artistID), nullInt64(albumArtistID), nullInt64(albumID), onHold, ownID, fileID, itemID); err != nil {
+			ids_off = CASE WHEN ?6 = 0 THEN ids_off ELSE 0 END, own_compilation = ?8 WHERE item_id=?7`,
+		nullInt64(artistID), nullInt64(albumArtistID), nullInt64(albumID), onHold, ownID, fileID, itemID, filedByItsFlag(tr) && !ofVariousArtists(tr)); err != nil {
 		return lockHeld, err
 	}
 	// What the pass wrote in the file by the id of the album it leaves is none of the other's. An
@@ -713,14 +726,42 @@ func albumCredit(tr model.Track, ids []string) ([]string, []string) {
 	if ofVariousArtists(tr) {
 		return []string{identity.VariousArtists}, []string{""}
 	}
+	if of := bestOfAnother(tr); of != "" {
+		return []string{of}, []string{""}
+	}
 	names, ids := creditNames(tr.Artist, tr.Artists, ids)
 	return names[:min(1, len(names))], ids[:min(1, len(ids))]
 }
 
 // ofVariousArtists reports whether a track is a compilation's that names no album artist, which
-// is filed under Various Artists though its tags do not say so.
+// is filed under Various Artists though its tags do not say so. One of an artist's best-of is not
+// (model.Track.OwnCompilation).
 func ofVariousArtists(tr model.Track) bool {
+	return filedByItsFlag(tr) && !(tr.OwnCompilation && ownPerformer(tr) != "")
+}
+
+// bestOfAnother is the artist whose flagged best-of a track is on where that is not its first one, ""
+// for any other (model.Track.CompilationArtist).
+func bestOfAnother(tr model.Track) string {
+	if !filedByItsFlag(tr) || !tr.OwnCompilation {
+		return ""
+	}
+	return tr.CompilationArtist
+}
+
+// filedByItsFlag reports whether a track has the compilation flag and names no album artist, so that the
+// other songs of its album say how it is filed (settleCompilationsTx).
+func filedByItsFlag(tr model.Track) bool {
 	return tr.Compilation && !statesAlbumArtist(tr)
+}
+
+// ownPerformer is the first artist a track credits, "" where that is nobody.
+func ownPerformer(tr model.Track) string {
+	names := identity.PerformerNames(tr.Artist, tr.Artists, tr.MBArtistIDs)
+	if len(names) == 0 || identity.NameKey(names[0]) == "" {
+		return ""
+	}
+	return names[0]
 }
 
 // statesAlbumArtist reports whether a track's album artist names anybody.
@@ -729,13 +770,14 @@ func statesAlbumArtist(tr model.Track) bool {
 }
 
 // statesNoAlbumArtist is true of a track, aliased t, that states no album artist, and filedByFlag of
-// one the compilation flag files under Various Artists (ofVariousArtists).
+// one the compilation flag files under Various Artists (ofVariousArtists). flaggedTrack is true of every
+// track the flag has a part in filing.
 func statesNoAlbumArtist(t string) string {
 	return `NOT EXISTS (SELECT 1 FROM item_contributor sac WHERE sac.item_id = ` + t + `.item_id AND sac.role = 'album_artist')`
 }
 
 func filedByFlag(t string) string {
-	return `(` + t + `.compilation = 1 AND ` + statesNoAlbumArtist(t) + `)`
+	return `(` + t + `.compilation = 1 AND ` + t + `.own_compilation = 0 AND ` + statesNoAlbumArtist(t) + `)`
 }
 
 // resolveTrackArtists resolves a track's performing credit (resolveCredit) and returns the
@@ -835,11 +877,12 @@ type filing struct {
 	foldKey, title     string
 	stated             model.ReleaseIDs
 	held, put, named   bool
+	flagged            bool // the compilation flag says how it is filed, as it names no album artist
 }
 
 // filingTx reads how a track at place, with the values of tr, is filed on its album.
 func filingTx(ctx context.Context, tx *sql.Tx, itemID int64, tr model.Track, place trackPlace) (filing, error) {
-	f := filing{releaseID: tr.MBReleaseID, groupID: tr.MBReleaseGroupID, title: identity.TitleKey(tr.Album)}
+	f := filing{releaseID: tr.MBReleaseID, groupID: tr.MBReleaseGroupID, title: identity.TitleKey(tr.Album), flagged: filedByItsFlag(tr)}
 	var err error
 	if f.stated, err = place.statedTx(ctx, tx, itemID); err != nil {
 		return f, err
@@ -963,7 +1006,10 @@ func (p trackPlace) known() bool { return len(p.path) > 0 || p.folder != "" }
 
 // anchorCredit is the artist a track's release group is anchored on (identity.AlbumAnchor).
 func anchorCredit(tr model.Track) string {
-	return identity.AlbumAnchor(tr.AlbumArtist, tr.AlbumArtists, tr.Compilation,
+	if of := bestOfAnother(tr); of != "" {
+		return of
+	}
+	return identity.AlbumAnchor(tr.AlbumArtist, tr.AlbumArtists, ofVariousArtists(tr),
 		identity.PerformerNames(tr.Artist, tr.Artists, tr.MBArtistIDs))
 }
 
@@ -1278,6 +1324,49 @@ func groupFollowsArtistTx(ctx context.Context, tx *sql.Tx, log logger, key strin
 	return setGroupArtistTx(ctx, tx, id, artistID, affected)
 }
 
+// ownGroupTx puts an album that a track has just come back to alone, as from the trash, in a release group
+// of its own names. The one it was in may have gone on meanwhile, by an edit or as a compilation, under
+// those of an edition that stood, which an edition without a song is no reason to hold back.
+func ownGroupTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, affected *affectedRollups) error {
+	var album, group, artist int64
+	var pid, key, title, was string
+	err := tx.QueryRowContext(ctx, `SELECT al.id, al.pid, al.match_key, al.title, rg.id, rg.match_key, COALESCE(t.album_artist_id, 0) FROM track t
+		JOIN album al ON al.id = t.album_id JOIN release_group rg ON rg.id = al.release_group_id
+		WHERE t.item_id = ?1 AND t.album_held = 0 AND al.match_key LIKE 'al:rg:%' AND rg.match_key LIKE 'rg:%'
+			AND NOT EXISTS (SELECT 1 FROM track t `+liveMembers+` WHERE t.album_id = al.id AND t.item_id <> ?1)`, itemID).
+		Scan(&album, &pid, &key, &title, &group, &was, &artist)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	credit, _ := identity.KeyArtist(key)
+	own := "rg:" + credit + "\x1f" + identity.KeyTitle(key)
+	if _, same, err := oneKeyTx(ctx, tx, []string{own, was}); err != nil || same {
+		return err
+	}
+	if led, _, err := findReleaseGroupTx(ctx, tx, log, own); err != nil || led == group {
+		return err
+	}
+	to, err := resolveReleaseGroup(ctx, tx, log, own, title, artist, "", affected)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE album SET release_group_id = ? WHERE id = ?", to, album); err != nil {
+		return err
+	}
+	if err := noteRegroupedTx(ctx, tx, album, group, to); err != nil {
+		return err
+	}
+	for _, id := range []int64{group, to} {
+		if err := addRGChainToAffected(ctx, tx, id, affected); err != nil {
+			return err
+		}
+	}
+	return appendChange(ctx, tx, "album", model.PID(pid), model.OpUpdate)
+}
+
 // setGroupArtistTx gives a release group that has no artist the one a track of it names. One
 // that has an artist keeps it until the group's tracks are counted (settleGroupArtistsTx).
 func setGroupArtistTx(ctx context.Context, tx *sql.Tx, id, artistID int64, affected *affectedRollups) error {
@@ -1307,7 +1396,8 @@ func setGroupArtistTx(ctx context.Context, tx *sql.Tx, id, artistID int64, affec
 // artist is known, and a song held on the album fills none in (resolveAndLinkEntities). The tracks of a group keyed on a MusicBrainz id can disagree,
 // and its artist is not that of the last one edited or read. One that as many name as any other
 // stays, and so does the artist of a group that a merge brought others' tracks into, or of one
-// keyed by its names, which say whose it is, for as long as a track names it. A merge is known
+// keyed by its names, which say whose it is, for as long as a track names it, unless the key has come to
+// name the other, as a best-of's does that is a compilation now. A merge is known
 // by a fold a track of the album still states the title of: one that none does holds nothing
 // there, and goes when its folder is left.
 func settleGroupArtistsTx(ctx context.Context, tx *sql.Tx, groups []int64, now int64) error {
@@ -1315,6 +1405,7 @@ func settleGroupArtistsTx(ctx context.Context, tx *sql.Tx, groups []int64, now i
 		id, artist, named, top, most int64
 		pid                          model.PID
 		merged                       bool
+		key                          string
 	}
 	var out []count
 	const votes = `(SELECT t.album_artist_id AS artist, COUNT(*) AS n, MIN(t.item_id) AS first FROM album al JOIN track t ON t.album_id = al.id ` + votingMembers + `
@@ -1326,7 +1417,7 @@ func settleGroupArtistsTx(ctx context.Context, tx *sql.Tx, groups []int64, now i
 				COALESCE((SELECT artist FROM `+votes+`), 0), COALESCE((SELECT n FROM `+votes+`), 0),
 				rg.match_key NOT LIKE 'mbid:%' OR EXISTS(SELECT 1 FROM entity_fold f WHERE f.entity_type = 'release_group' AND f.entity_pid = rg.pid)
 					OR EXISTS(SELECT 1 FROM album al JOIN entity_fold f ON f.entity_type = 'album' AND f.entity_pid = al.pid
-						JOIN track t ON t.album_id = al.id `+votingMembers+` WHERE al.release_group_id = rg.id AND t.album = f.name COLLATE NOCASE)
+						JOIN track t ON t.album_id = al.id `+votingMembers+` WHERE al.release_group_id = rg.id AND t.album = f.name COLLATE NOCASE), rg.match_key
 			FROM release_group rg WHERE rg.id IN `+inArray, idArray(chunk))
 		if err != nil {
 			return err
@@ -1334,10 +1425,10 @@ func settleGroupArtistsTx(ctx context.Context, tx *sql.Tx, groups []int64, now i
 		defer rows.Close()
 		for rows.Next() {
 			var c count
-			if err := rows.Scan(&c.id, &c.pid, &c.artist, &c.named, &c.top, &c.most, &c.merged); err != nil {
+			if err := rows.Scan(&c.id, &c.pid, &c.artist, &c.named, &c.top, &c.most, &c.merged, &c.key); err != nil {
 				return err
 			}
-			if c.most > c.named && (!c.merged || c.named == 0) {
+			if c.most > c.named {
 				out = append(out, c)
 			}
 		}
@@ -1348,6 +1439,14 @@ func settleGroupArtistsTx(ctx context.Context, tx *sql.Tx, groups []int64, now i
 	}
 	artists := map[int64]bool{}
 	for _, c := range out {
+		if c.merged && c.named != 0 {
+			credit, _ := identity.KeyArtist(c.key)
+			if named, err := artistOfNameTx(ctx, tx, credit); err != nil {
+				return err
+			} else if named != c.top {
+				continue
+			}
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE release_group SET primary_artist_id = ? WHERE id = ?", c.top, c.id); err != nil {
 			return err
 		}

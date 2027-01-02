@@ -42,7 +42,9 @@ type ProfileDef struct {
 	TagWrite  bool   `json:"tag_write,omitempty"`
 	// CompilationFolder names the folder compilations file under, and the album artist
 	// organize's tag write gives them: Various Artists when unset, their own tagged album
-	// artist when set empty (Various Artists for one tagged with none).
+	// artist when set empty (Various Artists for one tagged with none). One artist's best-of
+	// that is flagged as a compilation goes there too, or under its artist, and keeps the album
+	// artist it has, if any.
 	CompilationFolder *string `json:"compilation_folder,omitempty"`
 }
 

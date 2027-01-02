@@ -686,6 +686,7 @@ type derivedView struct {
 	BookISBNKeyDrift        int `json:"bookIsbnKeyDrift"`
 	AlbumYearDrift          int `json:"albumYearDrift"`
 	AlbumCreditDrift        int `json:"albumCreditDrift"`
+	CompilationDrift        int `json:"compilationDrift"`
 	AlbumValueDrift         int `json:"albumValueDrift"`
 	OriginalDateDrift       int `json:"originalDateDrift"`
 	ComposerDrift           int `json:"composerDrift"`
@@ -719,6 +720,7 @@ type derivedView struct {
 
 // refreshView is what `db verify --fix` rewrote (model.RefreshReport).
 type refreshView struct {
+	Compilations       int `json:"compilations"`
 	Artists            int `json:"artists"`
 	ReleaseGroups      int `json:"releaseGroups"`
 	Genres             int `json:"genres"`
@@ -750,7 +752,7 @@ func toDerivedView(r *sqlite.DerivedReport) derivedView {
 		ArtistRollupDrift: r.ArtistRollupDrift, GenreRollupDrift: r.GenreRollupDrift,
 		ReleaseGroupRollupDrift: r.ReleaseGroupRollupDrift, SortKeyDrift: r.SortKeyDrift,
 		BookDurationDrift: r.BookDurationDrift, BookISBNKeyDrift: r.BookISBNKeyDrift,
-		AlbumYearDrift: r.AlbumYearDrift, AlbumCreditDrift: r.AlbumCreditDrift, AlbumValueDrift: r.AlbumValueDrift, OriginalDateDrift: r.OriginalDateDrift, ComposerDrift: r.ComposerDrift, ReleaseYearDrift: r.ReleaseYearDrift, CoverDrift: r.CoverDrift,
+		AlbumYearDrift: r.AlbumYearDrift, AlbumCreditDrift: r.AlbumCreditDrift, CompilationDrift: r.CompilationDrift, AlbumValueDrift: r.AlbumValueDrift, OriginalDateDrift: r.OriginalDateDrift, ComposerDrift: r.ComposerDrift, ReleaseYearDrift: r.ReleaseYearDrift, CoverDrift: r.CoverDrift,
 		SortSpellingDrift:     r.SortSpellingDrift,
 		PlaylistPositionDrift: r.PlaylistPositionDrift, RollupsPending: r.RollupsPending,
 		OrphanArtSources:            r.OrphanArtSources,

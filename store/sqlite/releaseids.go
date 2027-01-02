@@ -210,7 +210,7 @@ func (s *Store) writtenReleaseIDsTx(ctx context.Context, tx *sql.Tx, fileID int6
 			}
 		}
 	}
-	return maintainRollupsTx(ctx, tx, affected, nowNS())
+	return settleFiledTx(ctx, tx, s.log, affected, nowNS())
 }
 
 // keepWrittenTx leaves one song on its album where the ids now in its file are ids, or files it

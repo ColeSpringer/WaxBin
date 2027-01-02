@@ -30,6 +30,7 @@ func (s *Store) AlbumsLed(ctx context.Context, asks []model.AlbumAsk) ([]model.S
 		pid     model.PID
 		release string
 		named   bool
+		flagged string // the credit of a file that the compilation flag says how to file
 	}
 	answered := map[question]model.StandingAlbum{}
 	for i, a := range asks {
@@ -39,7 +40,16 @@ func (s *Store) AlbumsLed(ctx context.Context, asks []model.AlbumAsk) ([]model.S
 				q.release = normMBID(a.Track.MBReleaseID)
 				a.Track.MBReleaseID = ""
 			}
-			if q.keys, err = albumChainKeys(ctx, tx, a.Track, trackPlace{path: a.Path}); err != nil {
+			place := trackPlace{path: a.Path}
+			if filedByItsFlag(a.Track) {
+				q.flagged = a.Track.Artist
+			}
+			as, err := ownCompilationTx(ctx, tx, 0, a.Track, place)
+			if err != nil {
+				return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			as.file(&a.Track)
+			if q.keys, err = albumChainKeys(ctx, tx, a.Track, place); err != nil {
 				return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
@@ -47,6 +57,11 @@ func (s *Store) AlbumsLed(ctx context.Context, asks []model.AlbumAsk) ([]model.S
 		if !ok {
 			if st, err = albumLedToTx(ctx, tx, q.keys, q.pid, q.release, q.named); err != nil {
 				return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
+			if st.PID == "" && q.flagged != "" {
+				if st, err = bestOfBesideTx(ctx, tx, q.keys, q.flagged); err != nil {
+					return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+				}
 			}
 			answered[q] = st
 		}
@@ -58,6 +73,42 @@ func (s *Store) AlbumsLed(ctx context.Context, asks []model.AlbumAsk) ([]model.S
 		out[i] = st
 	}
 	return out, nil
+}
+
+// bestOfBesideTx is one artist's flagged best-of of the title and folder of keys, for a flagged song with
+// credit. One the artist made with others joins it, and one by somebody else makes a compilation of it
+// (settleCompilationsTx), which it then answers as.
+func bestOfBesideTx(ctx context.Context, tx *sql.Tx, keys chainKeys, credit string) (model.StandingAlbum, error) {
+	var st model.StandingAlbum
+	place := keyPlace(keys.album)
+	if place == "" {
+		return st, nil
+	}
+	albums, err := queryInt64sTx(ctx, tx, judgedAlbumsQ, place)
+	if err != nil || len(albums) == 0 {
+		return st, err
+	}
+	var artist int64
+	err = tx.QueryRowContext(ctx, "SELECT COALESCE(t.album_artist_id, 0) "+judgedTracks+" AND t.own_compilation = 1 LIMIT 1", idArray(albums)).Scan(&artist)
+	if errors.Is(err, sql.ErrNoRows) {
+		return st, nil
+	}
+	if err != nil {
+		return st, err
+	}
+	if st, err = standingAlbumTx(ctx, tx, albums[0]); err != nil {
+		return st, err
+	}
+	st.InFolder = true
+	if theirs, err := artistKeysTx(ctx, tx, artist); err != nil || identity.CreditBegins(credit, theirs) {
+		return st, err
+	}
+	various, err := artistOfNameTx(ctx, tx, identity.VariousArtists)
+	if err != nil {
+		return st, err
+	}
+	st.AlbumArtists = nil
+	return st, tx.QueryRowContext(ctx, "SELECT COALESCE((SELECT name FROM artist WHERE id = ?), ?)", various, identity.VariousArtists).Scan(&st.AlbumArtist)
 }
 
 // songFolderTx is the album folder most of an album's songs lie in, in the library that holds

@@ -385,7 +385,7 @@ func newEntityRenameCmd(g *globals) *cobra.Command {
 			"new name that a credit would read as several artists, such as one with \"feat.\" in " +
 			"it, or with \"&\" for a book's author or narrator.\n\n" +
 			"An album whose members carry no ALBUMARTIST is anchored on the first credited " +
-			"artist, or on Various Artists for a compilation, so renaming album_artist there moves the release-group anchor with it and " +
+			"artist, or on Various Artists for a compilation by several, so renaming album_artist there moves the release-group anchor with it and " +
 			"the album can come out under a different group. The report names any album that " +
 			"moved, and every artist, release group or album the rename merged into another: an " +
 			"artist renamed onto another takes along its groups of a title the other has, and an " +

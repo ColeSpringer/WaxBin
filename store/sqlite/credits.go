@@ -255,7 +255,7 @@ func (s *Store) setItemCreditsBatch(ctx context.Context, op string, edits []mode
 		if !affected.empty() {
 			err := markEditedTx(ctx, tx, was, affected)
 			if err == nil {
-				err = maintainRollupsTx(ctx, tx, affected, nowNS())
+				err = settleFiledTx(ctx, tx, s.log, affected, nowNS())
 			}
 			if err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)

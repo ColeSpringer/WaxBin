@@ -224,7 +224,14 @@ type Track struct {
 	// rebuilt. Album identity does not read it: see resolveAndLinkEntities.
 	Artists     []string
 	Compilation bool // multi-artist release; uses the Various Artists layout
-	ISRC        string
+	// OwnCompilation says a track with the flag that names no album artist is of one artist's best-of, as
+	// every such track of its album is by them, and is filed under that artist and not under Various
+	// Artists. CompilationArtist is whose it is where the track's own credit goes on from that name
+	// ("Prince" for "Prince & The Revolution"), empty where they are its first artist. The store works
+	// both out; what a caller sets is not read.
+	OwnCompilation    bool
+	CompilationArtist string
+	ISRC              string
 	// BPM is the stated tempo, a whole number (see Tags.BPM). 0 means the file did
 	// not state one.
 	BPM      int
@@ -464,6 +471,9 @@ type ItemView struct {
 	Date        string
 	Genre       string
 	Compilation bool // a multi-artist compilation (drives Various Artists layout)
+	// OwnCompilation is a flagged track of one artist's best-of, filed under that artist though it states
+	// no album artist (Track.OwnCompilation).
+	OwnCompilation bool
 
 	// ArchiveReason is what took the item's last file, empty unless State is archived:
 	// a trash delete (trash, or purge once no trash entry is left to restore it), a prune

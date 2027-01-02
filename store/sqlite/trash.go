@@ -305,7 +305,7 @@ func (b *detachBatch) settleTx(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	if !b.affected.empty() {
-		if err := maintainRollupsTx(ctx, tx, b.affected, now); err != nil {
+		if err := settleFiledTx(ctx, tx, quietLog, b.affected, now); err != nil {
 			return err
 		}
 	}

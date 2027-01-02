@@ -857,7 +857,35 @@ func (r *seqRun) finish() string {
 			return "reading " + s.title + " alone changed" + d
 		}
 	}
-	return r.readAgain(was)
+	if msg := r.readAgain(was); msg != "" {
+		return msg
+	}
+	return r.rebuilt()
+}
+
+// rebuilt has a new catalog read the files, and returns which of the songs that the compilation flag files
+// it has under another artist. A merge, an album left in two folders and a song somebody put on an album are
+// the catalog's alone to say, and so is what an edit locked, so with any of those it asks nothing.
+func (r *seqRun) rebuilt() string {
+	r.t.Helper()
+	asks := false
+	catalogRows(r.t, r.db, `SELECT EXISTS(SELECT 1 FROM track t WHERE t.compilation = 1 AND t.album_artist = '')
+		AND NOT EXISTS(SELECT 1 FROM entity_fold) AND NOT EXISTS(SELECT 1 FROM track WHERE album_held = 1)`, func(v []string) { asks = v[0] == "1" })
+	if !asks || r.lock {
+		return ""
+	}
+	db := filepath.Join(r.t.TempDir(), "anew.db")
+	scanLib(r.t, r.ctx, r.open(db))
+	anew := map[string]string{}
+	for _, s := range readSongs(r.t, db) {
+		anew[s.title] = s.filedUnder
+	}
+	for _, s := range readSongs(r.t, r.db) {
+		if s.albumArtist == "" && anew[s.title] != s.filedUnder {
+			return fmt.Sprintf("%s is filed under %q, and by a catalog built of the files under %q", s.title, s.filedUnder, anew[s.title])
+		}
+	}
+	return ""
 }
 
 // seqMix is what the sequences made up of one mix are made of.

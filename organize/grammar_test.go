@@ -197,6 +197,15 @@ func TestNativeMusicTemplateCompilation(t *testing.T) {
 	if rel, err := RenderRelPath(p, &untagged); err != nil || rel != filepath.Join("Various Artists", "Hits", "01 - Song.mp3") {
 		t.Errorf("a compilation with no album artist = %q (err %v), want it under Various Artists", rel, err)
 	}
+	// One artist's best-of is no compilation of several, but the profile's folder for those takes it too.
+	own := untagged
+	own.OwnCompilation = true
+	for folder, want := range map[string]string{"": "Some One", "Compilations": "Compilations"} {
+		p.CompilationFolder = &folder
+		if rel, err := RenderRelPath(p, &own); err != nil || rel != filepath.Join(want, "Hits", "01 - Song.mp3") {
+			t.Errorf("compilation folder %q: a best-of's layout = %q (err %v), want it under %s", folder, rel, err, want)
+		}
+	}
 }
 
 // TestProfileRefusesACompilationFolderThatNamesNoFolder: a compilation folder that folds to

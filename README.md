@@ -173,8 +173,8 @@ never alters the encoded audio):
   by the next; a scoped or `--limit` pass writes only within what it looked up.
 - An organize profile files compilations under its `compilation_folder` (`Various
   Artists` unless set; set empty, their tagged album artist, or `Various Artists` for one
-  tagged with none). With `tag_write` it also
-  corrects `albumArtist` to match and disc/track numbering on disk as it moves
+  tagged with none that is not one artist's best-of). With `tag_write` it also
+  corrects `albumArtist` to match, a best-of's aside, and disc/track numbering on disk as it moves
   files, skipping locked fields and re-tagging before the move so a failure aborts
   cleanly.
 - `stamp_item_pid` additionally stamps a `WAXBIN_ITEM_PID` tag during organize, so

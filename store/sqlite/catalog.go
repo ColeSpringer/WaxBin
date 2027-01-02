@@ -750,6 +750,9 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 			if err := titleOfAlbumTx(ctx, tx, s.log, itemID, affected); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
+			if err := ownGroupTx(ctx, tx, s.log, itemID, affected); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 		}
 		handed := carryHandedPID(res, &itemPID, o.handed)
 		res.Absorbed = absorbedInto(o.folded, itemPID)
@@ -782,7 +785,7 @@ func (s *Store) PutScannedTrack(ctx context.Context, in model.PutScannedTrackInp
 		// Recompute touched rollups from the final base tables, keeping browse
 		// counts current without a whole-catalog rebuild.
 		if !affected.empty() {
-			if err := maintainRollupsTx(ctx, tx, affected, now); err != nil {
+			if err := settleFiledTx(ctx, tx, s.log, affected, now); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}

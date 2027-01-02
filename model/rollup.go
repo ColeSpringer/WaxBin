@@ -11,12 +11,14 @@ type RollupSettle struct {
 }
 
 // RefreshReport counts what a RefreshRollups rewrote, each from the drift check that
-// reports it, so the report and the check cannot disagree: the artists, release groups
+// reports it, so the report and the check cannot disagree: the flagged tracks it filed under their own
+// artist or back under Various Artists (Compilations), the artists, release groups
 // and genres whose rollups were not their recompute, the books whose total duration or
 // ISBN key had drifted, the albums and items whose year moved, the albums whose album artist did
 // (AlbumCredits) and those whose label, barcode, catalog number, country or medium did
 // (AlbumValues), the release groups whose original date did, and the static playlists renumbered.
 type RefreshReport struct {
+	Compilations  int
 	Artists       int
 	ReleaseGroups int
 	Genres        int

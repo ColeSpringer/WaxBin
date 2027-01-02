@@ -192,7 +192,8 @@ type AlbumRef struct {
 	ReleaseGroupID string
 	// AlbumArtist and Title are read as a file's tags are: "AC/DC" and "ac dc" are one name, a name
 	// merged into another artist's or album's finds that one, and "Various Artists" finds a
-	// compilation that names nobody.
+	// compilation that names nobody, but for a best-of whose flagged songs are all by one artist,
+	// which that one finds.
 	AlbumArtist string
 	Title       string
 }

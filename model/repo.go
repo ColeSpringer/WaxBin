@@ -912,6 +912,9 @@ type Catalog interface {
 	// CreditList returns the names behind the display of a credit that was stated name by
 	// name, nil where splitting the display gives them. text is the display.
 	CreditList(ctx context.Context, itemPID PID, role ContributorRole, text string) ([]string, error)
+	// StatedBestOf reports whether a flagged track that states an album artist is of a best-of of theirs,
+	// and not of somebody's mix or a compilation whose files each state their own artist.
+	StatedBestOf(ctx context.Context, itemPID PID) (bool, error)
 	// CreditArtists returns each name as the artist it files under, by itself for a name no
 	// artist has.
 	CreditArtists(ctx context.Context, names []string) ([]CreditArtist, error)
@@ -956,7 +959,9 @@ type Catalog interface {
 	ChangesSince(ctx context.Context, seq int64) ([]Change, error)
 	LatestChangeSeq(ctx context.Context) (int64, error)
 
-	// RefreshRollups recomputes the maintained catalog-structural rollups
+	// RefreshRollups files anew the flagged compilation tracks that are not filed as the
+	// others of their albums say, which can rename or merge those, and recomputes the
+	// maintained catalog-structural rollups
 	// (per artist/release_group/genre), each book's denormalized total duration and ISBN
 	// key, each album's year, credit and values, each track's composers and each item's
 	// year from the base tables, and renumbers drifted

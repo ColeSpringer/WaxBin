@@ -20,7 +20,7 @@ func anchorSong(path, artist string) trackSpec {
 // albumsBy lists the albums that hold songs, each as its title and who its group is by.
 func albumsBy(t *testing.T, st *Store) []string {
 	t.Helper()
-	rows, err := st.rdb().Query(`SELECT al.title || ' by ' || COALESCE(a.name, '-') || ' of ' || COUNT(*) FROM track t JOIN album al ON al.id = t.album_id
+	rows, err := st.rdb().Query(`SELECT al.title || ' by ' || COALESCE(a.name, '-') || ' of ' || COUNT(*) FROM track t ` + liveMembers + ` JOIN album al ON al.id = t.album_id
 		LEFT JOIN release_group rg ON rg.id = al.release_group_id LEFT JOIN artist a ON a.id = rg.primary_artist_id GROUP BY al.id ORDER BY 1`)
 	if err != nil {
 		t.Fatal(err)
@@ -126,20 +126,17 @@ func TestARenameOfVariousArtistsTakesItsFlaggedSongs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st, lib := entityFixture(t)
-	flagged := anchorSong("/lib/x/one.flac", "A")
-	flagged.compilation = true
 	stated := anchorSong("/lib/y/two.flac", "B")
 	stated.compilation, stated.albumArt, stated.album = true, "Various Artists", "Other"
-	putTrack(t, st, lib.ID, flagged)
+	putTrack(t, st, lib.ID, flaggedSong("/lib/x/one.flac", "A"))
+	putTrack(t, st, lib.ID, flaggedSong("/lib/x/four.flac", "B"))
 	putTrack(t, st, lib.ID, stated)
 	if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", "Various Artists"), map[string]string{"name": "Diverse"}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
-	wantAlbums(t, st, "renamed", "Album by Diverse of 1", "Other by Diverse of 1")
-	next := anchorSong("/lib/x/three.flac", "C")
-	next.compilation = true
-	putTrack(t, st, lib.ID, next)
-	wantAlbums(t, st, "a song read after it", "Album by Diverse of 2", "Other by Diverse of 1")
+	wantAlbums(t, st, "renamed", "Album by Diverse of 2", "Other by Diverse of 1")
+	putTrack(t, st, lib.ID, flaggedSong("/lib/x/three.flac", "C"))
+	wantAlbums(t, st, "a song read after it", "Album by Diverse of 3", "Other by Diverse of 1")
 }
 
 // TestAnEditFilesASongAsAScanDoes: each way of giving a song its artist ends on the album a scan of
@@ -313,20 +310,18 @@ func TestMangledNamesAreNobodys(t *testing.T) {
 	wantAlbums(t, st, "scan")
 }
 
-// TestTheCompilationFlagRenamesNobody: taking the flag off the only song Various Artists has says
-// whose the album is, and not that Various Artists is called that now.
+// TestTheCompilationFlagRenamesNobody: taking the flag off all that Various Artists has says whose
+// the albums are, and not that Various Artists is called that now.
 func TestTheCompilationFlagRenamesNobody(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st, lib := entityFixture(t)
-	s := anchorSong("/lib/x/one.flac", "A")
-	s.compilation = true
-	item := putTrack(t, st, lib.ID, s).ItemPID
+	items := []model.PID{putTrack(t, st, lib.ID, flaggedSong("/lib/x/one.flac", "A")).ItemPID, putTrack(t, st, lib.ID, flaggedSong("/lib/x/two.flac", "B")).ItemPID}
 	various := entityPID(t, st, "artist", "Various Artists")
-	if err := st.EditItemFields(ctx, item, map[string]string{"compilation": "false"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone); err != nil {
+	if _, err := st.EditManyFields(ctx, items, map[string]string{"compilation": "false"}, userAttr, model.LockUnchanged.By(nil), model.ForceNone, false); err != nil {
 		t.Fatal(err)
 	}
-	wantAlbums(t, st, "flag off", "Album by A of 1")
+	wantAlbums(t, st, "flag off", "Album by A of 1", "Album by B of 1")
 	if n := scalarInt(t, st, "SELECT COUNT(*) FROM artist WHERE pid = ?", string(various)); n != 1 {
 		t.Error("Various Artists was merged into the song's artist")
 	}
@@ -376,19 +371,19 @@ func TestAFolderSaysAnArtistOfSymbols(t *testing.T) {
 	}
 }
 
-// TestASongRetaggedOffAMergedAlbumTakesNobodyAlong: songs that differ by the compilation flag alone
+// TestASongRetaggedOffAMergedAlbumTakesNobodyAlong: a compilation's songs with the flag and without it
 // are filed apart, so one of each has to answer for the rest when a song leaves their merged album.
 func TestASongRetaggedOffAMergedAlbumTakesNobodyAlong(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st, lib := entityFixture(t)
-	songs := []trackSpec{anchorSong("/lib/x/one.flac", "Queen"), anchorSong("/lib/x/two.flac", "Queen"), anchorSong("/lib/x/three.flac", "Queen")}
-	songs[1].compilation, songs[2].compilation = true, true
+	songs := []trackSpec{anchorSong("/lib/x/one.flac", "Queen"), flaggedSong("/lib/x/two.flac", "Queen"), flaggedSong("/lib/x/three.flac", "Queen"),
+		flaggedSong("/lib/x/four.flac", "Abba")}
 	var pids []model.PID
 	for _, s := range songs {
 		pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
 	}
-	wantAlbums(t, st, "scan", "Album by Queen of 1", "Album by Various Artists of 2")
+	wantAlbums(t, st, "scan", "Album by Queen of 1", "Album by Various Artists of 3")
 	if _, err := st.MergeEntity(ctx, model.MergeAlbum, albumPIDByItem(t, st, pids[1]), albumPIDByItem(t, st, pids[0])); err != nil {
 		t.Fatal(err)
 	}
@@ -397,8 +392,8 @@ func TestASongRetaggedOffAMergedAlbumTakesNobodyAlong(t *testing.T) {
 	if a, b := albumPIDByItem(t, st, pids[0]), albumPIDByItem(t, st, pids[2]); a == b {
 		t.Error("the songs that stayed went along with the one retagged")
 	}
-	if n := scalarInt(t, st, "SELECT COUNT(*) FROM track t JOIN album al ON al.id = t.album_id WHERE al.title = 'Album'"); n != 2 {
-		t.Errorf("%d songs are on Album, want 2", n)
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM track t JOIN album al ON al.id = t.album_id WHERE al.title = 'Album'"); n != 3 {
+		t.Errorf("%d songs are on Album, want 3", n)
 	}
 }
 
@@ -408,9 +403,8 @@ func TestVariousArtistsOfFlaggedSongsAloneIsRenamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st, lib := entityFixture(t)
-	s := anchorSong("/lib/x/one.flac", "A")
-	s.compilation = true
-	putTrack(t, st, lib.ID, s)
+	putTrack(t, st, lib.ID, flaggedSong("/lib/x/one.flac", "A"))
+	putTrack(t, st, lib.ID, flaggedSong("/lib/x/two.flac", "B"))
 	various := entityPID(t, st, "artist", "Various Artists")
 	if _, err := st.RenameEntity(ctx, model.MergeArtist, various, map[string]string{"name": "Diverse"}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 		t.Fatalf("rename: %v", err)
@@ -418,11 +412,9 @@ func TestVariousArtistsOfFlaggedSongsAloneIsRenamed(t *testing.T) {
 	if got := entityPID(t, st, "artist", "Diverse"); got != various {
 		t.Errorf("Diverse is %s, want %s", got, various)
 	}
-	wantAlbums(t, st, "renamed", "Album by Diverse of 1")
-	next := anchorSong("/lib/x/two.flac", "B")
-	next.compilation = true
-	putTrack(t, st, lib.ID, next)
-	wantAlbums(t, st, "a song read after it", "Album by Diverse of 2")
+	wantAlbums(t, st, "renamed", "Album by Diverse of 2")
+	putTrack(t, st, lib.ID, flaggedSong("/lib/x/three.flac", "C"))
+	wantAlbums(t, st, "a song read after it", "Album by Diverse of 3")
 }
 
 // TestAFolderOfFlaggedSongsIsItsArtists: a picture in an artist's folder is that artist's though
@@ -458,14 +450,17 @@ func TestAFolderOfFlaggedSongsIsItsArtists(t *testing.T) {
 	}
 }
 
-// TestAMixedCompilationFlagIsReported: a flag on some songs of an album with no album artist
-// makes two of it, which the audit says of both.
+// TestAMixedCompilationFlagIsReported: a flag on some songs of a compilation with no album artist
+// makes two of it, which the audit says of both. One artist's best-of stays one, and is reported once.
 func TestAMixedCompilationFlagIsReported(t *testing.T) {
 	t.Parallel()
 	st, lib := entityFixture(t)
-	for i, name := range []string{"one", "two", "three"} {
-		s := anchorSong("/lib/x/"+name+".flac", "Queen")
+	for i, artist := range []string{"Queen", "Queen", "Abba"} {
+		s := anchorSong(fmt.Sprintf("/lib/x/%d.flac", i), artist)
 		s.trackNo, s.compilation = i+1, i > 0
+		putTrack(t, st, lib.ID, s)
+		s = anchorSong(fmt.Sprintf("/lib/best/%d.flac", i), "Queen")
+		s.album, s.trackNo, s.compilation = "Best", i+1, i > 0
 		putTrack(t, st, lib.ID, s)
 	}
 	for i, artist := range []string{"Queen", "Abba"} {
@@ -477,13 +472,15 @@ func TestAMixedCompilationFlagIsReported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(issues) != 2 {
-		t.Fatalf("issues = %+v, want one for each half of Album", issues)
-	}
+	var titles []string
 	for _, is := range issues {
-		if is.Title != "Album" || is.Problem != "mixed compilation flag" {
+		titles = append(titles, is.Title)
+		if is.Problem != "mixed compilation flag" {
 			t.Errorf("issue = %+v", is)
 		}
+	}
+	if !slices.Equal(titles, []string{"Album", "Album", "Best"}) {
+		t.Errorf("issues of %q, want one for each half of Album and one for Best", titles)
 	}
 }
 
@@ -497,16 +494,18 @@ func TestAFillerAlbumArtistIsNone(t *testing.T) {
 	filler.albumArt = "-"
 	putTrack(t, st, lib.ID, plain)
 	putTrack(t, st, lib.ID, filler)
-	flagged := anchorSong("/lib/y/three.flac", "Queen")
-	flagged.album, flagged.albumArt, flagged.compilation = "Hits", "-", true
-	putTrack(t, st, lib.ID, flagged)
-	wantAlbums(t, st, "scan", "Album by Queen of 2", "Hits by Various Artists of 1")
+	for _, artist := range []string{"Queen", "Abba"} {
+		flagged := flaggedSong("/lib/y/"+artist+".flac", artist)
+		flagged.album, flagged.albumArt = "Hits", "-"
+		putTrack(t, st, lib.ID, flagged)
+	}
+	wantAlbums(t, st, "scan", "Album by Queen of 2", "Hits by Various Artists of 2")
 	for from, to := range map[string]string{"Queen": "Q", "Various Artists": "Diverse"} {
 		if _, err := st.RenameEntity(ctx, model.MergeArtist, entityPID(t, st, "artist", from), map[string]string{"name": to}, userAttr, model.LockOn.By(nil), model.ForceNone); err != nil {
 			t.Errorf("rename %s: %v", from, err)
 		}
 	}
-	wantAlbums(t, st, "renamed", "Album by Q of 2", "Hits by Diverse of 1")
+	wantAlbums(t, st, "renamed", "Album by Q of 2", "Hits by Diverse of 2")
 }
 
 // TestAFillerAlbumTitleIsNone: radio rips fill the album with a separator. A dash is a title where

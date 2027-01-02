@@ -51,8 +51,8 @@ CREATE TABLE track (
   bpm          INTEGER,
   genre        TEXT    NOT NULL DEFAULT '',
   compilation  INTEGER NOT NULL DEFAULT 0,
-  -- 1 on a track flagged as a compilation that names no album artist and is filed under its own
-  -- performer. Nothing sets it yet.
+  -- 1 on a track flagged as a compilation that names no album artist and is of one artist's best-of,
+  -- as every such track of its album is by them (settleCompilationsTx). album_artist_id is that artist.
   own_compilation INTEGER NOT NULL DEFAULT 0,
   advisory     TEXT    NOT NULL DEFAULT '' CHECK (advisory IN ('', 'explicit', 'clean')),
   isrc         TEXT    NOT NULL DEFAULT '',
@@ -88,6 +88,9 @@ CREATE INDEX track_artist_id       ON track(artist_id);
 CREATE INDEX track_album_artist_id ON track(album_artist_id);
 -- An album's own tracks come off this ahead of the held ones, each in the order cataloged.
 CREATE INDEX track_album_id        ON track(album_id, album_held);
+-- The flagged ones of an album by how they are filed and by artist, so that a write which touches the
+-- album learns whether they are all by one from the first and the last.
+CREATE INDEX track_flagged         ON track(album_id, own_compilation, artist_id, album_artist_id) WHERE compilation = 1;
 -- The people a track's composer text names, in order, so that a rule finds one of several by its
 -- key: a scan keeps composers as text and makes no artist of them.
 CREATE TABLE track_composer (

@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -22,10 +23,11 @@ func namesFixture(t *testing.T) (*Store, *model.Library) {
 		{title: "c", artist: "David Bowie", genre: "Hip-Hop", composer: "J.S. Bach"},
 		{title: "d", artist: "Queensrÿche", albumArt: "Various Artists", genre: "hip hop/R&B"},
 		{title: "e"},
-		{title: "f", artist: "Somebody", compilation: true, genre: "Bar Blues", composer: "Lennon & McCartney"},
+		// Beside d, which says whose compilation it is.
+		{title: "f", path: "/lib/d/2.flac", album: "Al d", artist: "Somebody", compilation: true, genre: "Bar Blues", composer: "Lennon & McCartney"},
 		{title: "g", artist: "AC/DC", albumArt: "AC/DC", genre: "Rock"},
 	} {
-		s.path, s.essence, s.content, s.album = "/lib/"+s.title+"/1.flac", "e"+s.title, "c"+s.title, "Al "+s.title
+		s.path, s.essence, s.content, s.album = cmp.Or(s.path, "/lib/"+s.title+"/1.flac"), "e"+s.title, "c"+s.title, cmp.Or(s.album, "Al "+s.title)
 		putTrack(t, st, lib.ID, s)
 	}
 	putBook(t, st, lib.ID, bookSpec{path: "/lib/book.m4b", essence: "b1", content: "b1", title: "omens",

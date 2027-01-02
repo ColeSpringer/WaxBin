@@ -479,7 +479,7 @@ func (s *Store) PutScannedBook(ctx context.Context, in model.PutScannedBookInput
 		}
 
 		if !affected.empty() {
-			if err := maintainRollupsTx(ctx, tx, affected, now); err != nil {
+			if err := settleFiledTx(ctx, tx, s.log, affected, now); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
@@ -1160,7 +1160,7 @@ func (s *Store) attachBookCopyTx(ctx context.Context, tx *sql.Tx, in model.PutSc
 		}
 	}
 	if !affected.empty() {
-		if err := maintainRollupsTx(ctx, tx, affected, now); err != nil {
+		if err := settleFiledTx(ctx, tx, s.log, affected, now); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}

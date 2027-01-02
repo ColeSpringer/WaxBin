@@ -76,9 +76,22 @@ func (s *Store) DetachItemFromMBIDAlbum(ctx context.Context, itemPID model.PID, 
 		if kind != string(model.KindTrack) {
 			return refuseDetach(op, model.ReasonDetachNotTrack, model.DetachRefusal{ItemPID: itemPID}, "detach applies to a track, not a "+kind+" item")
 		}
+		affected := newAffectedRollups()
+		if err := affected.collect(ctx, tx, itemID); err != nil {
+			return waxerr.Wrap(waxerr.CodeIO, op, err)
+		}
 		err = detachTx(ctx, tx, s.log, itemID, strip, rep)
 		if _, refused := errors.AsType[*model.DetachRefusal](err); refused {
 			return err
+		}
+		if err == nil {
+			err = affected.collect(ctx, tx, itemID)
+		}
+		if err == nil {
+			err = settleFiledTx(ctx, tx, s.log, affected, nowNS())
+		}
+		if err == nil && rep.NewAlbumPID != "" {
+			err = detachedToTx(ctx, tx, itemID, rep) // the album it came to may be one with another by now
 		}
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	})
@@ -357,15 +370,22 @@ func detachedTx(ctx context.Context, tx *sql.Tx, itemID int64, left model.PID, a
 	if err := maintainRollupsTx(ctx, tx, affected, nowNS()); err != nil {
 		return err
 	}
-	var album, group sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT al.pid, rg.pid FROM track t
-		LEFT JOIN album al ON al.id = t.album_id
-		LEFT JOIN release_group rg ON rg.id = al.release_group_id
-		WHERE t.item_id = ?`, itemID).Scan(&album, &group); err != nil {
+	rep.OldAlbumPID = left
+	if err := detachedToTx(ctx, tx, itemID, rep); err != nil {
 		return err
 	}
-	rep.OldAlbumPID, rep.NewAlbumPID, rep.NewReleaseGroupPID = left, model.PID(album.String), model.PID(group.String)
 	return appendItemUpdateTx(ctx, tx, itemID)
+}
+
+// detachedToTx has the report name the album and the release group a detached song is on.
+func detachedToTx(ctx context.Context, tx *sql.Tx, itemID int64, rep *model.DetachReport) error {
+	var album, group sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT al.pid, rg.pid FROM track t
+		LEFT JOIN album al ON al.id = t.album_id
+		LEFT JOIN release_group rg ON rg.id = al.release_group_id
+		WHERE t.item_id = ?`, itemID).Scan(&album, &group)
+	rep.NewAlbumPID, rep.NewReleaseGroupPID = model.PID(album.String), model.PID(group.String)
+	return err
 }
 
 // takeAlongTx takes an album off its release with its only track: the row gives up its id, with the

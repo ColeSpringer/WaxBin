@@ -91,10 +91,19 @@ func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged,
 			}
 			views[f].Album = group[0].tags.Album
 		}
+		// A best-of flagged as a compilation is its artist's, as the catalog will have it.
+		if artist := bestOfArtist(group); artist != "" {
+			for _, f := range group {
+				views[f].OwnCompilation, views[f].AlbumArtist = true, cmp.Or(spelling[identity.NameKey(artist)], artist)
+			}
+		}
 	}
 
 	standing, err := s.albumsLed(ctx, tracks, views)
 	if err != nil {
+		return err
+	}
+	if err := s.besideFlagged(ctx, tracks, views, standing); err != nil {
 		return err
 	}
 	folder := map[*staged]string{} // where the album a host placed the file on lies
@@ -165,6 +174,80 @@ func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged,
 			rel = pathx.RelUnder(root, filepath.Join(at, filepath.Base(rel)))
 		}
 		f.rel, f.RelDst = rel, rel
+	}
+	return nil
+}
+
+// filedByItsFlag reports whether a file is flagged as a compilation's and names no album artist.
+func filedByItsFlag(tags model.Tags) bool {
+	return tags.Compilation && scan.AlbumFiledUnder(tags) == ""
+}
+
+// bestOfArtist is the artist of a staged album whose every file is flagged as a compilation's and names no
+// album artist, where they are all by that one, alone or ahead of others, and "" otherwise.
+func bestOfArtist(group []*staged) string {
+	names := make([]string, len(group))
+	for i, f := range group {
+		if !filedByItsFlag(f.tags) {
+			return ""
+		}
+		tags := f.tags
+		tags.Compilation = false
+		if names[i] = scan.AlbumFiledUnder(tags); names[i] == "" {
+			return ""
+		}
+	}
+	for _, name := range names {
+		key := identity.NameKey(name)
+		all := true
+		for i, f := range group {
+			all = all && (identity.NameKey(names[i]) == key || identity.CreditBegins(scan.TrackArtist(f.tags), map[string]bool{key: true}))
+		}
+		if all {
+			return name
+		}
+	}
+	return ""
+}
+
+// besideFlagged settles the tracks laid out as of a best-of that no album of their artist's takes. One goes to
+// the album of an artist its credit begins with, or as one of a compilation to what lies where those go. A
+// track on its own with neither may be of either kind, and is laid out as a compilation's, where the songs
+// that follow it, whoever they are by, come to it.
+func (s *Service) besideFlagged(ctx context.Context, tracks []*staged, views map[*staged]*model.ItemView, standing []model.StandingAlbum) error {
+	alone := map[string]int{}
+	for _, f := range tracks {
+		if views[f].OwnCompilation {
+			alone[releaseGroupKey(f.tags)]++
+		}
+	}
+	for i, f := range tracks {
+		if !views[f].OwnCompilation || standing[i].PID != "" {
+			continue
+		}
+		var layouts []*model.ItemView
+		for _, name := range identity.CreditFirsts(views[f].Artist) {
+			if identity.NameKey(name) != identity.NameKey(views[f].AlbumArtist) {
+				v := *views[f]
+				v.AlbumArtist = name
+				layouts = append(layouts, &v)
+			}
+		}
+		various := *views[f]
+		various.OwnCompilation, various.AlbumArtist = false, ""
+		for _, v := range append(layouts, &various) {
+			led, err := s.albumsLed(ctx, []*staged{f}, map[*staged]*model.ItemView{f: v})
+			if err != nil {
+				return err
+			}
+			if led[0].PID != "" {
+				standing[i], views[f] = led[0], v
+				break
+			}
+		}
+		if standing[i].PID == "" && alone[releaseGroupKey(f.tags)] == 1 {
+			views[f] = &various
+		}
 	}
 	return nil
 }

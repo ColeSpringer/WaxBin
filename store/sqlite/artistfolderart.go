@@ -44,7 +44,7 @@ func (s *Store) ArtistFolderOwner(ctx context.Context, libraryID int64, root, fo
 	lo := []byte(folder + string(filepath.Separator))
 	scope := []any{libraryID, lo, prefixUpperBound(lo)}
 	rows, err := s.rdb().QueryContext(ctx, `SELECT f.path, pi.kind, COALESCE(t.album_artist_id, 0),
-			CASE WHEN `+filedByFlag("t")+` THEN COALESCE(t.artist_id, 0) ELSE 0 END, itf.role = 'alternate'`+folderItems+`
+			CASE WHEN NOT `+flaggedTrack+` THEN 0 WHEN t.own_compilation = 1 THEN COALESCE(t.album_artist_id, 0) ELSE COALESCE(t.artist_id, 0) END, itf.role = 'alternate'`+folderItems+`
 		LEFT JOIN track t ON t.item_id = pi.id`+folderItemsWhere, scope...)
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -53,8 +53,11 @@ func (s *Store) ArtistFolderOwner(ctx context.Context, libraryID int64, root, fo
 	out := &model.ArtistFolder{Above: true, Empty: true}
 	own := false // something under it is its item's own file rather than a copy
 	artists := map[int64]bool{}
-	filed := map[int64]bool{} // Various Artists, for songs it has by the compilation flag, which are their own artist's here
-	last := ""                // the folder of the song before, whose songs come together
+	// Songs with the compilation flag alone are their own artist's here, also those filed under Various
+	// Artists. A folder of that name is where a layout puts a compilation and a best-of alike, and is theirs.
+	filed := map[int64]bool{}
+	various := identity.NameKey(base) == identity.NameKey(identity.VariousArtists)
+	last := "" // the folder of the song before, whose songs come together
 	for rows.Next() {
 		var path sql.RawBytes
 		var kind string
@@ -82,8 +85,11 @@ func (s *Store) ArtistFolderOwner(ctx context.Context, libraryID int64, root, fo
 	if out.Copies = !own; out.Empty {
 		return out, nil
 	}
-	if named != 0 && (artists[named] || filed[named]) {
+	various = various && len(filed) > 0
+	if named != 0 && (artists[named] || filed[named] || various) {
 		out.ArtistID, out.Named = named, true
+	}
+	if out.Named || various {
 		return out, nil
 	}
 	// The others a joint credit names, which the track row does not.

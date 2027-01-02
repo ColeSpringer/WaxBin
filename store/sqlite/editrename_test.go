@@ -1743,6 +1743,7 @@ func TestAnArtistRenamedAndUndoneIsTheSameArtist(t *testing.T) {
 	flagged := song
 	flagged.compilation = true
 	other := trackSpec{path: "/lib/b/01.flac", essence: "e2", content: "c2", title: "S2", artist: "Old", album: "Else"}
+	theirs := trackSpec{path: "/lib/a/02.flac", essence: "e3", content: "c3", title: "S3", artist: "Else", album: "Upload", compilation: true}
 	for _, c := range []struct {
 		name                string
 		songs               []trackSpec
@@ -1753,7 +1754,8 @@ func TestAnArtistRenamedAndUndoneIsTheSameArtist(t *testing.T) {
 	}{
 		{"plain", []trackSpec{song}, "New", "New", map[string]string{"artist": "Old", "album_artist": ""}, 1, "Old: Old"},
 		{"a guest beside them", []trackSpec{song}, "New feat. Guest", "New", map[string]string{"artist": "Old", "album_artist": ""}, 1, "Old: Old"},
-		{"a flagged compilation", []trackSpec{flagged}, "New", "New", map[string]string{"artist": "Old", "album_artist": ""}, 1, "Old: Old Various Artists"},
+		{"a flagged best-of", []trackSpec{flagged}, "New", "New", map[string]string{"artist": "Old", "album_artist": ""}, 1, "Old: Old"},
+		{"a flagged compilation", []trackSpec{flagged}, "New", "New", map[string]string{"artist": "Old", "album_artist": ""}, 1, "Old: Else Old Various Artists"},
 		{"two songs", []trackSpec{song, other}, "New", "New", map[string]string{"artist": "Old", "album_artist": ""}, 2, "Old: Old"},
 		{"one song of two", []trackSpec{song, other}, "New", "New", map[string]string{"artist": "Old", "album_artist": ""}, 1, "New: New Old"},
 		{"the album artist alone", []trackSpec{song}, "New", "New", map[string]string{"album_artist": ""}, 1, "New: New"},
@@ -1764,6 +1766,9 @@ func TestAnArtistRenamedAndUndoneIsTheSameArtist(t *testing.T) {
 			var pids []model.PID
 			for _, s := range c.songs {
 				pids = append(pids, putTrack(t, st, lib.ID, s).ItemPID)
+			}
+			if c.name == "a flagged compilation" {
+				putTrack(t, st, lib.ID, theirs)
 			}
 			id := entityIDByCol(t, st, "artist", "name", "Old")
 			edit := func(pids []model.PID, fields map[string]string) {

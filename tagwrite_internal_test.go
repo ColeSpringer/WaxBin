@@ -541,16 +541,23 @@ func TestOrganizeTagWriteAndPIDStamp(t *testing.T) {
 
 // TestOrganizeWritesTheCompilationFolderAsTheAlbumArtist: a compilation files under its
 // profile's compilation folder, its tagged album artist when the folder is empty (Various
-// Artists when it has none), and the tag write gives the file that same album artist.
+// Artists when it has none), and the tag write gives the file that same album artist. One artist's
+// best-of keeps the album artist it has, and with none and no folder files under that artist.
 func TestOrganizeWritesTheCompilationFolderAsTheAlbumArtist(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ folder, albumArtist, want string }{
-		{"Compilations", "Solo", "Compilations"},
-		{"", "Solo", "Solo"},
-		{"", "", "Various Artists"},
+	for name, tc := range map[string]struct {
+		folder, albumArtist string
+		beside              string // the artist of another song on the album
+		want, tagged        string // the folder it goes to, and the album artist in its file then
+	}{
+		"Compilations":    {"Compilations", "Solo", "Duo", "Compilations", "Compilations"},
+		"its own":         {"", "Solo", "Duo", "Solo", "Solo"},
+		"Solo's best-of":  {"Compilations", "Solo", "", "Compilations", "Solo"},
+		"Various Artists": {"", "", "Duo", "Various Artists", "Various Artists"},
+		"a best-of":       {"", "", "Solo", "Solo", ""},
 	} {
 		folder, want := tc.folder, tc.want
-		t.Run(want, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			root := t.TempDir()
@@ -565,6 +572,10 @@ func TestOrganizeWritesTheCompilationFolderAsTheAlbumArtist(t *testing.T) {
 			defer lib.Close()
 			spec := testaudio.MP3Spec{Title: "Hit", Artist: "Solo", Album: "Comp", AlbumArtist: tc.albumArtist, Track: 4, Compilation: true, Audio: testaudio.AudioWithSeed(7)}
 			writeRaw(t, filepath.Join(root, "in.mp3"), testaudio.BuildMP3FromSpec(spec))
+			if tc.beside != "" {
+				spec.Title, spec.Artist, spec.Track, spec.Audio = "Other", tc.beside, 5, testaudio.AudioWithSeed(8)
+				writeRaw(t, filepath.Join(root, "other.mp3"), testaudio.BuildMP3FromSpec(spec))
+			}
 			if _, err := lib.Scan(ctx, ScanRequest{}); err != nil {
 				t.Fatalf("scan: %v", err)
 			}
@@ -575,7 +586,7 @@ func TestOrganizeWritesTheCompilationFolderAsTheAlbumArtist(t *testing.T) {
 			if _, err := lib.ApplyOrganize(ctx, plan); err != nil {
 				t.Fatalf("apply organize: %v", err)
 			}
-			items, _ := lib.Query(ctx, query.New(query.EntityItems).Build(), "")
+			items, _ := lib.Query(ctx, query.New(query.EntityItems).OrderBy("title", false).Build(), "")
 			if moved := string(items[0].Path); moved != filepath.Join(root, want, "Comp", "04 - Hit.mp3") {
 				t.Fatalf("moved to %s, want it under %s", moved, want)
 			}
@@ -583,8 +594,8 @@ func TestOrganizeWritesTheCompilationFolderAsTheAlbumArtist(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read moved: %v", err)
 			}
-			if fm.Tags.AlbumArtist != want {
-				t.Errorf("album artist on disk = %q, want %q", fm.Tags.AlbumArtist, want)
+			if fm.Tags.AlbumArtist != tc.tagged {
+				t.Errorf("album artist on disk = %q, want %q", fm.Tags.AlbumArtist, tc.tagged)
 			}
 		})
 	}

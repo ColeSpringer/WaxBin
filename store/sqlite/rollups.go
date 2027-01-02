@@ -36,11 +36,14 @@ type affectedRollups struct {
 	// fronts is the cover each album the write may touch drew at its own rung when the
 	// write first met it (watchAlbum), for announceFrontsTx to compare against.
 	fronts map[int64]string
+	// places are the titles and folders (keyPlace) that the write took an album's key from, whose other
+	// albums are judged without it (settleCompilationsTx).
+	places map[string]bool
 }
 
 func newAffectedRollups() *affectedRollups {
 	return &affectedRollups{artists: map[int64]bool{}, rgs: map[int64]bool{}, genres: map[int64]bool{},
-		albums: map[int64]bool{}, fresh: map[string][]int64{}, fronts: map[int64]string{}}
+		albums: map[int64]bool{}, fresh: map[string][]int64{}, fronts: map[int64]string{}, places: map[string]bool{}}
 }
 
 // albumRungFront reads the cover an album draws at its own rung: its own row, else the
@@ -153,6 +156,14 @@ func (a *affectedRollups) created(table string, id int64) {
 		a.rgs[id] = true
 	case "album":
 		a.albums[id] = true
+	}
+}
+
+// rekeyed records an album that the write gives another key than key.
+func (a *affectedRollups) rekeyed(id int64, key string) {
+	a.albums[id] = true
+	if place := keyPlace(key); place != "" {
+		a.places[place] = true
 	}
 }
 
@@ -458,7 +469,8 @@ func refreshRollupSubset(ctx context.Context, tx *sql.Tx, idList []int64, select
 	})
 }
 
-// RefreshRollups recomputes every rollup from the base tables in one transaction,
+// RefreshRollups files anew the flagged compilation tracks that are amiss (settleCompilationsTx), which
+// can rename or merge albums, and recomputes every rollup from the base tables in one transaction,
 // plus each book's denormalized total duration and ISBN key, each album's year, credit and values,
 // each release group's original date, each item's release year and each derived sort
 // spelling, and renumbers each static playlist whose positions are not its listing indexes,
@@ -476,6 +488,9 @@ func (s *Store) RefreshRollups(ctx context.Context) (*model.RefreshReport, error
 		// Book totals first: a genre's running time counts them.
 		var err error
 		if rep.BookDurations, err = refreshAllBookDurations(ctx, tx); err != nil {
+			return err
+		}
+		if rep.Compilations, err = refileCompilationsTx(ctx, tx, s.log); err != nil {
 			return err
 		}
 		if rep.Artists, rep.ReleaseGroups, rep.Genres, err = rebuildRollups(ctx, tx, nowNS()); err != nil {

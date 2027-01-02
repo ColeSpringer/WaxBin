@@ -398,8 +398,10 @@ func newDBVerifyCmd(g *globals) *cobra.Command {
 		Long: "Runs the derived-data consistency check: the writer-maintained FTS, " +
 			"rollups, generated sort keys, the sort spellings albums, release groups and " +
 			"artists take from their members, book durations and ISBN keys, album and release " +
-			"years and playlist positions are compared against a fresh recompute from the " +
-			"source rows. Reports drift; --fix recomputes the maintained rollups, sort spellings, book " +
+			"years, whose albums flagged compilation tracks are on and playlist positions are " +
+			"compared against a fresh recompute from the " +
+			"source rows. Reports drift; --fix files flagged tracks anew, which can rename an album or " +
+			"make it one with another of its title and folder, recomputes the maintained rollups, sort spellings, book " +
 			"durations and ISBN keys, and album and release years, settles covers from disk to the " +
 			"ones the files state, renumbers playlist " +
 			"positions, refolds stale sort keys and rebuilds stale search rows first, reporting " +
@@ -514,6 +516,7 @@ func newDBVerifyCmd(g *globals) *cobra.Command {
 				fmt.Fprintf(w, "book-isbn-key drift:      %d\n", rep.BookISBNKeyDrift)
 				fmt.Fprintf(w, "album-year drift:         %d\n", rep.AlbumYearDrift)
 				fmt.Fprintf(w, "album-credit drift:       %d\n", rep.AlbumCreditDrift)
+				fmt.Fprintf(w, "compilation drift:        %d\n", rep.CompilationDrift)
 				fmt.Fprintf(w, "album-value drift:        %d\n", rep.AlbumValueDrift)
 				fmt.Fprintf(w, "original-date drift:      %d\n", rep.OriginalDateDrift)
 				fmt.Fprintf(w, "composer drift:           %d\n", rep.ComposerDrift)
@@ -539,6 +542,7 @@ func newDBVerifyCmd(g *globals) *cobra.Command {
 					fmt.Fprintf(w, "books rewritten:          %d durations, %d ISBN keys\n", r.BookDurations, r.ISBNKeys)
 					fmt.Fprintf(w, "years rewritten:          %d albums, %d items\n", r.AlbumYears, r.ReleaseYears)
 					fmt.Fprintf(w, "album artists rewritten:  %d albums\n", r.AlbumCredits)
+					fmt.Fprintf(w, "compilations filed anew:  %d tracks\n", r.Compilations)
 					fmt.Fprintf(w, "album values rewritten:   %d albums, %d original dates\n", r.AlbumValues, r.OriginalDates)
 					fmt.Fprintf(w, "composers rewritten:      %d tracks\n", r.Composers)
 					fmt.Fprintf(w, "covers settled:           %d\n", r.Covers)

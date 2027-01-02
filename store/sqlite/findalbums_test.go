@@ -144,6 +144,8 @@ func TestFindAlbumsByNames(t *testing.T) {
 		heldTrack("joint", "Queen feat. David Bowie", "Hot Space"),
 		heldTrack("jointid", "Queen feat. David Bowie", "Hot Space", onRelease("b0000000-0000-4000-8000-000000000003")),
 		heldTrack("hits", "Somebody", "Now 47", asCompilation),
+		heldTrack("hits", "Somebody Else", "Now 47", asCompilation, func(s *trackSpec) { s.path, s.essence, s.content = "/lib/hits/2.flac", "ehits2", "chits2" }),
+		heldTrack("bestof", "Somebody", "Now 48", asCompilation),
 		heldTrack("divide", "Ed Sheeran", "÷"),
 		heldTrack("plus", "Ed Sheeran", "+"),
 		heldTrack("dash", "Ed Sheeran", "-"),
@@ -184,6 +186,9 @@ func TestFindAlbumsByNames(t *testing.T) {
 		{"Queen feat. Somebody", "Hot Space", ""},
 		{"Various Artists", "Now 47", "hits"},
 		{"Somebody", "Now 47", ""},
+		// One artist's best-of has the flag too.
+		{"Somebody", "Now 48", "bestof"},
+		{"Various Artists", "Now 48", ""},
 		{"Ed Sheeran", "÷", "divide"},
 		{"Ed Sheeran", "+", "plus"},
 		{"Ed Sheeran", "-", "dash"},

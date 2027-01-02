@@ -133,7 +133,7 @@ func itemFields(p Profile, item *model.ItemView) map[string]fieldVal {
 
 	albumArtist := firstNonEmpty(item.AlbumArtist, item.Artist)
 	if item.Compilation {
-		albumArtist = p.compilationArtist(item.AlbumArtist)
+		albumArtist = p.compilationArtist(item)
 	}
 	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(item.DisplayPath)), ".")
 	if ext == "" {

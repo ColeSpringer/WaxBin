@@ -53,7 +53,9 @@ func (s *Store) MergeEntity(ctx context.Context, et model.MergeEntity, survivorP
 // leave, and the survivor's own songs that another program gives one together take it and them
 // along (ownSongsGoneTx). Merging artists moves neither side's release groups or albums, which
 // answer from then on to both spellings (spelledKeys), and does not auto-collapse two
-// same-titled release groups now sharing the survivor; run `merge release_group` for those.
+// same-titled release groups now sharing the survivor; run `merge release_group` for those. Two
+// artists made one can be all there is on a flagged compilation, which is theirs then
+// (settleCompilationsTx).
 func (s *Store) MergeEntities(ctx context.Context, et model.MergeEntity, survivorPID model.PID, loserPIDs []model.PID) ([]*model.MergeReport, error) {
 	const op = "store.MergeEntities"
 	if !et.Valid() {
@@ -87,7 +89,11 @@ func (s *Store) MergeEntities(ctx context.Context, et model.MergeEntity, survivo
 			}
 			reports = append(reports, rep)
 		}
-		return nil
+		affected, err := judgedOfTx(ctx, tx, et, survivorPID)
+		if err == nil {
+			err = settleFiledTx(ctx, tx, s.log, affected, nowNS())
+		}
+		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	})
 	if err != nil {
 		return nil, err

@@ -425,6 +425,7 @@ func carryAlbumTx(ctx context.Context, tx *sql.Tx, prior, dest *rekeyAlbum, igno
 		return err
 	}
 
+	affected.rekeyed(prior.id, prior.key)
 	// A retag re-keys the release group as well, so the two rows can sit under different
 	// ones and the rollups of both are dirty, and those of their artists.
 	for _, rgID := range []sql.NullInt64{prior.rgID, dest.rgID} {

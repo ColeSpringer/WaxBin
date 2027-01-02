@@ -57,16 +57,19 @@ func TestOrganizePlansSettledAlbumYears(t *testing.T) {
 
 // TestOrganizeTagWriteLeavesTheSourceOfWhatItCopies: organize writes a corrected album artist and
 // the numbers into a file it moves. The correction stays the person's and the numbers the file's
-// own. Only a compilation's "Various Artists", which the catalog does not hold, is organize's.
+// own. Only a compilation's "Various Artists", which the catalog does not hold, is organize's, and one
+// artist's best-of with no album artist is given none though it is flagged as one.
 func TestOrganizeTagWriteLeavesTheSourceOfWhatItCopies(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name        string
 		compilation bool
+		beside      string // the artist of another song on the album
 		want        map[string]string
 	}{
-		{"a corrected album artist", false, map[string]string{"album_artist": "user"}},
-		{"a compilation", true, map[string]string{"album_artist": "organize"}},
+		{"a corrected album artist", false, "", map[string]string{"album_artist": "user"}},
+		{"a compilation", true, "Beta", map[string]string{"album_artist": "organize"}},
+		{"a best-of", true, "Alpha feat. Beta", map[string]string{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -78,6 +81,11 @@ func TestOrganizeTagWriteLeavesTheSourceOfWhatItCopies(t *testing.T) {
 				spec.AlbumArtist = ""
 			}
 			writeFile(t, filepath.Join(root, "in", "a.mp3"), testaudio.BuildMP3FromSpec(spec))
+			files := 1
+			if c.beside != "" {
+				files, spec.Title, spec.Artist, spec.Track, spec.Audio = 2, "Other", c.beside, 2, testaudio.AudioWithSeed(2)
+				writeFile(t, filepath.Join(root, "in", "b.mp3"), testaudio.BuildMP3FromSpec(spec))
+			}
 			lib, err := openSeeded(t, ctx, waxbin.Options{
 				DBPath:   filepath.Join(t.TempDir(), "catalog.db"),
 				Profiles: []config.ProfileDef{{Name: "waxbin-native", TagWrite: true}},
@@ -98,8 +106,8 @@ func TestOrganizeTagWriteLeavesTheSourceOfWhatItCopies(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rep, err := lib.ApplyOrganize(ctx, plan); err != nil || rep.Moved != 1 {
-				t.Fatalf("organize: %+v (err %v), want the one file moved", rep, err)
+			if rep, err := lib.ApplyOrganize(ctx, plan); err != nil || rep.Moved != files {
+				t.Fatalf("organize: %+v (err %v), want every file moved", rep, err)
 			}
 			rows, err := lib.Provenance(ctx, item)
 			if err != nil {

@@ -169,7 +169,7 @@ const itemViewCols = `pi.pid, pi.kind, pi.state, pi.title,
 	COALESCE(NULLIF(t.album_artist,''), bk.author, pod.title, ''),
 	COALESCE(NULLIF(t.album,''), srs.name, pod.title, ''),
 	t.track_no, t.track_total, t.disc_no, t.disc_total, ` + itemYearExpr + `,
-	COALESCE(NULLIF(t.genre,''), bk.genre, ''), t.compilation, COALESCE(t.artist_sort,''),
+	COALESCE(NULLIF(t.genre,''), bk.genre, ''), t.compilation, COALESCE(t.own_compilation, 0), COALESCE(t.artist_sort,''),
 	COALESCE(t.composer,''), COALESCE(t.composer_sort,''),
 	COALESCE(bk.author_sort,''), COALESCE(bk.narrator,''), COALESCE(srs.name,''),
 	COALESCE(bk.series_seq,''), COALESCE(bk.subtitle,''), COALESCE(bk.asin,''), COALESCE(bk.edition,''),
@@ -239,7 +239,7 @@ type itemViewNulls struct {
 func itemViewDests(v *model.ItemView, n *itemViewNulls) []any {
 	return []any{
 		&v.PID, &v.Kind, &v.State, &v.Title,
-		&v.Artist, &v.AlbumArtist, &v.Album, &n.trackNo, &n.trackTotal, &n.discNo, &n.discTotal, &n.year, &v.Genre, &n.compilation,
+		&v.Artist, &v.AlbumArtist, &v.Album, &n.trackNo, &n.trackTotal, &n.discNo, &n.discTotal, &n.year, &v.Genre, &n.compilation, &v.OwnCompilation,
 		&v.ArtistSort, &v.Composer, &v.ComposerSort,
 		&v.AuthorSort, &v.Narrator, &v.Series, &v.SeriesSeq, &v.Subtitle, &v.ASIN, &v.Edition,
 		&n.season, &n.pubDate, &v.PubDatePrecision, &n.explicit, &n.podcastExplicit, &v.Source,

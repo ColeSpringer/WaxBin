@@ -325,7 +325,7 @@ func applyEditEntriesTx(ctx context.Context, tx *sql.Tx, log logger, entries []e
 	if !affected.empty() {
 		err := markEditedTx(ctx, tx, was, affected)
 		if err == nil {
-			err = maintainRollupsTx(ctx, tx, affected, nowNS())
+			err = settleFiledTx(ctx, tx, log, affected, nowNS())
 		}
 		if err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
@@ -428,6 +428,9 @@ type editEntry struct {
 	// named are the items the album may go along with where the track leaves it: the whole batch, or for
 	// one taken off its album those taken off too.
 	named []int64
+	// filed says how a flagged track is filed from now on, for an entry that the store makes of it and that
+	// edits nothing (fileAnewTx).
+	filed *filedAs
 }
 
 // writes lists the entry's fields less the settled and the spared ones, those an edit writes to the item.
@@ -989,6 +992,11 @@ func refileTrackTx(ctx context.Context, tx *sql.Tx, log logger, itemID int64, fr
 	if err := affected.collect(ctx, tx, itemID); err != nil {
 		return err
 	}
+	as, err := ownAfterTx(ctx, tx, itemID, from.flagged, now, place)
+	if err != nil {
+		return err
+	}
+	as.file(&now)
 	stays, err := staysHeldTx(ctx, tx, itemID, from, now.Album)
 	if err != nil {
 		return err
@@ -1632,12 +1640,13 @@ func readTrackColumnsTx(ctx context.Context, q queryer, itemID int64) (model.Tra
 	var compilation int
 	var mbid sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT artist, artist_sort, album, album_sort, album_artist, album_artist_sort,
-		composer, composer_sort, comment, track_no, track_total, disc_no, disc_total, year, date, bpm, genre, compilation, advisory,
+		composer, composer_sort, comment, track_no, track_total, disc_no, disc_total, year, date, bpm, genre, compilation, own_compilation,
+		CASE WHEN own_compilation = 1 THEN COALESCE((SELECT a.name FROM artist a WHERE a.id = album_artist_id AND a.id <> artist_id), '') ELSE '' END, advisory,
 		isrc, mbid, media, label, barcode, catalog_number, country, original_date
 		FROM track WHERE item_id = ?`, itemID).Scan(
 		&tr.Artist, &tr.ArtistSort, &tr.Album, &tr.AlbumSort, &tr.AlbumArtist, &tr.AlbumArtistSort,
 		&tr.Composer, &tr.ComposerSort, &tr.Comment, &trackNo, &trackTotal, &discNo, &discTotal, &year, &tr.Date, &bpm,
-		&tr.Genre, &compilation, &tr.Advisory, &tr.ISRC, &mbid, &tr.Media, &tr.Label, &tr.Barcode, &tr.CatalogNumber,
+		&tr.Genre, &compilation, &tr.OwnCompilation, &tr.CompilationArtist, &tr.Advisory, &tr.ISRC, &mbid, &tr.Media, &tr.Label, &tr.Barcode, &tr.CatalogNumber,
 		&tr.Country, &tr.OriginalDate)
 	if err != nil {
 		return tr, err

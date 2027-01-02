@@ -622,6 +622,12 @@ func CreditFirsts(text string) []string {
 	return out
 }
 
+// CreditBegins reports whether a credit's text begins with an artist filed under one of keys, alone or ahead
+// of others: "Prince" and "Prince & The Revolution" do with Prince.
+func CreditBegins(text string, keys map[string]bool) bool {
+	return slices.ContainsFunc(CreditFirsts(text), func(first string) bool { return keys[NameKey(first)] })
+}
+
 // PerformerNames is the artists a music credit names: those stated one by one, else what
 // SplitPerformerCredit makes of its text, else the whole text where that is several names and the
 // file lists one id for them, which overrules the split ("Earth, Wind & Fire").
@@ -651,7 +657,9 @@ func StatedAlbumArtist(albumArtist string, stated []string) string {
 
 // AlbumAnchor is the artist a track's album is filed under: the one it states (StatedAlbumArtist).
 // A track stating none is filed under the first of its performers (PerformerNames), so that a guest
-// on one song does not part it from the rest, and a compilation's under VariousArtists.
+// on one song does not part it from the rest, and a compilation's under VariousArtists. iTunes flags
+// one artist's best-of as a compilation too, which no song of it says alone: compilation is false for
+// one the store found to be that artist's (model.Track.OwnCompilation).
 func AlbumAnchor(albumArtist string, stated []string, compilation bool, performers []string) string {
 	switch name := StatedAlbumArtist(albumArtist, stated); {
 	case name != "":

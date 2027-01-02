@@ -335,6 +335,13 @@ func buildRenameMember(ctx context.Context, tx *sql.Tx, e editEntry, op string) 
 			m.changed = append(m.changed, f)
 		}
 	}
+	if e.filed != nil {
+		e.filed.file(&m.tr)
+	} else if as, err := ownAfterTx(ctx, tx, e.itemID, m.was.flagged, m.tr, place); err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	} else {
+		as.file(&m.tr)
+	}
 	if m.keys, err = albumChainKeys(ctx, tx, m.tr, place); err != nil {
 		return nil, err
 	}
@@ -500,7 +507,7 @@ func renameEntitiesForEditsTx(ctx context.Context, tx *sql.Tx, log logger, entri
 	for i, e := range entries {
 		switch e.kind {
 		case string(model.KindTrack):
-			if !slices.ContainsFunc(e.fields, func(f string) bool { return editKeyFields[f] }) {
+			if e.filed == nil && !slices.ContainsFunc(e.fields, func(f string) bool { return editKeyFields[f] }) {
 				continue
 			}
 			m, err := buildRenameMember(ctx, tx, e, op)
@@ -561,6 +568,9 @@ func renameEntitiesForEditsTx(ctx context.Context, tx *sql.Tx, log logger, entri
 		return err
 	}
 	all, off := itemsOf(entries), itemsOf(takenOff(entries))
+	if len(entries) > 0 && entries[0].filed != nil {
+		all = entries[0].named
+	}
 	for id, group := range groups {
 		// An album stays with a song the edit names where the one leaving is taken off it.
 		named := all
@@ -1228,8 +1238,10 @@ func artistRenameCoveredTx(ctx context.Context, tx *sql.Tx, id int64, n, curKey 
 	// (an unedited album_artist naming the old spelling blocks here). A compilation's track that
 	// states no album artist spells the name nowhere, so a rename of the artist has nothing to
 	// write there, and the artist takes it along. One that goes back under Various Artists by its
-	// flag has nothing left to say of the artist either.
-	anchorRefs, err := queryInt64sTx(ctx, tx, "SELECT t.item_id FROM track t WHERE t.album_artist_id = ? AND NOT (? AND "+filedByFlag("t")+")", id, sc.whole)
+	// flag has nothing left to say of the artist either. Nor has one on the artist's flagged best-of whose
+	// credit goes on from the artist's name.
+	anchorRefs, err := queryInt64sTx(ctx, tx, "SELECT t.item_id FROM track t WHERE t.album_artist_id = ? AND NOT (? AND "+filedByFlag("t")+
+		") AND NOT (t.own_compilation = 1 AND t.artist_id IS NOT t.album_artist_id)", id, sc.whole)
 	if err != nil {
 		return false, nil, err
 	}
@@ -2040,6 +2052,7 @@ func renameAlbumChainTx(ctx context.Context, tx *sql.Tx, log logger, albumID int
 		if slices.ContainsFunc(keyingMembers(group), func(m *renameMember) bool { return !m.place.known() }) {
 			return nil
 		}
+		affected.rekeyed(albumID, curKey)
 		incPID := onto
 		if incPID == "" {
 			if incPID, err = keyHolderTx(ctx, tx, model.MergeAlbum, newAlbumKey, albumID); err != nil {

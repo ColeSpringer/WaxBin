@@ -84,7 +84,8 @@ import (
 // (AddRoles, AddTagNames). A rule on one is asked of each artist, composer or genre of a song on
 // both sides, though a substring of a credit is looked for in its text here too ("feat."). A song
 // that states no album artist has one for both: Various Artists on a compilation, else its artist,
-// the first of several here and each of them in Navidrome.
+// the first of several here and each of them in Navidrome. One artist's best-of that is flagged as a
+// compilation is that artist's here, and Various Artists' in Navidrome.
 //
 // year is the year the work first came out: Navidrome takes a song's year from its original date
 // where the file states one and no release date, and from its date otherwise. That is

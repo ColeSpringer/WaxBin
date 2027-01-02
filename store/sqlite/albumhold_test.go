@@ -239,8 +239,8 @@ func TestAGuestIsNotAskedAbout(t *testing.T) {
 	if got[0].ArtistName != "Queen" || got[0].FilePath != "/lib/one/1.flac" {
 		t.Errorf("the group is asked for by %q and the sound of %s, want Queen and its own song", got[0].ArtistName, got[0].FilePath)
 	}
-	// A compilation naming no album artist is filed under Various Artists, whoever the guest names.
-	if hits := search(t, st, "greatest hits", read.SearchOptions{}).Albums; len(hits) != 1 || hits[0].Subtitle != "Various Artists" {
-		t.Errorf("a search finds the albums %+v, want the one by Various Artists", hits)
+	// A flagged best-of naming no album artist is its own artist's, whoever the guest names.
+	if hits := search(t, st, "greatest hits", read.SearchOptions{}).Albums; len(hits) != 1 || hits[0].Subtitle != "Queen" {
+		t.Errorf("a search finds the albums %+v, want the one by Queen", hits)
 	}
 }

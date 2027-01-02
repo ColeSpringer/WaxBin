@@ -262,13 +262,15 @@ func (s *Store) RenameEntity(ctx context.Context, entityType model.MergeEntity, 
 				model.ItemCreditEdit{ItemPID: e.pid, Role: e.role, Names: stored})
 		}
 		rep.Credits = len(rep.CreditEdits)
-		if !affected.empty() {
-			if err := maintainRollupsTx(ctx, tx, affected, nowNS()); err != nil {
-				return waxerr.Wrap(waxerr.CodeIO, op, err)
-			}
-		}
+		// Ahead of the settle, which can have the album one with others of its new title and of another
+		// artist's name.
 		if err := checkRenameLandedTx(ctx, tx, entityType, entityID, table, fields, keys, op); err != nil {
 			return err
+		}
+		if !affected.empty() {
+			if err := settleFiledTx(ctx, tx, s.log, affected, nowNS()); err != nil {
+				return waxerr.Wrap(waxerr.CodeIO, op, err)
+			}
 		}
 		return finishRenameReportTx(ctx, tx, entityType, entityID, table, curKey, head, before, members, rep, op)
 	})

@@ -295,8 +295,8 @@ func (s *Store) SplitAlbums(ctx context.Context) ([]model.SplitAlbum, error) {
 // InconsistentAlbums finds album entities whose member tracks disagree on
 // metadata that is not part of the album identity key: the disc total and the year, and
 // track numbers two members claim on one disc. The compilation flag is part of it where the
-// tracks state no album artist, so one set on some of an album makes two of it, one of them
-// under Various Artists; both are reported, by their title and folder. Album-artist is part
+// tracks state no album artist, so one set on some of an album by several artists makes more of it, one
+// of them under Various Artists; all are reported, by their title and folder. Album-artist is part
 // of album identity too, so tracks that disagree on it land in separate album rows, which
 // SplitAlbums reports as a split album. A mixed compilation flag, disc total or year within one album is a real tagging inconsistency worth
 // surfacing, a year only where most members share one (members that each carry their own
@@ -556,6 +556,7 @@ func (s *Store) DerivedDrift(ctx context.Context) (model.DerivedDrift, error) {
 		BookISBNKeyDrift:        rep.BookISBNKeyDrift,
 		AlbumYearDrift:          rep.AlbumYearDrift,
 		AlbumCreditDrift:        rep.AlbumCreditDrift,
+		CompilationDrift:        rep.CompilationDrift,
 		AlbumValueDrift:         rep.AlbumValueDrift,
 		OriginalDateDrift:       rep.OriginalDateDrift,
 		ComposerDrift:           rep.ComposerDrift,

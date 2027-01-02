@@ -44,6 +44,7 @@ func TestAnImportFindsTheAlbumItsScanWould(t *testing.T) {
 	ctx := context.Background()
 	release := func(s *trackSpec) { s.mbRelease = operaRelease }
 	group := func(s *trackSpec) { s.mbReleaseGroup = operaGroup }
+	flagged := func(s *trackSpec) { s.albumArt, s.compilation = "", true }
 	match := func(t *testing.T, st *Store, album model.PID) {
 		if _, err := st.wdb().ExecContext(ctx, "UPDATE album SET mbid = ? WHERE pid = ?", operaRelease, string(album)); err != nil {
 			t.Fatal(err)
@@ -80,6 +81,15 @@ func TestAnImportFindsTheAlbumItsScanWould(t *testing.T) {
 		}, false, false},
 		{"not by the names of a file beside an identified one", release, nil, func(a *model.AlbumAsk) { a.Path = []byte(folder) }, false, false},
 		{"by the names a host writes beside one", release, nil, func(a *model.AlbumAsk) { a.Named, a.Path = true, []byte(folder) }, true, true},
+		{"by its names in a flagged best-of's folder", flagged, nil, func(a *model.AlbumAsk) {
+			a.Track.AlbumArtist, a.Track.Compilation, a.Path = "", true, []byte(folder)
+		}, true, true},
+		{"by its title beside a best-of it makes a compilation", flagged, nil, func(a *model.AlbumAsk) {
+			a.Track.Artist, a.Track.AlbumArtist, a.Track.Compilation, a.Path = "Abba", "", true, []byte(folder)
+		}, true, true},
+		{"not by that alone where the file has no flag", flagged, nil, func(a *model.AlbumAsk) {
+			a.Track.Artist, a.Track.AlbumArtist, a.Path = "Abba", "", []byte(folder)
+		}, false, false},
 		{"none for a file of no album", nil, nil, func(a *model.AlbumAsk) { a.Track.Album = "" }, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -100,7 +110,10 @@ func TestAnImportFindsTheAlbumItsScanWould(t *testing.T) {
 			}
 			want := model.StandingAlbum{}
 			if c.found {
-				want = model.StandingAlbum{PID: album, Title: "A Night at the Opera", AlbumArtist: "Queen", Year: 1975, InFolder: c.inFolder}
+				want = model.StandingAlbum{PID: album, Title: "A Night at the Opera", AlbumArtist: "Queen", Year: 1975, InFolder: c.inFolder, Compilation: ask.Track.Compilation}
+				if ask.Track.Artist == "Abba" {
+					want.AlbumArtist = identity.VariousArtists
+				}
 				if !c.inFolder {
 					want.Folder = filepath.Dir(folder)
 				}
@@ -138,7 +151,10 @@ func TestAnImportIsToldHowAnAlbumIsFiled(t *testing.T) {
 		},
 			model.StandingAlbum{AlbumArtist: "Queen", Year: 1975}},
 		{"another spelling", func(n int, s *trackSpec) { s.artist, s.albumArt = "Queen", "QUEEN" }, model.StandingAlbum{AlbumArtist: "Queen", Year: 1975}},
-		{"flagged", func(n int, s *trackSpec) { s.albumArt, s.compilation, s.year = "", true, 0 }, model.StandingAlbum{AlbumArtist: identity.VariousArtists, Compilation: true}},
+		{"flagged", func(n int, s *trackSpec) {
+			s.artist, s.albumArt, s.compilation, s.year = []string{"", "Queen", "Abba"}[n], "", true, 0
+		}, model.StandingAlbum{AlbumArtist: identity.VariousArtists, Compilation: true}},
+		{"a flagged best-of", func(n int, s *trackSpec) { s.albumArt, s.compilation, s.year = "", true, 0 }, model.StandingAlbum{AlbumArtist: "Queen", Compilation: true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

@@ -389,8 +389,8 @@ func dropNamedFoldsTx(ctx context.Context, tx *sql.Tx, albumID int64, keep strin
 // clear took it. A song whose file never named the id, as one a lock held, has no write coming that
 // would have its album answer to its names (keepWrittenTx), so where nothing leads it there any more
 // and it states the album's title, its names are folded now. And the albums answer for no key that
-// was made of the id (dropNamedFoldsTx).
-func settleClearedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, songs []int64) error {
+// was made of the id (dropNamedFoldsTx). It returns those albums.
+func settleClearedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, songs []int64) ([]int64, error) {
 	albums := map[int64]bool{}
 	for _, song := range songs {
 		var album int64
@@ -401,7 +401,7 @@ func settleClearedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, song
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		albums[album] = true
 		if held {
@@ -409,38 +409,38 @@ func settleClearedTx(ctx context.Context, tx *sql.Tx, et model.MergeEntity, song
 		}
 		ids, err := statedReleaseIDsTx(ctx, tx, song)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if named := map[model.MergeEntity]string{model.MergeAlbum: ids.Release, model.MergeReleaseGroup: ids.Group}[et]; named != "" {
 			continue
 		}
 		tr, _, place, err := loadTrackForEditTx(ctx, tx, song)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		tr.MBReleaseID, tr.MBReleaseGroupID = ids.Release, ids.Group
 		k, err := albumChainKeys(ctx, tx, tr, place)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if k.album == "" || identity.TitleKey(tr.Album) != identity.TitleKey(title) {
 			continue
 		}
 		if led, _, err := albumLedTx(ctx, tx, quietLog, k, 0, onGroup|onKey|onFold|onSpelling|onID); err != nil {
-			return err
+			return nil, err
 		} else if led.id == 0 {
 			if err := foldSongTx(ctx, tx, model.PID(pid), k.album, tr.Album, place); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	affected := newAffectedRollups()
 	for _, album := range slices.Sorted(maps.Keys(albums)) {
 		if err := dropNamedFoldsTx(ctx, tx, album, "", affected); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return maintainRollupsTx(ctx, tx, affected, nowNS())
+	return slices.Sorted(maps.Keys(albums)), maintainRollupsTx(ctx, tx, affected, nowNS())
 }
 
 // groupUnfoldedTx has the release group of an album that lost a fold settle its artist again, which
@@ -997,7 +997,7 @@ func unfoldLockedTx(ctx context.Context, tx *sql.Tx, log logger, album int64, ke
 			return err
 		}
 	}
-	return maintainRollupsTx(ctx, tx, affected, nowNS())
+	return settleFiledTx(ctx, tx, log, affected, nowNS())
 }
 
 // refileTx files a song by its tags and the release ids its file names, whatever a lock on the

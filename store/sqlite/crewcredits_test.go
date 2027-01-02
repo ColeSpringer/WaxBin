@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -632,8 +633,11 @@ func TestOnlyWhomItemsAreByAreListedAndLookedUp(t *testing.T) {
 	spec.artist, spec.artists = "The Band feat. A Guest", nil
 	res := putTrack(t, st, lib.ID, spec)
 	setCredit(t, st, res.ItemPID, model.RoleComposer, model.SourceUser, model.LockUnchanged, "Com Poser")
-	putTrack(t, st, lib.ID, trackSpec{path: "/lib/b/1.flac", essence: "e2", content: "c2", title: "Flagged", artist: "Else", album: "Hits",
-		compilation: true, durationMS: 100})
+	for i, artist := range []string{"Else", "The Band"} {
+		n := strconv.Itoa(i + 1)
+		putTrack(t, st, lib.ID, trackSpec{path: "/lib/b/" + n + ".flac", essence: "eb" + n, content: "cb" + n, title: "Flagged " + n, artist: artist, album: "Hits",
+			compilation: true, durationMS: 100})
+	}
 	putBook(t, st, lib.ID, bookSpec{path: "/lib/books/1.m4b", essence: "b1", content: "b1", title: "Book", author: "Au Thor", narrators: []string{"Nar Rator"}})
 	check := func(when string, want ...string) {
 		t.Helper()

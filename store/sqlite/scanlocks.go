@@ -416,12 +416,20 @@ func trackFieldSilent(col string, tr model.Track, derived []string) bool {
 
 // sameAlbumTagsTx reports whether a scanned track names the album its stored columns do, by
 // the album title and the credit the album is filed under (anchorCredit), in any spelling of
-// its artists.
+// its artists. What files a track with the compilation flag and no album artist is its album's other
+// songs and no tag: it names the one it was on as such a track, its first artist's or Various Artists'.
 func sameAlbumTagsTx(ctx context.Context, tx *sql.Tx, tr, cur model.Track) (bool, error) {
-	title, artist, was := identity.TitleKey(tr.Album), identity.NameKey(anchorCredit(tr)), identity.NameKey(anchorCredit(cur))
+	title, was := identity.TitleKey(tr.Album), identity.NameKey(anchorCredit(cur))
 	if title != identity.TitleKey(cur.Album) {
 		return false, nil
 	}
+	if filedByItsFlag(tr) {
+		if filedByItsFlag(cur) || was == identity.NameKey(identity.VariousArtists) {
+			return true, nil
+		}
+		tr.OwnCompilation, tr.CompilationArtist = true, ""
+	}
+	artist := identity.NameKey(anchorCredit(tr))
 	if artist == was || title == "" {
 		return artist == was, nil
 	}

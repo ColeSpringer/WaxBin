@@ -2031,8 +2031,9 @@ func (l *Library) VerifyDerived(ctx context.Context) (*sqlite.DerivedReport, err
 	return l.store.VerifyDerived(ctx)
 }
 
-// RefreshRollups recomputes the maintained rollups, every book's denormalized total
-// duration and ISBN key, every album's year, credit and values, every track's composers
+// RefreshRollups files anew the flagged compilation tracks that are not filed as the others of
+// their albums say, which can rename or merge those, and recomputes the maintained rollups,
+// every book's denormalized total duration and ISBN key, every album's year, credit and values, every track's composers
 // and every item's year, and renumbers drifted
 // playlist positions, reporting what it rewrote: the repair for the drift VerifyDerived
 // can report.

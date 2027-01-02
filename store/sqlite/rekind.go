@@ -193,7 +193,7 @@ func (s *Store) FollowFile(ctx context.Context, filePID, anchorPID, job model.PI
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if !affected.empty() {
-			if err := maintainRollupsTx(ctx, tx, affected, nowNS()); err != nil {
+			if err := settleFiledTx(ctx, tx, s.log, affected, nowNS()); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}
@@ -442,5 +442,5 @@ func rekindItemForFileTx(ctx context.Context, tx *sql.Tx, fileID int64, kind mod
 			return 0, err
 		}
 	}
-	return itemID, maintainRollupsTx(ctx, tx, affected, now)
+	return itemID, settleFiledTx(ctx, tx, quietLog, affected, now)
 }

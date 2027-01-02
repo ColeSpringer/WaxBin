@@ -25,7 +25,8 @@ type Profile struct {
 	TagWrite  bool   // optional lock-respecting tag write-back (off by default)
 	// CompilationFolder is the album artist a compilation files under, and the one the tag
 	// write gives it: Various Artists when nil, the album artist it is tagged with when
-	// empty.
+	// empty. One artist's best-of that is flagged as one files there too, or when empty under
+	// its artist, and the tag write leaves it the album artist it has, if any.
 	CompilationFolder *string
 }
 
@@ -39,12 +40,16 @@ func (p Profile) Clone() Profile {
 	return p
 }
 
-// compilationArtist is the album artist a compilation tagged with albumArtist files under:
-// the profile's compilation folder, else its own album artist, else Various Artists, so a
-// compilation tagged with none stays together rather than scattering across its
-// performers.
-func (p Profile) compilationArtist(albumArtist string) string {
-	return cmp.Or(p.Compilations(), strings.TrimSpace(albumArtist), identity.VariousArtists)
+// compilationArtist is the album artist a compilation's track files under: the profile's
+// compilation folder, else its own album artist, else Various Artists, so a compilation
+// tagged with none stays together rather than scattering across its performers. One artist's
+// best-of has only the one (model.ItemView.OwnCompilation).
+func (p Profile) compilationArtist(it *model.ItemView) string {
+	others := identity.VariousArtists
+	if it.OwnCompilation {
+		others = it.Artist
+	}
+	return cmp.Or(p.Compilations(), strings.TrimSpace(it.AlbumArtist), others)
 }
 
 // Compilations is the album artist the profile files a compilation under, empty for its

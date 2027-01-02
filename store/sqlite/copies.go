@@ -746,7 +746,7 @@ func (s *Store) attachCopyTx(ctx context.Context, tx *sql.Tx, in model.PutScanne
 		}
 	}
 	if !affected.empty() {
-		if err := maintainRollupsTx(ctx, tx, affected, now); err != nil {
+		if err := settleFiledTx(ctx, tx, s.log, affected, now); err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 	}

@@ -48,7 +48,7 @@ func albumFollowsFileTx(ctx context.Context, tx *sql.Tx, log logger, fileID int6
 			return err
 		}
 	}
-	return maintainRollupsTx(ctx, tx, m.affected, nowNS())
+	return settleFiledTx(ctx, tx, log, m.affected, nowNS())
 }
 
 // albumMove is a file's move from oldPath to newPath in the library at root, between the two
@@ -189,6 +189,7 @@ func (m *albumMove) takeKeyTx(ctx context.Context, tx *sql.Tx, log logger, al *r
 	if _, err := tx.ExecContext(ctx, "UPDATE album SET match_key = ? WHERE id = ?", key, al.id); err != nil {
 		return err
 	}
+	m.affected.rekeyed(al.id, al.key)
 	return dropFoldTx(ctx, tx, model.MergeAlbum, key)
 }
 
@@ -462,6 +463,7 @@ func titleFollowsFilesTx(ctx context.Context, tx *sql.Tx, log logger, albumID in
 		key, tr.Album, model.SortKey(tr.Album), joinedKey(tr.Album), albumID); err != nil {
 		return err
 	}
+	affected.rekeyed(albumID, al.key)
 	if err := dropFoldTx(ctx, tx, model.MergeAlbum, key); err != nil {
 		return err
 	}

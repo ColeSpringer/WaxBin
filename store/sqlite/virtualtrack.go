@@ -447,7 +447,7 @@ func (s *Store) PutScannedVirtualTracks(ctx context.Context, in model.PutScanned
 		}
 
 		if !affected.empty() {
-			if err := maintainRollupsTx(ctx, tx, affected, now); err != nil {
+			if err := settleFiledTx(ctx, tx, s.log, affected, now); err != nil {
 				return waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
 		}

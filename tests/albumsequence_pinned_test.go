@@ -565,3 +565,18 @@ func TestAlbumSequenceLastSongBackFromTheTrash(t *testing.T) {
 		{Kind: "detach", Songs: []string{"f0-0"}},
 	})
 }
+
+// TestAlbumSequenceOrganizedBesideACompilation: a song of a compilation is organized into its artist's folder, where a
+// song of that artist's best-of of the same title lies already.
+func TestAlbumSequenceOrganizedBesideACompilation(t *testing.T) {
+	t.Parallel()
+	runSequence(t, "by-artist", false, []seqFile{
+		{Folder: "f0", Title: "f0-0", Artists: []string{"The X"}, Album: "Two", Compilation: true},
+		{Folder: "f0", Title: "f0-1", Artists: []string{"Beta"}, Album: "Two", Compilation: true},
+		{Folder: "f2", Title: "f2-0", Artists: []string{"Beta"}, Album: "Two", Compilation: true},
+		{Folder: "f2", Title: "f2-1", Artists: []string{"Beta"}, Album: "Two", Compilation: true},
+	}, []seqStep{
+		{Kind: "organize", Songs: []string{"f2-1"}},
+		{Kind: "organize", Songs: []string{"f0-1"}},
+	})
+}
