@@ -42,9 +42,12 @@ func (emptyStore) AssignedPart(context.Context, []byte, string, string) (*model.
 }
 func (emptyStore) ItemToRestore(context.Context, model.KnownAudio) (model.PID, error) { return "", nil }
 func (emptyStore) RecordImport(context.Context, model.ImportPending) error            { return nil }
-func (emptyStore) ImportLanded(context.Context, model.PID) error                      { return nil }
-func (emptyStore) DropPending(context.Context, model.PID) error                       { return nil }
-func (emptyStore) RecordPending(context.Context, model.FilePending) error             { return nil }
+func (emptyStore) ImportLanded(context.Context, model.PID, model.PID, string) error   { return nil }
+func (emptyStore) ImportedFiles(context.Context, model.PID) ([]model.ImportedFile, error) {
+	return nil, nil
+}
+func (emptyStore) DropPending(context.Context, model.PID) error           { return nil }
+func (emptyStore) RecordPending(context.Context, model.FilePending) error { return nil }
 func (emptyStore) DetachFile(context.Context, model.PID, model.ArchiveReason, model.PID) (*model.DetachResult, error) {
 	return &model.DetachResult{}, nil
 }
@@ -66,6 +69,9 @@ func (emptyStore) KeptArt(_ context.Context, img *model.ArtImage, _ bool) (*mode
 }
 func (emptyStore) FileByPID(context.Context, model.PID) (*model.File, error) {
 	return nil, waxerr.New(waxerr.CodeNotFound, "test", "no file")
+}
+func (emptyStore) ItemByPID(context.Context, model.PID) (*model.ItemView, error) {
+	return nil, waxerr.New(waxerr.CodeNotFound, "test", "no item")
 }
 
 func stage(t *testing.T, path string, spec testaudio.MP3Spec) {

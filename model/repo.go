@@ -471,7 +471,9 @@ type ScopedFile struct {
 	FilePID PID
 	Size    int64
 	MTimeNS int64
-	Aux     []AuxObservation
+	// Reread says the catalog owes the file a full read whatever its size and mtime say.
+	Reread bool
+	Aux    []AuxObservation
 	// ItemPID and Kind are the item the file backs and its kind, empty for a file backing
 	// none, and KindLocked whether a kind lock pins it: an audiobook library's rule and the
 	// folder rule are checked against them without reading the file.

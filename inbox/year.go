@@ -26,7 +26,8 @@ import (
 // (partNamesakes). A track that joins an album the catalog holds (Store.AlbumsLed) is laid out as
 // the files beside it are, by that album's title and year, and where a host gave it names (Place)
 // by its album artist and compilation flag too, in the folder the album's songs lie in: once
-// the host has written the names, they and the folder are what puts the song on the album.
+// the host has written the names, they and the folder are what puts the song on the album. One with
+// no song has no files to lie beside, and leaves the track to its own names and its host's.
 func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged, spelling map[string]string) error {
 	var tracks []*staged
 	for _, f := range files {
@@ -116,6 +117,9 @@ func (s *Service) alignAlbums(ctx context.Context, req Request, files []*staged,
 		}
 		f.AlbumPID, f.AlbumTitle, f.AlbumArtist, f.AlbumYear, f.AlbumCompilation = al.PID, al.Title, al.AlbumArtist, al.Year, al.Compilation
 		f.AlbumArtists = al.AlbumArtists
+		if al.Empty {
+			continue
+		}
 		v := *views[f]
 		v.Album, v.Year = al.Title, al.Year
 		// A host writes the album artist the plan gives it. Without one the file keeps its own, which

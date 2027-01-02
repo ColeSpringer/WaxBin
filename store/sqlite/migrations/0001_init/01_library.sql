@@ -47,6 +47,10 @@ CREATE TABLE file (
   kind         TEXT    NOT NULL,         -- audio|image|lyrics|transcript|cue|chapters|peaks|nfo|foreign
   size         INTEGER NOT NULL,
   mtime_ns     INTEGER NOT NULL,
+  -- 1 while the catalog owes the file a full read whatever its size and mtime say: it took
+  -- another file's place on its item, waits to be read after its item's primary, or may state
+  -- another cover since a mark on the picture in its tags. The next read clears it.
+  reread       INTEGER NOT NULL DEFAULT 0,
   content_hash TEXT    NOT NULL,
   essence_hash TEXT,
   analyzed_essence TEXT,
@@ -110,6 +114,13 @@ CREATE TABLE file (
   bit_depth    INTEGER,
   scan_state   TEXT    NOT NULL,
   first_seen   INTEGER NOT NULL,
+  -- When the import that brought the file in began (import_batch.started_at), 0 for none. A
+  -- take-back forgets what an item was given since this, and not since first_seen: an import can
+  -- take over the row of a gone file, first seen years ago. The files of one import share it, so
+  -- that one deleted before the rest is taken back leaves nothing of it behind. A file taken back
+  -- hands its time on to the files its item keeps where theirs is later, to one no import brought
+  -- as well.
+  imported_at  INTEGER NOT NULL DEFAULT 0,
   last_seen    INTEGER NOT NULL
 );
 CREATE INDEX file_library ON file(library_id);

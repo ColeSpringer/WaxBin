@@ -27,6 +27,322 @@ func takeBackOne(t *testing.T, ctx context.Context, lib *waxbin.Library, f inbox
 	return rep.Files[0]
 }
 
+// takeBackAll asks for imported files back in the order given, each at its staged path, in one call.
+func takeBackAll(t *testing.T, ctx context.Context, lib *waxbin.Library, files ...inbox.FileOutcome) *inbox.TakeBackReport {
+	t.Helper()
+	var ask []inbox.TakeBackFile
+	for _, f := range files {
+		ask = append(ask, inbox.TakeBackFile{FilePID: f.FilePID, Dst: f.Src, Essence: f.EssenceHash})
+	}
+	rep, err := lib.TakeBack(ctx, ask)
+	if err != nil {
+		t.Fatalf("TakeBack: %v", err)
+	}
+	for _, f := range rep.Files {
+		if f.Code != "" {
+			t.Errorf("%s was not taken back: %s (%s)", f.Src, f.Code, f.Reason)
+		}
+	}
+	return rep
+}
+
+// importParts imports a book handed over in n parts, from url, and returns what each did.
+func importParts(t *testing.T, ctx context.Context, lib *waxbin.Library, n int, url string) []inbox.FileOutcome {
+	t.Helper()
+	var files []waxbin.AcquiredFile
+	for i := 1; i <= n; i++ {
+		f := stageSpec(t, "part.mp3", titled("Chapter", byte(60+i)))
+		f.Part = i
+		files = append(files, f)
+	}
+	res, err := lib.ImportAcquiredUnit(ctx, files, model.KindBook, waxbin.AcquiredMeta{SourceType: model.SourceYouTube, SourceURL: url,
+		Book: &waxbin.AcquiredBook{Title: "Dune", Author: "Frank Herbert", Parts: n}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := lib.ApplyImport(ctx, res.Plan)
+	if err != nil || rep.Imported != n {
+		t.Fatalf("import = %+v (err %v), want %d parts in", rep, err, n)
+	}
+	return rep.Files
+}
+
+// importFrom imports a song acquired from url and returns what that did.
+func importFrom(t *testing.T, ctx context.Context, lib *waxbin.Library, spec testaudio.MP3Spec, url string, dup model.DupPolicy) inbox.FileOutcome {
+	t.Helper()
+	res, err := lib.ImportAcquired(ctx, stageSpec(t, "v.mp3", spec), model.KindTrack, waxbin.AcquiredMeta{SourceType: model.SourceYouTube, SourceURL: url, DupPolicy: dup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := lib.ApplyImport(ctx, res.Plan)
+	if err != nil || rep.Imported != 1 {
+		t.Fatalf("import = %+v (err %v), want one file in", rep, err)
+	}
+	return rep.Files[0]
+}
+
+// commentOn edits an item and locks the edit, as an approval or a listener does.
+func commentOn(t *testing.T, ctx context.Context, lib *waxbin.Library, item model.PID, field, value string) {
+	t.Helper()
+	if err := lib.EditField(ctx, item, field, value, waxbin.EditOptions{Lock: model.LockOn}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// givenTo lists what an item holds that somebody gave it: the fields edited, looked up or locked,
+// where it was acquired from, and its lyrics.
+func givenTo(t *testing.T, ctx context.Context, lib *waxbin.Library, item model.PID) []string {
+	t.Helper()
+	prov, err := lib.Provenance(ctx, item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, p := range prov {
+		out = append(out, p.Field)
+	}
+	if a, err := lib.Acquisition(ctx, item); err == nil {
+		out = append(out, "from "+a.SourceURL)
+	} else if !waxerr.Is(err, waxerr.CodeNotFound) {
+		t.Fatal(err)
+	}
+	if ly, err := lib.Lyrics(ctx, item); err == nil && ly.HasContent() {
+		out = append(out, "lyrics")
+	}
+	return out
+}
+
+// TestFilesOfOneItemAreTakenBackInAnyOrder: the first part of a book goes and the second becomes its
+// primary, and the better of a song's two encodings, or the first of its two copies, goes and the
+// other takes its place. Asked for in the same call, those go as well, and nothing of the import is
+// left in the library, nor on the item what it was given before the last of its files came in. The
+// other way round comes to the same.
+func TestFilesOfOneItemAreTakenBackInAnyOrder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	id := []testaudio.TXXXFrame{{Desc: "MUSICBRAINZ_TRACKID", Value: "11111111-1111-4111-8111-111111111111"}}
+	for name, imported := range map[string]func(t *testing.T, lib *waxbin.Library) []inbox.FileOutcome{
+		"parts": func(t *testing.T, lib *waxbin.Library) []inbox.FileOutcome {
+			return importParts(t, ctx, lib, 3, "https://example.test/book")
+		},
+		"encodings": func(t *testing.T, lib *waxbin.Library) []inbox.FileOutcome {
+			better := importFrom(t, ctx, lib, testaudio.MP3Spec{Title: "Song", Artist: "A", Album: "R", TXXX: id, Audio: testaudio.FramesAt(320, 60, 1)}, "https://example.test/a", "")
+			commentOn(t, ctx, lib, better.ItemPID, "comment", "approved")
+			other := importFrom(t, ctx, lib, testaudio.MP3Spec{Title: "Song", Artist: "A", Album: "S", TXXX: id, Audio: testaudio.FramesAt(128, 60, 2)}, "https://example.test/b", "")
+			return []inbox.FileOutcome{better, other}
+		},
+		"copies": func(t *testing.T, lib *waxbin.Library) []inbox.FileOutcome {
+			first := importFrom(t, ctx, lib, testaudio.MP3Spec{Title: "Song", Artist: "A", Album: "R", Audio: testaudio.AudioWithSeed(1)}, "https://example.test/a", "")
+			commentOn(t, ctx, lib, first.ItemPID, "comment", "approved")
+			second := importFrom(t, ctx, lib, testaudio.MP3Spec{Title: "Song", Artist: "A", Album: "S", Audio: testaudio.AudioWithSeed(1)}, "https://example.test/b", model.DupAllow)
+			return []inbox.FileOutcome{first, second}
+		},
+	} {
+		for _, order := range []string{"first first", "last first"} {
+			t.Run(name+" "+order, func(t *testing.T) {
+				t.Parallel()
+				root := t.TempDir()
+				lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+				files := imported(t, lib)
+				for _, f := range files[1:] {
+					if f.ItemPID != files[0].ItemPID {
+						t.Fatalf("imported as %+v, want the files of one item", files)
+					}
+				}
+				if order == "last first" {
+					slices.Reverse(files)
+				}
+				rep := takeBackAll(t, ctx, lib, files...)
+				if rep.Taken != len(files) || !rep.Files[len(files)-1].Archived {
+					t.Errorf("taken back = %+v, want all %d and the item archived by the last", rep.Files, len(files))
+				}
+				if s, r := stateOf(t, ctx, lib, files[0].ItemPID), reasonOf(t, ctx, lib, files[0].ItemPID); s != model.StateArchived || r != model.ArchiveTakenBack {
+					t.Errorf("item = %s (%s), want it archived as taken back", s, r)
+				}
+				for _, f := range files {
+					if !fileExists(f.Src) {
+						t.Errorf("%s is not where it was staged", f.Src)
+					}
+				}
+				if left, err := os.ReadDir(root); err != nil || len(left) != 0 {
+					t.Errorf("left in the library: %v (err %v), want its root alone", left, err)
+				}
+				if left := givenTo(t, ctx, lib, files[0].ItemPID); len(left) != 0 {
+					t.Errorf("left on the item: %q, want nothing of the import", left)
+				}
+				verifyClean(t, ctx, lib)
+			})
+		}
+	}
+}
+
+// TestATakeBackForgetsAnImportOneOfItsFilesHasLeft: the first part of a download turns out to be bad and
+// is deleted, for good or to the trash, and then the rest is taken back. What the import gave the
+// book when that part came in goes too, so the download approved again has the origin it is approved
+// with. A part put back from the trash before that is one of the import's like the others.
+func TestATakeBackForgetsAnImportOneOfItsFilesHasLeft(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, mode := range map[string]model.DeleteMode{"deleted": model.DeletePermanent, "trashed": model.DeleteTrash, "restored": model.DeleteTrash} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+			parts := importParts(t, ctx, lib, 3, "https://example.test/wrong")
+			book := parts[0].ItemPID
+			plan, err := lib.PlanDeleteFiles(ctx, []model.PID{parts[0].FilePID}, mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := lib.ApplyDelete(ctx, plan); err != nil {
+				t.Fatal(err)
+			}
+			back := parts[1:]
+			if name == "restored" {
+				restoreTrashed(t, ctx, lib)
+				files, err := lib.ItemFiles(ctx, book)
+				if err != nil || len(files) != 3 {
+					t.Fatalf("parts = %+v (err %v), want three again", files, err)
+				}
+				i := slices.IndexFunc(files, func(f model.ItemFileRef) bool { return f.DisplayPath == parts[0].Path })
+				parts[0].FilePID = files[i].FilePID
+				back = append(back, parts[0])
+			}
+			takeBackAll(t, ctx, lib, back...)
+			if left := givenTo(t, ctx, lib, book); len(left) != 0 {
+				t.Errorf("left on the book: %q, want nothing of the import", left)
+			}
+			again := importParts(t, ctx, lib, 3, "https://example.test/right")
+			if a, err := lib.Acquisition(ctx, again[0].ItemPID); err != nil || again[0].ItemPID != book || a.SourceURL != "https://example.test/right" {
+				t.Errorf("approved again: origin %+v of %s (err %v), want the new one on %s", a, again[0].ItemPID, err, book)
+			}
+			verifyClean(t, ctx, lib)
+		})
+	}
+}
+
+// restoreTrashed puts back the one file in the trash.
+func restoreTrashed(t *testing.T, ctx context.Context, lib *waxbin.Library) {
+	t.Helper()
+	entries, err := lib.Trash(ctx, false, 0)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("trash = %+v (err %v), want one entry", entries, err)
+	}
+	if err := lib.RestoreTrash(ctx, entries[0].PID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestASongBackFromTheTrashIsStillItsImports: a download approved wrongly is deleted by mistake, put
+// back by a restore or dragged out of the trash folder by hand, and then taken back. It came in with
+// its import whatever became of it since, so the song forgets the approval.
+func TestASongBackFromTheTrashIsStillItsImports(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, by := range []string{"a restore", "hand"} {
+		t.Run(by, func(t *testing.T) {
+			t.Parallel()
+			lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+			f := importFrom(t, ctx, lib, testaudio.MP3Spec{Title: "Song", Artist: "A", Album: "R", Audio: testaudio.AudioWithSeed(1)}, "https://example.test/a", "")
+			commentOn(t, ctx, lib, f.ItemPID, "album", "Wrong Album")
+			trashOne(t, ctx, lib, f.ItemPID, model.DeleteTrash)
+			if by == "hand" {
+				entries, err := lib.Trash(ctx, false, 0)
+				if err != nil || len(entries) != 1 {
+					t.Fatalf("trash = %+v (err %v), want the song", entries, err)
+				}
+				writeFile(t, filepath.Join(filepath.Dir(f.Path), ".keep"), nil)
+				if err := os.Rename(string(entries[0].TrashPath), f.Path); err != nil {
+					t.Fatal(err)
+				}
+				scanLib(t, ctx, lib)
+			} else {
+				restoreTrashed(t, ctx, lib)
+			}
+			f.FilePID = fileAt(t, lib, f.Path)
+			if got := takeBackOne(t, ctx, lib, f); got.Code != "" || !got.Archived {
+				t.Fatalf("taken back = %+v", got)
+			}
+			if left := givenTo(t, ctx, lib, f.ItemPID); len(left) != 0 {
+				t.Errorf("left on the song: %q, want nothing of the import", left)
+			}
+			verifyClean(t, ctx, lib)
+		})
+	}
+}
+
+// TestATakeBackForgetsOnlyWhatCameWithTheImport: a song somebody edited years ago loses its file,
+// and a download of the same audio takes its place, under a new name or the very one. Approved and
+// taken back, it loses what the approval gave it and keeps the old edit.
+func TestATakeBackForgetsOnlyWhatCameWithTheImport(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, at := range map[string]string{"at a new path": filepath.Join("Old Rips", "song.mp3"), "at the very path": filepath.Join("A", "R", "Song.mp3")} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), root)
+			// A scan that finds nothing at all under a root marks nothing missing.
+			writeFile(t, filepath.Join(root, "B", "other.mp3"), testaudio.BuildMP3WithAudio("Other", "B", "Q", 1, testaudio.AudioWithSeed(2)))
+			spec := testaudio.MP3Spec{Title: "Song", Artist: "A", Album: "R", Audio: testaudio.AudioWithSeed(1)}
+			writeFile(t, filepath.Join(root, at), testaudio.BuildMP3FromSpec(spec))
+			scanLib(t, ctx, lib)
+			song := itemPIDByTitle(t, ctx, lib, "Song")
+			commentOn(t, ctx, lib, song, "comment", "mine")
+			if err := os.Remove(filepath.Join(root, at)); err != nil {
+				t.Fatal(err)
+			}
+			scanLib(t, ctx, lib)
+			if s := stateOf(t, ctx, lib, song); s != model.StateMissing {
+				t.Fatalf("the song without its file is %s, want it missing", s)
+			}
+			f := importFrom(t, ctx, lib, spec, "https://example.test/a", "")
+			if f.ItemPID != song || f.Path != filepath.Join(root, "A", "R", "Song.mp3") {
+				t.Fatalf("imported as %+v, want %s brought back", f, song)
+			}
+			commentOn(t, ctx, lib, song, "album", "Wrong Album")
+			if got := takeBackOne(t, ctx, lib, f); got.Code != "" || !got.Archived {
+				t.Fatalf("taken back = %+v", got)
+			}
+			if left := givenTo(t, ctx, lib, song); !slices.Equal(left, []string{"comment"}) {
+				t.Errorf("left on the song: %q, want the old edit alone", left)
+			}
+			verifyClean(t, ctx, lib)
+		})
+	}
+}
+
+// TestATakeBackLeavesWhatADeletedFileHad: a download is taken back, and the song comes in again as a
+// better one that somebody keeps, edits and deletes in the end. That file imported once more and
+// taken back leaves the song as the delete did, with its edit and its origin: what the first
+// download's import says of time is over with it.
+func TestATakeBackLeavesWhatADeletedFileHad(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib := openManaged(t, ctx, filepath.Join(t.TempDir(), "catalog.db"), t.TempDir())
+	id := []testaudio.TXXXFrame{{Desc: "MUSICBRAINZ_TRACKID", Value: "11111111-1111-4111-8111-111111111111"}}
+	poor := testaudio.MP3Spec{Title: "Song", Artist: "A", Album: "R", TXXX: id, Audio: testaudio.FramesAt(128, 60, 1)}
+	good := testaudio.MP3Spec{Title: "Song", Artist: "A", Album: "R", TXXX: id, Audio: testaudio.FramesAt(320, 60, 2)}
+	first := importFrom(t, ctx, lib, poor, "https://example.test/poor", "")
+	if got := takeBackOne(t, ctx, lib, first); got.Code != "" {
+		t.Fatalf("taken back = %+v", got)
+	}
+	kept := importFrom(t, ctx, lib, good, "https://example.test/good", "")
+	if kept.ItemPID != first.ItemPID {
+		t.Fatalf("the better one is item %s, want %s", kept.ItemPID, first.ItemPID)
+	}
+	commentOn(t, ctx, lib, kept.ItemPID, "comment", "mine")
+	trashOne(t, ctx, lib, kept.ItemPID, model.DeletePermanent)
+	again := importFrom(t, ctx, lib, good, "https://example.test/again", "")
+	commentOn(t, ctx, lib, again.ItemPID, "album", "Wrong Album")
+	if got := takeBackOne(t, ctx, lib, again); got.Code != "" || again.ItemPID != first.ItemPID {
+		t.Fatalf("taken back = %+v of item %s", got, again.ItemPID)
+	}
+	if left := givenTo(t, ctx, lib, first.ItemPID); !slices.Equal(left, []string{"comment", "from https://example.test/good"}) {
+		t.Errorf("left on the song: %q, want what it had when it was deleted", left)
+	}
+	verifyClean(t, ctx, lib)
+}
+
 // TestADownloadApprovedToTheWrongReleaseIsTakenBack: an approval undone puts the download back in
 // the queue as it was, its lyrics with it, and the folder it had to itself is gone from the
 // library. The song reads as a deleted one does, and approved again, to another release and

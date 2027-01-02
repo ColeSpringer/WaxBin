@@ -451,16 +451,22 @@ func fileByPathDB(ctx context.Context, q queryer, path []byte) (*model.File, err
 	return f, err
 }
 
+// insertFileRow adds the row of a file the catalog has none for. A file put back from the trash, by a
+// restore or by hand, came in with the import that had brought it (file.imported_at).
 func insertFileRow(ctx context.Context, tx *sql.Tx, libraryID int64, pid model.PID, f model.File, ids artistIDLists, now int64) (int64, error) {
 	r, err := tx.ExecContext(ctx, `INSERT INTO file
 		(pid, library_id, path, display_path, rel_path, kind, size, mtime_ns,
 		 content_hash, essence_hash, container, codec, duration_ms, bitrate,
-		 sample_rate, channels, bit_depth, scan_state, artist_mbids, album_artist_mbids, first_seen, last_seen, staged_name, release_date)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 sample_rate, channels, bit_depth, scan_state, artist_mbids, album_artist_mbids, first_seen, last_seen, staged_name, release_date,
+		 imported_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
+			COALESCE((SELECT t.imported_at FROM trash t WHERE t.essence_hash = ? AND t.restored_at IS NULL
+				ORDER BY t.orig_path = ? DESC, t.trashed_at DESC LIMIT 1), 0))`,
 		string(pid), libraryID, f.Path, f.DisplayPath, f.RelPath, string(f.Kind), f.Size, f.MTimeNS,
 		f.ContentHash, nullStr(f.EssenceHash), nullStr(f.Container), nullStr(f.Codec),
 		nullInt64(f.DurationMS), nullInt(f.Bitrate), nullInt(f.SampleRate), nullInt(f.Channels),
-		nullInt(f.BitDepth), scanStateOr(f.ScanState), ids.artist, ids.albumArtist, now, now, f.StagedName, f.ReleaseDate)
+		nullInt(f.BitDepth), scanStateOr(f.ScanState), ids.artist, ids.albumArtist, now, now, f.StagedName, f.ReleaseDate,
+		nullStr(f.EssenceHash), f.Path)
 	if err != nil {
 		return 0, err
 	}
@@ -475,10 +481,10 @@ func insertFileRow(ctx context.Context, tx *sql.Tx, libraryID int64, pid model.P
 	return id, valuesBackTx(ctx, tx, id, f.EssenceHash)
 }
 
-// updateFileRow refreshes a file's mutable columns (including path, so it serves
-// both the rescan/retag and the essence re-link paths). library_id is left
-// unchanged. changed says the read found other bytes than the row's, which ends what the
-// catalog remembers of the tags it wrote.
+// updateFileRow refreshes a file's mutable columns from a read of it (including path, so it
+// serves both the rescan/retag and the essence re-link paths), which pays a read the file
+// was owed. library_id is left unchanged. changed says the read found other bytes than the
+// row's, which ends what the catalog remembers of the tags it wrote.
 func updateFileRow(ctx context.Context, tx *sql.Tx, id int64, f model.File, ids artistIDLists, changed bool, now int64) error {
 	if changed {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM file_credit_taken WHERE file_id = ?", id); err != nil {
@@ -486,7 +492,7 @@ func updateFileRow(ctx context.Context, tx *sql.Tx, id int64, f model.File, ids 
 		}
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE file SET
-		path=?, display_path=?, rel_path=?, kind=?, size=?, mtime_ns=?,
+		path=?, display_path=?, rel_path=?, kind=?, size=?, mtime_ns=?, reread=0,
 		content_hash=?, essence_hash=?, container=?, codec=?, duration_ms=?,
 		bitrate=?, sample_rate=?, channels=?, bit_depth=?, scan_state=?,
 		artist_mbids=?, album_artist_mbids=?, last_seen=?, staged_name=?, release_date=?,

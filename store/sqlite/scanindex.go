@@ -32,8 +32,8 @@ func (s *Store) LoadScopedFileIndex(ctx context.Context, libraryID int64, scopeP
 		var fpid, ipid, kind string
 		var path []byte
 		var size, mtime int64
-		var locked, coverUnknown bool
-		if err := rows.Scan(&id, &fpid, &path, &size, &mtime, &ipid, &kind, &locked, &coverUnknown); err != nil {
+		var reread, locked, coverUnknown bool
+		if err := rows.Scan(&id, &fpid, &path, &size, &mtime, &reread, &ipid, &kind, &locked, &coverUnknown); err != nil {
 			rows.Close()
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -43,7 +43,7 @@ func (s *Store) LoadScopedFileIndex(ctx context.Context, libraryID int64, scopeP
 		if _, ok := byID[id]; ok {
 			continue
 		}
-		byID[id] = &model.ScopedFile{FilePID: model.PID(fpid), Size: size, MTimeNS: mtime,
+		byID[id] = &model.ScopedFile{FilePID: model.PID(fpid), Size: size, MTimeNS: mtime, Reread: reread,
 			ItemPID: model.PID(ipid), Kind: model.Kind(kind), KindLocked: locked, CoverUnknown: coverUnknown}
 		pathByID[id] = string(path)
 	}
@@ -109,7 +109,7 @@ func scopedFileIndexQueries(libraryID int64, lo, hi []byte) (files string, fargs
 	// archived is left out so it is not fast-pathed: a restored file with the same size and
 	// mtime must take the full path to flip its item back to present. Such a file, if still
 	// gone, is simply not reconciled again (it is already missing).
-	files, fargs = scope(`SELECT f.id, f.pid, f.path, f.size, f.mtime_ns, COALESCE(pi.pid, ''), COALESCE(pi.kind, ''),
+	files, fargs = scope(`SELECT f.id, f.pid, f.path, f.size, f.mtime_ns, f.reread, COALESCE(pi.pid, ''), COALESCE(pi.kind, ''),
 			EXISTS(SELECT 1 FROM field_provenance fp WHERE fp.item_id = pi.id AND fp.field = 'kind' AND fp.locked = 1),
 			f.front_hash IS NULL
 		FROM file f
@@ -528,7 +528,8 @@ func allFilesInSet(ctx context.Context, tx *sql.Tx, itemID int64, missing map[in
 // mismatch means a concurrent scan/move already touched the file, so the update is
 // skipped and left for the next scan to reconcile, but for what the write did to the
 // lists beside the file's credits (in.Credits). essence_hash is left untouched: a
-// tag edit does not alter audio essence, so item identity is preserved.
+// tag edit does not alter audio essence, so item identity is preserved. So is a read the
+// file is owed, which a write is not.
 func (s *Store) UpdateFileStateIfUnchanged(ctx context.Context, in model.FileStateUpdate) (bool, error) {
 	const op = "store.UpdateFileStateIfUnchanged"
 	var updated bool

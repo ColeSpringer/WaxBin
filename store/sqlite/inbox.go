@@ -11,7 +11,9 @@ import (
 	"github.com/colespringer/waxbin/waxerr"
 )
 
-// CreateImportBatch inserts a running import batch, assigning its id and pid.
+// CreateImportBatch inserts a running import batch, assigning its id and pid, and its start where
+// it has none: the store's clock is the one that orders it against what items were given before
+// the import and since (ImportLanded).
 func (s *Store) CreateImportBatch(ctx context.Context, b *model.ImportBatch) error {
 	const op = "store.CreateImportBatch"
 	b.PID = model.NewPID()
@@ -19,6 +21,9 @@ func (s *Store) CreateImportBatch(ctx context.Context, b *model.ImportBatch) err
 		b.State = model.ImportRunning
 	}
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
+		if b.StartedAt == 0 {
+			b.StartedAt = nowNS()
+		}
 		r, err := tx.ExecContext(ctx, `INSERT INTO import_batch
 			(pid, source, library_id, state, imported, duplicates, quarantined, errored, bytes, started_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?)`,
@@ -37,7 +42,7 @@ func (s *Store) CreateImportBatch(ctx context.Context, b *model.ImportBatch) err
 }
 
 // UpdateImportBatch persists a batch's tallies and state. Its end takes the records of its files
-// (RecordImport) with it.
+// (RecordImport) with it, but for those a crashed batch cataloged (ImportedFiles).
 func (s *Store) UpdateImportBatch(ctx context.Context, b *model.ImportBatch) error {
 	const op = "store.UpdateImportBatch"
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
@@ -47,7 +52,7 @@ func (s *Store) UpdateImportBatch(ctx context.Context, b *model.ImportBatch) err
 			string(b.State), b.Imported, b.Duplicates, b.Quarantined, b.Errored, b.Bytes,
 			nullInt64(b.FinishedAt), b.ID)
 		if err == nil && b.State != model.ImportRunning {
-			_, err = tx.ExecContext(ctx, "DELETE FROM file_pending WHERE batch_id = ?", b.ID)
+			_, err = tx.ExecContext(ctx, "DELETE FROM file_pending WHERE batch_id = ? AND NOT (? AND done = 1)", b.ID, b.State == model.ImportCrashed)
 		}
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	})
@@ -56,7 +61,7 @@ func (s *Store) UpdateImportBatch(ctx context.Context, b *model.ImportBatch) err
 // fileOccupantsQ reads the files a where clause picks, each with its library's root and the
 // item it backs, one row per edge in openingEdgeOrder; fileOccupants keeps a file's first.
 const fileOccupantsQ = `SELECT f.id, f.path, f.display_path, f.pid, f.library_id, COALESCE(f.essence_hash, ''),
-		COALESCE(pi.pid, ''), COALESCE(pi.kind, ''), COALESCE(pi.state, ''), l.root
+		f.first_seen, f.imported_at, COALESCE(pi.pid, ''), COALESCE(pi.kind, ''), COALESCE(pi.state, ''), l.root
 	FROM file f
 	JOIN library l ON l.id = f.library_id
 	LEFT JOIN item_file itf ON itf.file_id = f.id
@@ -98,7 +103,7 @@ func (s *Store) fileOccupants(ctx context.Context, op, q string, arg any) ([]mod
 		var o model.FileOccupant
 		var kind, state string
 		var root []byte
-		if err := rows.Scan(&id, &o.Path, &o.DisplayPath, &o.FilePID, &o.LibraryID, &o.Essence, &o.ItemPID, &kind, &state, &root); err != nil {
+		if err := rows.Scan(&id, &o.Path, &o.DisplayPath, &o.FilePID, &o.LibraryID, &o.Essence, &o.FirstSeen, &o.ImportedAt, &o.ItemPID, &kind, &state, &root); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
 		if id == last {
@@ -122,7 +127,7 @@ func (s *Store) ImportBatches(ctx context.Context, limit int) ([]*model.ImportBa
 	const op = "store.ImportBatches"
 	q := `SELECT id, pid, source, COALESCE(library_id,0), state,
 		imported, duplicates, quarantined, errored, bytes, started_at, COALESCE(finished_at,0)
-		FROM import_batch ORDER BY started_at DESC`
+		FROM import_batch ORDER BY started_at DESC, id DESC`
 	var args []any
 	if limit > 0 {
 		q += " LIMIT ?"

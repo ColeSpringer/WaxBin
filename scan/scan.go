@@ -269,8 +269,8 @@ type Result struct {
 	// or rename).
 	Relinked int `json:",omitempty"`
 	// Reread is cataloged audio files the scan read in full rather than fast-pathing:
-	// every one under Force, else those whose size or mtime moved or whose sidecar
-	// changed.
+	// every one under Force, else those whose size or mtime moved, whose sidecar changed
+	// or that were owed a read, as a copy given its item is until it gets one.
 	Reread  int `json:",omitempty"`
 	Missing int `json:",omitempty"` // items reconciled to 'missing' (backing files gone from disk, or under a folder the walk passes over)
 	// Promoted is files re-read as the scan ends: alternates given the place of a primary
@@ -839,8 +839,8 @@ func (s *Scanner) rereadPromoted(ctx context.Context, sc *scanCtx, res *Result) 
 // RereadPromoted re-reads files a write promoted in place of one their item lost, so each
 // item follows the tags of the file that now owns it, and returns how many distinct files
 // it was given. Each is read under its own library's root. A file no longer on disk is
-// skipped (a later action took it too), and a failure is logged; the promotion cleared
-// each file's stamp, so the next scan reads it in full either way.
+// skipped (a later action took it too), and a failure is logged; a promoted file owes its
+// read until it gets one, so the next scan reads it in full either way.
 func (s *Scanner) RereadPromoted(ctx context.Context, promoted []model.PromotedFile) int {
 	return s.reread(ctx, promoted, true, nil, nil, "")
 }
@@ -1002,9 +1002,9 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 		return waxerr.Wrap(waxerr.CodeIO, "scan.file", err)
 	}
 
-	// Fast-path: an unchanged file (size+mtime match a preloaded entry) skips all
-	// hashing, tag parsing, and the full upsert. Whether or not it matches, a known
-	// file is removed from the index so it is never treated as a missing deletion.
+	// Fast-path: an unchanged file (size+mtime match a preloaded entry) that is owed no
+	// read skips all hashing, tag parsing, and the full upsert. Whether or not it matches,
+	// a known file is removed from the index so it is never treated as a missing deletion.
 	//
 	// Trust model / blind spot: size+mtime (git's default heuristic) misses a
 	// same-size, mtime-preserving change (rsync --times, cp -p, an in-place external
@@ -1015,7 +1015,7 @@ func (s *Scanner) scanAudioFile(ctx context.Context, lib *model.Library, root, p
 	if sc.index != nil {
 		if known, ok := sc.index[path]; ok {
 			delete(sc.index, path)
-			if !sc.force && known.Size == info.Size() && known.MTimeNS == info.ModTime().UnixNano() && !kindOwed(lib, known) {
+			if !sc.force && !known.Reread && known.Size == info.Size() && known.MTimeNS == info.ModTime().UnixNano() && !kindOwed(lib, known) {
 				// Size+mtime match. A sidecar change (a .lrc or .cue edited or gone, a
 				// directory cover changed) still needs the full path, which
 				// reconcileFastPathSidecars reports.

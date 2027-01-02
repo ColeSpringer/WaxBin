@@ -16,12 +16,14 @@ import (
 // removed from the catalog.
 type detachedFile struct {
 	id        int64
-	since     int64 // when the catalog first saw the file
+	since     int64 // when the file came in (cameInExpr)
 	libraryID sql.NullInt64
-	path      []byte
-	display   string
-	size      int64
-	essence   sql.NullString
+	// importedAt is file.imported_at.
+	importedAt int64
+	path       []byte
+	display    string
+	size       int64
+	essence    sql.NullString
 	// itemPID is the item the journal reports for the file (journalItemTx), for reporting
 	// and for the delta a later purge emits. itemKind is that item's kind, which the pid
 	// may not keep (a book carved into a rip hands its pid to a track), so a file put back
@@ -55,10 +57,10 @@ func (s *Store) TrashFile(ctx context.Context, in model.TrashFileInput) (*model.
 		}
 		res.Promoted, res.Archived = d.promoted, d.archived
 		r, err := tx.ExecContext(ctx, `INSERT INTO trash
-			(pid, library_id, item_pid, item_kind, orig_path, orig_display, trash_path, trash_display, essence_hash, reason, size, trashed_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+			(pid, library_id, item_pid, item_kind, orig_path, orig_display, trash_path, trash_display, essence_hash, reason, size, trashed_at, imported_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			string(res.TrashPID), d.libraryID, string(d.itemPID), d.itemKind, d.path, d.display,
-			in.TrashPath, in.TrashDisplay, d.essence, reasonOr(in.Reason), d.size, nowNS())
+			in.TrashPath, in.TrashDisplay, d.essence, reasonOr(in.Reason), d.size, nowNS(), d.importedAt)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeIO, op, err)
 		}
@@ -149,15 +151,19 @@ func newDetachBatch(reason model.ArchiveReason) *detachBatch {
 	return &detachBatch{reason: reason, affected: newAffectedRollups(), touched: map[int64]bool{}}
 }
 
+// cameInExpr is when a file came in: with the import that placed it, or else at its first read.
+const cameInExpr = "COALESCE(NULLIF(imported_at, 0), first_seen)"
+
 // detachTx deletes one file row and gives each item that keeps files an alternate in the
 // place the file held, which has to happen before the next file goes, since it reads the
-// edge the file left.
+// edge the file left. A file taken back leaves the files those items keep the time it came in,
+// where theirs is later.
 func (b *detachBatch) detachTx(ctx context.Context, tx *sql.Tx, fileID int64) (*detachedFile, error) {
 	d := detachedFile{id: fileID}
 	var pid model.PID
 	if err := tx.QueryRowContext(ctx,
-		"SELECT pid, library_id, path, display_path, size, essence_hash, first_seen FROM file WHERE id = ?", fileID).
-		Scan(&pid, &d.libraryID, &d.path, &d.display, &d.size, &d.essence, &d.since); err != nil {
+		"SELECT pid, library_id, path, display_path, size, essence_hash, imported_at, "+cameInExpr+" FROM file WHERE id = ?", fileID).
+		Scan(&pid, &d.libraryID, &d.path, &d.display, &d.size, &d.essence, &d.importedAt, &d.since); err != nil {
 		return nil, err
 	}
 	if b.since == 0 || d.since < b.since {
@@ -205,6 +211,12 @@ func (b *detachBatch) detachTx(ctx context.Context, tx *sql.Tx, fileID int64) (*
 	if _, err := tx.ExecContext(ctx, `UPDATE track SET gone_ids = (SELECT release_mbid || ' ' || release_group_mbid FROM file WHERE id = ?1)
 		WHERE item_id IN (SELECT item_id FROM item_file WHERE file_id = ?1 AND role = 'primary')`, d.id); err != nil {
 		return nil, err
+	}
+	if b.reason == model.ArchiveTakenBack {
+		if _, err := tx.ExecContext(ctx, `UPDATE file SET imported_at = ?2 WHERE id IN (SELECT o.file_id FROM item_file itf
+			JOIN item_file o ON o.item_id = itf.item_id WHERE itf.file_id = ?1) AND `+cameInExpr+` > ?2`, d.id, d.since); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM file WHERE id = ?", d.id); err != nil {
 		return nil, err

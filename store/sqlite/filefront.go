@@ -116,8 +116,7 @@ func passOverStandInTx(ctx context.Context, tx *sql.Tx, fileID int64, c *scanned
 		return err
 	}
 	if !c.sidecar.present() {
-		_, err := tx.ExecContext(ctx, "UPDATE file SET mtime_ns = -1 WHERE id = ?", fileID)
-		return err
+		return oweReadTx(ctx, tx, fileID)
 	}
 	c.standIn, c.pic = c.pic, c.sidecar
 	return nil

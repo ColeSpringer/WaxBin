@@ -86,6 +86,7 @@ CREATE TABLE trash (
   reason        TEXT    NOT NULL DEFAULT 'user', -- 'user', or the reason the delete's caller gave
   size          INTEGER NOT NULL DEFAULT 0,
   trashed_at    INTEGER NOT NULL,             -- unix nanoseconds
+  imported_at   INTEGER NOT NULL DEFAULT 0,   -- file.imported_at, which the file has again once it is put back
   restored_at   INTEGER                       -- NULL = still in trash
 );
 CREATE INDEX trash_active ON trash(restored_at);
@@ -143,7 +144,9 @@ CREATE INDEX gone_release_value_item ON gone_release_value(item_id);
 -- A file's move, copy or removal written before the disk changes, holding what it takes to
 -- finish it, so an open after a crash can finish it or drop it. The store settles a trash
 -- move, a take-back and a delete; finishing an import means cataloging its file, which the
--- facade does.
+-- facade does. An import's rows go as its batch ends, but for one a crash cut off
+-- (import_batch.state crashed), which keeps those of the files it cataloged: nobody was handed
+-- its report.
 CREATE TABLE file_pending (
   pid           TEXT    PRIMARY KEY,          -- a trash move's is the trash row's once it lands
   kind          TEXT    NOT NULL,             -- model.PendingKind: trash|take-back|delete|import
@@ -161,7 +164,8 @@ CREATE TABLE file_pending (
   job_pid       TEXT,
   batch_id      INTEGER REFERENCES import_batch(id) ON DELETE CASCADE,  -- an import's
   detail        TEXT    NOT NULL DEFAULT '',  -- an import's JSON of how its file is cataloged
-  done          INTEGER NOT NULL DEFAULT 0,   -- an import whose file is cataloged; the row goes with the batch's end
+  done          INTEGER NOT NULL DEFAULT 0,   -- an import whose file is cataloged
+  outcome       TEXT    NOT NULL DEFAULT '',  -- and then its JSON of what that did
   created_at    INTEGER NOT NULL
 );
 CREATE INDEX file_pending_batch ON file_pending(batch_id) WHERE batch_id IS NOT NULL;
@@ -185,13 +189,13 @@ CREATE TABLE import_batch (
   pid         TEXT    NOT NULL UNIQUE,
   source      TEXT    NOT NULL,                 -- staging folder / attribution
   library_id  INTEGER REFERENCES library(id) ON DELETE SET NULL,
-  state       TEXT    NOT NULL,                 -- running|done|failed
+  state       TEXT    NOT NULL,                 -- running|done|failed, or crashed: cut off, and finished by a later open
   imported    INTEGER NOT NULL DEFAULT 0,
   duplicates  INTEGER NOT NULL DEFAULT 0,
   quarantined INTEGER NOT NULL DEFAULT 0,
   errored     INTEGER NOT NULL DEFAULT 0,
   bytes       INTEGER NOT NULL DEFAULT 0,       -- bytes brought in
-  started_at  INTEGER NOT NULL,                 -- unix nanoseconds
+  started_at  INTEGER NOT NULL,                 -- unix nanoseconds, ahead of every row the import writes
   finished_at INTEGER
 );
 CREATE INDEX import_batch_started ON import_batch(started_at);

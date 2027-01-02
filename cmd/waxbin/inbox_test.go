@@ -15,6 +15,7 @@ import (
 	"github.com/colespringer/waxbin/model"
 	"github.com/colespringer/waxbin/query"
 	"github.com/colespringer/waxbin/scan"
+	"github.com/colespringer/waxbin/store/sqlite"
 	"github.com/colespringer/waxbin/waxerr"
 	"github.com/spf13/cobra"
 )
@@ -151,10 +152,106 @@ func TestImportReportNamesWhatEachFileDid(t *testing.T) {
 	}
 }
 
+// TestInboxHistoryListsWhatACrashedBatchLanded: an import dies with its file moved into the library.
+// The next command that writes finishes it, `inbox history` shows its batch as crashed, and with
+// --batch it lists the file, its item and where it was staged, as the import's own report would
+// have. An import that ran to its end names no file there.
+func TestInboxHistoryListsWhatACrashedBatchLanded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, staging := t.TempDir(), t.TempDir()
+	db := testcatalog.Seed(t, filepath.Join(t.TempDir(), "catalog.db"))
+	song := func(path string, seed byte) []byte {
+		b := testaudio.BuildMP3WithAudio("Song "+string(rune('0'+seed)), "A", "R", int(seed), testaudio.AudioWithSeed(seed))
+		if err := os.WriteFile(path, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	song(filepath.Join(staging, "1.mp3"), 1)
+	if _, err := runCLIText(t, db, root, "inbox", "import", staging, "--apply"); err != nil {
+		t.Fatal(err)
+	}
+	// Not seeded: the import above made the catalog.
+	st, err := sqlite.Open(ctx, sqlite.OpenOptions{Path: db, Owner: "a server that dies"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	libs, err := st.Libraries(ctx)
+	if err != nil || len(libs) != 1 {
+		t.Fatalf("libraries = %v (err %v)", libs, err)
+	}
+	src, dst := filepath.Join(staging, "2.mp3"), filepath.Join(root, "2.mp3")
+	batch := &model.ImportBatch{Source: staging, LibraryID: libs[0].ID}
+	if err := st.CreateImportBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordImport(ctx, model.ImportPending{PID: model.NewPID(), BatchID: batch.ID, LibraryID: libs[0].ID, Src: []byte(src), Dst: []byte(dst),
+		Essence: "sha256/x:00", Size: int64(len(song(dst, 2))), Detail: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLIText(t, db, root, "scan"); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runCLIJSON(t, db, root, "inbox", "history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history struct {
+		Data []struct{ PID, State string } `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &history); err != nil || len(history.Data) != 2 || history.Data[0].PID != string(batch.PID) ||
+		history.Data[0].State != "crashed" || history.Data[1].State != "done" {
+		t.Fatalf("history = %s (err %v), want a crashed batch after one that is done", out, err)
+	}
+	if out, err = runCLIJSON(t, db, root, "ls", "--title", "Song 2"); err != nil {
+		t.Fatal(err)
+	}
+	var songs struct {
+		Data []struct{ PID string } `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &songs); err != nil || len(songs.Data) != 1 {
+		t.Fatalf("songs = %s (err %v), want the one the scan's open cataloged", out, err)
+	}
+	item := songs.Data[0].PID
+	text, err := runCLIText(t, db, root, "inbox", "history", "--batch", string(batch.PID))
+	if err != nil || !strings.Contains(text, "created") || !strings.Contains(text, item) || !strings.Contains(text, dst) || !strings.Contains(text, src) {
+		t.Errorf("files of the crashed batch = %q (err %v), want %s on item %s, staged at %s", text, err, dst, item, src)
+	}
+	files := func(batch string) (out []struct{ Path, Src, ItemPID, FilePID, Verdict string }) {
+		t.Helper()
+		text, err := runCLIJSON(t, db, root, "inbox", "history", "--batch", batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := struct{ Data any }{&out}
+		if err := json.Unmarshal([]byte(text), &env); err != nil || out == nil {
+			t.Fatalf("files = %s (err %v), want a list", text, err)
+		}
+		return out
+	}
+	if got := files(history.Data[0].PID); len(got) != 1 || got[0].Path != dst || got[0].Src != src || got[0].ItemPID != item || got[0].FilePID == "" || got[0].Verdict != "created" {
+		t.Errorf("files of the crashed batch = %+v, want the one that landed", got)
+	}
+	if got := files(history.Data[1].PID); len(got) != 0 {
+		t.Errorf("files of the batch that ended = %+v, want none", got)
+	}
+	if text, err := runCLIText(t, db, root, "inbox", "history", "--batch", history.Data[1].PID); err != nil || !strings.Contains(text, "No files") {
+		t.Errorf("files of the batch that ended = %q (err %v), want it said that there are none", text, err)
+	}
+	if _, err := runCLIText(t, db, root, "inbox", "history", "--batch", "01NOSUCHBATCH"); !waxerr.Is(err, waxerr.CodeNotFound) {
+		t.Errorf("no such batch: err = %v, want CodeNotFound", err)
+	}
+}
+
 // TestImportPlanNamesEachHold: a plan names each refusal's code beside its reason, the
-// destination a quarantine would have taken and the standing book a part joins or is held
-// from, and the JSON carries the code, destination, occupant, the item an import restores
-// and that book.
+// destination a quarantine would have taken, the standing book a part joins or is held from and
+// the album a track joins, one left with no song as that. The JSON carries the code, destination,
+// occupant, the item an import restores and that book.
 func TestImportPlanNamesEachHold(t *testing.T) {
 	t.Parallel()
 	plan := &inbox.Plan{Source: "/staging", Actions: []inbox.Action{
@@ -165,6 +262,7 @@ func TestImportPlanNamesEachHold(t *testing.T) {
 			Occupant: &inbox.Occupant{Path: "/lib/c.mp3", FilePID: "FILEC", ItemPID: "ITEMC"}},
 		{Src: "/staging/d.mp3", Outcome: inbox.OutcomeQuarantine, Code: inbox.HoldPlaceTaken, Reason: "its place is held by part /lib/Dune - 01.mp3",
 			Occupant: &inbox.Occupant{Path: "/lib/Dune - 01.mp3", FilePID: "FILED", ItemPID: "BOOKD"}, BookPID: "BOOKD"},
+		{Src: "/staging/e.mp3", Dst: "/lib/e.mp3", Outcome: inbox.OutcomeImport, AlbumPID: "ALBUME", AlbumTitle: "Jazz", AlbumArtist: "Queen", AlbumYear: 1978},
 	}}
 	render := func(asJSON bool) string {
 		cmd := &cobra.Command{}
@@ -179,7 +277,8 @@ func TestImportPlanNamesEachHold(t *testing.T) {
 	for _, want := range []string{
 		"quarantine /staging/b.mp3 [claimed] (destination already claimed by another staged file)\n             -> /lib/a.mp3",
 		"duplicate  /staging/c.mp3 [duplicate] (audio already in the catalog)",
-		"restores item ITEMA\n             album ALBUMA",
+		"restores item ITEMA\n             album ALBUMA, which has no song\n",
+		"-> /lib/e.mp3\n             album ALBUME: Queen - Jazz (1978)\n",
 		"quarantine /staging/d.mp3 [place-taken] (its place is held by part /lib/Dune - 01.mp3)\n             book BOOKD",
 	} {
 		if !strings.Contains(text, want) {
@@ -198,7 +297,7 @@ func TestImportPlanNamesEachHold(t *testing.T) {
 			} `json:"actions"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal([]byte(render(true)), &env); err != nil || len(env.Data.Actions) != 4 {
+	if err := json.Unmarshal([]byte(render(true)), &env); err != nil || len(env.Data.Actions) != 5 {
 		t.Fatalf("plan json = %+v (err %v)", env, err)
 	}
 	if a := env.Data.Actions; a[0].Restores != "ITEMA" || a[1].Code != "claimed" || a[1].Dst != "/lib/a.mp3" ||

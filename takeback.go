@@ -19,11 +19,14 @@ import (
 // An item left with no file is archived as model.ArchiveTakenBack with its plays, stars and
 // playlist places, and reads as a deleted one does: out of every count, the trash and the
 // missing files. Importing its audio brings it back whatever its tags say then. What it was
-// given since the import goes, as an approval's names, locks, lyrics, cover and origin do, the
+// given since the import began goes, as an approval's names, locks, lyrics, cover and origin do, the
 // album it was held on and the book its part was assigned to: the next import reads as the first
-// did. The file itself moves as it stands, so a host that wrote tags into it writes them back
-// first. A file that had joined an item the library held leaves that item on the file it had.
-// Albums, artists and groups left with nothing settle as a delete settles them.
+// did. What somebody gave it before that, while it had another file, stays. The parts of a book, or
+// the encodings and copies of a song, can be asked for in any order, in one call or more: the last
+// of them takes along what came with the first. The file itself moves as it stands, so a host
+// that wrote tags into it writes them back first. A file that had joined an item the library held
+// leaves that item on the file it had. Albums, artists and groups left with nothing settle as a
+// delete settles them.
 //
 // It runs as a "take-back" job under the file lease, naming the first file's item as its target.
 // A file that cannot go is left where it is with a code and a reason (inbox.TakeBackCode), and

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/colespringer/waxbin/internal/fsx"
@@ -175,10 +176,10 @@ func TestAnImportsRecordsLastAsLongAsItsBatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := st.ImportLanded(ctx, one.PID); err != nil {
+	if err := st.ImportLanded(ctx, one.PID, "", `{"verdict":"created"}`); err != nil {
 		t.Fatal(err)
 	}
-	one.Done = true
+	one.Done, one.Outcome = true, `{"verdict":"created"}`
 	cut, err := st.CutOffImports(ctx)
 	if err != nil || len(cut) != 2 || cut[0].Batch.PID != batch.PID || cut[1].Batch.PID != other.PID || len(cut[1].Files) != 0 {
 		t.Fatalf("cut off = %+v (err %v), want both batches, the second with no file", cut, err)
@@ -198,7 +199,63 @@ func TestAnImportsRecordsLastAsLongAsItsBatch(t *testing.T) {
 	}
 }
 
+// TestACrashedBatchKeepsTheFilesItCataloged: a batch a crash cut off ends with the records of what
+// it cataloged still there to be asked for, in the order they were taken up, and is read back by
+// no later open. One that ended in its own run keeps none.
+func TestACrashedBatchKeepsTheFilesItCataloged(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, end := range []model.ImportBatchState{model.ImportCrashed, model.ImportFailed, model.ImportDone} {
+		t.Run(string(end), func(t *testing.T) {
+			t.Parallel()
+			db := testcatalog.Seed(t, filepath.Join(t.TempDir(), "c.db"))
+			st, lib := openRootedStore(t, t.TempDir(), db, "owner-a")
+			batch := &model.ImportBatch{Source: "/inbox", LibraryID: lib.ID, StartedAt: 7}
+			if err := st.CreateImportBatch(ctx, batch); err != nil {
+				t.Fatal(err)
+			}
+			var want []model.ImportedFile
+			for _, name := range []string{"2.mp3", "1.mp3", "Caf\xe9.mp3", "never.mp3"} {
+				p := model.ImportPending{PID: model.NewPID(), BatchID: batch.ID, LibraryID: lib.ID, Src: []byte("/inbox/" + name), Dst: []byte("/lib/" + name),
+					Essence: "sha256:" + name, Size: 5, Detail: "{}"}
+				if err := st.RecordImport(ctx, p); err != nil {
+					t.Fatal(err)
+				}
+				if name == "never.mp3" {
+					continue
+				}
+				if err := st.ImportLanded(ctx, p.PID, "", "said of "+p.Essence); err != nil {
+					t.Fatal(err)
+				}
+				want = append(want, model.ImportedFile{Src: p.Src, Dst: p.Dst, Essence: p.Essence, Outcome: "said of " + p.Essence})
+			}
+			if got, err := st.ImportedFiles(ctx, batch.PID); err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("while it runs: %q (err %v), want %q", got, err, want)
+			}
+			batch.State = end
+			if err := st.UpdateImportBatch(ctx, batch); err != nil {
+				t.Fatal(err)
+			}
+			if end != model.ImportCrashed {
+				want = nil
+			}
+			if got, err := st.ImportedFiles(ctx, batch.PID); err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("once it has ended: %q (err %v), want %q", got, err, want)
+			}
+			if n := pendingRows(t, db); n != len(want) {
+				t.Errorf("%d records left, want %d", n, len(want))
+			}
+			if cut, err := st.CutOffImports(ctx); err != nil || len(cut) != 0 {
+				t.Errorf("cut off = %+v (err %v), want none", cut, err)
+			}
+			if _, err := st.ImportedFiles(ctx, "01NOSUCHBATCH"); !waxerr.Is(err, waxerr.CodeNotFound) {
+				t.Errorf("no such batch: err = %v, want CodeNotFound", err)
+			}
+		})
+	}
+}
+
 func samePending(a, b model.ImportPending) bool {
 	return a.PID == b.PID && a.BatchID == b.BatchID && a.LibraryID == b.LibraryID && string(a.Src) == string(b.Src) &&
-		string(a.Dst) == string(b.Dst) && a.Essence == b.Essence && a.Size == b.Size && a.Detail == b.Detail && a.Done == b.Done
+		string(a.Dst) == string(b.Dst) && a.Essence == b.Essence && a.Size == b.Size && a.Detail == b.Detail && a.Done == b.Done && a.Outcome == b.Outcome
 }

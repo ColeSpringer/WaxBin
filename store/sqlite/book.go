@@ -894,7 +894,7 @@ func linkBookFile(ctx context.Context, tx *sql.Tx, bookItemID, fileID int64, pos
 			role, bookItemID, better.fileID); err != nil {
 			return nil, err
 		}
-		if err := unstampTx(ctx, tx, better.fileID); err != nil {
+		if err := oweReadTx(ctx, tx, better.fileID); err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM chapter WHERE book_item_id = ? AND file_id = ?", bookItemID, fileID); err != nil {

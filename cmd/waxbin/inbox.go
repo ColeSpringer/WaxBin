@@ -135,15 +135,29 @@ func newInboxImportCmd(g *globals) *cobra.Command {
 
 func newInboxHistoryCmd(g *globals) *cobra.Command {
 	var limit int
+	var batch string
 	cmd := &cobra.Command{
 		Use:   "history",
 		Short: "List recorded import batches",
+		Long: "Lists import batches, newest first. One whose state is crashed was cut off with its " +
+			"process and finished by the next command or server to open the catalog for writing, so " +
+			"no report of it was given: --batch lists the files it brought in, each with its item and " +
+			"where it was staged. A batch still running lists what it has brought in so far, and one " +
+			"that ended in its own run lists none, its report having named them. Removing a library " +
+			"takes the lists of what was brought into it along.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			lib, _, err := g.openRead(cmd)
 			if err != nil {
 				return err
 			}
 			defer lib.Close()
+			if batch != "" {
+				files, err := lib.ImportBatchFiles(ctx(cmd), model.PID(batch))
+				if err != nil {
+					return err
+				}
+				return emitBatchFiles(cmd, g, files)
+			}
 			batches, err := lib.ImportBatches(ctx(cmd), limit)
 			if err != nil {
 				return err
@@ -161,7 +175,25 @@ func newInboxHistoryCmd(g *globals) *cobra.Command {
 		},
 	}
 	cmd.Flags().IntVar(&limit, "limit", 20, "max batches to show (0 = all)")
+	cmd.Flags().StringVar(&batch, "batch", "", "list the files of this batch instead (by its pid)")
+	cmd.MarkFlagsMutuallyExclusive("limit", "batch")
 	return cmd
+}
+
+func emitBatchFiles(cmd *cobra.Command, g *globals, files []inbox.FileOutcome) error {
+	if g.jsonOut {
+		return printJSON(cmd, importedFiles(files))
+	}
+	if len(files) == 0 {
+		fmt.Fprintln(out(cmd), "No files are kept for this batch.")
+		return nil
+	}
+	w := tabwriter.NewWriter(out(cmd), 0, 2, 2, ' ', 0)
+	fmt.Fprintln(w, "VERDICT\tITEM-PID\tFILE-PID\tPATH\tSTAGED")
+	for _, f := range files {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", f.Verdict, f.ItemPID, f.FilePID, f.Path, f.Src)
+	}
+	return w.Flush()
 }
 
 func emitImportPlan(cmd *cobra.Command, g *globals, plan *inbox.Plan) error {
@@ -192,7 +224,7 @@ func emitImportPlan(cmd *cobra.Command, g *globals, plan *inbox.Plan) error {
 			fmt.Fprintf(w, "             book %s\n", a.BookPID)
 		}
 		if a.AlbumPID != "" {
-			fmt.Fprintf(w, "             album %s: %s\n", a.AlbumPID, albumLine(a))
+			fmt.Fprintf(w, "             album %s%s\n", a.AlbumPID, albumLine(a))
 		}
 	}
 	fmt.Fprintln(w, "(review; pass --apply to import)")
@@ -248,8 +280,12 @@ func emitImportReport(cmd *cobra.Command, g *globals, src string, rep *inbox.Rep
 	return nil
 }
 
-// albumLine says how the album a track joins is filed.
+// albumLine says after an album's pid how the album a track joins is filed, or that it has no song
+// to be filed by.
 func albumLine(a inbox.Action) string {
+	if a.AlbumTitle == "" && a.AlbumArtist == "" {
+		return ", which has no song"
+	}
 	s := a.AlbumTitle
 	if a.AlbumArtist != "" {
 		s = a.AlbumArtist + " - " + s
@@ -257,7 +293,7 @@ func albumLine(a inbox.Action) string {
 	if a.AlbumYear != 0 {
 		s += fmt.Sprintf(" (%d)", a.AlbumYear)
 	}
-	return s
+	return ": " + s
 }
 
 // importedFile is one imported file's outcome in the JSON report.

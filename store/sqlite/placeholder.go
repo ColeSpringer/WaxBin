@@ -156,7 +156,7 @@ func setArtPlaceholderTx(ctx context.Context, tx *sql.Tx, hash string, on bool) 
 		}
 	}
 	if on {
-		if _, err := tx.ExecContext(ctx, `UPDATE file SET mtime_ns = -1
+		if _, err := tx.ExecContext(ctx, `UPDATE file SET reread = 1
 			WHERE front_hash = ?1 AND front_hash <> '' AND front_source = 'tag' AND EXISTS (SELECT 1 FROM file_aux_state a
 				WHERE a.file_id = file.id AND a.kind = 'cover' AND a.missing = 0 AND a.hash NOT IN ('', ?1))`, hash); err != nil {
 			return false, err

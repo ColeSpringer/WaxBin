@@ -189,7 +189,9 @@ type canceledStore struct {
 func (s *canceledStore) CreateImportBatch(context.Context, *model.ImportBatch) error { return nil }
 func (s *canceledStore) UpdateImportBatch(context.Context, *model.ImportBatch) error { return nil }
 func (s *canceledStore) RespellFolder(context.Context, string, string) (int, error)  { return 0, nil }
-func (s *canceledStore) ImportLanded(ctx context.Context, _ model.PID) error         { return ctx.Err() }
+func (s *canceledStore) ImportLanded(ctx context.Context, _, _ model.PID, _ string) error {
+	return ctx.Err()
+}
 func (s *canceledStore) RecordImport(ctx context.Context, _ model.ImportPending) error {
 	s.cancel()
 	s.refused = ctx.Err() != nil

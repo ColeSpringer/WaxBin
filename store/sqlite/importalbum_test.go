@@ -135,6 +135,59 @@ func TestAnImportFindsTheAlbumItsScanWould(t *testing.T) {
 	}
 }
 
+// TestAnAlbumWithNoSongAnswersItsPIDAlone: with every song of an album deleted, what its row says is
+// what the last to leave left it, so a file that would join it is told which album it is and nothing
+// of how it is filed, whichever way leads there. One whose songs are missing from disk leads as
+// before: they are its songs still, and may come back.
+func TestAnAlbumWithNoSongAnswersItsPIDAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	release := func(s *trackSpec) { s.mbRelease = operaRelease }
+	folder := []byte("/lib/Queen/A Night at the Opera (1975)/z.mp3")
+	for _, c := range []struct {
+		name     string
+		song     func(*trackSpec)
+		ask      func(a *model.AlbumAsk, album model.PID)
+		inFolder bool
+	}{
+		{"by its release id", release, func(a *model.AlbumAsk, _ model.PID) { a.Track.MBReleaseID = operaRelease }, false},
+		{"by a release a host gave", release, func(a *model.AlbumAsk, _ model.PID) { a.Track.MBReleaseID, a.Given = operaRelease, true }, false},
+		{"by the pid its host gave it", release, func(a *model.AlbumAsk, album model.PID) { a.PID = album }, false},
+		{"by its names in its folder", nil, func(a *model.AlbumAsk, _ model.PID) { a.Path = folder }, true},
+		{"by the group its file names, in its folder", func(s *trackSpec) { s.mbReleaseGroup = operaGroup }, func(a *model.AlbumAsk, _ model.PID) {
+			a.Track.MBReleaseGroupID, a.Track.Album, a.Path = operaGroup, "Opera", folder
+		}, true},
+	} {
+		for _, gone := range []string{"deleted", "missing"} {
+			t.Run(c.name+" "+gone, func(t *testing.T) {
+				t.Parallel()
+				st, lib := entityFixture(t)
+				var files []model.PID
+				var album model.PID
+				for n := 1; n <= 2; n++ {
+					r := putTrack(t, st, lib.ID, opera(n, c.song))
+					files, album = append(files, r.FilePID), albumPIDByItem(t, st, r.ItemPID)
+				}
+				want := model.StandingAlbum{PID: album, Empty: true}
+				if gone == "missing" {
+					if res, err := st.MarkFilesMissing(ctx, files); err != nil || res.Marked != 2 {
+						t.Fatalf("marked = %+v (err %v), want both songs missing", res, err)
+					}
+					want = model.StandingAlbum{PID: album, Title: "A Night at the Opera", AlbumArtist: "Queen", Year: 1975, InFolder: c.inFolder}
+				} else {
+					for _, f := range files {
+						trashFile(t, st, f)
+					}
+				}
+				got, err := st.AlbumsLed(ctx, []model.AlbumAsk{operaAsk(func(a *model.AlbumAsk) { c.ask(a, album) })})
+				if err != nil || !reflect.DeepEqual(got, []model.StandingAlbum{want}) {
+					t.Errorf("album = %+v (err %v), want %+v", got, err, want)
+				}
+			})
+		}
+	}
+}
+
 // TestAnImportIsToldHowAnAlbumIsFiled: an album whose songs state no album artist is filed under
 // the first artist they credit, and a flagged compilation says so, under the name the
 // catalog keeps for each.

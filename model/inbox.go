@@ -16,13 +16,16 @@ const (
 // Valid reports whether p is a known policy.
 func (p DupPolicy) Valid() bool { return p == DupSkip || p == DupAllow }
 
-// ImportBatchState is the lifecycle of an import batch.
+// ImportBatchState is the lifecycle of an import batch. A failed one was canceled. A crashed one
+// was cut off with its process and finished by a later open; it handed nobody a report, so the
+// files it cataloged can still be asked for (Store.ImportedFiles).
 type ImportBatchState string
 
 const (
 	ImportRunning ImportBatchState = "running"
 	ImportDone    ImportBatchState = "done"
 	ImportFailed  ImportBatchState = "failed"
+	ImportCrashed ImportBatchState = "crashed"
 )
 
 // ImportBatch records one import of a staging folder into a managed library, with
@@ -45,7 +48,8 @@ type ImportBatch struct {
 // ImportPending is one file of an import recorded before it is placed (PendingImport), so an
 // open after a crash can finish or roll back what the crash cut off. Detail is the
 // importer's own account of how the file is cataloged. Done says it was, which leaves only
-// what the batch does once its files have landed.
+// what the batch does once its files have landed, and Outcome is then its account of what
+// that did.
 type ImportPending struct {
 	PID       PID
 	BatchID   int64
@@ -55,6 +59,14 @@ type ImportPending struct {
 	Size      int64
 	Detail    string
 	Done      bool
+	Outcome   string
+}
+
+// ImportedFile is a file an import cataloged (Store.ImportedFiles): where it was staged, where
+// it went, the audio it holds, and the importer's own account of what cataloging it did.
+type ImportedFile struct {
+	Src, Dst         []byte
+	Essence, Outcome string
 }
 
 // CutOffImport is an import batch a crash left running, with its files in the order they
@@ -92,8 +104,12 @@ type KnownAudio struct {
 // the path asked with leads there, so a file laid out in another starts an album of its own.
 // Folder is the one most of its songs in the library asked for lie in, for an album found
 // otherwise, "" for none.
+//
+// Empty says that no song is on it, deleted ones aside, so that no file is laid out by it: the
+// row says what the last song to leave left there. PID is then all that is answered beside it.
 type StandingAlbum struct {
 	PID          PID
+	Empty        bool
 	Title        string
 	AlbumArtist  string
 	AlbumArtists []string

@@ -39,8 +39,9 @@ func newImportCmd(g *globals) *cobra.Command {
 			"--place field=value lays a track out by a name its tags do not give, as a download " +
 			"matched to a release is: artist and album_artist (each repeatable), album, title, " +
 			"track_no, disc_no, year, genre, composer, compilation, album_mbid (the release id) and " +
-			"album_pid. A release or an album the library holds puts the file in that album's folder. " +
-			"The file's own tags, and the item made of them, stay as they were delivered.",
+			"album_pid. A release or an album the library holds puts the file in that album's folder, " +
+			"while the album has a song. The file's own tags, and the item made of them, stay as they " +
+			"were delivered.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kind := model.Kind(as)

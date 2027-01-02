@@ -407,7 +407,7 @@ func (s *Store) ItemToRestore(ctx context.Context, in model.KnownAudio) (model.P
 // whose id no longer matches leaves, as a new recording would, unless the primary has
 // changed on disk since it was read: the same retag may be waiting there, so the file
 // stays and is returned to be read again after the primary. A file returned to be read
-// again loses its fast-path stamp, so a scan cut short still owes it a full read. It
+// again owes that read until it gets one, so a scan cut short does not lose it. It
 // returns the item kept, 0 when the rule does not apply.
 func keepItemForFileTx(ctx context.Context, tx *sql.Tx, fileID int64, kind model.Kind, key, essence, priorEssence string,
 	fileCreated bool, resolved *resolvedItem, probe *primaryProbe) (int64, []model.PromotedFile, error) {
@@ -468,7 +468,7 @@ func keepItemForFileTx(ctx context.Context, tx *sql.Tx, fileID int64, kind model
 }
 
 // rereadFilesTx lists the files cond selects, aliased f, for the scan to read again, and
-// clears each one's fast-path stamp.
+// has each owe that read.
 func rereadFilesTx(ctx context.Context, tx *sql.Tx, cond string, args ...any) ([]model.PromotedFile, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT f.id, f.pid, f.library_id, f.path FROM file f WHERE "+cond+" ORDER BY f.id", args...)
 	if err != nil {
@@ -490,7 +490,7 @@ func rereadFilesTx(ctx context.Context, tx *sql.Tx, cond string, args ...any) ([
 		return nil, err
 	}
 	for _, id := range ids {
-		if err := unstampTx(ctx, tx, id); err != nil {
+		if err := oweReadTx(ctx, tx, id); err != nil {
 			return nil, err
 		}
 	}
@@ -498,12 +498,12 @@ func rereadFilesTx(ctx context.Context, tx *sql.Tx, cond string, args ...any) ([
 }
 
 // primaryProbe is whether the primary of the item a file is an alternate of changed on
-// disk since the catalog read it, asked before a put's transaction so no filesystem call
-// runs under the write lock. fileID, size and mtime are the primary's row as the probe
-// read it.
+// disk since the catalog read it, or owes a read, asked before a put's transaction so no
+// filesystem call runs under the write lock. fileID, size, mtime and owed are the primary's
+// row as the probe read it.
 type primaryProbe struct {
 	fileID, size, mtime int64
-	changed             bool
+	owed, changed       bool
 }
 
 // probePrimary asks, ahead of a put of the file at path, after the primary of an item the
@@ -512,22 +512,22 @@ type primaryProbe struct {
 func (s *Store) probePrimary(ctx context.Context, path []byte) *primaryProbe {
 	var p primaryProbe
 	var primary, root []byte
-	err := s.rdb().QueryRowContext(ctx, `SELECT pf.id, pf.path, pf.size, pf.mtime_ns, l.root FROM file f
+	err := s.rdb().QueryRowContext(ctx, `SELECT pf.id, pf.path, pf.size, pf.mtime_ns, pf.reread, l.root FROM file f
 		JOIN item_file e ON e.file_id = f.id AND e.role = 'alternate' AND e.start_frames IS NULL
 		JOIN item_file pe ON pe.item_id = e.item_id AND pe.role = 'primary'
 		JOIN file pf ON pf.id = pe.file_id JOIN library l ON l.id = pf.library_id
-		WHERE f.path = ? LIMIT 1`, path).Scan(&p.fileID, &primary, &p.size, &p.mtime, &root)
+		WHERE f.path = ? LIMIT 1`, path).Scan(&p.fileID, &primary, &p.size, &p.mtime, &p.owed, &root)
 	if err != nil {
 		return nil
 	}
 	if info, err := s.stat(ctx, string(root), string(primary)); err == nil {
-		p.changed = info.Size() != p.size || info.ModTime().UnixNano() != p.mtime
+		p.changed = p.owed || info.Size() != p.size || info.ModTime().UnixNano() != p.mtime
 	}
 	return &p
 }
 
-// changedTx answers whether the primary fileID changed on disk since its read: the
-// probe's answer while the row still says what the probe read, and yes otherwise, so a
+// changedTx answers whether the primary fileID changed on disk since its read, or owes one:
+// the probe's answer while the row still says what the probe read, and yes otherwise, so a
 // copy the probe did not see waits as one behind a changed primary does, and is read
 // again as the scan ends.
 func (p *primaryProbe) changedTx(ctx context.Context, tx *sql.Tx, fileID int64) (bool, error) {
@@ -535,10 +535,11 @@ func (p *primaryProbe) changedTx(ctx context.Context, tx *sql.Tx, fileID int64) 
 		return true, nil
 	}
 	var size, mtime int64
-	if err := tx.QueryRowContext(ctx, "SELECT size, mtime_ns FROM file WHERE id = ?", fileID).Scan(&size, &mtime); err != nil {
+	var owed bool
+	if err := tx.QueryRowContext(ctx, "SELECT size, mtime_ns, reread FROM file WHERE id = ?", fileID).Scan(&size, &mtime, &owed); err != nil {
 		return false, err
 	}
-	return p.changed || size != p.size || mtime != p.mtime, nil
+	return p.changed || size != p.size || mtime != p.mtime || owed != p.owed, nil
 }
 
 // stat stats a cataloged file through its library's root (Store.statFile).
@@ -1106,7 +1107,7 @@ func promoteTx(ctx context.Context, tx *sql.Tx, itemID int64, c *altCandidate, r
 		role, position, itemID, c.fileID); err != nil {
 		return nil, err
 	}
-	if err := unstampTx(ctx, tx, c.fileID); err != nil {
+	if err := oweReadTx(ctx, tx, c.fileID); err != nil {
 		return nil, err
 	}
 	if c.start.Valid {
@@ -1210,7 +1211,7 @@ func ensurePrimary(ctx context.Context, tx *sql.Tx, itemID int64) (*model.Promot
 			"UPDATE item_file SET role = 'primary' WHERE item_id = ? AND file_id = ? AND role = 'part'", itemID, fileID); err != nil {
 			return nil, err
 		}
-		if err := unstampTx(ctx, tx, fileID); err != nil {
+		if err := oweReadTx(ctx, tx, fileID); err != nil {
 			return nil, err
 		}
 		return &p, nil
@@ -1224,11 +1225,11 @@ func ensurePrimary(ctx context.Context, tx *sql.Tx, itemID int64) (*model.Promot
 	return promoteTx(ctx, tx, itemID, c, primaryRole, 0)
 }
 
-// unstampTx clears a promoted file's mtime stamp (no file has an mtime of -1 ns), so the
-// next scan reads it in full rather than fast-pathing it. The caller's re-read of the
-// file can be cut short by a cancel or a crash, and its item still owes it that read.
-func unstampTx(ctx context.Context, tx *sql.Tx, fileID int64) error {
-	_, err := tx.ExecContext(ctx, "UPDATE file SET mtime_ns = -1 WHERE id = ?", fileID)
+// oweReadTx has the next scan read a file in full, a promoted one say, rather than fast-path
+// it by its size and mtime, which stay what they are. The caller's own re-read of the file
+// pays it, and can be cut short by a cancel or a crash.
+func oweReadTx(ctx context.Context, tx *sql.Tx, fileID int64) error {
+	_, err := tx.ExecContext(ctx, "UPDATE file SET reread = 1 WHERE id = ?", fileID)
 	return err
 }
 

@@ -65,7 +65,7 @@ func (s *Store) AlbumsLed(ctx context.Context, asks []model.AlbumAsk) ([]model.S
 			}
 			answered[q] = st
 		}
-		if st.PID != "" && !st.InFolder {
+		if st.PID != "" && !st.InFolder && !st.Empty {
 			if st.Folder, err = songFolderTx(ctx, tx, st.PID, a.Path); err != nil {
 				return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 			}
@@ -75,9 +75,9 @@ func (s *Store) AlbumsLed(ctx context.Context, asks []model.AlbumAsk) ([]model.S
 	return out, nil
 }
 
-// bestOfBesideTx is one artist's flagged best-of of the title and folder of keys, for a flagged song with
-// credit. One the artist made with others joins it, and one by somebody else makes a compilation of it
-// (settleCompilationsTx), which it then answers as.
+// bestOfBesideTx is one artist's flagged best-of of the title and folder of keys that has a song, for a
+// flagged song with credit. One the artist made with others joins it, and one by somebody else makes a
+// compilation of it (settleCompilationsTx), which it then answers as.
 func bestOfBesideTx(ctx context.Context, tx *sql.Tx, keys chainKeys, credit string) (model.StandingAlbum, error) {
 	var st model.StandingAlbum
 	place := keyPlace(keys.album)
@@ -88,15 +88,16 @@ func bestOfBesideTx(ctx context.Context, tx *sql.Tx, keys chainKeys, credit stri
 	if err != nil || len(albums) == 0 {
 		return st, err
 	}
-	var artist int64
-	err = tx.QueryRowContext(ctx, "SELECT COALESCE(t.album_artist_id, 0) "+judgedTracks+" AND t.own_compilation = 1 LIMIT 1", idArray(albums)).Scan(&artist)
+	var album, artist int64
+	err = tx.QueryRowContext(ctx, "SELECT t.album_id, COALESCE(t.album_artist_id, 0) "+judgedTracks+" AND t.own_compilation = 1 ORDER BY t.album_id, t.item_id LIMIT 1",
+		idArray(albums)).Scan(&album, &artist)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, nil
 	}
 	if err != nil {
 		return st, err
 	}
-	if st, err = standingAlbumTx(ctx, tx, albums[0]); err != nil {
+	if st, err = standingAlbumTx(ctx, tx, album); err != nil {
 		return st, err
 	}
 	st.InFolder = true
@@ -180,22 +181,26 @@ func albumLedToTx(ctx context.Context, tx *sql.Tx, keys chainKeys, pid model.PID
 		}
 	}
 	st, err := standingAlbumTx(ctx, tx, led.id)
-	st.InFolder = albumKeyFolder(keys.album) != ""
+	st.InFolder = !st.Empty && albumKeyFolder(keys.album) != ""
 	return st, err
 }
 
 // standingAlbumTx reads an album as organize lays its files out: whom it is filed under is the
 // album artist most of its songs state, or the first where they list several, else its group's
 // artist, under the name the catalog keeps, and it is a compilation where more than half of them
-// are flagged.
+// are flagged. One whose every song is deleted has no files and is empty.
 func standingAlbumTx(ctx context.Context, tx *sql.Tx, id int64) (model.StandingAlbum, error) {
 	var st model.StandingAlbum
 	var filed string
 	var credited int64
-	if err := tx.QueryRowContext(ctx, `SELECT al.pid, al.title, COALESCE(al.year, 0), al.album_artist, COALESCE(al.credit_item_id, 0), COALESCE(a.name, '') FROM album al
+	if err := tx.QueryRowContext(ctx, `SELECT al.pid, NOT EXISTS(SELECT 1 FROM track t `+liveMembers+` WHERE t.album_id = al.id),
+			al.title, COALESCE(al.year, 0), al.album_artist, COALESCE(al.credit_item_id, 0), COALESCE(a.name, '') FROM album al
 		LEFT JOIN release_group rg ON rg.id = al.release_group_id LEFT JOIN artist a ON a.id = rg.primary_artist_id
-		WHERE al.id = ?`, id).Scan(&st.PID, &st.Title, &st.Year, &st.AlbumArtist, &credited, &filed); err != nil {
+		WHERE al.id = ?`, id).Scan(&st.PID, &st.Empty, &st.Title, &st.Year, &st.AlbumArtist, &credited, &filed); err != nil {
 		return st, err
+	}
+	if st.Empty {
+		return model.StandingAlbum{PID: st.PID, Empty: true}, nil
 	}
 	if st.AlbumArtist != "" && credited != 0 {
 		listed, err := statedList(ctx, tx, credited, model.RoleAlbumArtist, st.AlbumArtist, identity.SplitPerformerCredit)
@@ -211,9 +216,7 @@ func standingAlbumTx(ctx context.Context, tx *sql.Tx, id int64) (model.StandingA
 	} else if err := tx.QueryRowContext(ctx, "SELECT name FROM artist WHERE match_key = ?", identity.NameKey(st.AlbumArtist)).Scan(&st.AlbumArtist); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return st, err
 	}
-	// Those of its songs with a say, or where all are deleted, every one.
-	return st, tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT 2 * SUM(t.compilation) > COUNT(*) FROM track t `+votingMembers+` WHERE t.album_id = ?1),
-		(SELECT 2 * SUM(t.compilation) > COUNT(*) FROM track t WHERE t.album_id = ?1), 0)`, id).Scan(&st.Compilation)
+	return st, tx.QueryRowContext(ctx, "SELECT 2 * SUM(t.compilation) > COUNT(*) FROM track t "+votingMembers+" WHERE t.album_id = ?", id).Scan(&st.Compilation)
 }
 
 // CheckAlbumLibrary refuses an album that does not exist, and one whose songs are all in another

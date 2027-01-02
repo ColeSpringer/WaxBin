@@ -116,6 +116,54 @@ func (f *plannedTrash) checkFinished(t *testing.T, st *sqlite.Store) {
 	}
 }
 
+// TestAFileBackFromTheTrashCameInWithItsImport: the trash keeps when the import that brought a file in
+// began, also where a later open finished the delete, and the file has it again in the row it is
+// read back into.
+func TestAFileBackFromTheTrashCameInWithItsImport(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, cutOff := range []bool{false, true} {
+		f := planTrashFixture(t)
+		libs, err := f.st.Libraries(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch := &model.ImportBatch{Source: "/inbox", LibraryID: libs[0].ID}
+		if err := f.st.CreateImportBatch(ctx, batch); err != nil || batch.StartedAt == 0 {
+			t.Fatalf("batch = %+v (err %v), want it dated by the store", batch, err)
+		}
+		record := model.ImportPending{PID: model.NewPID(), BatchID: batch.ID, LibraryID: libs[0].ID, Src: []byte("/inbox/song.mp3"), Dst: []byte(f.src), Detail: "{}"}
+		if err := f.st.RecordImport(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.st.ImportLanded(ctx, record.PID, f.file, "{}"); err != nil {
+			t.Fatal(err)
+		}
+		batch.State = model.ImportDone
+		if err := f.st.UpdateImportBatch(ctx, batch); err != nil {
+			t.Fatal(err)
+		}
+		f.move(t)
+		st := f.st
+		if cutOff {
+			st = f.reopen(t)
+		} else if _, err := st.TrashFile(ctx, model.TrashFileInput{PID: f.pending.PID, FilePID: f.file, TrashPath: []byte(f.dst), TrashDisplay: f.dst}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(f.dst, f.src); err != nil {
+			t.Fatal(err)
+		}
+		r, err := st.PutScannedTrack(ctx, input(libs[0].ID, f.src, "sha256:E", "audio", "Song"))
+		if err != nil || r.FilePID == f.file || r.ItemPID != f.item {
+			t.Fatalf("put back = %+v (err %v), want a new row on item %s", r, err, f.item)
+		}
+		var at int64
+		if err := roConn(t, f.db).QueryRow("SELECT imported_at FROM file WHERE pid = ?", string(r.FilePID)).Scan(&at); err != nil || at != batch.StartedAt {
+			t.Errorf("delete cut off %v: the file came in at %d (err %v), want the import's start %d", cutOff, at, err, batch.StartedAt)
+		}
+	}
+}
+
 // TestTrashFileTakesOverItsPendingRow: the journal row takes the pending row's pid and the
 // pending row goes in the same write.
 func TestTrashFileTakesOverItsPendingRow(t *testing.T) {

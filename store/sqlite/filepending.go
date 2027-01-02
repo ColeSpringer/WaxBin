@@ -69,7 +69,8 @@ func (s *Store) DropPending(ctx context.Context, pid model.PID) error {
 }
 
 // RecordImport records a file of an import before it is placed. The record stays until the
-// batch ends (UpdateImportBatch), marked by ImportLanded once the file is cataloged.
+// batch ends, or past that for one a crash cut off (UpdateImportBatch), marked by ImportLanded
+// once the file is cataloged.
 func (s *Store) RecordImport(ctx context.Context, in model.ImportPending) error {
 	const op = "store.RecordImport"
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
@@ -82,13 +83,47 @@ func (s *Store) RecordImport(ctx context.Context, in model.ImportPending) error 
 	})
 }
 
-// ImportLanded marks an import's record as of a file the catalog now holds.
-func (s *Store) ImportLanded(ctx context.Context, pid model.PID) error {
+// ImportLanded marks an import's record as of a file the catalog now holds, with the importer's
+// account of what cataloging it did, and dates the file from the start of its batch
+// (file.imported_at), whenever a later open gets to finish that. The file goes by its pid, since
+// a folder respelled by the placement moves its path.
+func (s *Store) ImportLanded(ctx context.Context, pid, file model.PID, outcome string) error {
 	const op = "store.ImportLanded"
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE file_pending SET done = 1 WHERE pid = ?", string(pid))
+		_, err := tx.ExecContext(ctx, "UPDATE file_pending SET done = 1, outcome = ? WHERE pid = ?", outcome, string(pid))
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `UPDATE file SET imported_at = b.started_at FROM file_pending p JOIN import_batch b ON b.id = p.batch_id
+				WHERE p.pid = ? AND file.pid = ?`, string(pid), string(file))
+		}
 		return waxerr.Wrap(waxerr.CodeIO, op, err)
 	})
+}
+
+// ImportedFiles returns the files an import batch has cataloged, in the order they were taken up:
+// so far for one that runs, all of them for one a crash cut off, and none for one that ended
+// in its own run.
+func (s *Store) ImportedFiles(ctx context.Context, batch model.PID) ([]model.ImportedFile, error) {
+	const op = "store.ImportedFiles"
+	var id int64
+	err := s.rdb().QueryRowContext(ctx, "SELECT id FROM import_batch WHERE pid = ?", string(batch)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, waxerr.New(waxerr.CodeNotFound, op, "no such import batch: "+string(batch))
+	}
+	if err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	var out []model.ImportedFile
+	err = queryEach(ctx, s.rdb(), `SELECT orig_path, dst_path, essence_hash, outcome FROM file_pending
+		WHERE batch_id = ? AND done = 1 ORDER BY rowid`, []any{id}, func(scan func(...any) error) error {
+		var f model.ImportedFile
+		err := scan(&f.Src, &f.Dst, &f.Essence, &f.Outcome)
+		out = append(out, f)
+		return err
+	})
+	if err != nil {
+		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
+	}
+	return out, nil
 }
 
 // CutOffImports returns the import batches still running, oldest first, with their files. Asked
@@ -113,17 +148,18 @@ func (s *Store) CutOffImports(ctx context.Context) ([]model.CutOffImport, error)
 	if err != nil || len(out) == 0 {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
-	err = queryEach(ctx, s.rdb(), `SELECT pid, batch_id, library_id, orig_path, dst_path, essence_hash, size, detail, done
-		FROM file_pending WHERE batch_id IS NOT NULL ORDER BY rowid`, nil, func(scan func(...any) error) error {
-		var f model.ImportPending
-		if err := scan(&f.PID, &f.BatchID, &f.LibraryID, &f.Src, &f.Dst, &f.Essence, &f.Size, &f.Detail, &f.Done); err != nil {
-			return err
-		}
-		if i, ok := at[f.BatchID]; ok {
-			out[i].Files = append(out[i].Files, f)
-		}
-		return nil
-	})
+	err = queryEach(ctx, s.rdb(), `SELECT pid, batch_id, library_id, orig_path, dst_path, essence_hash, size, detail, done, outcome
+		FROM file_pending WHERE batch_id IN (SELECT id FROM import_batch WHERE state = ?) ORDER BY rowid`,
+		[]any{string(model.ImportRunning)}, func(scan func(...any) error) error {
+			var f model.ImportPending
+			if err := scan(&f.PID, &f.BatchID, &f.LibraryID, &f.Src, &f.Dst, &f.Essence, &f.Size, &f.Detail, &f.Done, &f.Outcome); err != nil {
+				return err
+			}
+			if i, ok := at[f.BatchID]; ok {
+				out[i].Files = append(out[i].Files, f)
+			}
+			return nil
+		})
 	if err != nil {
 		return nil, waxerr.Wrap(waxerr.CodeIO, op, err)
 	}
@@ -321,8 +357,8 @@ func finishPendingTrashTx(ctx context.Context, tx *sql.Tx, p pendingFile) error 
 			if err := b.settleTx(ctx, tx); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "UPDATE trash SET item_pid = ?, item_kind = ?, essence_hash = ?, size = ? WHERE id = ?",
-				string(d.itemPID), d.itemKind, d.essence, d.size, trashID); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE trash SET item_pid = ?, item_kind = ?, essence_hash = ?, size = ?, imported_at = ? WHERE id = ?",
+				string(d.itemPID), d.itemKind, d.essence, d.size, d.importedAt, trashID); err != nil {
 				return err
 			}
 			return recordTrashItemsTx(ctx, tx, "trash_item", "trash_id", trashID, d.edges)

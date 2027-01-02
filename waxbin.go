@@ -5008,6 +5008,28 @@ func (l *Library) ImportBatches(ctx context.Context, limit int) ([]*model.Import
 	return l.store.ImportBatches(ctx, limit)
 }
 
+// ImportBatchFiles says what importing each file of a batch did, as ApplyImport's report does
+// (inbox.Report.Files), for a batch whose report nobody was handed: one cut off with its process,
+// which the next open finishes and ends as model.ImportCrashed. A host finds such a batch in
+// ImportBatches and tells its files by where it staged them (FileOutcome.Src). One of them that
+// is not listed was left in its staging folder, or landed and could not be read, which the batch
+// counts as errored and a scan takes up, or had gone from the library again or been imported anew
+// before the batch was finished. The paths are where the import put the files; FilePID finds one
+// that was moved since.
+//
+// The crash can fall between a file's landing in the catalog and the import's word of it, and a scan
+// can read a file while its batch waits for a drive. Such a file's outcome is told by what it is
+// by then: Relinked, Absorbed and Promoted are empty, whatever became of other items being in the
+// change log alone (model.Change.MergedInto), and one that gave a missing item other audio than it
+// lost reads as joined.
+//
+// A batch that is running, as one whose drive has yet to come back is, answers the files it has
+// cataloged so far, and one that ended in its own run, done or canceled, none. A pid of no batch
+// is CodeNotFound.
+func (l *Library) ImportBatchFiles(ctx context.Context, batch model.PID) ([]inbox.FileOutcome, error) {
+	return l.importer.BatchFiles(ctx, batch)
+}
+
 // AcquiredFile is a local media file to ingest as externally-acquired media (for
 // example one a source provider already fetched to disk). Path is required for a
 // track/book and optional for an episode (an episode may be ingested remote, to be
@@ -5225,7 +5247,8 @@ type AcquiredFront struct {
 // BookPID names the standing book a book's file joins or is held from
 // (inbox.Action.BookPID), and AlbumPID the standing album a track of the names it is laid out by
 // joins, whose title, album artist, year and compilation flag it is laid out by in turn
-// (inbox.Action.AlbumTitle).
+// (inbox.Action.AlbumTitle), all of them empty for an album left with no song. A file placed by the
+// pid of such an album and no name has none to join it by.
 type AcquiredFileResult struct {
 	Path              string
 	Outcome           inbox.Outcome

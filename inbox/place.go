@@ -18,7 +18,8 @@ import (
 // release and group ids of the file's own tags aside.
 //
 // A file placed on an album by its release or its pid goes into the folder that album's songs lie
-// in, which is the layout's own once they are organized.
+// in, which is the layout's own once they are organized. An album whose every song has been
+// deleted has none, and the names lay the file out.
 //
 // A release id finds the album keyed by it, one that holds it as a match leaves it, and one it
 // was folded into by a merge. Where none does, the names find the album in the folder they

@@ -144,7 +144,8 @@ type File struct {
 // three are empty for a file that backs none. OnDisk says the file was there when the store
 // looked, and Reachable that its library root was, so a file not on disk under a reachable
 // root is gone, while one under a root that is not there (an unplugged drive) is only out of
-// sight.
+// sight. FirstSeen is when the catalog first saw it, and ImportedAt when the import that brought
+// it in began, 0 for none.
 type FileOccupant struct {
 	Path        []byte
 	DisplayPath string
@@ -156,6 +157,8 @@ type FileOccupant struct {
 	Essence     string
 	OnDisk      bool
 	Reachable   bool
+	FirstSeen   int64
+	ImportedAt  int64
 }
 
 // PlayableItem is the logical supertype shared by track/book/episode. Its PK is

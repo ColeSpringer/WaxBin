@@ -523,8 +523,8 @@ func TestAStandInGivesWayToTheCoverBesideItsFile(t *testing.T) {
 	if _, err := st.SetArtPlaceholder(ctx, thumb.Hash, true); err != nil {
 		t.Fatal(err)
 	}
-	if n := scalarInt(t, st, "SELECT mtime_ns FROM file"); n != -1 {
-		t.Errorf("the file's stamp after the mark = %d, want it cleared so the next scan reads it", n)
+	if scalarInt(t, st, "SELECT reread FROM file") != 1 {
+		t.Error("the file owes no read after the mark, want the next scan to read it")
 	}
 	in.PlaceholderCover = false
 	mustScan(t, st, in)
@@ -650,7 +650,7 @@ func TestAMarkAfterThePutLookedSendsTheFileBack(t *testing.T) {
 	if c.pic.img.Hash != pic.Hash || c.standIn.present() {
 		t.Errorf("statement = %+v, want the tags' picture kept", c)
 	}
-	if n := scalarInt(t, st, "SELECT mtime_ns FROM file"); n != -1 {
-		t.Errorf("the file's stamp = %d, want it cleared for a read at the next scan", n)
+	if scalarInt(t, st, "SELECT reread FROM file") != 1 {
+		t.Error("the file owes no read, want one at the next scan")
 	}
 }

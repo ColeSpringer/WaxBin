@@ -255,6 +255,7 @@ func TestEveryCommandAnswersJSON(t *testing.T) {
 		{args: []string{"db", "enrich-cache"}},
 		{args: []string{"inbox", "list"}},
 		{args: []string{"inbox", "history"}},
+		{args: []string{"inbox", "history", "--batch", "01NOSUCHBATCH"}, wantErr: true},
 		{args: []string{"trash", "list"}},
 		{args: []string{"organize"}},
 		{args: []string{"rm", p(fx.two)}},

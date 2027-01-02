@@ -295,8 +295,8 @@ func TestEveryEncodingRetaggedKeepsTheItemWhicheverIsReadFirst(t *testing.T) {
 				t.Fatal("nothing was named to read again")
 			}
 			for _, f := range reread {
-				if n := scalarInt(t, st, "SELECT mtime_ns FROM file WHERE pid = ?", string(f.FilePID)); n != -1 {
-					t.Errorf("%s keeps its fast-path stamp %d, so a scan cut short would skip it", f.Path, n)
+				if scalarInt(t, st, "SELECT reread FROM file WHERE pid = ?", string(f.FilePID)) != 1 {
+					t.Errorf("%s owes no read, so a scan cut short would skip it", f.Path)
 				}
 			}
 			// The scan reads the named file again.
@@ -338,5 +338,84 @@ func TestAPrimaryIsStatedOutsideTheWriteLock(t *testing.T) {
 	}
 	if stated == 0 || locked != 0 {
 		t.Errorf("the primary was stated %d times, %d of them under the write lock, want it stated outside it", stated, locked)
+	}
+}
+
+// TestACopyWaitsBehindAPrimaryStillToBeRead: every encoding of a song is retagged with a new
+// recording id. One is read first and waits on the item, and then takes the place of the primary,
+// whose file is deleted. The item is keyed on the old id until that file is read again, so the
+// third encoding read before it waits too, and the item keeps both.
+func TestACopyWaitsBehindAPrimaryStillToBeRead(t *testing.T) {
+	t.Parallel()
+	st, put, retag := rekeyFixture(t)
+	first := put("A/one.flac", "rk-flac", "flac one", "flac", rekeyR1)
+	item := first.ItemPID
+	put("A/one.mp3", "rk-mp3", "mp3 one", "mp3", rekeyR1)
+	put("A/one.ogg", "rk-ogg", "ogg one", "vorbis", rekeyR1)
+	retag("A/one.flac", "flac retagged")
+	if res := put("A/one.mp3", "rk-mp3", "mp3 two", "mp3", rekeyR2); res.ItemPID != item || len(res.Promoted) != 1 {
+		t.Fatalf("the mp3 = %+v, want it waiting on %s", res, item)
+	}
+	gone, err := st.DetachFile(context.Background(), first.FilePID, model.ArchivePermanent, "")
+	if err != nil || len(gone.Promoted) != 1 {
+		t.Fatalf("detach = %+v (err %v), want another encoding promoted", gone, err)
+	}
+	if res := put("A/one.ogg", "rk-ogg", "ogg two", "vorbis", rekeyR2); res.ItemPID != item {
+		t.Errorf("the ogg backs %s, want it waiting on %s", res.ItemPID, item)
+	}
+	for _, rel := range []struct{ path, essence, content, codec string }{
+		{"A/one.mp3", "rk-mp3", "mp3 two", "mp3"}, {"A/one.ogg", "rk-ogg", "ogg two", "vorbis"},
+	} {
+		if got := put(rel.path, rel.essence, rel.content, rel.codec, rekeyR2).ItemPID; got != item {
+			t.Errorf("%s read again backs %s, want %s", rel.path, got, item)
+		}
+	}
+	if n := scalarInt(t, st, "SELECT COUNT(*) FROM playable_item"); n != 1 {
+		t.Errorf("items = %d, want the one", n)
+	}
+	assertVerifyClean(t, st)
+}
+
+// TestATagWriteLeavesAFileOwingItsRead: a file that took its item's primary place is owed a read,
+// with its own size and time in the row. A tag write into it records the file as written and
+// leaves the read owed, which the next read pays.
+func TestATagWriteLeavesAFileOwingItsRead(t *testing.T) {
+	t.Parallel()
+	st, put, _ := rekeyFixture(t)
+	ctx := context.Background()
+	flac := put("A/one.flac", "rk-flac", "flac one", "flac", rekeyR1)
+	mp3 := put("A/one.mp3", "rk-mp3", "mp3 one", "mp3", rekeyR1).FilePID
+	before, err := st.FileByPID(ctx, mp3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owed := func() bool {
+		t.Helper()
+		index, err := st.LoadScopedFileIndex(ctx, before.LibraryID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return index[string(before.Path)].Reread
+	}
+	if owed() {
+		t.Error("a file read as an alternate owes a read")
+	}
+	if _, err := st.DetachFile(ctx, flac.FilePID, model.ArchivePermanent, ""); err != nil {
+		t.Fatal(err)
+	}
+	f, err := st.FileByPID(ctx, mp3)
+	if err != nil || !owed() || f.MTimeNS != before.MTimeNS {
+		t.Errorf("promoted: owed %v, time %d (err %v); want a read owed and the time %d kept", owed(), f.MTimeNS, err, before.MTimeNS)
+	}
+	if ok, err := st.UpdateFileStateIfUnchanged(ctx, model.FileStateUpdate{FilePID: mp3, ExpectedSize: f.Size, ExpectedMTimeNS: f.MTimeNS,
+		NewSize: f.Size + 1, NewMTimeNS: f.MTimeNS + 1, NewContentHash: "written"}); err != nil || !ok {
+		t.Fatalf("tag write recorded %v (err %v)", ok, err)
+	}
+	if !owed() {
+		t.Error("the tag write took the owed read for done")
+	}
+	put("A/one.mp3", "rk-mp3", "mp3 two", "mp3", rekeyR1)
+	if owed() {
+		t.Error("the file still owes a read after one")
 	}
 }

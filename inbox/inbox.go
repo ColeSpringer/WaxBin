@@ -43,14 +43,17 @@ type Store interface {
 	// reading order, or nil.
 	BookByKey(ctx context.Context, libraryID int64, key string) (*model.ItemView, []model.ItemFileRef, error)
 	FileByPID(ctx context.Context, pid model.PID) (*model.File, error)
+	ItemByPID(ctx context.Context, pid model.PID) (*model.ItemView, error)
 	// FileStanding returns the item behind a file's path or audio, and AssignedPart the book a
 	// host assigned the audio to, each nil for none, as a scan of the file reads them.
 	FileStanding(ctx context.Context, libraryID int64, path []byte, essence, content string) (*model.FileStanding, error)
 	AssignedPart(ctx context.Context, path []byte, essence, content string) (*model.AssignedPart, error)
-	// RecordImport records a file before it is placed, ImportLanded marks it cataloged and
-	// DropPending drops the record of one that was not placed. A batch's end takes the rest.
+	// RecordImport records a file before it is placed, ImportLanded marks it cataloged, with
+	// what that did, and DropPending drops the record of one that was not placed. A batch's end
+	// takes the rest, but for the files a crashed batch cataloged, which ImportedFiles lists.
 	RecordImport(ctx context.Context, in model.ImportPending) error
-	ImportLanded(ctx context.Context, pid model.PID) error
+	ImportLanded(ctx context.Context, pid, file model.PID, outcome string) error
+	ImportedFiles(ctx context.Context, batch model.PID) ([]model.ImportedFile, error)
 	DropPending(ctx context.Context, pid model.PID) error
 	// RecordPending records a take-back before the file moves, and DetachFile has the catalog
 	// follow and ends the record. FileOwner names the item a file backs, and RipTracks the
@@ -189,7 +192,10 @@ type Action struct {
 	// what the files beside it are laid out by: a host that placed the file by other names
 	// (Place) writes these, since another spelling of the title or the album artist starts a
 	// second album there and another year can move an album of one song. AlbumArtists is the
-	// album's whole credit where its files list several, which files it alike.
+	// album's whole credit where its files list several, which files it alike. An album whose
+	// every song is deleted lays nothing out: it is named, and the rest of these are empty. A
+	// file its host placed by the pid of one and no name has none to join it by, and goes there
+	// by an edit that puts it there (model.AlbumTarget).
 	BookPID, AlbumPID       model.PID
 	AlbumTitle, AlbumArtist string
 	AlbumArtists            []string
@@ -1080,7 +1086,7 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Report, error) {
 
 	batch := &model.ImportBatch{
 		Source: plan.Source, LibraryID: plan.Library.ID,
-		State: model.ImportRunning, StartedAt: nowNS(),
+		State: model.ImportRunning,
 	}
 	if err := s.store.CreateImportBatch(ctx, batch); err != nil {
 		return nil, err
@@ -1264,11 +1270,11 @@ func (s *Service) importOne(ctx context.Context, plan *Plan, batch int64, a *Act
 		return 0, outcome, err
 	}
 	outcome.Path = a.Dst
-	sidecars, err := s.catalogPlaced(settled, d, lib, a.Src, a.Dst, a.Restores, sib, &outcome)
+	sidecars, err := s.catalogPlaced(settled, d, lib, a.Src, a.Dst, sib, &outcome)
 	if err != nil {
 		return sidecars, outcome, err
 	}
-	if err := s.store.ImportLanded(settled, pending.PID); err != nil {
+	if err := s.landed(settled, pending.PID, outcome); err != nil {
 		s.log.Warn("recording that a file was cataloged", "dst", a.Dst, "err", err)
 	}
 	return sidecars, outcome, nil
@@ -1276,7 +1282,7 @@ func (s *Service) importOne(ctx context.Context, plan *Plan, batch int64, a *Act
 
 // catalogPlaced catalogs a file that has been placed at dst from src, by the import's detail
 // of it, and fills in what that did. It returns the number of sidecars placed with the file.
-func (s *Service) catalogPlaced(ctx context.Context, d importDetail, lib *model.Library, src, dst string, restores model.PID, sib *organize.Siblings, outcome *FileOutcome) (int, error) {
+func (s *Service) catalogPlaced(ctx context.Context, d importDetail, lib *model.Library, src, dst string, sib *organize.Siblings, outcome *FileOutcome) (int, error) {
 	// The file's own companions land beside it before it is cataloged, so the scan reads
 	// the file as the next one would: a cue sheet carves the rip it describes, and lyrics
 	// and per-track art come in with the audio rather than at the next scan.
@@ -1292,7 +1298,7 @@ func (s *Service) catalogPlaced(ctx context.Context, d importDetail, lib *model.
 	if out != nil {
 		outcome.ItemPID, outcome.AttachedAsCopy, outcome.FilePID = out.ItemPID, out.AttachedAsCopy, out.FilePID
 		outcome.Verdict, outcome.Relinked, outcome.Promoted = scan.VerdictOf(out), out.Relinked, out.Promoted
-		outcome.Restores = s.restored(ctx, restores, dst, out)
+		outcome.Restores = s.restored(ctx, d.Restores, dst, out)
 		made = out.Made
 	}
 	// The scan's own result settles every fold it made, a promoted alternate's re-read
